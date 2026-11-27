@@ -267,7 +267,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `refused` from `released_all/1` crashes the finish call and `terminate/2` retries the last batch;
   the suite's `RC_STEPS` and `TREE_AFTER` spell `hello.txt` rather than `Stick::FILE`, and
   `Stick`'s doc names only the list and read; `Stick.check` passes fsimg no output limit, so the
-  extraction is bounded only by the 8 MiB volume; the host test's volume has no label where the
+  extraction is bounded only by the 40 MiB volume; the host test's volume has no label where the
   suite's has `ERXOS`.
 * [Medium] storage, the FAT volume's crash report (`erlang/apps/erx_media/src/erx_media_volume.erl`):
   a crash of the volume process logs its state, the batch's sector images among them (client file

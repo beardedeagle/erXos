@@ -49,7 +49,7 @@ module Erx
   # the media domain, the holder of the manifest's drive disk0, until its drive process
   # holds the medium, a window proxy its facet {drive, 0} answers, and through the proxy
   # reads the harness's sectors equal, writes a pattern, reads it back equal and flushes,
-  # all in the gap before the medium's one volume, a FAT16 volume: the medium's path from
+  # all in the gap before the medium's one volume, a FAT32 volume: the medium's path from
   # the stick to the media domain (docs/design-drives.md, "How the grant reaches the media
   # domain"). Last, at root's session's node, it lists the volume at /media/disk0/s1 and
   # reads its one file (root_body), through the session's own namespace. A fourth line
@@ -111,7 +111,7 @@ module Erx
     STAGE_SIDES = [*STAGES, *STICK_STAGES].to_h { |stage| [stage, "-#{stage}"] }.freeze
 
     # The stick's raw image and what the cases do with it. It holds SECTORS sectors of
-    # SECTOR bytes: sector 0 an MBR whose one entry is a FAT16 volume of VOLUME_SECTORS
+    # SECTOR bytes: sector 0 an MBR whose one entry is a FAT32 volume of VOLUME_SECTORS
     # sectors at VOLUME_START, which fsimg writes (write/3) holding FILE with FILE_TEXT;
     # each of the next READ - 1 sectors its own line, repeated; and zeros up to the
     # volume. The third line reads the first READ sectors and compares their MD5 with
@@ -125,13 +125,18 @@ module Erx
       WRITE_SECTORS = 4
       WRITE_TEXT = 'erxos usb write!'
       VOLUME_START = 2048
-      # 8 MiB, which FAT16 of 1 KiB clusters fills with more clusters than FAT12 may count.
-      VOLUME_SECTORS = 16_384
+      # 40 MiB, which FAT32 of 512-byte clusters fills with at least FAT32's minimum of
+      # 65,525 clusters (FatVolume::FAT32_MIN), a little over 32 MiB with the FATs.
+      VOLUME_SECTORS = 81_920
       SECTORS = VOLUME_START + VOLUME_SECTORS
       FILE = 'hello.txt'
       FILE_TEXT = "erxos usb stick file\n"
-      # The MBR type of a FAT16 volume addressed by LBA.
-      FAT16_LBA = 0x0e
+      # The MBR type of a FAT32 volume addressed by LBA.
+      FAT32_LBA = 0x0c
+      # The unit save_sparse skips: a run of this many zero bytes is left a hole.
+      ZERO_RUN = 65_536
+      # The clean bit of FAT32's entry 1, which fsimg's volumes and the FAT server's share.
+      CLEAN_BIT = 0x0800_0000
 
       module_function
 
@@ -143,7 +148,7 @@ module Erx
 
       # Sector 0: the MBR, its one entry the volume's, with no CHS address. Pure.
       def mbr
-        entry = [0, 0, 0, 0, FAT16_LBA, 0, 0, 0, VOLUME_START, VOLUME_SECTORS].pack('C8V2')
+        entry = [0, 0, 0, 0, FAT32_LBA, 0, 0, 0, VOLUME_START, VOLUME_SECTORS].pack('C8V2')
         ("\0" * 446) + entry + ("\0" * 48) + "\x55\xAA".b
       end
 
@@ -158,16 +163,39 @@ module Erx
         head.ljust(VOLUME_START * SECTOR, "\0") + volume.b
       end
 
+      # What fsimg is given to create the volume file: a FAT32 volume of VOLUME_SECTORS
+      # sectors in 512-byte clusters, labelled ERXOS. Pure.
+      def format_arguments(volume)
+        ['cW', '-f', volume, '-F', 'fat32', '-s', (VOLUME_SECTORS * SECTOR).to_s, '-L', 'ERXOS',
+         '-o', 'cluster=512', *FatVolume::FSIMG_EPOCH]
+      end
+
       # Writes the image at path; the volume's tree and its image lie beside it.
       def write(path, root:, runner:)
         tree = File.join(File.dirname(path), 'stick-tree')
         volume = File.join(File.dirname(path), 'stick-volume.img')
         FileUtils.mkdir_p(tree)
         File.binwrite(File.join(tree, FILE), FILE_TEXT)
-        runner.run([Fsimg.checked(root: root, runner: runner), 'cW', '-f', volume, '-F', 'fat16',
-                    '-s', (VOLUME_SECTORS * SECTOR).to_s, '-L', 'ERXOS', '-o', 'cluster=1024', *FatVolume::FSIMG_EPOCH,
-                    '-C', tree, '.'], name: 'usb-stick-volume', deadline: 60)
-        File.binwrite(path, image(BoundedFile.read(volume, maximum: VOLUME_SECTORS * SECTOR)))
+        runner.run([Fsimg.checked(root: root, runner: runner), *format_arguments(volume), '-C', tree, '.'],
+                   name: 'usb-stick-volume', deadline: 60)
+        save_sparse(path, image(BoundedFile.read(volume, maximum: VOLUME_SECTORS * SECTOR)))
+      end
+
+      # Writes bytes at path, seeking over each ZERO_RUN-byte run of zeros so the file
+      # keeps holes where the image is empty, as fsimg's own volume does. Effect.
+      def save_sparse(path, bytes)
+        zeros = "\0".b * ZERO_RUN
+        File.open(path, 'wb') do |file|
+          (0...bytes.bytesize).step(ZERO_RUN) do |at|
+            run = bytes.byteslice(at, ZERO_RUN)
+            if run == zeros
+              file.seek(ZERO_RUN, :CUR)
+            else
+              file.write(run)
+            end
+          end
+          file.truncate(bytes.bytesize)
+        end
       end
 
       # The bytes the third line writes. Pure.
@@ -180,17 +208,17 @@ module Erx
       # the third line wrote it. Pure.
       def persisted?(bytes) = bytes.b.byteslice(WRITE_SECTOR * SECTOR, WRITE_SECTORS * SECTOR) == written
 
-      # Whether every FAT copy of the image's FAT16 volume holds the clean bit, bit 15 of
+      # Whether every FAT copy of the image's FAT32 volume holds the clean bit, bit 27 of
       # FAT entry 1, which the volume clears at its first change and sets again only at its
       # finish (erx_media_volume). Pure.
       def clean?(bytes)
         volume = bytes.b.byteslice(VOLUME_START * SECTOR, VOLUME_SECTORS * SECTOR)
         return false unless volume&.bytesize == VOLUME_SECTORS * SECTOR
 
-        reserved, copies, fat_sectors = volume.unpack('@14v C @22v')
-        entries = (0...copies).map { |copy| ((reserved + (copy * fat_sectors)) * SECTOR) + 2 }
-        reserved.positive? && copies.positive? && entries.all? do |at|
-          at + 2 <= volume.bytesize && (volume.byteslice(at, 2).unpack1('v') & 0x8000) != 0
+        reserved, copies, fat16_sectors, fat_sectors = volume.unpack('@14v C @22v @36V')
+        entries = (0...copies).map { |copy| ((reserved + (copy * fat_sectors)) * SECTOR) + 4 }
+        reserved.positive? && copies.positive? && fat16_sectors.zero? && fat_sectors.positive? && entries.all? do |at|
+          at + 4 <= volume.bytesize && (volume.byteslice(at, 4).unpack1('V') & CLEAN_BIT) != 0
         end
       end
 
@@ -211,7 +239,7 @@ module Erx
           runner.run([fsimg, 'x', '-E', *slice, '-C', into], name: 'usb-stick-extract', deadline: 60)
         end
         after = File.join(File.dirname(path), 'stick-after.img')
-        File.binwrite(after, BoundedFile.read(path, maximum: SECTORS * SECTOR).byteslice(VOLUME_START * SECTOR, VOLUME_SECTORS * SECTOR) || '')
+        save_sparse(after, BoundedFile.read(path, maximum: SECTORS * SECTOR).byteslice(VOLUME_START * SECTOR, VOLUME_SECTORS * SECTOR) || '')
         { verified: verified, tree: extracted ? tree_of(into) : nil, second: FatSecondOpinion.check(after) }
       end
 

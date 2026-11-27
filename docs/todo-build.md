@@ -542,7 +542,6 @@ design does not have, to be deleted so no side-by-side table can show it under s
   a derived fact declared by hand, so any change that grows `limits session` (development.txt, or a harness's
   edit) makes the domain library refuse their start rows' sessions with `nomem` on the board. The manifest
   check catches it at build time. Derive those principals' memory from the limits their template names.
-* [Low] tests, the `usb` suite's stick is FAT16 only (`tools/lib/erx/usb_boot.rb`, `Stick`): a FAT32 stick needs a volume of at least 65,525 clusters, `Stick.clean?` reading FAT32's FAT size (offset 36) instead of FAT16's (22), the console's served line and the image size following, and a second stick or cell, so the erXos FAT32 write path is checked by the host suites alone (`Erx::FatSecondOpinion` included). Make `Stick` take the FAT type and write both.
 * [Low] Side locks' stale-tree refusal, `Dependencies#stale` (`tools/lib/erx/dependencies.rb`): a side lock's
   stale tree (`fetch --l4re`, `--linux`, `--genode`) is reported as `build/third_party/ID` not holding
   `deps.lock`'s pin, while the tree is under the guest's workspace (`build/genode-sources/build/third_party/ID`)

@@ -58,7 +58,7 @@ class UsbBootTest < Minitest::Test
   def test_the_image_holds_the_mbr_the_lines_and_the_volume
     image = STICK.image(volume_bytes)
     assert_equal STICK::SECTORS * 512, image.bytesize
-    assert_equal [0x0e, STICK::VOLUME_START, STICK::VOLUME_SECTORS], image.byteslice(446 + 4, 12).unpack('Cx3V2')
+    assert_equal [0x0c, STICK::VOLUME_START, STICK::VOLUME_SECTORS], image.byteslice(446 + 4, 12).unpack('Cx3V2')
     assert_equal "\x55\xAA".b, image.byteslice(510, 2)
     assert image.byteslice(3 * 512, 512).start_with?("erxos usb-storage sector 0003\n")
     assert_equal "\0" * 512, image.byteslice(STICK::READ * 512, 512)
@@ -98,7 +98,7 @@ class UsbBootTest < Minitest::Test
   def test_eject_body_passes_only_an_ejected_drive
     drive = File.join(@directory, 'disk0')
     FileUtils.mkdir_p(drive)
-    File.binwrite(File.join(drive, 'status'), "medium\tidle ejected\nsectors\t18432\n")
+    File.binwrite(File.join(drive, 'status'), "medium\tidle ejected\nsectors\t#{STICK::SECTORS}\n")
     assert_equal %w[ejected status_ejected mounts_ended], eject_stages(drive)
     assert_equal "eject\n", File.binread(File.join(drive, 'ctl'))
     File.binwrite(File.join(drive, 'status'), "medium\tready\n")
@@ -133,7 +133,7 @@ class UsbBootTest < Minitest::Test
     assert_equal ['logged_served'], Erx::UsbBoot.host_passed(image: STICK.image(volume_bytes), console: ENDED + SERVED, checked: UNCHECKED)
   end
 
-  # A FAT16 volume as Stick.write makes it, holding files, each path with its bytes.
+  # A FAT32 volume as Stick.write makes it, holding files, each path with its bytes.
   def fat_volume(files)
     tree = File.join(@directory, 'tree')
     files.each do |name, bytes|
@@ -142,8 +142,7 @@ class UsbBootTest < Minitest::Test
     end
     volume = File.join(@directory, 'volume.img')
     runner = Erx::Runner.new(owner_root: @directory, log_dir: File.join(@directory, 'logs'))
-    runner.run([Erx::Fsimg.checked(root: ROOT, runner: runner), 'cW', '-f', volume, '-F', 'fat16',
-                '-s', (STICK::VOLUME_SECTORS * 512).to_s, '-o', 'cluster=1024', '-C', tree, '.'],
+    runner.run([Erx::Fsimg.checked(root: ROOT, runner: runner), *STICK.format_arguments(volume), '-C', tree, '.'],
                name: 'usb-test-volume', deadline: 60)
     File.binread(volume)
   end
@@ -151,9 +150,30 @@ class UsbBootTest < Minitest::Test
   # image with the clean bit of the volume's FAT copy cleared.
   def dirtied(image, copy:)
     start = STICK::VOLUME_START * 512
-    reserved, fat_sectors = image.unpack("@#{start + 14}v @#{start + 22}v")
-    entry = start + ((reserved + (copy * fat_sectors)) * 512) + 3
-    image.dup.tap { |bytes| bytes.setbyte(entry, bytes.getbyte(entry) & 0x7f) }
+    reserved, fat_sectors = image.unpack("@#{start + 14}v @#{start + 36}V")
+    entry = start + ((reserved + (copy * fat_sectors)) * 512) + 7
+    image.dup.tap { |bytes| bytes.setbyte(entry, bytes.getbyte(entry) & 0xf7) }
+  end
+
+  # The volume fsimg makes from Stick's arguments is FAT32 as a real stick's is: the clusters
+  # the boot sector's sizes leave are at least FAT32's minimum and the FAT16 size field
+  # is zero.
+  def test_the_stick_volume_is_fat32
+    volume = fat_volume('hello.txt' => "hello\n")
+    reserved, copies, fat16, fat32 = volume.unpack('@14v C @22v @36V')
+    clusters = (STICK::VOLUME_SECTORS - reserved - (copies * fat32)) / volume.unpack1('@13C')
+    assert_equal 0, fat16
+    assert_operator clusters, :>=, Erx::FatVolume::FAT32_MIN
+  end
+
+  # save_sparse writes the bytes the string holds and leaves holes for its empty runs, so
+  # the 40 MiB image costs the disk its data alone.
+  def test_save_sparse_keeps_the_bytes_and_leaves_holes
+    bytes = ('a' * 100).b + ("\0" * (40 << 20)).b + 'end'.b
+    path = File.join(@directory, 'sparse.img')
+    STICK.save_sparse(path, bytes)
+    assert_equal bytes, File.binread(path)
+    assert_operator File.stat(path).blocks * 512, :<, bytes.bytesize / 2
   end
 
   # Seeded: clean passes only when every FAT copy holds the clean bit, verified only on
