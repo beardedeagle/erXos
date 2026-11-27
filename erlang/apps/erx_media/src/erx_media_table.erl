@@ -28,7 +28,10 @@ The rules, in the order they are tried:
    `0x80`, and its entries are not all zero over a plausible BIOS parameter block
    (`g_part_mbr.c:413-469`).
 4. **An MBR's entries**: type `0x00`, or start or length 0, is skipped; an
-   extended type is listed and not served; any other is volume N, its place.
+   extended type is listed and not served; any other is volume N, its place. An
+   MBR that lists no entry leaves the medium whole, as rule 5 does, since no listed
+   volume can then share its sectors; FreeBSD's automounter finds the same volume
+   on the disk itself (`special_media:123-129`).
 5. **No table**: the medium is volume 1, sector 0 to its end.
 6. **Integrity**: every listed entry runs forward, starts at or after the first
    usable sector, ends within the medium (a GPT: its usable area) and overlaps no
@@ -155,13 +158,17 @@ power_of_two(Value) -> Value > 0 andalso Value band (Value - 1) =:= 0.
 whole(#medium{last = Last}) ->
     [#{number => 1, first => 0, length => Last + 1, type => none, serve => yes}].
 
-%% Rule 4, then rules 6 and 7 with sector 1 as the first usable sector.
-mbr(Slots, #medium{last = Last}) ->
+%% Rule 4, then rules 6 and 7 with sector 1 as the first usable sector; an MBR that
+%% lists no entry leaves the medium whole, as rule 5 does.
+mbr(Slots, Medium = #medium{last = Last}) ->
     Listed = [#entry{number = Number, first = Start, last = Start + Length - 1, type = Type,
                      serve = case lists:member(Type, ?EXTENDED) of true -> extended; false -> yes end}
               || #slot{number = Number, type = Type, start = Start, length = Length} <- Slots,
                  Type =/= 0, Start =/= 0, Length =/= 0],
-    served(integrity(Listed, 1, Last)).
+    case Listed of
+        [] -> whole(Medium);
+        _ -> served(integrity(Listed, 1, Last))
+    end.
 
 %% Rules 1, 2, 6 and 7.
 gpt(Medium) ->

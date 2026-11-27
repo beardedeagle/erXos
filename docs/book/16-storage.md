@@ -646,7 +646,10 @@ There the
 medium passes through a few steps. A pure reader takes its partition table
 apart, an MBR, a GPT or none at all, by FreeBSD's tests, and refuses
 the whole table when one entry runs past the medium, overlaps another
-or covers the table's own sectors. Each partition, a **volume**, gets
+or covers the table's own sectors. A medium with no table, or with an
+MBR that lists no partition, as an unpartitioned volume's own boot
+sector sometimes is, is one volume, the medium whole. Each partition,
+a **volume**, gets
 one process, in which a probe that follows FreeBSD's `fstyp` names its
 file system from its own bytes, so a stick formatted as exFAT or ext4
 is refused by that name, and the volume is then mounted: FAT behind

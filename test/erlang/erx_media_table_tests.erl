@@ -46,6 +46,22 @@ empty_and_zero_entries_are_skipped_test() ->
     ?assertEqual({mbr, [{4, 200, 10, yes}]},
                  table(?C, mbr([{0, 0, 100, 10}, {0, 16#83, 0, 10}, {0, 16#83, 100, 0}, {0, 16#83, 200, 10}]))).
 
+%% mtools 4.0.49's mformat writes, at 0x1BE of an unpartitioned volume's own boot
+%% sector, one entry of status 0x80 and type 0x0C that starts at sector 0, its
+%% length rounded past the medium's end. FreeBSD's MBR scheme takes the sector as a
+%% table and skips that entry (g_part_mbr.c:505-508), and its automounter probes the
+%% disk itself, which no partition holds open (special_media:123-129).
+a_boot_sector_whose_only_entry_starts_at_sector_0_is_served_whole_test() ->
+    Superfloppy = fat_boot([{16#80, 16#0c, 0, ?C + 976}]),
+    ?assertEqual({mbr, [{1, 0, ?C, yes}]}, table(?C, Superfloppy)),
+    ?assertMatch({mbr, [#{type := none}]}, read(?C, Superfloppy)).
+
+an_mbr_whose_entries_are_all_skipped_is_served_whole_test() ->
+    ?assertEqual({mbr, [{1, 0, ?C, yes}]}, table(?C, mbr([{0, 16#83, 0, 10}, {0, 16#83, 100, 0}]))).
+
+an_mbr_listing_only_an_extended_entry_is_not_served_whole_test() ->
+    ?assertEqual({mbr, [{1, 63, 100, extended}]}, table(?C, mbr([{0, 16#05, 63, 100}]))).
+
 an_extended_entry_is_listed_and_not_served_test() ->
     ?assertEqual({mbr, [{1, 63, 100, yes}, {2, 200, 100, extended}, {3, 300, 10, extended},
                         {4, 400, 10, extended}]},

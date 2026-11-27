@@ -22,12 +22,15 @@ module ErxMediaTableFuzz
   CORE = 'erlang/apps/erx_media/src/erx_media_table.erl'
   SOURCES = %w[test/erlang/erx_media_table_cases.erl test/erlang/erx_media_table_fuzz.erl].freeze
   # An entry let past its usable area reaches either the medium's end or the backup
-  # header there, so either verdict catches the first copy.
+  # header there, so either verdict catches the first copy. An entry starting at
+  # sector 1 skipped as if it started at 0 leaves an MBR that lists it served whole.
   Seeded = Data.define(:checked, :unchecked, :verdicts)
   SEEDED = [Seeded.new(checked: 'Last =< LastUsable orelse fail({past_the_end, [Number]})',
                        unchecked: 'is_integer(Last)', verdicts: %w[served_outside served_metadata]),
             Seeded.new(checked: 'andalso fail({gpt_metadata, Copy})', unchecked: 'andalso false',
-                       verdicts: %w[served_metadata])].freeze
+                       verdicts: %w[served_metadata]),
+            Seeded.new(checked: 'Type =/= 0, Start =/= 0, Length =/= 0],', unchecked: 'Type =/= 0, Start > 1, Length =/= 0],',
+                       verdicts: %w[served_whole_over_an_entry])].freeze
   DEADLINE_SECONDS = '300'
 
   module_function

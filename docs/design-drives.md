@@ -91,7 +91,10 @@ at commit `95719d8a895bf8170851e9844d9b4092b1d2b6fe`
   that is a power of two from 1 to 128, in which case the sector is a
   boot sector and the medium has no table (`g_part_mbr.c:176-191`,
   `:413-469`). It skips an entry of type `0x00` or `0xEE` and one whose
-  start or length is 0 (`:505-508`).
+  start or length is 0 (`:505-508`), before the integrity check sees it,
+  so a boot sector whose one entry starts at sector 0, as mtools'
+  `mformat` writes on an unpartitioned volume ([References](#references)),
+  is an MBR that lists no partition.
 * **A GPT.** GEOM's GPT scheme wins over the MBR when sector 0 holds an
   entry of type `0xEE` and sector 1 holds the header's signature, or,
   with no signature there, the medium's last sector does
@@ -125,7 +128,13 @@ at commit `95719d8a895bf8170851e9844d9b4092b1d2b6fe`
 * **`/media`.** FreeBSD's automounter mounts removable media at
   `/media/KEY`, KEY the volume's label or its device name, mounting each
   format by `fstyp`'s name and refusing, with a log line naming it, a
-  format it cannot mount (`special_media:7-31`, `:34-69`); the map is
+  format it cannot mount (`special_media:7-31`, `:34-69`). It tries
+  every GEOM provider no consumer holds open, the disk itself among
+  them, beside its partitions (`:123-129`): GEOM's partition class
+  holds the disk open only while it reads the table
+  (`g_part.c:1987`, `:2045`, and `:2051` when the table fails), so the
+  disk is probed whole whatever its table, and its volume mounts
+  wherever `fstyp` names one there. The map is
   commented out of the default `auto_master`, with the options
   `nosuid,noatime,autoro` (`auto_master:5`).
 
@@ -136,9 +145,14 @@ as macOS numbers disks and partitions, since `diskN` names a drive
 already ([design-usb.md](design-usb.md#mass-storage-reaches-the-file-servers));
 a volume's label is shown, not used as a path; links on a drive are not
 followed; no extended partition's chain is followed; a GPT is read only
-behind its protective entry, and behind one it is the only reading; and
-a GPT's usable area must lie apart from every metadata sector the reader
-knows, where FreeBSD checks only the array's two ends.
+behind its protective entry, and behind one it is the only reading; a
+GPT's usable area must lie apart from every metadata sector the reader
+knows, where FreeBSD checks only the array's two ends; and the medium is
+served whole only when there is no table or the table is an MBR that
+lists no entry, never beside a volume an entry lists nor in place of a
+refused table, where FreeBSD's automounter probes the disk itself
+whatever its table, so no two volumes share a sector and a refused table
+serves nothing.
 
 littlefs's specification, v2.11.3, the tree's copy
 (`littlefs/ORIGIN.md`), puts the superblock first in the metadata pair
@@ -887,7 +901,14 @@ crafted field wraps.
    length is 0, is skipped; one of an extended type, `0x05`, `0x0F` or
    `0x85`, is listed as `extended` and not served, since no chain of
    extended boot records is followed; each other entry is volume N, N
-   its place from 1 to 4.
+   its place from 1 to 4. An MBR that lists no entry leaves the medium
+   whole, volume 1 as rule 5 serves it: no volume an entry lists can
+   then share its sectors, and the volume is the one FreeBSD's
+   automounter finds on the disk itself (`special_media:123-129`). The
+   boot sector `mformat` writes on an unpartitioned volume, its one
+   entry starting at sector 0, is such an MBR, and its volume lies at
+   `s1`, as it would with no entry at all; so does an MBR whose entries
+   were all deleted, whose `s1` the probe then names as it finds it.
 5. **No table**: the medium is one volume, number 1, from sector 0 to
    its end, as FreeBSD mounts `da0` itself. A stick's files therefore
    lie at `s1` whether or not its maker wrote a table.
@@ -898,8 +919,8 @@ crafted field wraps.
    within the medium (for a GPT, within its usable area), and overlap no
    other. One that breaks it refuses the table whole, naming the
    entries. So no two volumes share a sector, whatever order the entries
-   come in, no volume covers sector 0, and no GPT volume covers a header
-   or a known array.
+   come in, no volume an entry lists covers sector 0, and no GPT volume
+   covers a header or a known array.
 7. **A bound**: at most `media_volumes_max` volumes are served, 8
    (`abi/formats/probe.txt`), the
    first in entry order; the `status` file counts the rest as not
@@ -1375,7 +1396,7 @@ parser reads both:
 | --- | --- |
 | `medium` | `none`, no medium; `ready`, its volumes served; `raw`, `data` open for writing and no volume served; or `idle REASON`, present and not served: `ejected`, `table` when the table was refused, or `failed` with why its reading, or its raw access, ended |
 | `transport`, `sectors`, `flush` | the transport's name, the medium's capacity, and `yes` or `no` |
-| `table` | `mbr`, `gpt`, `none` or `refused FINDING` |
+| `table` | `mbr`, `gpt`, `none` or `refused FINDING`; `mbr` with one volume, `s1`, over the medium whole is an MBR that lists no entry |
 | `sN` | volume N's format, a name of the probe's table or `unknown`; `extended` for an MBR's extended entry |
 | `sN_mount` | one of three outcomes: `rw`; `ro`, with the reason on `sN_ro_reason`; or `none REASON`, no files: `format` for a format not served, FAT12 among them, `unknown`, `extended`, `flush` with the flush's answer, `raw` while `sN.data` or `data` is open for writing, or `failed` with why the volume ended |
 | `sN_ro_reason` | a read-only volume's alone: the writable rule's first condition that does not hold, as one plain line: `erXos does not write NAME` (`format`), `a NAME signature is also on the volume` (`also`), `the medium cannot flush` (`flush`), `the FAT's dirty flag is set` (`dirty`), `the FAT's hard-error flag is set` (`hard error`), `the volume's FATs are not mirrored` (`mirror`), `the volume has more clusters than the ownership check holds` (`too large`) or `a cluster is reached twice, a chain reaches a free cluster, or a directory's .. does not name its parent` (`tree`); the volume's mount logs the same line |
@@ -1933,7 +1954,7 @@ so a pass shows the code under test ran.
 | Test | Seeded fault that must fail it |
 | --- | --- |
 | links on a media grant (DR-R6), each followed by a session and by a program it started: a link on a volume read through `/media`, through a bind of a volume at `/mnt`, and through the media facet installed by `erx_domain:grant/4` under the name `stick` and mounted at `/n`, each answering `eacces` where it would be followed and `readlink` answering its text; a stand-in `files` server whose `root` names its tree `media`, whose links are followed | the mark derived from the facet's name or the grant's tree (the grant under `stick`, which then follows the link, and the stand-in, which then refuses it); the mark derived from the interface by `table/1` alone (the program, which then follows the link) |
-| `erx_media_table` over written cases of each rule: an MBR with one and with four entries; a FAT boot sector with zero entries and a plausible BPB, read as no table; a boot sector whose status bytes are not 0 or `0x80`, read as no table; entries of type `0x00` and of start or length 0 skipped; an extended entry listed and not served; an entry past the end, one that runs backwards and two overlapping entries, each refusing the table, the overlap in both orders | the status-byte test dropped, so a boot sector with code is read as a table; the overlap check made order-dependent, so the second order passes; the backwards check dropped |
+| `erx_media_table` over written cases of each rule: an MBR with one and with four entries; a FAT boot sector with zero entries and a plausible BPB, read as no table; a boot sector whose status bytes are not 0 or `0x80`, read as no table; entries of type `0x00` and of start or length 0 skipped; a FAT boot sector whose only entry starts at sector 0, as `mformat` writes, and an MBR whose entries are all skipped, each served whole as volume 1; an MBR listing only an extended entry, not served whole; an extended entry listed and not served; an entry past the end, one that runs backwards and two overlapping entries, each refusing the table, the overlap in both orders | the status-byte test dropped, so a boot sector with code is read as a table; the overlap check made order-dependent, so the second order passes; the backwards check dropped; an MBR that lists no entry served as no volume |
 | the GPT cases: a GPT behind its protective entry; a primary header that fails its signature, its CRC, its usable area's bounds, an area past the medium's end among them, and its array's bounds in turn, each read from the backup at the last sector; a primary header that passes over an array that fails its CRC, read from the backup at the primary's alternate sector, which is not the last; both copies failing, refused and never read as an MBR or as no table; a signed sector 0 with an `0xEE` entry and a status byte neither `0x00` nor `0x80` over an otherwise mountable FAT boot sector, refused and never mounted whole; an array of 17 KiB; nine used entries, eight served; a primary array that starts at sector 0, one that starts and one that ends inside the usable area, each read from the backup, and one that ends on the last sector, where the backup header is then read, refused; both arrays inside their usable areas, refused `gpt header`; a usable area that meets a header, the other copy's array, and an array that encloses the usable area, each refused `gpt metadata` | a missing primary signature taken as no GPT, so the medium falls back to no table; the status-byte test made before the `0xEE` test, so the protective sector's FAT mounts whole; the usable area's bounds dropped, so the primary whose area lies past the end is taken and the backup never read; the backup read at the last sector after a passing header, so the alternate copy is missed; the array compared by its ends alone, so the enclosing array passes; the other copy's array left out of the metadata set; the array bound removed; the array's place bounded by the medium alone, so the array at sector 0 is taken |
 | the table as a property test: for every MBR and GPT the generator writes, the served volumes lie inside the medium, pairwise apart and apart from every metadata sector, and `place/3` never answers a sector outside its volume | the end check written `<` for `=<` |
 | `erx_media_probe` on a seed of each table row; on a FAT32 volume holding EROFS's magic at 1,024 bytes, which selects `erofs`; on a FAT32 volume that kept a littlefs superblock in block 1, which selects `littlefs` and is refused `none format`; and on a FAT12 volume fsimg writes, refused `none format` | the order reversed, so the first volume selects `fat`; the FAT type left to the mount, so the FAT12 volume is selected and mounted |
@@ -1961,8 +1982,10 @@ Each lands with its parser and builds the same sources for the host:
 
 * `erx_media_table`, MBR and GPT, seeded from the host tests' cases;
   every served volume lies inside the medium and holds none of the
-  sectors the reader read, and a copy without the end check, or
-  without the metadata rule, must fail;
+  sectors the reader read, except the medium served whole, which an MBR
+  answer serves only when every entry of sector 0 has type 0, start 0
+  or length 0; a copy without the end check, without the metadata rule,
+  or skipping an entry that starts at sector 1, must fail;
 * `erx_media_probe`, seeded from one volume of each format;
 * the raw request check, an offset and a count against a file's size,
   where a copy without the overflow check must fail;
@@ -2249,6 +2272,11 @@ open:
   `ctl`.
 * [design-system.md](design-system.md#shutting-down): the ordered end.
 * [design-f2fs.md](design-f2fs.md): F2FS.
+* mtools 4.0.49's `mformat -F` on a 64 MiB image, run as a binary and
+  its output read: sector 0 bytes `0x1BE`-`0x1CD` are
+  `80 00 01 00 0c 0f 3f 82 00 00 00 00 d0 03 02 00`, one entry of
+  status `0x80`, type `0x0C`, start 0 and length 132,048 sectors, past
+  the image's 131,072, and the other three entries zero.
 * [design-fsck-fat.md](design-fsck-fat.md): checking and
   repairing a FAT volume.
 * FreeBSD src, commit `95719d8a895bf8170851e9844d9b4092b1d2b6fe`, read

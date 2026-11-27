@@ -3,7 +3,7 @@
 
 %% The fuzz target of the partition table's reader, erx_media_table
 %% (docs/design-drives.md, "Fuzz targets"). Its seeds are the media
-%% erx_media_table_cases:seeds/0 writes: MBRs, a FAT boot sector and GPTs. A round
+%% erx_media_table_cases:seeds/0 writes: MBRs, FAT boot sectors and GPTs. A round
 %% takes one, mutates its capacity, sector 0's entries, the GPT headers' fields and the
 %% arrays' entries (bytes flipped, fields set to random or telling values: 0, 1, the
 %% medium's last sector and its neighbours, the largest 32- and 64-bit values), mends
@@ -48,7 +48,7 @@ round_of({SeedCapacity, SeedImage}) ->
                          Class:Reason:Stack -> error({raised, Class, Reason, Stack})
                      end,
     Atoms =:= erlang:system_info(atom_count) orelse error({made_an_atom, Answer}),
-    check(Answer, Capacity, Read).
+    check(Answer, Capacity, Read, maps:get(0, Image, <<0:4096>>)).
 
 capacity(Seed) ->
     case rand:uniform(6) of
@@ -126,12 +126,18 @@ mended(Header, _Image) ->
     Header.
 
 %% Read is every sector the reader read, each one the table occupies, so no served
-%% volume holds one.
-check({refused, _}, _Capacity, _Read) ->
+%% volume holds one, except the medium served whole, which no table serves and an
+%% MBR serves only when Sector0, sector 0 as the medium holds it, lists no entry.
+check({refused, _}, _Capacity, _Read, _Sector0) ->
     0;
-check({none, [#{number := 1, first := 0, length := Capacity, serve := yes}]}, Capacity, _Read) ->
+check({none, [#{number := 1, first := 0, length := Capacity, type := none, serve := yes}]}, Capacity, _Read,
+      _Sector0) ->
     0;
-check({Scheme, Volumes}, Capacity, Read) when Scheme =:= mbr; Scheme =:= gpt ->
+check({mbr, [#{number := 1, first := 0, length := Capacity, type := none, serve := yes}]}, Capacity, _Read,
+      Sector0) ->
+    lists_no_entry(Sector0) orelse error({served_whole_over_an_entry, Capacity, Sector0}),
+    0;
+check({Scheme, Volumes}, Capacity, Read, _Sector0) when Scheme =:= mbr; Scheme =:= gpt ->
     Served = [{First, First + Length - 1, Volume}
               || Volume = #{first := First, length := Length, serve := yes} <- Volumes],
     length(Served) =< 8 orelse error({served_too_many, Volumes}),
@@ -144,8 +150,14 @@ check({Scheme, Volumes}, Capacity, Read) when Scheme =:= mbr; Scheme =:= gpt ->
         [] -> 0;
         _ -> 1
     end;
-check(Answer, Capacity, _Read) ->
+check(Answer, Capacity, _Read, _Sector0) ->
     error({unexpected_answer, Capacity, Answer}).
+
+%% Rule 4 restated: every slot has type 0, start 0 or length 0.
+lists_no_entry(<<_:446/binary, Entries:64/binary, _:2/binary>>) ->
+    lists:all(fun(<<_:4/binary, Type, _:3/binary, Start:32/little, Length:32/little>>) ->
+                      Type =:= 0 orelse Start =:= 0 orelse Length =:= 0
+              end, [Entry || <<Entry:16/binary>> <= Entries]).
 
 placed(Volume, First, Last) ->
     Offset = rand:uniform(Last - First + 3) - 2,
