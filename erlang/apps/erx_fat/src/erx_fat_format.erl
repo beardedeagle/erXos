@@ -157,9 +157,8 @@ volume's K, and FreeBSD's warnings for it.
 -record(layout, {type :: 16 | 32,
                  boot :: map(),
                  label :: <<_:256>> | none,
-                 freebsd_clusters :: pos_integer(),
                  clusters :: pos_integer(),
-                 warnings :: [{fat_type_limits, pos_integer()} | alignment_failed]}).
+                 warnings :: [{fat_type_limits, pos_integer()}]}).
 -opaque layout() :: #layout{}.
 
 %% ---------------------------------------------------------------------------
@@ -196,16 +195,15 @@ build(Options, Sectors) ->
                by_size -> type_by_size(Size, PerCluster, Fats, Reserved);
                _ -> Chosen
            end,
-    {ReservedSectors, FatSectors, Metadata, Alignment} =
+    {ReservedSectors, FatSectors, Metadata} =
         alignment(Type, Size, PerCluster, Fats, region(Type, Reserved)),
-    {Counted, Total, Cut} = freebsd_count(Type, Size, PerCluster, FatSectors, Metadata),
+    {Total, Warnings} = freebsd_count(Type, Size, PerCluster, FatSectors, Metadata),
     RootSectors = root_sectors(Type),
     Clusters = (Total - ReservedSectors - Fats * FatSectors - RootSectors) div PerCluster,
     Boot = boot(Type, #{oem => Oem, per_cluster => PerCluster, reserved => ReservedSectors, fats => Fats,
                         total => Total, media => Media, fat_sectors => FatSectors,
                         volume_id => volume_id(Options), label => mklabel(maps:get(label, Options, <<"NO NAME">>))}),
-    #layout{type = Type, boot = Boot, label = Label, freebsd_clusters = Counted, clusters = Clusters,
-            warnings = Cut ++ [alignment_failed || maps:get(align, Options, false), Alignment =/= 0]}.
+    #layout{type = Type, boot = Boot, label = Label, clusters = Clusters, warnings = Warnings}.
 
 oem(#{oem := Oem}) when byte_size(Oem) > 8 -> refuse({oem, Oem});
 oem(#{oem := Oem}) -> setstr(Oem, 8);
@@ -239,7 +237,7 @@ upper(C) -> C.
 setstr(Text, Length) -> <<Text/binary, (binary:copy(<<$\s>>, Length - byte_size(Text)))/binary>>.
 
 %% The type -F, -i or -k chooses (mkfs_msdos.c:360-374), or by_size.
-chosen_type(#{fat_type := 12}) -> refuse({fat12, none});
+chosen_type(#{fat_type := 12}) -> refuse({fat_type, 12});
 chosen_type(#{fat_type := 16} = Options) ->
     [refuse({fat16_option, Option}) || {Key, Option} <- [{info_sector, i}, {backup_sector, k}],
                                        is_map_key(Key, Options)],
@@ -331,38 +329,35 @@ region(32, {given, Reserved}) -> {given, Reserved};
 region(16, default) -> {base, 1};
 region(32, default) -> {base, ?RESERVED_DEFAULT_32}.
 
-%% FreeBSD's alignment loop (mkfs_msdos.c:522-581): the reserved region grows until
-%% the data area starts on a cluster's boundary, at most two passes. The first pass
-%% sizes the FAT from the clusters estimated after one sector per FAT; the second
-%% keeps that size, and its metadata sum counts the FATs' sectors twice, as
-%% FreeBSD's does. Answers the reserved sectors, the FAT's, FreeBSD's metadata sum
-%% and the last pass's misalignment.
+%% FreeBSD's alignment loop (mkfs_msdos.c:522-581), in the two steps it takes for
+%% the options kept. The first sizes the FAT from the clusters estimated after one
+%% sector per FAT. When the data area then starts off a cluster's boundary and the
+%% reserved region was not given, the second grows the region by the rest of a
+%% cluster and keeps the FAT's size, so it always aligns: FreeBSD's "Alignment
+%% failed" and "sectors/FAT limits" warnings never fire for these options. The
+%% second step's metadata sum counts the FATs' sectors twice, as FreeBSD's does
+%% (:554-559 and :568). Answers the reserved sectors, the FAT's and FreeBSD's
+%% metadata sum.
 alignment(Type, Size, PerCluster, Fats, Region) ->
-    pass(Type, Size, PerCluster, Fats, Region, 0, none, 1).
-
-pass(Type, Size, PerCluster, Fats, Region, Extra, Kept, Attempt) ->
-    Reserved = case Region of {given, R} -> R; {base, Base} -> Base + Extra end,
+    Reserved = case Region of {given, R} -> R; {base, Base} -> Base end,
     Before = Reserved + root_sectors(Type),
-    Guess = case Kept of none -> 1; _ -> Kept end,
-    Before + Guess * Fats =< Size orelse refuse(metadata),
-    Estimate = (Size - Before - Guess * Fats) * ?SECTOR * 2
-        div (PerCluster * ?SECTOR * 2 + Type div 4 * Fats),
-    FatSectors = case Kept of none -> fat_sectors(Type, min(Estimate, max_clusters(Type))); _ -> Kept end,
-    Metadata = Before + Guess * Fats + (FatSectors - 1) * Fats,
-    Misaligned = case Region of
-                     {base, _} when PerCluster > 1 -> (Reserved + FatSectors * Fats + root_sectors(Type)) rem PerCluster;
-                     _ -> 0
-                 end,
-    case Misaligned =/= 0 andalso Attempt < 2 of
-        true -> pass(Type, Size, PerCluster, Fats, Region, Extra + PerCluster - Misaligned, FatSectors, Attempt + 1);
-        false -> {Reserved, FatSectors, Metadata, Misaligned}
+    Before + Fats =< Size orelse refuse(metadata),
+    Estimate = (Size - Before - Fats) * ?SECTOR * 2 div (PerCluster * ?SECTOR * 2 + Type div 4 * Fats),
+    FatSectors = fat_sectors(Type, min(Estimate, max_clusters(Type))),
+    case {Region, (Before + FatSectors * Fats) rem PerCluster} of
+        {{base, _}, Misaligned} when Misaligned =/= 0 ->
+            Grown = Before + PerCluster - Misaligned,
+            Grown + FatSectors * Fats =< Size orelse refuse(metadata),
+            {Reserved + PerCluster - Misaligned, FatSectors, Grown + FatSectors * Fats + (FatSectors - 1) * Fats};
+        _ ->
+            {Reserved, FatSectors, Before + FatSectors * Fats}
     end.
 
 %% FreeBSD's count of clusters (mkfs_msdos.c:582-603): the data area its metadata
 %% sum leaves, at most what the FAT numbers; refused below the type's minimum, and
 %% the volume cut to the type's largest count above it. A sum past the volume, which
 %% FreeBSD's unsigned subtraction would wrap, is metadata that exceeds the volume.
-%% Answers the count, the volume's sectors and the cut's warning.
+%% Answers the volume's sectors and the cut's warning.
 freebsd_count(Type, Size, PerCluster, FatSectors, Metadata) ->
     Metadata =< Size orelse refuse(metadata),
     Counted = min((Size - Metadata) div PerCluster,
@@ -371,9 +366,9 @@ freebsd_count(Type, Size, PerCluster, FatSectors, Metadata) ->
     case Counted > max_clusters(Type) of
         true ->
             Cut = Metadata + (max_clusters(Type) + 1) * PerCluster - 1,
-            {max_clusters(Type), Cut, [{fat_type_limits, Cut}]};
+            {Cut, [{fat_type_limits, Cut}]};
         false ->
-            {Counted, Size, []}
+            {Size, []}
     end.
 
 %% The volume ID from the time (mkfs_msdos.c:711-720), in FreeBSD's unsigned
@@ -537,14 +532,14 @@ print_bpb(Type, Boot = #{bpb := Bpb}) ->
 %% C's %#x: lower-case hexadecimal after 0x.
 hex(N) -> ["0x", string:lowercase(integer_to_list(N, 16))].
 
-warning({fat_type_limits, Sectors}) -> io_lib:format("warning: FAT type limits file system to ~b sectors", [Sectors]);
-warning(alignment_failed) -> "warning: Alignment failed.".
+warning({fat_type_limits, Sectors}) -> io_lib:format("warning: FAT type limits file system to ~b sectors", [Sectors]).
 
 -doc """
 The message newfs_msdos prints for Refusal, without the command's name: FreeBSD's
 own words for its refusals, and erXos's for the others.
 """.
 -spec message(refusal()) -> iodata().
+message({fat_type, 12}) -> "FAT12 is not supported";
 message({fat_type, Type}) -> io_lib:format("~b: bad FAT type", [Type]);
 message({fat16_option, Option}) -> io_lib:format("-~s is not a legal FAT12/16 option", [Option]);
 message({boot_record, Option, Value}) ->
@@ -572,7 +567,7 @@ message({too_few_clusters, Clusters, Type, Min}) ->
 message({fat12, {cluster, PerCluster}}) ->
     io_lib:format("FAT12 is not supported; -F 16 -c ~b makes this volume FAT16", [PerCluster]);
 message({fat12, {size, Sectors, Min}}) when is_integer(Min) ->
-    io_lib:format("FAT12 is not supported, and ~b sectors are too few for FAT16: it needs ~b with these options",
+    io_lib:format("FAT12 is not supported, and ~b sectors are too few for FAT16: it needs ~b with -F 16 -c 1",
                   [Sectors, Min]);
 message({fat12, _}) -> "FAT12 is not supported".
 
@@ -582,7 +577,9 @@ FreeBSD would choose FAT12"), for Options on a file of Sectors sectors, which
 layout/2 refused as `{fat12, none}`: the largest cluster size at which Accepts
 takes `-F 16` with the other options; or else the smallest volume of more sectors
 than this one that Accepts takes with `-F 16 -c 1`, or `none` if no volume up to
-FreeBSD's largest FAT16 volume of 1-sector clusters is accepted. Accepts
+FreeBSD's largest FAT16 volume of 1-sector clusters is accepted. Only FAT12 by
+size is `{fat12, none}`, a refusal layout/2 makes after every option is checked,
+so Options' FAT count and reserved region are valid here. Accepts
 is the command's whole decision, the readers' verdict included, so the answer is
 one that is accepted when run.
 """.

@@ -460,7 +460,7 @@ points to the format that works:
 
 ```text
 newfs_msdos: FAT12 is not supported; -F 16 -c 2 makes this volume FAT16
-newfs_msdos: FAT12 is not supported, and 3000 sectors are too few for FAT16: it needs 4150 with these options
+newfs_msdos: FAT12 is not supported, and 3000 sectors are too few for FAT16: it needs 4150 with -F 16 -c 1
 ```
 
 The first form names the largest cluster size at which `plan/2` with

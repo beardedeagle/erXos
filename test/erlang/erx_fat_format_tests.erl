@@ -140,6 +140,14 @@ a_fat16_volume_past_the_largest_count_is_cut_with_freebsds_warning_test() ->
     ?assertEqual("warning: FAT type limits file system to 66069 sectors", text(Warning)),
     ?assertMatch(#{bpb := #{tot_sec16 := 0, tot_sec32 := 66069}}, boot(Layout)).
 
+%% Each FAT's first sector holds entry 0, the media byte with every other bit set,
+%% and entry 1, an end-of-chain mark whose clean bits are set.
+each_fat16_fat_begins_with_its_reserved_entries_test() ->
+    Layout = layout(#{fat_type => 16, cluster => {c, 2}, media => 16#f8}, 16384),
+    [?assertEqual({N, <<16#f8, 16#ff, 16#ff, 16#ff, 0:(508 * 8)>>}, {N, erx_fat_format:sector(Layout, N)})
+     || N <- [2, 2 + 32]],
+    ?assertEqual(<<0:4096>>, erx_fat_format:sector(Layout, 3)).
+
 the_written_set_adds_the_probes_sectors_past_the_extent_test() ->
     Layout = layout(#{fat_type => 16, cluster => {c, 2}}, 16384),
     ?assertEqual([{0, 98}, {130, 1}, {514, 1}], erx_fat_format:written(Layout, [0, 2, 8, 18, 64, 130, 514, 130])).
@@ -264,7 +272,7 @@ fat12s_refusal_names_the_fat16_form_that_works_test() ->
     ?assert(accepts(options(#{fat_type => 16, cluster => {c, PerCluster}}), 16384)),
     ?assertNot(accepts(options(#{fat_type => 16, cluster => {c, PerCluster * 2}}), 16384)),
     {fat12, {size, 3000, Min}} = Small = erx_fat_format:fat16_hint(options(#{}), 3000, fun accepts/2),
-    ?assertEqual("FAT12 is not supported, and 3000 sectors are too few for FAT16: it needs 4150 with these options",
+    ?assertEqual("FAT12 is not supported, and 3000 sectors are too few for FAT16: it needs 4150 with -F 16 -c 1",
                  text(erx_fat_format:message(Small))),
     ?assert(accepts(options(#{fat_type => 16, cluster => {c, 1}}), Min)),
     ?assertNot(accepts(options(#{fat_type => 16, cluster => {c, 1}}), Min - 1)).
