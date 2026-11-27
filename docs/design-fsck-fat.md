@@ -19,8 +19,8 @@ edits. The command shows the edits, asks once, and writes them in
 ordered steps. Opening the file for writing takes the volume out of
 service, and the last close returns it to the ordinary mount rule, so
 the repaired volume mounts writable at its next walk. Any other program,
-`dd`, a ported `newfs_msdos` or a user's own repairer, uses the same
-file.
+`newfs_msdos` ([design-newfs-msdos.md](design-newfs-msdos.md)), a
+ported `dd` or a user's own repairer, uses the same file.
 
 Decisions every reader needs:
 
@@ -707,7 +707,8 @@ usage errors.
 
 ### Other programs
 
-Any program may open the same files: a ported `dd` or `newfs_msdos`, a
+Any program may open the same files: erXos's `newfs_msdos`
+([design-newfs-msdos.md](design-newfs-msdos.md)), a ported `dd`, a
 FreeBSD tool brought over, or a user's own repairer, in Erlang or
 native. What it needs:
 
@@ -834,8 +835,9 @@ so a pass shows the code under test ran.
 ### Damaged images
 
 A host generator, `test/erlang/erx_fat_damage.erl`, writes each class of
-damage into a FAT16 or FAT32 image that fsimg or the FAT server's host
-build made. For each row of both tables above, it changes the bytes a
+damage into a FAT16 or FAT32 image that fsimg made, or that `newfs_msdos`'s
+host build made and the FAT server filled
+([design-newfs-msdos.md](design-newfs-msdos.md#test-images-two-formatters)). For each row of both tables above, it changes the bytes a
 declared case names: a FAT entry, an entry's field, a run's order
 number. It writes only damage on which FreeBSD's predicates and erXos's
 agree (textual `FAT` in the boot sector, long-name attributes exactly

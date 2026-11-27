@@ -19,6 +19,7 @@
 > commit, the reset count, the vault's storage domain, drives, whose
 > FAT and EROFS volumes the media domain serves at `/media`, checking
 > and repairing a drive's FAT volume with `fsck_fat` over its raw sectors,
+> making one with `newfs_msdos`,
 > erXos's F2FS as a mounted file system with its power-cut harness,
 > the SD driver's discard, block drivers that reset their devices and
 > restart without ending their domain, and the first boot that grows the
@@ -618,6 +619,20 @@ and the next run finishes it. The repair is accepted only if the FAT
 server's own ownership check passes on its result, so a repaired volume
 mounts writable. Any other program, a `dd` or a user's own repairer, can
 open the same files. This is designed and not built.
+
+`newfs_msdos` makes a FAT16 or FAT32 volume on the same files, or in an
+image, with FreeBSD's command line
+([design-newfs-msdos.md](../design-newfs-msdos.md)). One pure function
+turns the options and the medium's size into a layout by FreeBSD's
+arithmetic, and a second gives the bytes of each sector the layout
+writes, so every command line it accepts writes what FreeBSD's
+`newfs_msdos` writes; every option that would take it elsewhere, FAT12
+among them, is refused by name. It writes the boot sector last, after a
+flush, so a format cut short never looks like a finished volume.
+Formatting a stick's `data` file gives a stick with no partition table,
+which erXos and FreeBSD read; making a table is `gpart`'s job. The FAT
+server's test images come from both this formatter and fsimg, each
+checking the other. This is designed and not built.
 
 ### 16.5.2 Drives
 

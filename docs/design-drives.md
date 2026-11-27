@@ -1568,8 +1568,9 @@ safe to pull.
 
 A program that repairs, formats, images or inspects a medium needs its
 sectors, not its files: `fsck_fat`
-([design-fsck-fat.md](design-fsck-fat.md)), `dd`, a ported
-`newfs_msdos`, or a user's own repairer. The media domain serves them
+([design-fsck-fat.md](design-fsck-fat.md)), `newfs_msdos`
+([design-newfs-msdos.md](design-newfs-msdos.md)), `dd`, or a user's own
+repairer. The media domain serves them
 as a second tree, the service `media_raw`, which a session granted it
 mounts at `/media/raw`:
 

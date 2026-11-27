@@ -2062,7 +2062,11 @@ following from the volume's count of clusters, with long names. A FAT12
 volume, whose entries of a byte and a half would need a decoder and a
 write rule of their own, is named and refused by the drives' probe
 ([design-drives.md](design-drives.md#the-probe)); exFAT is not
-designed. It maps the format onto the file protocol as follows:
+designed. The boot sector, FAT32's extension of it and the FSInfo
+sector are declared once, in `abi/formats/fat.txt`, and read and written
+through `erx_abi_packed` by the server, the drives' probe, `fsck_fat` and
+`newfs_msdos` alike ([design-newfs-msdos.md](design-newfs-msdos.md#one-declaration-of-each-structure)).
+It maps the format onto the file protocol as follows:
 
 * **Names.** A long name is UTF-16 on the medium and UTF-8 in the
   protocol; the server converts between them and refuses with `einval` a
