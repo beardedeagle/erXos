@@ -7,6 +7,7 @@
 # Rows from FreeBSD are derived from FreeBSD's sys/dev/usb/quirk/usb_quirk.c, under
 # these notices:
 #
+notice freebsd
 #   Copyright (c) 1998 The NetBSD Foundation, Inc. All rights reserved.
 #   Copyright (c) 1998 Lennart Augustsson. All rights reserved.
 #   Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
@@ -35,6 +36,7 @@
 # Rows from NetBSD are derived from NetBSD's sys/dev/usb/umass_quirks.c, under this
 # notice:
 #
+notice netbsd
 #   Copyright (c) 2001, 2004 The NetBSD Foundation, Inc.
 #   All rights reserved.
 #
@@ -67,6 +69,7 @@
 # Rows from OpenBSD are derived from OpenBSD's sys/dev/usb/umass_quirks.c, under this
 # notice:
 #
+notice openbsd
 #   Copyright (c) 2001 The NetBSD Foundation, Inc.
 #   All rights reserved.
 #
@@ -105,6 +108,7 @@
 #
 # Lines are tokens separated by spaces, # starting a comment:
 #
+#   notice NAME                     the license notice of the source NAME
 #   source NAME RELEASE PIN FORM    a source rows may cite, at its pinned release
 #   quirk VVVV:PPPP LLLL-HHHH KIND... from CITE...
 #
@@ -112,8 +116,12 @@
 # digits, or, for a source released only as an archive, that archive's SHA-256, 64
 # digits; its FORM is how rows cite
 # it: line, as NAME:LINE, the line of the source a row comes from, or bare, as NAME
-# alone. A quirk row names a device by its vendor and product identifiers, four
-# lowercase hexadecimal digits each, or * for every product of the vendor, and the
+# alone. A source cited by line is a BSD source whose rows derive from its code, so its
+# notice, the comment lines after a notice line naming it, from the first copyright line
+# to the last disclaimer line, comes before the source lines, and the generated module
+# reproduces it under that source's name and release; a source cited bare is a facts
+# record, which has no notice, and a notice line for one is refused. A quirk row names
+# a device by its vendor and product identifiers, four lowercase hexadecimal digits each, or * for every product of the vendor, and the
 # inclusive range of its bcdDevice, four digits each; its kinds, one or more members of
 # the enum usb_quirk of abi/formats/usb.txt, each once; and one or more citations of
 # declared sources. Rows are sorted by vendor, product (* first), then range, and no

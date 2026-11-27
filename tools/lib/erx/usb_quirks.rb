@@ -35,8 +35,8 @@ module Erx
     PIN = /\A(?:\h{12,40}|\h{64})\z/
     # How a source's rows cite it: by the line a row comes from, or by the name alone.
     CITE_FORMS = %w[line bare].freeze
-    # The notices the table's header reproduces, one for each source rows derive from,
-    # indented: the first notice's first copyright line, and the last disclaimer's last line.
+    # A notice runs from its first copyright line, indented, to its last disclaimer line.
+    NOTICE_LINE = /\Anotice(?: |\z)/
     NOTICE_FIRST = /\A# {3}Copyright /
     NOTICE_LAST = /\A# {3}.*SUCH DAMAGE\.\z/
     # Dialyzer widens a union of more atoms than this to atom() (erl_types.erl, SET_LIMIT),
@@ -51,6 +51,13 @@ module Erx
       def key = [vendor, product ? product + 1 : 0, low, high]
     end
 
+    # A declared source: how its rows cite it, and the release and pin they were read at.
+    Source = Data.define(:release, :pin, :form)
+
+    # The table: its rows, its sources by name in declaration order, and the notice lines of
+    # each source cited by line, by name.
+    Table = Data.define(:rows, :sources, :notices)
+
     module_function
 
     # The plan Erx::Generated publishes into the build tree. It reads the table and every
@@ -60,9 +67,9 @@ module Erx
       sources = ABI::Sources.read(root: root)
       kinds = kinds(ABI::Model.validate(sources))
       text = BoundedFile.read(File.join(root, TABLE), maximum: MAX_TABLE_BYTES)
-      rows = parse(text: text, kinds: kinds)
+      table = parse(text: text, kinds: kinds)
       reads = sources.inputs.merge(TABLE => text).transform_values { |bytes| Digest::SHA256.hexdigest(bytes) }
-      GenerationPlan.new(files: { OUTPUT => erlang(rows, kinds, notice(text)).freeze }, reads: reads)
+      GenerationPlan.new(files: { OUTPUT => erlang(table, kinds).freeze }, reads: reads)
     end
 
     # The enum's members in the order of their values.
@@ -75,20 +82,49 @@ module Erx
       type.members.sort_by { |_member, value| value }.map(&:first).freeze
     end
 
-    # The notices the table's header, the lines before its first source, reproduces: copyright
-    # lines, conditions and disclaimers, with the lines between them that say which rows each
-    # covers, without their comment leader, which the generated module carries after erXos's own.
-    def notice(text)
-      lines = text.b.split("\n").take_while { |line| !line.start_with?('source ') }
-      first = lines.index { |line| line.match?(NOTICE_FIRST) }
-      last = lines.rindex { |line| line.match?(NOTICE_LAST) }
-      raise TableError, "#{TABLE}: the header reproduces no notice" unless first && last && first < last
+    # The notices of the table's header, the lines before its first source: each is the comment
+    # lines after a `notice NAME` line, from the first copyright line to the last disclaimer
+    # line, without the comment leader, which the generated module carries after erXos's own.
+    def notices(text)
+      header = text.b.split("\n").take_while { |line| !line.start_with?('source ') }
+      header.slice_before { |line| line.match?(NOTICE_LINE) }.select { |chunk| chunk.first.match?(NOTICE_LINE) }
+            .each_with_object({}) do |chunk, found|
+        marker, *body = chunk
+        name = notice_name(marker)
+        raise TableError, "#{TABLE}: notice #{name} is declared already" if found.key?(name)
 
-      lines[first..last].map { |line| line.delete_prefix('#') }
+        first = body.index { |line| line.match?(NOTICE_FIRST) }
+        last = body.rindex { |line| line.match?(NOTICE_LAST) }
+        raise TableError, "#{TABLE}: notice #{name} reproduces no notice" unless first && last && first < last
+
+        found[name] = body[first..last].map { |line| line.delete_prefix('#') }.freeze
+      end.freeze
     end
-    private_class_method :notice
+    private_class_method :notices
 
-    # The rows of the table's text, or a TableError naming the line and what is wrong there.
+    def notice_name(marker)
+      match = marker.partition('#').first.strip.split(/ +/)
+      raise TableError, "#{TABLE}: #{marker.inspect} is not notice NAME" unless match.size == 2 && match.last.match?(NAME)
+
+      match.last
+    end
+    private_class_method :notice_name
+
+    # Every source cited by line has its notice and no other name has one: a facts record
+    # (cited bare) has none, and a notice names a declared source.
+    def check_notices(sources:, notices:)
+      sources.each do |name, source|
+        raise TableError, "#{TABLE}: source #{name} is cited by line and has no notice #{name}" if source.form == 'line' && !notices.key?(name)
+      end
+      notices.each_key do |name|
+        source = sources[name]
+        raise TableError, "#{TABLE}: notice #{name} names no declared source" unless source
+        raise TableError, "#{TABLE}: notice #{name} is for a source cited bare, which carries no notice" unless source.form == 'line'
+      end
+    end
+    private_class_method :check_notices
+
+    # The table of the text, or a TableError naming the line and what is wrong there.
     def parse(text:, kinds:)
       sources = {}
       rows = []
@@ -99,14 +135,16 @@ module Erx
         case tokens
         in []
           next
-        in ['source', name, _release, pin, form]
+        in ['notice', *]
+          raise TableError, "#{where}: a notice after the first source" unless sources.empty?
+        in ['source', name, release, pin, form]
           raise TableError, "#{where}: a source after the first quirk row" unless rows.empty?
           raise TableError, "#{where}: #{name.inspect} is not a source name" unless name.match?(NAME)
           raise TableError, "#{where}: source #{name} is declared already" if sources.key?(name)
           raise TableError, "#{where}: #{pin.inspect} is not a commit or an archive's SHA-256" unless pin.match?(PIN) && pin == pin.downcase
           raise TableError, "#{where}: #{form.inspect} is not one of #{CITE_FORMS.join(', ')}" unless CITE_FORMS.include?(form)
 
-          sources[name] = form
+          sources[name] = Source.new(release: release, pin: pin, form: form)
         in ['quirk', *]
           row = row(tokens.drop(1), kinds: kinds, sources: sources, where: where)
           if rows.any? && (rows.last.key <=> row.key) >= 0
@@ -123,7 +161,9 @@ module Erx
       end
       raise TableError, "#{TABLE}: no quirk row" if rows.empty?
 
-      rows.freeze
+      notices = notices(text)
+      check_notices(sources: sources, notices: notices)
+      Table.new(rows: rows.freeze, sources: sources.freeze, notices: notices)
     end
 
     # Only printable ASCII and the space reach the tokenizer.
@@ -189,7 +229,7 @@ module Erx
       match = CITE.match(cite)
       raise TableError, "#{where}: #{cite.inspect} is not NAME or NAME:LINE" unless match
 
-      form = sources.fetch(match[1]) { raise TableError, "#{where}: #{match[1]} is not a declared source" }
+      form = sources.fetch(match[1]) { raise TableError, "#{where}: #{match[1]} is not a declared source" }.form
       raise TableError, "#{where}: #{cite} names no line of #{match[1]}" if form == 'line' && !match[2]
       raise TableError, "#{where}: #{cite} names a line of #{match[1]}, cited bare" if form == 'bare' && match[2]
     end
@@ -197,8 +237,8 @@ module Erx
 
     # erx_usb_quirks: lookup/3, over one clause of rows/2 for each vendor and product the
     # table names and one of vendor_rows/1 for each vendor with an every-product row.
-    def erlang(rows, kinds, notice)
-      by_product, by_vendor = rows.partition(&:product)
+    def erlang(table, kinds)
+      by_product, by_vendor = table.rows.partition(&:product)
       product_clauses = by_product.group_by { |row| [row.vendor, row.product] }.map do |(vendor, product), group|
         format("rows(16#%04x, 16#%04x) ->\n    %s", vendor, product, ranges(group))
       end
@@ -208,10 +248,7 @@ module Erx
       <<~ERLANG
         %% #{ERXOS_COPYRIGHT}
         %% SPDX-License-Identifier: BSD-2-Clause
-        %% Rows derived from FreeBSD's sys/dev/usb/quirk/usb_quirk.c and from NetBSD's and
-        %% OpenBSD's sys/dev/usb/umass_quirks.c, under the notices #{TABLE}
-        %% reproduces, FreeBSD's first:
-        #{notice.map { |line| "%%#{line}".rstrip }.join("\n")}
+        #{attribution(table)}
         %% Generated by #{GENERATOR} from #{TABLE}; do not edit.
         -module(erx_usb_quirks).
         -moduledoc """
@@ -250,6 +287,21 @@ module Erx
       ERLANG
     end
     private_class_method :erlang
+
+    # What the generated module says of each declared source, in declaration order: for a
+    # source cited by line, its release and its notice; for one cited bare, that its rows
+    # are facts.
+    def attribution(table)
+      table.sources.map do |name, source|
+        if source.form == 'line'
+          notice = table.notices.fetch(name).map { |line| "%%#{line}".rstrip }
+          "%% Rows from #{name} #{source.release} derive from its code, under this notice:\n#{notice.join("\n")}"
+        else
+          "%% Rows from #{name} #{source.release} are facts only, with no notice."
+        end
+      end.join("\n")
+    end
+    private_class_method :attribution
 
     def ranges(group)
       entries = group.map { |row| format('{16#%04x, 16#%04x, [%s]}', row.low, row.high, row.kinds.join(', ')) }

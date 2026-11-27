@@ -25,7 +25,11 @@ class UsbQuirksTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   DEADLINE_SECONDS = '120'
   KINDS = Erx::UsbQuirks.kinds(Erx::ABI::Model.validate(Erx::ABI::Sources.read(root: ROOT)))
-  HEAD = "source freebsd release/15.1.0 96841ea08dcf line\nsource linux v6.19.14 ca1def992480 bare\n"
+  # A source cited by line has a notice before the sources; one cited bare has none.
+  def self.notice(name) = "notice #{name}\n#   Copyright (c) 1 Someone\n#   SUCH DAMAGE.\n"
+  HEAD = "#{notice('freebsd')}source freebsd release/15.1.0 96841ea08dcf line\n" \
+         "source linux v6.19.14 ca1def992480 bare\n"
+  LINUX_ROW = 'quirk 04cf:8818 0000-ffff ignore_residue from linux'
   ROW = 'quirk 04cf:8818 0000-ffff ignore_residue no_sync_cache from freebsd:328'
 
   # Device, release and the kinds it takes, each from the sources the header names.
@@ -45,8 +49,10 @@ class UsbQuirksTest < Minitest::Test
   ].freeze
 
   def parse(*rows, head: HEAD)
-    Erx::UsbQuirks.parse(text: head + rows.join("\n") + "\n", kinds: KINDS)
+    table(head + rows.join("\n") + "\n").rows
   end
+
+  def table(text) = Erx::UsbQuirks.parse(text: text, kinds: KINDS)
 
   def assert_refused(pattern, *rows, **options)
     error = assert_raises(Erx::UsbQuirks::TableError) { parse(*rows, **options) }
@@ -56,7 +62,7 @@ class UsbQuirksTest < Minitest::Test
   # A source released only as an archive is pinned by the archive's SHA-256.
   def test_an_archive_pin_parses
     rows = parse('quirk 054c:0298 0000-ffff force_bot single_unit from netbsd:146',
-                 head: "source netbsd netbsd-11-1-RELEASE #{'6a' * 32} line\n")
+                 head: "#{self.class.notice('netbsd')}source netbsd netbsd-11-1-RELEASE #{'6a' * 32} line\n")
     assert_equal [%w[force_bot single_unit]], rows.map(&:kinds)
   end
 
@@ -116,6 +122,46 @@ class UsbQuirksTest < Minitest::Test
     end
   end
 
+  # A source cited by line has its own notice, tied to it by name; one cited bare, a facts
+  # record, has none.
+  def test_each_source_cited_by_line_has_its_notice
+    refused = lambda do |pattern, text, row = ROW|
+      error = assert_raises(Erx::UsbQuirks::TableError) { table("#{text}#{row}\n") }
+      assert_match pattern, error.message
+    end
+    refused.call(/source freebsd is cited by line and has no notice freebsd/,
+                 "source freebsd release/15.1.0 96841ea08dcf line\n")
+    refused.call(/notice freebsd names no declared source/, "#{self.class.notice('freebsd')}source linux v6 0123456789ab bare\n", LINUX_ROW)
+    refused.call(/notice linux is for a source cited bare, which carries no notice/,
+                 "#{self.class.notice('linux')}source linux v6 0123456789ab bare\n", LINUX_ROW)
+    refused.call(/notice freebsd is declared already/, "#{HEAD.lines.first(3).join}#{HEAD}")
+    refused.call(/notice freebsd reproduces no notice/, "notice freebsd\nsource freebsd 15.1 0123456789ab line\n")
+    refused.call(/is not notice NAME/, "notice\n#{HEAD}")
+    refused.call(/a notice after the first source/, "#{HEAD}#{self.class.notice('netbsd')}")
+  end
+
+  # Deleting a source's notice from the real table, whole, is refused by name.
+  def test_the_real_tables_missing_notice_is_refused
+    assert_match(/source openbsd is cited by line and has no notice openbsd/, refusal_of(without_openbsd_notice))
+  end
+
+  # The seeded fault: with the check dropped, the same table generates, so the refusal above
+  # is that check's alone.
+  def test_a_dropped_notice_check_is_caught
+    assert_nil without_check { refusal_of(without_openbsd_notice) }
+  end
+
+  # The generated module names exactly the sources the table declares, each once.
+  def test_the_generated_module_names_the_declared_sources
+    text = File.read(File.join(ROOT, Erx::UsbQuirks::TABLE))
+    declared = text.scan(/^source (\S+) (\S+) /).map { |name, release| "#{name} #{release}" }
+    named = generated.scan(/^%% Rows from (\S+) (\S+) /).map { |name, release| "#{name} #{release}" }
+    assert_equal %w[freebsd linux netbsd openbsd], declared.map { |source| source.split.first }.sort
+    assert_equal declared, named
+    refute_match(/FreeBSD's sys|umass_quirks\.c/, generated)
+  end
+
+
   def test_the_lookup_matches_the_sources
     output, status = run_lookup(generated)
     assert status.success?, output
@@ -135,6 +181,29 @@ class UsbQuirksTest < Minitest::Test
   end
 
   private
+
+  def without_openbsd_notice
+    File.read(File.join(ROOT, Erx::UsbQuirks::TABLE)).sub(/^notice openbsd\n.*?SUCH DAMAGE\.\n/m, '')
+  end
+
+  # Runs the block with the notice check replaced by one that accepts everything.
+  def without_check(&block)
+    generator = Erx::UsbQuirks.singleton_class
+    original = generator.instance_method(:check_notices)
+    generator.send(:define_method, :check_notices) { |**| nil }
+    block.call
+  ensure
+    generator.send(:define_method, :check_notices, original)
+    generator.send(:private, :check_notices)
+  end
+
+  # The message of the TableError the table's text raises, or nil when it parses.
+  def refusal_of(text)
+    table(text)
+    nil
+  rescue Erx::UsbQuirks::TableError => e
+    e.message
+  end
 
   def generated = Erx::UsbQuirks.generation(root: ROOT).files.fetch(Erx::UsbQuirks::OUTPUT)
 
