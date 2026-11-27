@@ -236,11 +236,8 @@ module FatInterop
     private
 
     def driver(*arguments)
-      FatInterop.run(ENV.fetch('ERX_ERL'), '-noshell', '-pa', @work, '-eval',
-                     "erx_fat_interop:main(#{erlang_strings(arguments)})")
+      FatInterop.run(ENV.fetch('ERX_ERL'), '-noshell', '-pa', @work, '-run', 'erx_fat_interop', 'main', *arguments)
     end
-
-    def erlang_strings(arguments) = "[#{arguments.map { |argument| "\"#{argument.gsub(/["\\]/) { |c| "\\#{c}" }}\"" }.join(',')}]"
 
     def entry(kind, mtime, read_only, path, size = nil, md5 = nil)
       [path, Entry.new(kind: kind.to_sym, size: size&.to_i, md5: md5, mtime: kind == 'file' ? mtime.to_i : nil,
@@ -381,7 +378,16 @@ module FatInterop
       FatInterop.place(volume, image, geometry) if geometry.mbr
     end
 
-    def make_scratch = shell('mktemp', '-d', '/tmp/erx-fat-interop.XXXXXX').strip
+    # The remote scratch directory, from mktemp's standard output alone, so nothing ssh
+    # or a login script prints can become part of a path that rm -rf is given.
+    def make_scratch
+      output, status = Open3.capture2(FatInterop::TOOL_ENV, 'gtimeout', '-k', '10', DEADLINE.to_s, 'ssh', '-o', 'BatchMode=yes',
+                                      @host, "sh -c 'mktemp -d /tmp/erx-fat-interop.XXXXXX'", stdin_data: '')
+      scratch = output.strip
+      raise Error, "no remote scratch directory: #{output}" unless status.success? && scratch.match?(%r{\A/tmp/erx-fat-interop\.\w+\z})
+
+      scratch
+    end
 
     def shell(*words)
       FatInterop.run('ssh', '-o', 'BatchMode=yes', @host, "sh -c #{Shellwords.escape(Shellwords.join(words))}")
