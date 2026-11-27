@@ -13,20 +13,24 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the write resent after reset recovery. So the stick acknowledged block 0 and discarded
   it as a repeat, as a device does a packet with the data toggle it last took (USB 2.0,
   data toggle synchronization), waited for 512 more bytes, never gave the CSW, and took the next CBW and the
-  start of the resent data as the rest. The host's bulk-out toggle did not advance after
-  the write's CBW. Reads and CBWs are unaffected because no OUT packet follows a read's
-  CBW within its command. The hardware writes right: the same stick on the same port under
-  Linux netbooted on the board writes and reads back 512 B, 4 KiB, 64 KiB and 1 MiB. Ruled
-  out: cache maintenance of the bulk-out buffer, and the bulk endpoint context's Max ESIT
-  Payload (erXos writes the packet size where FreeBSD writes 0, xhci.c:2525-2537; 0 fails
-  the same way on the board). Next, in order: Configure Endpoint drops and adds an idle
-  bulk endpoint in one command at reset recovery, where FreeBSD drops it, then adds it, in
-  two (xhci.c:3940-3970), which may leave the VL805's host toggle out of step with the
-  device's that CLEAR_FEATURE(ENDPOINT_HALT) resets; post the data TD a millisecond after
-  the CBW's completion, to test a race with the stick's NYET to the CBW; compare the Normal
-  TRB's flags (ISP on an OUT TRB) with FreeBSD's. Board logs:
-  `~/erxos-history/pi-stick-2026-11-27`, `~/erxos-history/pi-stick-write-2026-11-27` and
-  `~/erxos-history/pi-stick-toggle-2026-11-27`.
+  start of the resent data as the rest. The hardware writes right: the same stick on the
+  same port under Linux netbooted on the board writes and reads back 512 B, 4 KiB, 64 KiB
+  and 1 MiB. Every completion on the bulk-OUT ring reports success with the full length
+  (CBWs 31, data 512 or 4096), and the first write of a boot fails with no pipe reset in
+  the step trace before it. Ruled out: cache maintenance of the bulk-out buffer; the bulk
+  endpoint context's Max ESIT Payload (0, as FreeBSD writes it, xhci.c:2525-2537, fails the
+  same way); a race with the CBW's handshake (the data TD posted 20 ms after the CBW's
+  completion fails the same way). A toggle not advanced after the CBW is not the whole
+  story: with a second TD queued right behind the data TD, or with the data TD queued right
+  behind the CBW, the data TD completes STALL within a millisecond instead, which a dropped
+  block 0 does not explain; the first case fits the stick taking all eight blocks and then
+  refusing the extra one. Next: what differs when a TD starts from an idle bulk-OUT ring
+  (TRB prefetch of the slot erXos writes with the other cycle bit, then flips; the CBW and
+  the data TD reusing the same pool buffer; the Normal TRB's ISP on an OUT TRB, which
+  FreeBSD sets only on IN, xhci.c:1960-1966); a host test of the TRB form can pin the
+  cause once found. Board logs: `~/erxos-history/pi-stick-2026-11-27`,
+  `~/erxos-history/pi-stick-write-2026-11-27`, `~/erxos-history/pi-stick-toggle-2026-11-27`
+  and `~/erxos-history/pi-stick-fix-2026-11-27`.
 * [Medium] USB, the Pi 4 stick after a write that is not answered: the bus answers `{shutdown, {reset_port,
   Rung, Reason}}` by resetting the device's port (design-usb.md, "Reattach"), but the stick does not come
   back: addressing after the reset fails with `{address, transaction_error}` and the drive shows `medium
