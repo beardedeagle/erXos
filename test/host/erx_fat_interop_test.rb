@@ -30,6 +30,12 @@ require_relative '../fixtures/fat_interop'
 # Each tool's quirks the cases meet are recorded here:
 # * macOS's msdos mount shows times in the host's time zone and fsimg's extraction
 #   sets none, so only erXos and mtools (TZ=UTC) are compared on times.
+# * fsimg writes no read-only attribute, a host mode without a write bit included,
+#   so a case fsimg fills expects none (model/1).
+# * mformat writes, in an unpartitioned volume's boot sector, a partition entry that
+#   starts at sector 0 and covers the volume; macOS, mtools and fsimg read the volume
+#   whole, and erXos reads sector 0 as an MBR whose one entry it skips, so it serves
+#   no volume (TODO.md, erx_media_table).
 class ErxFatInteropTest < Minitest::Test
 
   Case = Data.define(:name, :formatter, :geometry, :populate, :fill)
@@ -37,7 +43,7 @@ class ErxFatInteropTest < Minitest::Test
   FREEBSD = ENV.fetch('ERX_FAT_INTEROP_FREEBSD', nil)
   # The cases a plain run takes, one of each formatter on the host; ERX_FAT_INTEROP=all
   # runs every case.
-  QUICK = %w[macos-newfs-fat32-512 mformat-fat16-4k-mbr fsimg-fat32-512].freeze
+  QUICK = %w[macos-newfs-fat32-512 mformat-fat16-2k-mbr fsimg-fat32-512].freeze
   ALL = ENV['ERX_FAT_INTEROP'] == 'all'
 
   def self.g(type, mib, cluster, mbr: false) = FatInterop::Geometry.new(type: type, mib: mib, cluster: cluster, mbr: mbr)
@@ -52,7 +58,9 @@ class ErxFatInteropTest < Minitest::Test
     # 32 MiB of 512-byte clusters: just below FAT16's greatest cluster count, 65,524.
     Case.new(name: 'macos-newfs-fat16-boundary', formatter: :macos, geometry: g(16, 32, 512), populate: :mtools, fill: false),
     Case.new(name: 'mformat-fat32-512', formatter: :mformat, geometry: g(32, 40, 512), populate: :mtools, fill: true),
-    Case.new(name: 'mformat-fat16-4k-mbr', formatter: :mformat, geometry: g(16, 16, 4096, mbr: true), populate: :mtools,
+    # 16 MiB of 4 KiB clusters would be 4,084 clusters, which makes FAT12 whatever the
+    # formatter is asked for, and erXos serves no FAT12; 2 KiB clusters make FAT16.
+    Case.new(name: 'mformat-fat16-2k-mbr', formatter: :mformat, geometry: g(16, 16, 2048, mbr: true), populate: :mtools,
              fill: false),
     Case.new(name: 'fsimg-fat32-512', formatter: :fsimg, geometry: g(32, 40, 512), populate: :fsimg, fill: false),
     Case.new(name: 'fsimg-fat16-1k-mbr', formatter: :fsimg, geometry: g(16, 16, 1024, mbr: true), populate: :fsimg,
@@ -137,10 +145,11 @@ class ErxFatInteropTest < Minitest::Test
   def interoperate(kase, work)
     @findings = []
     image = File.join(work, '0-made.img')
-    make(kase, image, MODEL, work)
-    agree(kase, 'made', image, MODEL, work)
+    made = model(kase)
+    make(kase, image, made, work)
+    agree(kase, 'made', image, made, work)
     steps = [['written', CHANGES], *(kase.fill ? [['filled', FILL]] : [])]
-    steps.each_with_index.reduce([image, MODEL]) do |(before, model), ((step, changes), index)|
+    steps.each_with_index.reduce([image, made]) do |(before, model), ((step, changes), index)|
       after = File.join(work, "#{index + 1}-#{step}.img")
       changed = attempt(kase, step, 'erx changes') { changed(kase, step, before, after, model, changes) } or break
       agree(kase, step, after, changed, work)
@@ -149,6 +158,9 @@ class ErxFatInteropTest < Minitest::Test
     keep(kase, work) unless @findings.empty?
     assert_empty @findings, "#{kase.name}:\n#{@findings.join("\n")}"
   end
+
+  # The tree a case starts from: MODEL, as the tool that fills it can write it.
+  def model(kase) = kase.populate == :fsimg ? MODEL.file('readonly.txt', "read only\n", mtime: TIME) : MODEL
 
   def make(kase, image, model, work)
     geometry = kase.geometry
@@ -180,7 +192,7 @@ class ErxFatInteropTest < Minitest::Test
     if dump
       compare(kase, step, 'erx', expected, dump.tree, %i[kind size md5 mtime read_only])
       finding(kase, step, "erx mounted #{dump.mount}, not rw") unless dump.mount == 'rw'
-      finding(kase, step, "erx_fat_check found #{dump.check}") unless dump.check == '{ok,[]}'
+      finding(kase, step, "erx_fat_check found #{dump.check}") unless clean?(step, dump.check)
     end
     mtools = attempt(kase, step, 'mtools') { FatInterop::Local.mtools_tree(image, geometry, work) }
     if mtools
@@ -194,6 +206,14 @@ class ErxFatInteropTest < Minitest::Test
     attempt(kase, step, 'fsck_msdos -n') { FatInterop::Local.fsck_msdos(image, geometry) }
     attempt(kase, step, 'fsimg verify') { FatInterop::Local.fsimg_verify(image) }
     attempt(kase, step, 'FreeBSD fsck_msdosfs -n') { FatInterop::Remote.new(FREEBSD).fsck_msdosfs(image, geometry) } if FREEBSD
+  end
+
+  # erXos's checker finds nothing; on an image another tool made, a FSInfo next-free
+  # hint at a cluster in use is allowed: mtools leaves the hint stale when it copies
+  # in, macOS's fsck_msdos -n passes such an image, and erx_fat_check reports the
+  # hint for its repair, which rewrites it.
+  def clean?(step, check)
+    check == '{ok,[]}' || (step == 'made' && check.match?(/\A\{ok,\[\{fsinfo_next,\d+,not_free\}\]\}\z/))
   end
 
   def compare(kase, step, reader, expected, actual, fields)

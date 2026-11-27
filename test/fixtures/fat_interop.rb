@@ -312,7 +312,8 @@ module FatInterop
     def fsimg_tree(image, scratch)
       out = fresh(scratch, 'fsimg-extract')
       FatInterop.run(fsimg, 'x', '-f', image, '-C', out)
-      FatInterop.host_tree(out)
+      # fsimg extracts into a new directory named after the image.
+      FatInterop.host_tree(File.join(out, File.basename(image, '.img')))
     end
 
     def fsimg_verify(image) = FatInterop.run(fsimg, 'W', '-f', image)
@@ -392,7 +393,7 @@ module FatInterop
   def place(volume, image, geometry)
     entry = [0x00, 0xfe, 0xff, 0xff, geometry.type == 32 ? 0x0c : 0x0e, 0xfe, 0xff, 0xff, PARTITION_START,
              geometry.sectors].pack('C8V2')
-    mbr = ("\0" * 446 + entry + "\0" * 48 + "\x55\xAA").b
+    mbr = ("\0".b * 446) + entry + ("\0".b * 48) + "\x55\xAA".b
     File.open(image, 'wb') do |out|
       out.write(mbr.ljust(PARTITION_START * SECTOR, "\0"))
       File.open(volume, 'rb') { |input| IO.copy_stream(input, out) }
@@ -426,6 +427,8 @@ module FatInterop
         FileUtils.mkdir_p(File.dirname(full))
         File.binwrite(full, node.bytes)
         File.utime(node.mtime, node.mtime, full) if node.mtime
+        # fsimg sets the read-only attribute of a file whose host mode has no write bit.
+        File.chmod(0o444, full) if node.read_only
       end
     end
     directory
