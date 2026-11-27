@@ -1,0 +1,410 @@
+# frozen_string_literal: true
+
+# Copyright (c) 2026, Stanislav Sedov <stas@deglitch.com>
+# SPDX-License-Identifier: BSD-2-Clause
+
+require_relative 'error'
+require_relative 'process_group'
+
+module Erx
+  # The harness's side of the pairing peer, test/bt/peer/pair_peer.py
+  # (docs/design-bluetooth.md, "On QEMU against Bumble", stage 4), and the console steps
+  # of the stage's display, nodisplay and reconnection rows (Cells).
+  #
+  # The peer runs under the runner's deadline tool in a process group of its own, standard
+  # input closed, standard output in STEM.out and standard error, where Bumble's warnings
+  # go, in STEM.log. The harness talks to it over two pipes it owns: control lines written
+  # to the peer's fd 3, event lines read from its fd 4 (the protocol in pair_peer.py's
+  # docstring). The events are another program's bytes, so the harness reads them as
+  # untrusted input: at most LINE_MAX octets a line, each read bounded by a deadline, and
+  # parsed against the closed grammar of Protocol, anything else refused with the line
+  # escaped. Every line either way goes to STEM.protocol, escaped, in order.
+  module BtPairPeer
+    SCRIPT = 'test/bt/peer/pair_peer.py'
+    # One line with its newline, either way, passed to the peer as --line-max.
+    LINE_MAX = 128
+    CONTROL_FD = 3
+    EVENT_FD = 4
+    # The peer's own deadline: its scan, connection, a pairing's longest wait and the
+    # console steps between control lines, with a margin; the deadline tool kills it then.
+    SECONDS = 900
+    KILL_AFTER_SECONDS = 10
+    # How long the peer may take to exit once it said its last event.
+    EXIT_SECONDS = 15
+    MODES = %i[keyboard none reconnect].freeze
+    LEVELS = %w[authenticated unauthenticated].freeze
+
+    # One peer's identity, reused whole by a reconnection: its static random address, the
+    # address's type, stated rather than implied, and its own Bumble key store, an absolute
+    # path, which the cell's directory holds.
+    Identity = Data.define(:address, :address_type, :keystore) do
+      def initialize(address:, address_type:, keystore:)
+        raise Error, "the key store #{keystore.inspect} is not an absolute path" unless File.absolute_path?(keystore)
+        raise Error, "#{address.inspect} is not a static random address" unless
+          address.match?(/\A(?:[0-9A-F]{2}:){5}[0-9A-F]{2}\z/) && address[0, 2].to_i(16).allbits?(0xC0)
+        raise Error, "the peer takes only a random address, not #{address_type.inspect}" unless address_type == 'random'
+
+        super
+      end
+    end
+
+    # An event the peer said: kind, a Symbol, and its word: a level for paired, encrypted
+    # and read, an HCI reason for disconnected, the reason for failed, nil for the rest.
+    Event = Data.define(:kind, :word)
+
+    # The closed grammar of the peer's events and the harness's control lines.
+    module Protocol
+      PRINTABLE = /\A[ -~]*\n\z/n
+      LEVEL = Regexp.union(LEVELS)
+      CODE = /\A[0-9]{1,3}\z/n
+      REASON = /\A[ -~]{1,#{LINE_MAX - 'failed '.bytesize - 1}}\z/n
+      PASSKEY = /\A[0-9]{6}\z/
+
+      module_function
+
+      # The Event a line, newline included, holds; Error, with the line escaped, for any
+      # line the grammar does not make.
+      def parse(line)
+        bytes = line.b
+        raise Error, "the peer said #{bytes.inspect}, which is no event" unless
+          bytes.bytesize <= LINE_MAX && PRINTABLE.match?(bytes)
+
+        case bytes.chomp.split(/ /, 2)
+        in ['ready' | 'subscribed' | 'passed' => kind] then Event.new(kind: kind.to_sym, word: nil)
+        in ['paired' | 'encrypted' | 'read' => kind, /\A#{LEVEL}\z/ => level] then Event.new(kind: kind.to_sym, word: level)
+        in ['disconnected', CODE => code] then Event.new(kind: :disconnected, word: code)
+        in ['failed', REASON => reason] then Event.new(kind: :failed, word: reason)
+        else raise Error, "the peer said #{bytes.inspect}, which is no event"
+        end
+      end
+
+      # A control line: :pair, :read, :end, or [:passkey, DIGITS].
+      def control(word)
+        case word
+        in :pair | :read | :end then "#{word}\n"
+        in [:passkey, PASSKEY => digits] then "passkey #{digits}\n"
+        else raise Error, "#{word.inspect} is no control line"
+        end
+      end
+    end
+
+    # Lines from a pipe, each at most LINE_MAX octets with its newline, read before a
+    # deadline. A read takes at most what fits under the bound, so the buffer never holds
+    # more than LINE_MAX octets.
+    class Reader
+      def initialize(io)
+        @io = io
+        @buffer = String.new(encoding: Encoding::BINARY)
+        @ended = false
+      end
+
+      # The next line with its newline, or nil when the pipe ends at a line's boundary.
+      # Error when LINE_MAX octets hold no newline, the pipe ends inside a line, or the
+      # monotonic deadline passes first.
+      def line(deadline:)
+        loop do
+          newline = @buffer.index("\n")
+          return @buffer.slice!(0, newline + 1) if newline
+          raise Error, "the peer said #{LINE_MAX} octets without a newline" if @buffer.bytesize >= LINE_MAX
+          raise Error, "the peer ended inside a line: #{@buffer.inspect}" if @ended && !@buffer.empty?
+          return nil if @ended
+
+          fill(deadline)
+        end
+      end
+
+      private
+
+      def fill(deadline)
+        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        raise Error, 'the peer said nothing before its deadline' unless remaining.positive? && @io.wait_readable(remaining)
+
+        @buffer << @io.read_nonblock(LINE_MAX - @buffer.bytesize)
+      rescue IO::WaitReadable
+        nil
+      rescue EOFError
+        @ended = true
+      end
+    end
+
+    # One running peer: say control lines, await events, finish. Opened by Peers, which
+    # ends its process group however the cell ends.
+    class Session
+      attr_reader :name
+
+      # Spawns the peer argv names, its pipes on CONTROL_FD and EVENT_FD, its files under
+      # directory named by stem. Everything that can fail but the spawn comes first, so the
+      # spawned peer is always a Session's; the caller masks interrupts (Peers#start).
+      def self.spawn(argv, directory:, stem:)
+        files = %w[out log protocol].to_h { |suffix| [suffix.to_sym, File.join(directory, "#{stem}.#{suffix}")] }
+        protocol = File.open(files.fetch(:protocol), 'w', 0o600)
+        control_in, control = IO.pipe
+        events, events_out = IO.pipe
+        pid = Process.spawn(*argv, in: File::NULL, out: [files.fetch(:out), 'w', 0o600],
+                                   err: [files.fetch(:log), 'w', 0o600], CONTROL_FD => control_in,
+                                   EVENT_FD => events_out, pgroup: true, close_others: true)
+        new(pid: pid, control: control, events: events, protocol: protocol, files: files, name: stem)
+      rescue SystemCallError => e
+        [protocol, control, events].each { |io| io&.close }
+        raise Error, "the peer #{stem} did not start: #{e.message}"
+      ensure
+        [control_in, events_out].each { |io| io&.close }
+      end
+
+      def initialize(pid:, control:, events:, protocol:, files:, name:)
+        @pid = pid
+        @control = control
+        @events = events
+        @reader = Reader.new(events)
+        @protocol = protocol
+        @files = files
+        @name = name
+        @status = nil
+      end
+
+      # Writes one control line (Protocol.control).
+      def say(word)
+        line = Protocol.control(word)
+        @protocol.puts("> #{line.chomp}")
+        @control.write(line)
+        @control.flush
+      rescue Errno::EPIPE
+        raise Error, "the peer #{@name} ended before it heard #{line.chomp.inspect}; see #{@files.fetch(:log)}"
+      end
+
+      # The next event, which must be of kind; a `failed` event, the link's end, any other
+      # kind, the pipe's end or the deadline raises Error naming the peer's log.
+      def await(kind, seconds:)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+        line = @reader.line(deadline: deadline)
+        raise Error, "the peer #{@name} ended without saying #{kind}; see #{@files.fetch(:log)}" unless line
+
+        @protocol.puts("< #{line.chomp.inspect}")
+        event = Protocol.parse(line)
+        raise Error, "the peer #{@name} failed: #{event.word}; see #{@files.fetch(:log)}" if event.kind == :failed
+        raise Error, "the peer #{@name}'s link ended, HCI reason #{event.word}, where #{kind} was due" if
+          event.kind == :disconnected
+        raise Error, "the peer #{@name} said #{event.kind} where #{kind} was due" unless event.kind == kind
+
+        event
+      rescue Error => e
+        @protocol.puts("! #{e.message}")
+        raise
+      end
+
+      # `end`, then `passed`, then the peer's exit with status 0 within EXIT_SECONDS.
+      def finish(seconds:)
+        say(:end)
+        await(:passed, seconds: seconds)
+        limit = Process.clock_gettime(Process::CLOCK_MONOTONIC) + EXIT_SECONDS
+        until (@status = Process.wait2(@pid, Process::WNOHANG)&.last)
+          raise Error, "the peer #{@name} did not exit within #{EXIT_SECONDS} s of passing" if
+            Process.clock_gettime(Process::CLOCK_MONOTONIC) > limit
+
+          sleep(ProcessGroup::POLL_SECONDS)
+        end
+        raise Error, "the peer #{@name} exited #{@status.exitstatus.inspect} after passing" unless @status.success?
+      end
+
+      # Ends the peer's process group unless it exited, and closes the pipes and the
+      # protocol log. Safe to call twice.
+      def close
+        Thread.handle_interrupt(Object => :never) do
+          ProcessGroup.terminate(@pid) unless @status
+          @status ||= :ended
+          [@control, @events, @protocol].each { |io| io.close unless io.closed? }
+        end
+      end
+    end
+
+    # The peers of one cell, each under a name; the block's end closes every one.
+    class Peers
+      # spawner answers a Session for (name, mode, identity, subscribe).
+      def self.serve(spawner)
+        peers = new(spawner)
+        yield peers
+      ensure
+        peers&.close
+      end
+
+      def initialize(spawner)
+        @spawner = spawner
+        @sessions = {}
+      end
+
+      # Spawns and keeps the peer in one step no interrupt splits, so no peer runs that
+      # close would miss.
+      def start(name, mode:, identity:, subscribe: false)
+        raise Error, "the peer #{name} already ran in this cell" if @sessions.key?(name)
+        raise Error, "#{mode.inspect} is no peer mode" unless MODES.include?(mode)
+
+        Thread.handle_interrupt(Object => :never) do
+          @sessions[name] = @spawner.call(name, mode: mode, identity: identity, subscribe: subscribe)
+        end
+      end
+
+      def fetch(name) = @sessions.fetch(name)
+
+      def close = @sessions.each_value(&:close)
+    end
+
+    module_function
+
+    # The peer's command line: its mode, identity and the controllers' peer port, under
+    # timeout_program with SECONDS and its kill's grace.
+    def argv(environment, root:, port:, mode:, identity:, subscribe:, timeout_program:)
+      words = mode == :reconnect ? %w[--reconnect] : ['--io', mode.to_s]
+      [timeout_program, '-k', KILL_AFTER_SECONDS.to_s, SECONDS.to_s,
+       *environment.argv(File.join(root, SCRIPT), *words, '--address', identity.address,
+                         '--address-type', identity.address_type, '--keystore', identity.keystore,
+                         '--line-max', LINE_MAX.to_s,
+                         *(subscribe ? %w[--subscribe] : []), "tcp-client:127.0.0.1:#{port}")]
+    end
+
+    # The console steps of the stage 4 rows at the command shell, as QEMU checkpoints. A
+    # window's lines come one per line after the typed command (erx_cmd_btpair); a
+    # checkpoint's verify drives the row's peer between them. The bonds the windows make
+    # go into the cell's Bonds, which a later step, the reconnection, reads as it runs.
+    module Cells
+      Bond = Data.define(:id, :address, :type, :level)
+      # One pairing row: the peer's name, mode and identity, the window's mode word and
+      # the level its bond must have.
+      Row = Data.define(:name, :mode, :identity, :window, :level)
+
+      # The bonds a cell's windows made, by row name: each kept once, by its window's
+      # outcome, and fetched by the steps after it while the boot runs.
+      class Bonds
+        def initialize
+          @bonds = {}
+        end
+
+        def keep(name, bond)
+          raise Error, "the row #{name} bonded twice" if @bonds.key?(name)
+
+          @bonds[name] = bond
+        end
+
+        def fetch(name) = @bonds.fetch(name) { raise Error, "the row #{name} made no bond before its use" }
+      end
+
+      ADDRESS = /(?:[0-9A-F]{2}:){5}[0-9A-F]{2}/
+      # A window's lines a step waits for, each with the lines that end a window early or
+      # say `btpair` opened none, so a step fails on those at once, with their words.
+      ENDED = 'failed |closed |\[invalid\]|btpair: '
+      WAITING_STEP = /\A(?:waiting\r*\n\z|#{ENDED})/n
+      PASSKEY_STEP = /\A(?:passkey |#{ENDED})/n
+      OUTCOME_STEP = /\A(?:bonded |#{ENDED})/n
+      WAITING = /\Awaiting\r*\n\z/n
+      PASSKEY = /\Apasskey ([0-9]{6}) (#{ADDRESS})\r*\n\z/n
+      BONDED = /\Abonded ([0-9a-f]{32}) (#{ADDRESS}) (public|random) (#{Regexp.union(LEVELS)})\r*\n\z/n
+      # A peer's step: connecting after a scan, or a pairing.
+      STEP_SECONDS = 180
+      # A window's line, or a peer's reads and its end.
+      WINDOW_SECONDS = 60
+      # The outcome's longest verify: the pairing, the reads, the peer's end and exit, and
+      # the next row's peer connecting.
+      OUTCOME_SECONDS = (2 * STEP_SECONDS) + (2 * WINDOW_SECONDS) + EXIT_SECONDS
+
+      module_function
+
+      # The pairing rows' checkpoints, appended to the last of points, the command shell,
+      # which types nothing yet: the first row's peer connects there and its window is
+      # typed; each row's window then runs (window), and its outcome hands over to the
+      # next row, whose peer connects before its window is typed.
+      def pairing(points, peers:, rows:, bonds:)
+        raise Error, 'the production checkpoints do not end at the shell' unless points.last.fetch(:name) == 'release-shell'
+        raise Error, 'the production checkpoints type at the shell' if points.last.key?(:type)
+
+        first = rows.first
+        [*points[0...-1],
+         points.last.merge(verify: ->(_line) { connect(peers, first) }, verify_seconds: STEP_SECONDS, type: typed(first)).freeze,
+         *rows.zip(rows.drop(1)).flat_map { |row, following| window(peers, row, bonds: bonds, following: following) }].freeze
+      end
+
+      # The reconnection row's check: a peer named name with row's identity and kept keys
+      # connects, answers erXos's Security Request by encrypting, never pairing, and reads
+      # at the level of the bond row's window made; then it ends.
+      def reconnect(peers, name:, row:, bonds:)
+        lambda do |_line|
+          level = bonds.fetch(row.name).level
+          session = peers.start(name, mode: :reconnect, identity: row.identity)
+          session.await(:ready, seconds: STEP_SECONDS)
+          at_level(session.await(:encrypted, seconds: STEP_SECONDS), level)
+          read(session, level)
+        end
+      end
+
+      # The Bond a `bonded` line names, which must be row's peer's at row's level; Error with
+      # the line escaped otherwise.
+      def bond_of(line, row:)
+        match = BONDED.match(line.b)
+        raise Error, "the window ended with #{line.b.inspect}, not a bond" unless match
+
+        bond = Bond.new(id: match[1], address: match[2], type: match[3], level: match[4])
+        identity = row.identity
+        raise Error, "the window bonded #{bond.address} #{bond.type}, not the peer #{identity.address} " \
+                     "#{identity.address_type}" unless [bond.address, bond.type] == [identity.address, identity.address_type]
+        raise Error, "the window bonded at #{bond.level}, not #{row.level}" unless bond.level == row.level
+
+        bond
+      end
+
+      # The passkey a `passkey` line shows, for the peer at address.
+      def passkey(line, address:)
+        match = PASSKEY.match(line.b)
+        raise Error, "the window showed #{line.b.inspect}, not a passkey" unless match
+        raise Error, "the window showed a passkey for #{match[2]}, not the peer #{address}" unless match[2] == address
+
+        match[1]
+      end
+
+      def typed(row) = "btpair #{row.window}\r"
+
+      def connect(peers, row)
+        peers.start(row.name, mode: row.mode, identity: row.identity).await(:ready, seconds: STEP_SECONDS)
+      end
+
+      # One window's checkpoints. At `waiting` the peer pairs; under display the passkey
+      # line's digits go to the peer; at the `bonded` line the bond is checked and kept,
+      # the peer's pairing and reads checked (settle), and the next row's peer connected,
+      # after which the point types the next row's window.
+      def window(peers, row, bonds:, following:)
+        session = -> { peers.fetch(row.name) }
+        waiting = lambda do |line|
+          raise Error, "the window said #{line.b.inspect}, not waiting" unless WAITING.match?(line.b)
+
+          session.call.say(:pair)
+        end
+        outcome = lambda do |line|
+          bonds.keep(row.name, bond_of(line, row: row))
+          settle(session.call, row.level)
+          connect(peers, following) if following
+        end
+        [{ name: "#{row.name}-waiting", pattern: WAITING_STEP, seconds: WINDOW_SECONDS, verify: waiting },
+         *(if row.window == 'display'
+             [{ name: "#{row.name}-passkey", pattern: PASSKEY_STEP, seconds: WINDOW_SECONDS,
+                verify: ->(line) { session.call.say([:passkey, passkey(line, address: row.identity.address)]) } }]
+           end),
+         { name: "#{row.name}-bonded", pattern: OUTCOME_STEP, seconds: STEP_SECONDS, verify_seconds: OUTCOME_SECONDS,
+           verify: outcome, **(following ? { type: typed(following) } : {}) }].map(&:freeze)
+      end
+
+      # A pairing peer's end: its pairing at level, then, the bond kept, its reads at level
+      # and its exit.
+      def settle(session, level)
+        at_level(session.await(:paired, seconds: STEP_SECONDS), level)
+        read(session, level)
+      end
+
+      def read(session, level)
+        session.say(:read)
+        at_level(session.await(:read, seconds: WINDOW_SECONDS), level)
+        session.finish(seconds: WINDOW_SECONDS)
+      end
+
+      def at_level(event, level)
+        raise Error, "the peer #{event.kind} at #{event.word}, not #{level}" unless event.word == level
+      end
+    end
+  end
+end

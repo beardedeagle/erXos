@@ -157,6 +157,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Planned features
 
+* [Medium] bluetooth suite, the stage 4 pairing cells (docs/design-bluetooth.md, "On QEMU against Bumble", the
+  display, nodisplay and reconnection rows): the peer (`test/bt/peer/pair_peer.py`), its protocol's harness side and
+  the rows' console steps (`Erx::BtPairPeer`, `BtPairPeer::Cells.pairing` and `.reconnect`) exist, but no cell runs
+  them. `btpair` opens `/svc/bluetooth/pair`, which every domain's `/svc` entry reaches (docs/design-app-trees.md,
+  "Order of work", step 4), so what is left is `BtDomain::Run` gaining the cells: a test image carrying
+  the echo release composed with a writable medium (`ProductionImage.release_medium`), kept across the Bluetooth
+  domain's restart; the suite manifest's `service bluetooth` row with a finite restart allowance; the restart typed
+  from the system's Erlang shell, killing `erx_bt_fs` in `bt@erxos` (as `system_domain_regrant.rb` reaches the
+  system shell); each peer's identity and key store in the cell's directory; and `Run.cells` naming them.
 * [Medium] bluetooth, `bleuart`, root's shell over Nordic's UART service (docs/design-bluetooth.md, "The console";
   docs/design-login.md, build order 7): the `bleuart` release and `erx_bleuart` with its relay test, the login facet's
   `root_line`, `bleuart`'s holder row, the release-manifest refusal and `ble_grant`'s admission of a `start` row's
