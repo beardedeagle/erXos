@@ -102,25 +102,26 @@ notice openbsd
 # written in its own words by a reader separate from this table's author; no code,
 # comment, name or ordering of that GPL-2.0 file is reproduced here.
 #
-# Rows from erXos carry its own measurements, each cited bare to a source naming the
+# Rows from erXos carry its own measurements, each cited to a source naming the
 # measurement record's directory in erXos's history repository as its RELEASE and that
 # repository's commit as its PIN.
 #
 # Lines are tokens separated by spaces, # starting a comment:
 #
 #   notice NAME                     the license notice of the source NAME
-#   source NAME RELEASE PIN FORM    a source rows may cite, at its pinned release
+#   source NAME RELEASE PIN         a source rows may cite, at its pinned release
 #   quirk VVVV:PPPP LLLL-HHHH KIND... from CITE...
 #
 # A source's PIN is the commit its release names, 12 to 40 lowercase hexadecimal
 # digits, or, for a source released only as an archive, that archive's SHA-256, 64
-# digits; its FORM is how rows cite
-# it: line, as NAME:LINE, the line of the source a row comes from, or bare, as NAME
-# alone. A source cited by line is a BSD source whose rows derive from its code, so its
-# notice, the comment lines after a notice line naming it, from the first copyright line
-# to the last disclaimer line, comes before the source lines, and the generated module
-# reproduces it under that source's name and release; a source cited bare is a facts
-# record, which has no notice, and a notice line for one is refused. A quirk row names
+# digits. A NAME is one of tools/lib/erx/usb_quirks.rb ORIGINS, which fixes what the
+# source is, and so how its rows cite it: freebsd, netbsd and openbsd are BSD sources
+# whose rows derive from their code, cited as NAME:LINE, the line of the source a row
+# comes from, and each has its notice, the comment lines after a notice line naming it,
+# which the generator checks against the notice it pins; the generated module
+# reproduces it under that source's name and release. linux is a facts record, cited as
+# NAME alone, which has no notice, and a notice line for it is refused; erxos, erXos's
+# own measurement record, is cited the same way. A quirk row names
 # a device by its vendor and product identifiers, four lowercase hexadecimal digits each, or * for every product of the vendor, and the
 # inclusive range of its bcdDevice, four digits each; its kinds, one or more members of
 # the enum usb_quirk of abi/formats/usb.txt, each once; and one or more citations of
@@ -153,14 +154,14 @@ notice openbsd
 # Which of the sources' quirks are not imported, and why, is in docs/design-usb.md,
 # "Device quirks".
 
-source freebsd release/15.1.0 96841ea08dcf line
-source linux v6.19.14 ca1def992480 bare
+source freebsd release/15.1.0 96841ea08dcf
+source linux v6.19.14 ca1def992480
 # A SanDisk Cruzer Fit, bcdDevice 1.00, takes the CBW and the data of the first write
 # after a Bulk-Only Mass Storage Reset and never sends its CSW; sent no reset, it reads
 # and writes rightly, on erXos and under Linux's xHCI driver alike.
-source erxos pi-stick-linux-2026-11-28 bf78bc8e6104 bare
-source netbsd netbsd-11-1-RELEASE 6452a0681e127cc05718364bc28a341e7d50a5895d21e27c0db11efbe4e4053e line
-source openbsd OPENBSD_8_0 964b1aed7839b86f4e010a0fdd03dcd409e6f569e69fe85f95e5fceb740c2aaf line
+source erxos pi-stick-linux-2026-11-28 bf78bc8e6104
+source netbsd netbsd-11-1-RELEASE 6452a0681e127cc05718364bc28a341e7d50a5895d21e27c0db11efbe4e4053e
+source openbsd OPENBSD_8_0 964b1aed7839b86f4e010a0fdd03dcd409e6f569e69fe85f95e5fceb740c2aaf
 
 quirk 03eb:2002 0100-0100 ignore_residue from linux
 quirk 03ee:6906 0003-0003 ignore_residue from linux

@@ -16,7 +16,7 @@ module Erx
   # kind. A row's kinds are members of the enum usb_quirk of abi/formats/usb.txt, so a
   # row can name only a behaviour the stack has, and has/2's contract takes only those
   # members, so Dialyzer refuses a consumer that names another; its citations name only
-  # a source the file declares, in the form that source declares. The file's own header
+  # a source the file declares, in the form its origin fixes. The file's own header
   # states its grammar.
   module UsbQuirks
     class TableError < Error; end
@@ -33,12 +33,9 @@ module Erx
     # A source's pin: the commit its release names, or the SHA-256 of the archive it was
     # released as.
     PIN = /\A(?:\h{12,40}|\h{64})\z/
-    # How a source's rows cite it: by the line a row comes from, or by the name alone.
-    CITE_FORMS = %w[line bare].freeze
-    # A notice runs from its first copyright line, indented, to its last disclaimer line.
-    NOTICE_LINE = /\Anotice(?: |\z)/
-    NOTICE_FIRST = /\A# {3}Copyright /
-    NOTICE_LAST = /\A# {3}.*SUCH DAMAGE\.\z/
+    # A notice's lines are the comment lines after its `notice NAME` line that are indented
+    # by three spaces or empty, so the header's own prose, which is not, ends the notice.
+    NOTICE_BODY = /\A#(?: {3}.*)?\z/
     # Dialyzer widens a union of more atoms than this to atom() (erl_types.erl, SET_LIMIT),
     # and has/2's contract would then refuse no kind.
     MAX_KINDS = 13
@@ -51,11 +48,28 @@ module Erx
       def key = [vendor, product ? product + 1 : 0, low, high]
     end
 
-    # A declared source: how its rows cite it, and the release and pin they were read at.
-    Source = Data.define(:release, :pin, :form)
+    # What a source is to erXos, which fixes how its rows cite it. Code: a BSD source whose
+    # rows derive from its code, cited by line and reproduced under a notice whose SHA-256
+    # is pinned here. Facts: a record of identifiers written in its own words, or erXos's own
+    # measurement record, cited by name alone and carrying no notice. A source this list does not name is refused, and naming
+    # one is a decision about its license: a copyleft source is never code.
+    Origin = Data.define(:kind, :notice_sha256) do
+      def code? = kind == :code
+    end
+
+    ORIGINS = {
+      'freebsd' => Origin.new(kind: :code, notice_sha256: '9e59d19124983b0f5c48e8b8f63d11b602641949ed458480977aa059f05b0dbf'),
+      'netbsd' => Origin.new(kind: :code, notice_sha256: '1d9bdf569aa392fc7063d41a86793d560d7f27b0cb8f7ecf27673b2ec3dff69d'),
+      'openbsd' => Origin.new(kind: :code, notice_sha256: '4e407fbb3cb4e8a588a568043d4d858e4f6fcefac0c5e65c971d97f726a70153'),
+      'linux' => Origin.new(kind: :facts, notice_sha256: nil),
+      'erxos' => Origin.new(kind: :facts, notice_sha256: nil)
+    }.freeze
+
+    # A declared source: its origin, and the release and pin its rows were read at.
+    Source = Data.define(:origin, :release, :pin)
 
     # The table: its rows, its sources by name in declaration order, and the notice lines of
-    # each source cited by line, by name.
+    # each source whose origin is code, by name.
     Table = Data.define(:rows, :sources, :notices)
 
     module_function
@@ -82,69 +96,73 @@ module Erx
       type.members.sort_by { |_member, value| value }.map(&:first).freeze
     end
 
-    # The notices of the table's header, the lines before its first source: each is the comment
-    # lines after a `notice NAME` line, from the first copyright line to the last disclaimer
-    # line, without the comment leader, which the generated module carries after erXos's own.
-    def notices(text)
-      header = text.b.split("\n").take_while { |line| !line.start_with?('source ') }
-      header.slice_before { |line| line.match?(NOTICE_LINE) }.select { |chunk| chunk.first.match?(NOTICE_LINE) }
-            .each_with_object({}) do |chunk, found|
-        marker, *body = chunk
-        name = notice_name(marker)
-        raise TableError, "#{TABLE}: notice #{name} is declared already" if found.key?(name)
-
-        first = body.index { |line| line.match?(NOTICE_FIRST) }
-        last = body.rindex { |line| line.match?(NOTICE_LAST) }
-        raise TableError, "#{TABLE}: notice #{name} reproduces no notice" unless first && last && first < last
-
-        found[name] = body[first..last].map { |line| line.delete_prefix('#') }.freeze
-      end.freeze
-    end
-    private_class_method :notices
-
-    def notice_name(marker)
-      match = marker.partition('#').first.strip.split(/ +/)
-      raise TableError, "#{TABLE}: #{marker.inspect} is not notice NAME" unless match.size == 2 && match.last.match?(NAME)
-
-      match.last
-    end
-    private_class_method :notice_name
-
-    # Every source cited by line has its notice and no other name has one: a facts record
-    # (cited bare) has none, and a notice names a declared source.
+    # Every source whose origin is code has its notice, and that notice is the exact text its
+    # origin pins; no other name has one: a facts source has none, and a notice names a
+    # declared source.
     def check_notices(sources:, notices:)
       sources.each do |name, source|
-        raise TableError, "#{TABLE}: source #{name} is cited by line and has no notice #{name}" if source.form == 'line' && !notices.key?(name)
+        next unless source.origin.code?
+
+        lines = notices.fetch(name) { raise TableError, "#{TABLE}: source #{name} derives from code and has no notice #{name}" }
+        verify_notice(name, lines, source.origin)
       end
       notices.each_key do |name|
         source = sources[name]
         raise TableError, "#{TABLE}: notice #{name} names no declared source" unless source
-        raise TableError, "#{TABLE}: notice #{name} is for a source cited bare, which carries no notice" unless source.form == 'line'
+        raise TableError, "#{TABLE}: notice #{name} is for a facts source, which carries no notice" unless source.origin.code?
       end
     end
     private_class_method :check_notices
 
-    # The table of the text, or a TableError naming the line and what is wrong there.
+    # The notice, as the generated module reproduces it, hashes to what its origin pins.
+    def verify_notice(name, lines, origin)
+      digest = Digest::SHA256.hexdigest(lines.map { |line| "#{line}\n" }.join)
+      return if digest == origin.notice_sha256
+
+      raise TableError, "#{TABLE}: notice #{name} is not #{name}'s license notice (its SHA-256 is #{digest})"
+    end
+    private_class_method :verify_notice
+
+    # The origin the list of known sources gives a name.
+    def origin(name, where:)
+      ORIGINS.fetch(name) { raise TableError, "#{where}: #{name} is not a known source (#{ORIGINS.keys.join(', ')})" }
+    end
+    private_class_method :origin
+
+    # The table of the text, or a TableError naming the line and what is wrong there. The
+    # notices are read in the same pass: a notice is the lines after its `notice NAME` line
+    # that match NOTICE_BODY, without the comment leader and without the empty lines that end
+    # it, which the generated module reproduces after erXos's own.
     def parse(text:, kinds:)
       sources = {}
       rows = []
+      notices = {}
+      collecting = nil
       text.b.split("\n", -1).each.with_index(1) do |line, number|
         where = "#{TABLE}:#{number}"
         refuse_bytes(line, where: where)
+        if collecting && line.match?(NOTICE_BODY)
+          collecting << line.delete_prefix('#')
+          next
+        end
+        collecting = nil
         tokens = line.partition('#').first.strip.split(/ +/)
         case tokens
         in []
           next
         in ['notice', *]
           raise TableError, "#{where}: a notice after the first source" unless sources.empty?
-        in ['source', name, release, pin, form]
+          raise TableError, "#{where}: #{line.inspect} is not notice NAME" unless tokens.size == 2 && tokens.last.match?(NAME)
+          raise TableError, "#{where}: notice #{tokens.last} is declared already" if notices.key?(tokens.last)
+
+          collecting = notices[tokens.last] = []
+        in ['source', name, release, pin]
           raise TableError, "#{where}: a source after the first quirk row" unless rows.empty?
           raise TableError, "#{where}: #{name.inspect} is not a source name" unless name.match?(NAME)
           raise TableError, "#{where}: source #{name} is declared already" if sources.key?(name)
           raise TableError, "#{where}: #{pin.inspect} is not a commit or an archive's SHA-256" unless pin.match?(PIN) && pin == pin.downcase
-          raise TableError, "#{where}: #{form.inspect} is not one of #{CITE_FORMS.join(', ')}" unless CITE_FORMS.include?(form)
 
-          sources[name] = Source.new(release: release, pin: pin, form: form)
+          sources[name] = Source.new(origin: origin(name, where: where), release: release, pin: pin)
         in ['quirk', *]
           row = row(tokens.drop(1), kinds: kinds, sources: sources, where: where)
           if rows.any? && (rows.last.key <=> row.key) >= 0
@@ -154,16 +172,16 @@ module Erx
 
           rows << row
         in ['source', *]
-          raise TableError, "#{where}: source takes a name, a release, a pin and a form"
+          raise TableError, "#{where}: source takes a name, a release and a pin"
         in [keyword, *]
           raise TableError, "#{where}: #{keyword} is not a line of the table"
         end
       end
       raise TableError, "#{TABLE}: no quirk row" if rows.empty?
 
-      notices = notices(text)
+      notices = notices.transform_values { |lines| lines.reverse.drop_while(&:empty?).reverse.freeze }
       check_notices(sources: sources, notices: notices)
-      Table.new(rows: rows.freeze, sources: sources.freeze, notices: notices)
+      Table.new(rows: rows.freeze, sources: sources.freeze, notices: notices.freeze)
     end
 
     # Only printable ASCII and the space reach the tokenizer.
@@ -229,9 +247,9 @@ module Erx
       match = CITE.match(cite)
       raise TableError, "#{where}: #{cite.inspect} is not NAME or NAME:LINE" unless match
 
-      form = sources.fetch(match[1]) { raise TableError, "#{where}: #{match[1]} is not a declared source" }.form
-      raise TableError, "#{where}: #{cite} names no line of #{match[1]}" if form == 'line' && !match[2]
-      raise TableError, "#{where}: #{cite} names a line of #{match[1]}, cited bare" if form == 'bare' && match[2]
+      code = sources.fetch(match[1]) { raise TableError, "#{where}: #{match[1]} is not a declared source" }.origin.code?
+      raise TableError, "#{where}: #{cite} names no line of #{match[1]}" if code && !match[2]
+      raise TableError, "#{where}: #{cite} names a line of #{match[1]}, whose rows are cited by name" if !code && match[2]
     end
     private_class_method :cite
 
@@ -289,11 +307,11 @@ module Erx
     private_class_method :erlang
 
     # What the generated module says of each declared source, in declaration order: for a
-    # source cited by line, its release and its notice; for one cited bare, that its rows
-    # are facts.
+    # source of code, its release and its notice; for one of facts, that its rows are
+    # facts.
     def attribution(table)
       table.sources.map do |name, source|
-        if source.form == 'line'
+        if source.origin.code?
           notice = table.notices.fetch(name).map { |line| "%%#{line}".rstrip }
           "%% Rows from #{name} #{source.release} derive from its code, under this notice:\n#{notice.join("\n")}"
         else
