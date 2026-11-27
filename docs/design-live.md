@@ -2780,10 +2780,13 @@ and does not add application-state rollback.
   flag: `all`, every domain but the system domain, for a system-shell
   principal (`root` in a development build) in a development build, and
   otherwise `{principal, P}`, the principal's own domains, resolved from
-  the domain service's records at each load. The same scope decides
-  where the facet's holder may spawn, since a spawn and a load are two
-  routes to running code in a domain
-  ([design-root-session.md](design-root-session.md#spawn-follows-the-code-scope)).
+  the domain service's records at each load. `erx_code` resolves a
+  load's domain by asking the domain service, which answers with one
+  pure function, `erx_domain_core:may_load/3`: the grant lists `load`
+  and its scope holds the domain. The same function decides where the
+  facet's holder may spawn, since a spawn and a load are two routes to
+  running code in a domain
+  ([design-root-session.md](design-root-session.md#spawn-follows-load-authority)).
   Every load names its domain,
   by id or by name; a domain outside the scope and one that names nothing
   get the same `{error, scope}`, and the system domain is in no code

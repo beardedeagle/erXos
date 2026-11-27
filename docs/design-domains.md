@@ -1460,7 +1460,7 @@ and drivers](#native-processes-and-drivers)).
   `net_kernel:connect_node/1` and ERTS's automatic connection toward a
   node of the machine succeed only for a connection the system domain
   made, either before or at the carrier's request, which the system
-  domain grants for a domain the requester's code facet's scope holds
+  domain grants for a domain the requester may load code into
   ([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)),
   and otherwise fail, so a pid of a node the runtime has no
   connection with behaves as a pid of a node that cannot be reached.
@@ -1797,7 +1797,7 @@ one list of when connections are made:
 | --- | --- | --- |
 | a domain's creation | `erx_domain:create/1` from a process of domain A | A's principal and quotas ([Domain lifecycle](#domain-lifecycle)); the new domain B gets a connection to the system domain and a connection to A, its creator |
 | a configured domain's introduction in the system manifest | the domain service at boot, as it creates the configured domains in the manifest's boot order ([design-system.md](design-system.md#the-manifest)) | nothing at run time: the manifest's build check proved the introduction, and the domain service makes it once both domains exist |
-| a spawn right or a facet of one domain granted to another | the domain service's own policy: a session's facet granted to a domain it starts, a facet of a service in domain S granted to G where the facet runs in S ([Facets](#facets)), and a domain's carrier asking, from `erx_dist:setup/5`, for a domain its code facet's scope holds ([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)) | the grant's record, or for a carrier's request `erx_domain_core:spawn_granted/3`; the connection joins the two domains |
+| a spawn right or a facet of one domain granted to another | the domain service's own policy: a session's facet granted to a domain it starts, a facet of a service in domain S granted to G where the facet runs in S ([Facets](#facets)), and a domain's carrier asking, from `erx_dist:setup/5`, for a domain it may load code into ([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)) | the grant's record, or for a carrier's request `erx_domain_core:spawn_granted/3`; the connection joins the two domains |
 | an explicit introduction | `erx_domain:introduce(D1, D2)`, or `introduce(D)` for the caller's own domain and `D` | the caller's domain holds `introduce` on each domain pid named, which `erx:exports/1` on each answers from the domain service's own export table ([Domains](#domains)) |
 
 A facet in the system domain needs no new connection: its grantee reaches it
@@ -2013,14 +2013,18 @@ domain's node: `spawn_opt(Node, M, F, A, Opts)`, `spawn_request/5`, and
    out ([Frames](#frames), the sender rule).
 2. The target's funnel checks that its export table gives the caller's
    domain `spawn` on the domain's name. A domain's runtime exports that
-   right to the system domain and to its creator, the `spawner` its boot
-   information names, before it reads its first frame ([Domain
-   lifecycle](#domain-lifecycle)); to each peer whose `erx_connection_up`
-   carries the spawn grant, which the domain service gives exactly when
-   the peer's code facet's scope holds the domain
-   ([design-root-session.md](design-root-session.md#spawn-follows-the-code-scope)),
-   before it hands that connection to `net_kernel`; and a domain gives it
-   to anyone else by
+   right to the system domain at its start, before it reads its first
+   frame ([Domain lifecycle](#domain-lifecycle)), and to each peer whose
+   `erx_connection_up` carries the spawn grant, which the domain service
+   gives exactly as `erx_domain_core:spawn_granted/3` answers: to the
+   domain's creator, and to a peer whose code facet may load code into
+   the domain
+   ([design-root-session.md](design-root-session.md#spawn-follows-load-authority)).
+   `setnode/3` writes that hold from the lane port's open as it connects
+   the peer's entry, so it is in place before the funnel reads the peer's
+   first frame, and the agent sets it again from each
+   `erx_spawn_grant`, so it follows the peer's grants for the
+   connection's life. A domain's own code gives it to anyone else by
    `erx:export({domain, Id}, [spawn], Peer)`; the system domain gives it
    to no domain, and a spawn toward it fails in step 1, in the caller's
    runtime ([Frames](#frames), The system domain serves no spawn). Without it, the funnel answers
@@ -2950,9 +2954,10 @@ relays only the code server's report.
 
 | Message | Direction | Meaning |
 | --- | --- | --- |
-| `{erx_connection_up, Peer, PeerNode, Side, PeerSide, PeerBell, Label, OutSize, InSize, Area, Spawn}` | domain pid to agent | a connection to domain `Peer`, node `PeerNode`, exists: the capability slots of the domain's side, the peer's side and the peer's bell, the label the domain's own bell is bound with, the data areas' sizes, the domain's own lane first, `Area`, which is `none` or `{Slot, Bytes, write | read}` for the connection's pixel area ([design-display.md](design-display.md#the-pixel-area)), and `Spawn`, `true` when the peer's code facet's scope holds the domain ([design-root-session.md](design-root-session.md#spawn-follows-the-code-scope)); the agent maps the sides and the area, the area read-write when it writes it and read-only when it reads it, exports the domain's name with `spawn` to the peer when `Spawn` is `true`, opens the port, brings the entry up, hands the connection to a setup process waiting for `PeerNode` if there is one, and answers `connection_mapped` |
-| `{erx_introduce, Name}` | the carrier's setup process to domain pid | asks for a connection to the live domain bound to the node name `Name`, a binary; the domain pid passes it to the domain service with its own domain's id, and the answer is an `erx_connection_up` or `{erx_introduce_refused, Name}` ([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)) |
-| `{erx_introduce_refused, Name}` | domain pid to the setup process | no introduction: no live domain holds `Name`, it is the system domain's node, the requester's code facet's scope does not hold it, or either side is at its `connections` limit |
+| `{erx_connection_up, Peer, PeerNode, Side, PeerSide, PeerBell, Label, OutSize, InSize, Area, Spawn}` | domain pid to agent | a connection to domain `Peer`, node `PeerNode`, exists: the capability slots of the domain's side, the peer's side and the peer's bell, the label the domain's own bell is bound with, the data areas' sizes, the domain's own lane first, `Area`, which is `none` or `{Slot, Bytes, write | read}` for the connection's pixel area ([design-display.md](design-display.md#the-pixel-area)), and `Spawn`, `true` when `erx_domain_core:spawn_granted/3` lets the peer spawn into the domain ([design-root-session.md](design-root-session.md#spawn-follows-load-authority)); the agent maps the sides and the area, the area read-write when it writes it and read-only when it reads it, opens the port with `Spawn` among its words, so that `setnode/3` writes the peer's spawn hold before the entry is connected, hands the port to `net_kernel` on the accepted path, which gives it any entry pending for `PeerNode`, and answers `connection_mapped` once the entry is up |
+| `{erx_spawn_grant, Peer, Spawn}` | domain pid to agent | `spawn_granted/3`'s answer for `Peer` on a connection that is up has changed; the agent sets the peer's hold on the domain's name to exactly `[spawn]` or `[]` with `erx:export/3`, and drops and counts the record for a peer whose connection it does not hold up |
+| `{erx_introduce, Name}` | agent to domain pid | the carrier's request, for a setup process of the domain, for a connection to the live domain bound to the node name `Name`, a binary of at most 255 bytes; the domain pid admits one outstanding request of its domain, drops and counts any other, and passes it to the domain service with its own domain's id ([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)) |
+| `{erx_introduce_answer, Result}` | domain pid to agent | the answer to the outstanding `erx_introduce`, once for each request, in order: `introduced` once the connection is up or one already joined the two, `refused` when no live domain holds `Name`, it is the system domain's node or the requester's own, `spawn_granted/3` refuses it, either side is at its `connections` limit, or the introduction's plan fails |
 | `{erx_connection_mapped, Peer}` | agent to domain pid | the domain has mapped the connection's objects and its entry is up |
 | `{erx_connection_down, Peer, Reason}` | domain pid to agent | the connection is going away, `Reason` being `{domain_down, D, Info}` or `noconnection`; the agent has the port finish at the lane's current position, ends it with `Reason`, which fires its links and monitors with it, unmaps, closes and answers `connection_unmapped`; about a connection the domain has already lost, which it ended from its side while the record was on its way, the agent answers `connection_unmapped` at once, since it has unmapped |
 | `{erx_connection_unmapped, Peer}` | agent to domain pid | the domain has unmapped the connection's objects and closed its capabilities |
@@ -3205,7 +3210,7 @@ domain](#domain-ids-pids-and-references)):
 | Behaviour | Across domains |
 | --- | --- |
 | A pid's, reference's or port's text | `<D.N.S>`, `#Ref<D.a.b.c.d>` and `#Port<D.N>` with the owner's domain id, local ones included, where stock ERTS prints 0 for its own node and an index of the node name for another; `list_to_pid/1` and its kin read `D` the same way, and a `D` that is neither the domain's own nor a connected domain's is `badarg` |
-| `net_kernel:connect_node/1`, and a send, link, monitor or spawn toward a node of the machine the domain has no connection with | asks the system domain for an introduction, which it makes for a domain the caller's code facet's scope holds ([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)); otherwise fails as toward a node that cannot be reached: only the system domain makes connections, by introduction; no cookie or handshake plays a part |
+| `net_kernel:connect_node/1`, and a send, link, monitor or spawn toward a node of the machine the domain has no connection with | asks the system domain for an introduction, which it makes for a domain the caller may load code into ([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)); otherwise fails as toward a node that cannot be reached: only the system domain makes connections, by introduction; no cookie or handshake plays a part |
 | A pid, reference or alias of another domain | carries no authority of its own: one the owning domain never exported toward the holder's domain behaves as a dead process |
 | A pid a third domain passed on | behaves as a dead process until its own domain hands it out or exports it |
 | A pid, reference or alias of another machine in a frame to another domain | the frame is malformed and ends the connection; an exposed domain stands a local process in for a remote one ([An exposed domain](#domain-ids-pids-and-references)) |
@@ -3219,7 +3224,7 @@ domain](#domain-ids-pids-and-references)):
 | A process spawned into another domain, by `spawn/4`, `spawn_request`, `erpc` or `rpc` | its group leader is that domain's `init`, which relays io to the domain's `user`, never the caller's group leader; so `erpc:call(N, io, format, ...)` and `rpc:call(N, io, format, ...)` print on `N`'s own standard output, not the caller's, and a shell started on another domain's node, `-remsh` style, does not work. stock `rpc` already runs a call under the target node's `user`, or a proxy for it, when a caller with no io server of its own, a hidden C node, asks for that (`otp/lib/kernel/src/rpc.erl:260-270`, `325-335`) |
 | An io request to an io server of another domain, its pid handed across | the server takes the request as an unknown message, and the caller waits until the server ends |
 | `rpc:call/4,5`, `rpc:cast/4`, `rpc:multicall`, `rpc:async_call/4` and `erpc` | work through `spawn_request` wherever the caller's domain may spawn in the target, and fail as such a spawn does elsewhere |
-| `net_adm:ping/1` toward a node of the machine | answers from `nodes()` after `net_kernel:connect_node/1`: `pong` for `node()` and every connected domain, the one just introduced included, `pang` for any other, with no call to the peer and no disconnect, since a connection exists only by introduction ([design-runtime.md](design-runtime.md#the-edits-outside-syserxos)); `erlang:disconnect_node/1` of the system domain's node keeps its meaning, and the domain's system connection ends and with it the domain |
+| `net_adm:ping/1` toward a node of the machine | answers from `nodes()` after `net_kernel:connect_node/1`: `pong` for `node()` and every connected domain, the one just introduced included, `pang` for any other, with no call to the peer and no disconnect, since a connection exists only by introduction (edit 28 of [design-runtime.md](design-runtime.md#the-edits-outside-syserxos)); `pong` says the two are connected, not that the caller may spawn there; `erlang:disconnect_node/1` of the system domain's node keeps its meaning, and the domain's system connection ends and with it the domain |
 | `rpc:block_call/4,5`, `rpc:abcast/2,3`, `rpc:sbcast/2,3`, `rpc:server_call/4` and `rpc:multi_server_call/2,3` toward another domain | each sends to a registered name (`rex` or the caller's), which never crosses: `block_call` returns `{badrpc, {'EXIT', {noproc, _}}}`; `abcast` writes no frame; `sbcast` and `multi_server_call` list the domain among the bad nodes; `server_call` returns `{error, nodedown}` |
 | `net_ticktime` and tick supervision | no tick supervises a connection between domains: a peer silent past `net_ticktime`, or starved of CPU that long, stays connected, and no connection ends with `net_tick_timeout` |
 | A link, monitor or pending spawn toward a process of a domain that dies | fires, or fails the spawn, with `{domain_down, D, Info}` instead of `noconnection` (edit 56 of [design-runtime.md](design-runtime.md#the-edits-outside-syserxos)) |
@@ -3233,7 +3238,7 @@ domain](#domain-ids-pids-and-references)):
 | A message carrying pids of the sender's domain | each the receiver does not yet hold is exported toward it with `send`, which covers messages and monitors; `link` and `exit` on it need an explicit export by its owner, where stock Erlang lets a process link to and exit any pid it knows; pids of other domains in it stay data |
 | A pid or alias of the sender's domain beyond the sender's `exports` | travels, and behaves at the receiver as a dead process; `erx:export/3` returns `{error, system_limit}` |
 | `group_leader(GL, Pid)` with `GL` or `Pid` of another domain | `badarg` in the caller's runtime, whatever it holds, and no frame is written: no group leader crosses a domain |
-| A spawn, `erpc` call or `rpc` call into a domain that has not exported `spawn` to the caller's domain, the system domain among them, which exports it to none | fails with `noconnection`, as a spawn into a domain that has died; `rpc:call/4` returns `{badrpc, nodedown}`; no child runs. A domain exports `spawn` to the system domain, to its spawner, and to each domain whose code facet's scope holds it ([design-root-session.md](design-root-session.md#spawn-follows-the-code-scope)) |
+| A spawn, `erpc` call or `rpc` call into a domain that has not exported `spawn` to the caller's domain, the system domain among them, which exports it to none | fails with `noconnection`, as a spawn into a domain that has died; `rpc:call/4` returns `{badrpc, nodedown}`; no child runs. A domain exports `spawn` to the system domain, to its creator, and to each domain whose code facet may load code into it, and its own code may export it to others ([design-root-session.md](design-root-session.md#spawn-follows-load-authority)) |
 | A spawn into a domain whose export table is full | fails with `system_limit`, and no child runs |
 | A spawn request the target leaves unanswered | waits, as at a connected node that does not answer; the caller's timeout is `spawn_request/5`'s monitor or `spawn_request_abandon/1` |
 | A message larger than `ERX_FRAME_MAX` | the send fails with `system_limit`; larger data goes in chunks or through a memory object |
@@ -3610,8 +3615,8 @@ that never answer. Seeded failures:
   under which it passes);
 * node identity: `node()`, `nodes()`, `monitor_node/2` and
   `net_kernel:monitor_nodes/1` track introductions and ends, and
-  `net_kernel:connect_node/1` toward an unconnected domain outside the
-  caller's code facet's scope returns `false` (seeded: a carrier whose
+  `net_kernel:connect_node/1` toward an unconnected domain the caller
+  may not load code into returns `false` (seeded: a carrier whose
   setup reports success); a monitor of a remote
   process fires with its exit reason while the connection stays up
   (seeded: the flag set without `DIST_MONITOR_NAME`, under which it fires

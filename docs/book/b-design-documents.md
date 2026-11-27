@@ -142,7 +142,7 @@ gives the question the document settles.
 | [design-crypto.md](../design-crypto.md) | Cryptography: OpenSSL in the runtime images, OTP's crypto applications, HTTPS clients |
 | [design-ssh.md](../design-ssh.md) | SSH: the SSH domain, logins, keys and channels |
 | [design-login.md](../design-login.md) | Logging in through a front end: the one `login` facet for SSH, the web and `bleuart`'s root line |
-| [design-root-session.md](../design-root-session.md) | Root's session: administering the machine from a session domain, spawn by the code scope, the console line from boot and the rescue shell |
+| [design-root-session.md](../design-root-session.md) | Root's session: administering the machine from a session domain, spawn by load authority, the console line from boot and the rescue shell |
 | [design-shell.md](../design-shell.md) | The command shell: rc's language, the command namespace, text pipelines, job control |
 | [design-vi.md](../design-vi.md) | evi, the screen editor run as `vi` |
 | [design-live.md](../design-live.md) | The live machine: console, ttys, attributed text, the inspector and `/proc`, tracing, the code store, the host link |
@@ -282,7 +282,7 @@ read next" names.
 | [7](07-one-source.md) | design-generation.md; design-abi.md; design-system.md (the manifest); design-device-dma.md; design-verification.md |
 | [8](08-kernel-interface.md) | design-fiasco.md; design-runtime.md |
 | [9](09-processes.md) | design-scheduler.md; design-fiasco.md (the scheduler on Fiasco); design-runtime.md; research-hierarchical-scheduling.md |
-| [10](10-domains.md) | design-domains.md; design-runtime.md; design-system.md; design-root-session.md (spawn and the code scope) |
+| [10](10-domains.md) | design-domains.md; design-runtime.md; design-system.md; design-root-session.md (spawn and load authority) |
 | [11](11-security.md) | design.md (Security); design-fiasco.md (security on Fiasco, rights); design-domains.md; design-files.md; design-time.md (who may set it); design-system.md (the vault); design-live.md (escape rules) |
 | [12](12-memory.md) | design-fiasco.md (memory and budgets); design-system.md |
 | [13](13-native-programs.md) | design-programs.md; design-pipes.md; design-shell.md; design-fiasco.md (vCPU upcalls on Fiasco) |

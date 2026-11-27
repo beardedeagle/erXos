@@ -523,6 +523,16 @@ trap exits the exit stock gives it for a dead remote pid.
 67. `erlang:send/3` takes the option `notify` beside `nosuspend`: a sender
 the busy check refuses gets exactly one `{erx_lane_ready, Node}`, where a
 suspended sender would resume ([Connections in ERTS](#connections-in-erts)).
+84\. `net_kernel` gives an accepted connection to a node the `erx` carrier
+selects the node's entry pending under a setup process, ending that process
+with `remarked`, whatever the two node names; stock compares them and may
+refuse the accepted connection with `nok_pending` instead. Two domains have
+one connection, made by one party, the system domain, so there is no
+second handshake to choose against, and the accepted connection is the one
+`erx_dist:setup/5`'s process asked for or one made at the same moment for
+another reason; the entry keeps its connection id and its waiters
+([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)).
+A node of another carrier keeps stock's arbitration.
 83\. No group leader crosses a domain. A child spawned by a
 `SPAWN_REQUEST` from another domain of this machine takes this domain's
 `init` as its group leader, whatever the request names, in `dist.c`'s
@@ -562,12 +572,16 @@ answers `{badrpc, nodedown}` and `rpc:multicall` counts a bad node. Raw
 links, monitors and `spawn_request` replies keep the reason. Each matches the
 shape alone, and any process can make a monitored process exit with it, as
 with `noconnection`, so the result tells a caller no more than stock's does.
-28. `net_adm:ping/1` toward a node at this machine's host name answers
-`pong` when the node is `node()` or a member of `nodes()` and `pang`
-otherwise, and never calls `net_kernel` or disconnects the node as stock
-does after a failure: a connection between domains exists only by
-introduction, so a ping of an unconnected domain has nothing to try. A ping
-of another machine's node is stock's.
+28. `net_adm:ping/1` toward a node at this machine's host name calls
+`net_kernel:connect_node/1`, which asks the system domain for an
+introduction when the two are not connected, then answers `pong` when the
+node is `node()` or a member of `nodes()` and `pang` otherwise, and never
+calls the peer's `net_kernel` or disconnects the node as stock does after a
+failure: a connection between domains exists only by introduction, so a
+ping has nothing to try beyond asking for one. `pong` says the two domains
+are connected, not that the caller may spawn in the peer
+([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)).
+A ping of another machine's node is stock's.
 
 **References** ([Unguessable references](#unguessable-references)).
 17\. A reference's identity is four words from `erx_ref_permute`, from one
@@ -913,7 +927,7 @@ the work. ERTS's Erlang-visible behaviour is checked against stock OTP
 | **R4.** Code is executed only from memory mapped executable, never writable in the same mapping, and only after its runtime made it coherent | BeamAsm writes through the writable mapping of a JIT object and publishes through ERTS's code barrier, which makes every scheduler execute an instruction barrier before the code is reachable; the kernel refuses writable and executable together (K8) | publishing before the barrier completes | ERTS's code-loading tests under BeamAsm on four CPUs, with reloads in a loop |
 | **R5.** A domain's runtime spends only its own budget and grant | every page it uses is committed in its own space and charged to its budget; every thread is in its own group or a child of it | none within the runtime: both are kernel-enforced | the kernel's tests; a test domain that exhausts its budget and its grant |
 | **R6.** A frame reaches ERTS's distribution code only after the funnel accepted it against the export table on the lane it arrived on | the lane port's input task, which ERTS runs under the port's lock, is the only caller of `erts_net_message`, and it calls it only with a frame the funnel returned as accepted, or to have ERTS send the answer or deliver the over-limit exit the funnel chose for a frame it judged; the funnel is the only reader of a lane's ring; the peer's identity is the lane's, never a field of the frame | a second caller of `erts_net_message`; a read of a ring outside the funnel; a frame handed on after a refusal | source checks for both chokepoints, each with a seeded violation; the hostile-peer corpus of [design-domains.md](design-domains.md#the-funnel) replayed into a lane |
-| **R7.** The export table is written at exactly three sites, each an act of the name's owner, and a holder ends with its process or alias | the holders are a field of the name's own record; the writes are the encoder's (edit 8), which adds a peer with `send` alone and only where it holds nothing yet, the spawn-into path's, which gives the spawner every right on its child, and `erx:export/3`'s, which a process of the owning domain calls to set a peer's rights on one of its own names exactly; the only clears are at process exit (edit 13), at an alias's end (edit 14), when its origin monitor leaves its monitor tree or `unalias/1` clears it, which are the one exit path ERTS has and the monitor tree's own functions, and at a connection's end | a fourth writer; an encode that widens a holder's rights; a write on a name the domain does not own; an exit path that skips the clear | a source check that only the three functions write holders, with a seeded fourth; a test that a pid encoded for a peer gives it `send` alone, and that one exported narrowly with `erx:export/3` and encoded again keeps the narrow rights; a test that a frame to an exited pid is answered as to a dead process |
+| **R7.** The export table is written at exactly three sites, each an act of the name's owner, and a holder ends with its process or alias | the holders are a field of the name's own record; the writes are the encoder's (edit 8), which adds a peer with `send` alone and only where it holds nothing yet, the spawn-into path's, which gives the spawner every right on its child, and `erx:export/3`'s, which a process of the owning domain calls to set a peer's rights on one of its own names exactly, and which `setnode/3` makes for the domain's name from the spawn grant of the lane port it connects; the only clears are at process exit (edit 13), at an alias's end (edit 14), when its origin monitor leaves its monitor tree or `unalias/1` clears it, which are the one exit path ERTS has and the monitor tree's own functions, and at a connection's end | a fourth writer; an encode that widens a holder's rights; a write on a name the domain does not own; an exit path that skips the clear | a source check that only the three functions write holders, with a seeded fourth; a test that a pid encoded for a peer gives it `send` alone, and that one exported narrowly with `erx:export/3` and encoded again keeps the narrow rights; a test that a frame to an exited pid is answered as to a dead process |
 | **R8.** No device address the runtime gives a device names memory the domain does not hold, and none is reused while the device may still hold it | the device NIF builds every address from the record's memory object and an offset, checked against the object, and alone writes one: a register the SVD source marks `ownedByNif` refuses `write/3` and `write_field/4`, and every address in what `post/4` writes is one the NIF computed, since it takes only bytes, lengths, which segments the device writes and regions of the record, never an address, a descriptor field or a flag. A request's own bytes are the driver's: a device whose requests carry addresses, as virtio-gpu's do, reads where those bytes point, and only the device's DMA window bounds that, so a confined device reads only memory the domain holds. A chain's buffer is its head descriptor's, so no two chains in flight share one. Pools and queues are state of the device's record in the NIF for the boot, never of a process, so a driver's crash frees nothing; a posted buffer returns to its pool only through the device's completion or at `negotiate/2`, and after a driver's exit the NIF posts nothing on the device until `negotiate/2`; an unconfined device's memory is the system domain's for the boot and never freed, and a confined device's is freed only after the kernel unbinds it from the device's window | a raw address or offset accepted from Erlang; an address register or an addressing flag written from Erlang; a pool or queue freed with the process that made it; a posted buffer returned to its pool before its completion or a reset; a post after a driver's exit and before `negotiate/2` | the NIF's property tests over post, complete, crash and reset sequences on the hosted backend; a seeded return of a posted buffer before its completion, a seeded post before `negotiate/2`, a seeded write of an owned register and a seeded pool owned by a process each fail the test |
 | **R9.** No binary aliases memory a device can write | `complete/2` copies each buffer's returned bytes into a fresh binary and returns the buffer to its pool, and the NIF makes no binary over a pool | a resource binary over a pool buffer | a model device on the hosted backend that rewrites a buffer after its completion, after which the binary `complete/2` returned is unchanged |
 | **R10.** The system domain holds no generated machine code, no JIT object, no C++ and no OpenSSL | it runs the system image, of the interpreter build, built without BeamAsm, asmjit, libc++ and libc++abi and linked without `libcrypto`, whose manifest carries no `ERX_IMAGE_JIT`, so its space allows no JIT object and the kernel refuses it one (K8; [design-kernel.md](design-kernel.md#image-manifests)) | a symbol of BeamAsm, asmjit, libc++ or `libcrypto` linked into the system image; a root image marked `ERX_IMAGE_JIT` | the build check on the system image's symbols, which a seeded asmjit object fails, and for `libcrypto` the system image's link list, which names its own static NIF table and none of OpenSSL's or `crypto`'s, so a second table fails its link ([design-crypto.md](design-crypto.md#verification)); the same check of BeamAsm, asmjit and libc++ on the interpreter image; the packer's refusal of a root image marked for JIT, which a seeded manifest exercises; a boot test in which a NIF of the system domain asks for a JIT object and gets the kernel's refusal |
@@ -1461,11 +1475,13 @@ system`, whose open reads every value from the page, and the system domain
 holds `spawn` on the domain from its first frame. A send, link, monitor or
 spawn toward a domain this domain has no connection with is one toward a
 node that is not connected: ERTS asks `net_kernel` to connect, and
-`erx_dist:setup/5` asks the domain's domain pid for an introduction,
-since only the system domain makes connections. The system domain makes
-it for a domain the requester's code facet's scope holds, and the setup
-process completes the connection it makes, so what ERTS queued on the
-pending connection goes out on it; otherwise ERTS answers
+`erx_dist:setup/5`'s process asks the domain's agent to request an
+introduction from the system domain, since only the system domain makes
+connections. The system domain makes it for a domain the requester may
+load code into; the connection reaches `net_kernel` on the accepted
+path like every other, and `net_kernel` gives it the pending entry
+(edit 84), so what ERTS queued on that entry goes out on it; otherwise
+ERTS answers
 `noconnection`, drops the message, or fails the spawn, exactly as for a
 node it cannot reach
 ([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)).
@@ -1788,15 +1804,23 @@ the outcome nor its timing tells the peer whether the target lives.
    `erx:export(Name, Rights, Peer)`, widening or narrowing. Only the
    owner grants: no other site writes a holder, and no frame from a peer
    does. A domain's runtime exports `init` with `send` and the domain's
-   name with `spawn` to the system domain and to the domain's spawner,
-   both named in its boot information, before it reads its first frame,
-   which is how stock `spawn_opt/5` and `spawn_request` with the domain's
-   node name reach every domain the system domain created and how a
-   spawner reaches the domain it asked for; the connection agent exports
-   it to a peer whose `erx_connection_up` carries the spawn grant, before
-   it hands that connection to `net_kernel`
-   ([design-root-session.md](design-root-session.md#spawn-follows-the-code-scope));
-   and to no other peer unless the release's boot script says so.
+   name with `spawn` to the system domain, named in its boot information,
+   before it reads its first frame, which is how stock `spawn_opt/5` and
+   `spawn_request` with the domain's node name reach every domain the
+   system domain created; it exports `init` with `send` to the domain's
+   spawner, also named there; and it gives the domain's name `spawn` to
+   each peer whose `erx_connection_up` carries the spawn grant, the
+   spawner's among them, which is how a spawner reaches the domain it
+   asked for. That hold is written by `setnode/3`: the agent opens the
+   connection's lane port with the grant among the open's words, and
+   `setnode/3`, as it gives the port the connection's serial and takes the
+   creation from it, writes the peer's hold with that serial before the entry is
+   connected and before the port controls it, so the funnel never reads
+   a frame of the peer's without it. The agent sets the hold again on
+   each `erx_spawn_grant` the system domain sends for a connection that
+   is up
+   ([design-root-session.md](design-root-session.md#spawn-follows-load-authority)).
+   No other peer holds `spawn` unless the release's boot script says so.
 
 Holders end with their name: a process's exit clears its holders (edit
 13), an alias's deactivation, under OTP's own alias rules, clears the
@@ -4419,10 +4443,10 @@ Everything not listed behaves as stock OTP 29.1.2.
 | `io:get_line`, `io:get_chars`, `io:get_password`, `io:read`, `io:fread` and every other input request, and `io:setopts`, sent to a command shell's group, the group leader of the commands it runs, by any process but that shell | `{error, enotsup}`, where stock's group would read the terminal: a command reads its standard input through `erx_cmd` (edit 74, [design-shell.md](design-shell.md#compatibility-and-migration)); in the Erlang shell, `erl`, they read as on stock |
 | `{requests, Reqs}` sent to any group, `Reqs` holding an input request or a `setopts` | `{error, request}`, where stock's group exits with `case_clause` and takes its shell with it (edit 74) |
 | `node/0`, `node/1`, `nodes/0,1`, `erlang:system_info(creation)` | stock semantics: the domain is the node `<id>@<host>` with its domain id as creation, a pid's node is its domain's, and `nodes()` lists the domains this domain is connected to ([Connections in ERTS](#connections-in-erts)) |
-| distribution | `net_kernel` runs in every domain with the `erx` carrier, no port mapper and no cookie; a send, link, monitor or spawn toward a domain this domain has no connection with asks the system domain for an introduction, which it makes for a domain the caller's code facet's scope holds, and otherwise behaves as toward a node that cannot be reached, since `erx_dist` makes no connection of its own ([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)); `monitor_node/2`, `net_kernel:monitor_nodes/1` and `erlang:disconnect_node/1` keep their stock semantics; an exposed domain reaches other machines over the network service under the same name ([design-domains.md](design-domains.md#domain-ids-pids-and-references)) |
+| distribution | `net_kernel` runs in every domain with the `erx` carrier, no port mapper and no cookie; a send, link, monitor or spawn toward a domain this domain has no connection with asks the system domain for an introduction, which it makes for a domain the caller may load code into, and otherwise behaves as toward a node that cannot be reached, since `erx_dist` makes no connection of its own ([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)); `monitor_node/2`, `net_kernel:monitor_nodes/1` and `erlang:disconnect_node/1` keep their stock semantics; an exposed domain reaches other machines over the network service under the same name ([design-domains.md](design-domains.md#domain-ids-pids-and-references)) |
 | `net_ticktime`, `net_kernel:set_net_ticktime/1,2`, the `net_tick_timeout` reason | a connection between domains has no tick supervision: the carrier reports no ticks, `net_kernel`'s tick timer does not apply to it, and a peer silent past `net_ticktime`, or starved of CPU that long, stays connected ([Connections in ERTS](#connections-in-erts)); the settings keep their stock meaning for the connections of other carriers |
 | `rpc:call/4,5`, `rpc:cast/4`, `rpc:multicall`, `rpc:async_call/4`, `erpc` | work toward a domain where the caller may spawn, since they run through `spawn_request`, which the frame grammar carries; toward any other domain the call fails as a spawn into it does, with `noconnection` |
-| `net_adm:ping/1` toward a node of the machine | `pong` when the node is `node()` or in `nodes()`, `pang` otherwise, from that list alone: no call to the peer's `net_kernel` and no disconnect (edit 28). `erlang:disconnect_node/1` of the system domain's node keeps its meaning: the domain's system connection ends, and with it the domain |
+| `net_adm:ping/1` toward a node of the machine | after `net_kernel:connect_node/1`, `pong` when the node is `node()` or in `nodes()`, `pang` otherwise, from that list alone: no call to the peer's `net_kernel` and no disconnect, and `pong` grants no spawn (edit 28). `erlang:disconnect_node/1` of the system domain's node keeps its meaning: the domain's system connection ends, and with it the domain |
 | `rpc:block_call/4,5`, `rpc:abcast/2,3`, `rpc:sbcast/2,3`, `rpc:server_call/4`, `rpc:multi_server_call/2,3` toward another domain | they address a registered name (`rex` or the caller's), which never crosses a domain: `block_call` returns `{badrpc, {'EXIT', {noproc, _}}}`; `abcast` writes no frame; `sbcast` and `multi_server_call` list the domain among the bad nodes; `server_call` returns `{error, nodedown}` ([design-domains.md](design-domains.md#compatibility-and-migration)) |
 | `global`, `pg` | see only the local node: neither spans domains, by design. A name registry shared across domains would let any domain register or join any name, so a send to a registered name (`REG_SEND`) is outside the frame grammar ([design-domains.md](design-domains.md#the-funnel)): `{Name, Node} ! Msg` toward another domain is dropped at the sender, and `monitor(process, {Name, Node})` gets a `DOWN` with reason `noproc` at once. A name one domain offers another is an export its owner's runtime writes ([design-domains.md](design-domains.md#exports)). `kernel`'s `connect_all` is `false` in every erXos release, so `global` attempts no fully connected network and disconnects no node |
 | a message larger than the connection's lane allows | `system_limit` from the send, ERTS's own too-large path |
