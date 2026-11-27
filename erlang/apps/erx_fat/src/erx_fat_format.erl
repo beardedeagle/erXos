@@ -293,14 +293,19 @@ reserved(#{}) -> default.
 %% metadata and clusters of the smallest FAT16 volume, FAT16 below those of the
 %% largest, with the reserved count -r gives or one sector, and FAT16's root.
 type_by_size(Size, PerCluster, Fats, Reserved) ->
-    Before = case Reserved of {given, R} -> R; default -> 1 end + root_sectors(16),
-    Smallest = Before + fat_sectors(16, ?ERX_FAT16_CLUSTERS_MIN) * Fats + ?ERX_FAT16_CLUSTERS_MIN * PerCluster,
-    Largest = Before + fat_sectors(16, ?MAX_CLUSTERS_16) * Fats + (?MAX_CLUSTERS_16 + 1) * PerCluster,
+    {Smallest, Largest} = fat16_sizes(PerCluster, Fats, Reserved),
     if
         Size < Smallest -> refuse({fat12, none});
         Size < Largest -> 16;
         true -> 32
     end.
+
+%% The sizes between which FreeBSD chooses FAT16: the metadata and clusters of the
+%% smallest FAT16 volume, and those of the largest.
+fat16_sizes(PerCluster, Fats, Reserved) ->
+    Before = case Reserved of {given, R} -> R; default -> 1 end + root_sectors(16),
+    {Before + fat_sectors(16, ?ERX_FAT16_CLUSTERS_MIN) * Fats + ?ERX_FAT16_CLUSTERS_MIN * PerCluster,
+     Before + fat_sectors(16, ?MAX_CLUSTERS_16) * Fats + (?MAX_CLUSTERS_16 + 1) * PerCluster}.
 
 %% The sectors of a FAT numbering Clusters clusters and the reserved entries
 %% (mkfs_msdos.c:554-555), counted in nibbles as FreeBSD counts them.
@@ -576,19 +581,26 @@ The FAT12 refusal with the form that works (docs/design-newfs-msdos.md, "Where
 FreeBSD would choose FAT12"), for Options on a file of Sectors sectors, which
 layout/2 refused as `{fat12, none}`: the largest cluster size at which Accepts
 takes `-F 16` with the other options; or else the smallest volume of more sectors
-than this one that Accepts takes with `-F 16 -c 1`, or `none` below 2^32. Accepts
+than this one that Accepts takes with `-F 16 -c 1`, or `none` if no volume up to
+FreeBSD's largest FAT16 volume of 1-sector clusters is accepted. Accepts
 is the command's whole decision, the readers' verdict included, so the answer is
 one that is accepted when run.
 """.
 -spec fat16_hint(options(), pos_integer(), fun((options(), pos_integer()) -> boolean())) -> refusal().
 fat16_hint(Options, Sectors, Accepts) ->
     Sixteen = (maps:without([info_sector, backup_sector], Options))#{fat_type => 16},
-    case [C || C <- cluster_sizes(), Accepts(Sixteen#{cluster => {c, C}}, Sectors)] of
-        [Largest | _] ->
+    case lists:search(fun(C) -> Accepts(Sixteen#{cluster => {c, C}}, Sectors) end, cluster_sizes()) of
+        {value, Largest} ->
             {fat12, {cluster, Largest}};
-        [] ->
+        false ->
             Size = maps:get(size, Options, Sectors),
-            {fat12, {size, Size, smallest(maps:remove(size, Sixteen#{cluster => {c, 1}}), Size + 1, Accepts)}}
+            {_Smallest, Last} = fat16_sizes(1, fats(Options), reserved(Options)),
+            Sizes = lists:seq(Size + 1, max(Size, Last)),
+            One = maps:remove(size, Sixteen#{cluster => {c, 1}}),
+            {fat12, {size, Size, case lists:search(fun(S) -> Accepts(One, S) end, Sizes) of
+                                     {value, Smallest} -> Smallest;
+                                     false -> none
+                                 end}}
     end.
 
 %% Every cluster size newfs_msdos makes, the largest first.
@@ -597,9 +609,3 @@ cluster_sizes() -> halvings(?CLUSTER_SECTORS_MAX).
 halvings(1) -> [1];
 halvings(N) -> [N | halvings(N div 2)].
 
-smallest(_Options, Size, _Accepts) when Size > ?SECTORS_MAX -> none;
-smallest(Options, Size, Accepts) ->
-    case Accepts(Options, Size) of
-        true -> Size;
-        false -> smallest(Options, Size + 1, Accepts)
-    end.

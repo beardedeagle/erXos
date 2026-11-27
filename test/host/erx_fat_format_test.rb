@@ -50,7 +50,7 @@ class ErxFatFormatTest < Minitest::Test
               from: '(Sec bsl 8 bor (Micro div 10))', to: '(Sec bsl 8 + Micro div 10)',
               caught_by: 'the_volume_id_is_freebsds_formula_test'),
     Fault.new(name: 'the size search answering one sector too many', file: FORMAT,
-              from: "        true -> Size;\n        false -> smallest(", to: "        true -> Size + 1;\n        false -> smallest(",
+              from: "{value, Smallest} -> Smallest;", to: "{value, Smallest} -> Smallest + 1;",
               caught_by: 'fat12s_refusal_names_the_fat16_form_that_works_test'),
     Fault.new(name: "the written set without the probe's sectors", file: FORMAT,
               from: 'lists:usort([N || N <- Probe, N >= Extent])', to: 'lists:usort([N || N <- Probe, N < 0])',
