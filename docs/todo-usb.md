@@ -8,23 +8,25 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [High] USB on the Raspberry Pi 4, a write to a Bulk-Only stick lands the wrong bytes and never completes
   (`erx_xhci` and the VL805, the bulk-out data phase): the
   stick, high speed behind the board's USB 2 hub, takes every CBW and every read, but not a write's data.
-  The BOT engine's step trace (logged when recovery fails) shows the controller completing the data
-  phase within a millisecond, as moved, and the stick then never giving that command's CSW: a 512-byte
-  write to sector 100000 had its CSW stalled 190 ms later and, after the clear, not answered in 8 s; a
-  4 KiB write to sector 200000 had its CSW not answered in 8 s, and after reset recovery the resent
-  write's CSW failed the check. After the reboot sector 100000 held zeros, not the written pattern. The
-  stick acts as though the data packets never reached it as data while the controller reports them
-  sent, which fits a bulk-out data toggle out of step for the packet after a CBW (a stick drops a packet
-  with the toggle it last took as a repeat and acknowledges it), and fits the scratch volume's first FAT
-  sector holding a copy of a sector written two writes earlier (the stick committing its own stale
-  buffer). The bulk-out buffer's cache maintenance is not the cause on the reading of the code: the
-  publication cleans the whole buffer after its fill and before the publish barrier, the activation and
-  the doorbell (`erx_device_sequencer.c` `erx_dma_publish`, `erx_device.c` `apply_memory` and
-  `trb_ring_run`), and the CBW takes the same path and buffer. Next on the board: the CSW's tag and
-  status on a failed check, the bulk-out endpoint context the controller holds (packet size, burst,
-  state) after the hang, and the same stick on the same port under another system netbooted on the
-  board, to tell a VL805 or hub behaviour from erXos's. QEMU's controller writes right. Board logs:
-  `~/erxos-history/pi-stick-2026-11-27` and `~/erxos-history/pi-stick-write-2026-11-27`.
+  The stick drops the first data packet of every write: a 4 KiB write of eight labelled
+  blocks to sector 500000 left blocks 1 to 7 at offsets 0 to 3583 and, at 3584, the CBW of
+  the write resent after reset recovery. So the stick acknowledged block 0 and discarded
+  it as a repeat, as a device does a packet with the data toggle it last took (USB 2.0,
+  data toggle synchronization), waited for 512 more bytes, never gave the CSW, and took the next CBW and the
+  start of the resent data as the rest. The host's bulk-out toggle did not advance after
+  the write's CBW. Reads and CBWs are unaffected because no OUT packet follows a read's
+  CBW within its command. The hardware writes right: the same stick on the same port under
+  Linux netbooted on the board writes and reads back 512 B, 4 KiB, 64 KiB and 1 MiB. Ruled
+  out: cache maintenance of the bulk-out buffer, and the bulk endpoint context's Max ESIT
+  Payload (erXos writes the packet size where FreeBSD writes 0, xhci.c:2525-2537; 0 fails
+  the same way on the board). Next, in order: Configure Endpoint drops and adds an idle
+  bulk endpoint in one command at reset recovery, where FreeBSD drops it, then adds it, in
+  two (xhci.c:3940-3970), which may leave the VL805's host toggle out of step with the
+  device's that CLEAR_FEATURE(ENDPOINT_HALT) resets; post the data TD a millisecond after
+  the CBW's completion, to test a race with the stick's NYET to the CBW; compare the Normal
+  TRB's flags (ISP on an OUT TRB) with FreeBSD's. Board logs:
+  `~/erxos-history/pi-stick-2026-11-27`, `~/erxos-history/pi-stick-write-2026-11-27` and
+  `~/erxos-history/pi-stick-toggle-2026-11-27`.
 * [Medium] USB, the Pi 4 stick after a write that is not answered: the bus answers `{shutdown, {reset_port,
   Rung, Reason}}` by resetting the device's port (design-usb.md, "Reattach"), but the stick does not come
   back: addressing after the reset fails with `{address, transaction_error}` and the drive shows `medium
