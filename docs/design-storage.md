@@ -342,7 +342,12 @@ function. On virtio and USB it is 18 s for every request
 time. On the SD controller it is the card's time at the Physical
 Layer's limits plus 1 s for the host: a write of n blocks n x 500 ms of
 busy, a read of n blocks n x 100 ms (4.6.2.1, p.95), and a flush 1 s
-(4.17, p.179), each plus the 1 s. The complete request is counted, from
+(4.17, p.179), each plus the 1 s. A discard's worst case is 18 s
+(`blk_in_flight_ms`) on every transport: virtio bounds no device's
+time, and the SD status's erase timeout, which would bound a card's
+erase, is not read here (*Discards*,
+[The SD host controller](#the-sd-host-controller)), so an SD discard
+waits at most 10 s, as every virtio and USB request does. The complete request is counted, from
 the command to the answer it is given: for a write, its blocks, Auto
 CMD12 and the CMD13 after them (*Reads and writes*,
 [The SD host controller](#the-sd-host-controller)).
@@ -1303,8 +1308,8 @@ standard-capacity card, whose erase granularity its CSD gives
 report `discard => none`. What an erased sector then reads is the card's
 concern: the contract promises a client nothing about it. Whether the
 card's own discard argument would be faster than erase is unverified,
-and so is whether every card erases a 4 MiB unit within the in-flight
-bound: the SD status's ERASE_SIZE, ERASE_TIMEOUT and ERASE_OFFSET
+and so is whether every card erases a 4 MiB unit within a discard's
+worst case, 18 s ([Data model](#data-model)): the SD status's ERASE_SIZE, ERASE_TIMEOUT and ERASE_OFFSET
 (`mmc.c:1326-1328`) give the specification's erase timeout by a formula
 not read here, and the board probe records them with the time one unit's
 erase takes. A card past the bound fails the request as any missed bound
@@ -3832,7 +3837,7 @@ and USB gives the same 10 s and 18 s. Rejected.
 | An SD card loses or tears an acknowledged write, the one-sector rewrite of the boot-selection record included | medium | high | the record changes only at a commit; the power-cut harness covers lost and reordered writes between flushes; each board's port tests what its firmware does with a damaged record; a torn record needs an installation, since no normal boot may rewrite it |
 | On a board, the trial request does not survive the reset that ends a trial, or an unreadable record stops the firmware instead of falling back ([design-platforms.md](design-platforms.md#trial-requests)) | medium | high | each board's port tests the trial path before it accepts updates: a requested trial boots the spare once, a crash or hang in it boots the committed slot, and a damaged record is tried in place; a dropped request shows as a failed trial |
 | A board firmware's watchdog settings do not behave as documented, or are missing ([design-platforms.md](design-platforms.md#the-watchdog)) | medium | medium | each board's port tests a trial whose firmware stage hangs; without them, such a trial needs a power cycle, as U3 states |
-| An SD card's erase of one allocation unit outlasts the 18 s in-flight bound | low | the storage domain restarts at every discard until its intensity ends it | the board probe times one unit's erase and records the SD status's erase fields; a card past the bound is a reason to report `discard => none` for it |
+| An SD card's erase of one allocation unit outlasts a discard's 18 s worst case | low | the storage domain restarts at every discard until its intensity ends it | the board probe times one unit's erase and records the SD status's erase fields; a card past the bound is a reason to report `discard => none` for it |
 | Open: requests above 8 KiB on an SD card. Bergmann's card wrote efficiently only from 64 KB, and ADMA2 and high speed would raise the bus rate; the 16-sector limit is the largest power of two whose write, at the worst case the Physical Layer guarantees, is still issued behind two writes of its length | open | slower writes than the card allows | recommendation: let the card profile measure 8, 16, 32, 64 and 128 KiB writes and each write's busy time; each request's deadlines already follow from its own worst case and `blk_answer_ms`, so a larger limit needs no new bound, only the card's measured busy against the worst case, never a worst case below the specification |
 | Open: the SD card's cache ([Why the cache stays off](#the-sd-host-controller)) | open | A2 cards' small-write figures out of reach | recommendation: keep it off until the card profile shows a gain with one request at a time; turning it on changes the start and the flush alone |
 | The Erlang block driver misses the controller's timing or costs too much of its throughput | medium | slow storage on the boards | `tools/erx bench blk` at gate G9 per controller; completion batching; a per-byte C primitive for the ring work as a measured exception row in the driver table ([design-system.md](design-system.md#the-driver-table)) |

@@ -7,7 +7,8 @@ The SD host controller's pure core (docs/design-storage.md, "The SD host
 controller"): the decode of the `interrupt` word into a closed set of
 events, the SDHCI 3.00 clock divider, one identification command's wait
 (command/1 and command_step/2), and one request's transfer as a state
-machine with the transport contract's deadlines. Nothing here touches a
+machine with the transport contract's deadlines, from its worst case
+(worst_case_ms/1). Nothing here touches a
 device; the device process, erx_blk_sd, reads and writes the registers,
 performs the actions and hands back the events. Tested and fuzzed on the
 host (test/erlang/erx_blk_sd_host_tests.erl and erx_blk_sd_fuzz.erl).
@@ -27,8 +28,8 @@ CMD25, which erx_blk_write builds; `{issue, status}`, CMD13, which
 erx_blk_write builds too;
 `read_block`, 128 words from `data`; `{write_block, Index}`, the request's
 block Index into `data`; and at the end exactly one of `{answer, ok}`,
-`{answer, {error, {device, deadline}}}` for a request that waited past the
-wait limit and was never issued, or `{fail, Detail}`, after which the
+`{answer, {error, {device, deadline}}}` for a request whose worst case no
+longer ends within blk_answer_ms of its acceptance, never issued, or `{fail, Detail}`, after which the
 device process ends. Times are monotonic milliseconds.
 """.
 
@@ -36,21 +37,29 @@ device process ends. Times are monotonic milliseconds.
 -export([inhibited/2, dat0_high/1, base_clock/2, version/1]).
 -export([command/1, command_step/2, awaited/1]).
 -export([new/1, step/2, phase/1, deadline/1]).
--export([max_sectors/0, wait_limit_ms/0, in_flight_ms/0]).
+-export([max_sectors/0, worst_case_ms/1]).
 
 -export_type([event/0, interrupt_event/0, transfer/0, request/0, action/0, command/0, command_action/0]).
 
 -include("generated/erx_abi.hrl").
 -include("generated/erx_hw_sdhci.hrl").
 
-%% The transport contract (docs/design-storage.md, "Data model"; the values are
-%% abi/formats/blk.txt's): a request moves at most blk_sd_max_sectors, whose
-%% write a card within its specification finishes inside both the wait limit
-%% and the in-flight bound; it is issued only within the wait limit of its
-%% acceptance, and one issued must be complete within the in-flight bound.
+%% The transport contract (docs/design-storage.md, "Data model"; the bounds are
+%% abi/formats/blk.txt's): a request moves at most blk_sd_max_sectors and is answered
+%% within blk_answer_ms of its acceptance. It is issued only while its worst case,
+%% counted from the issue, ends before that, and one issued must be complete when its
+%% worst case has passed.
 -define(MAX_SECTORS, ?ERX_BLK_SD_MAX_SECTORS).
--define(WAIT_LIMIT_MS, ?ERX_BLK_WAIT_LIMIT_MS).
--define(IN_FLIGHT_MS, ?ERX_BLK_IN_FLIGHT_MS).
+-define(ANSWER_MS, ?ERX_BLK_ANSWER_MS).
+%% The worst case's parts: the card's busy after each block written, taken at the
+%% 500 ms an SDXC or SDUC card may indicate for any block (Physical Layer 4.6.2.2 a to d,
+%% p.95-96); its read time a block (4.6.2.1, p.95); its cache flush (4.17, p.179); and
+%% the host's own time on a request, erXos's allowance for the command, the data on the
+%% bus, the interrupts, Auto CMD12 and CMD13.
+-define(WRITE_BLOCK_MS, 500).
+-define(READ_BLOCK_MS, 100).
+-define(FLUSH_MS, 1000).
+-define(HOST_MS, 1000).
 %% SDHCI 3.00's largest divisor of the 10-bit divided clock (Host
 %% Controller p.68-69; SDHCI_300_MAX_DIVIDER).
 -define(MAX_DIVISOR, 2046).
@@ -86,6 +95,7 @@ device process ends. Times are monotonic milliseconds.
                    last = false :: boolean(),
                    accepted :: integer(),
                    issued :: undefined | integer(),
+                   worst :: pos_integer(),
                    moved = 0 :: non_neg_integer()}).
 -opaque transfer() :: #transfer{}.
 
@@ -374,13 +384,16 @@ data_action(transfer_complete) -> [].
 -spec max_sectors() -> pos_integer().
 max_sectors() -> ?MAX_SECTORS.
 
--doc "The wait limit, from acceptance to issue, in milliseconds.".
--spec wait_limit_ms() -> pos_integer().
-wait_limit_ms() -> ?WAIT_LIMIT_MS.
-
--doc "The in-flight bound, from issue to completion, in milliseconds.".
--spec in_flight_ms() -> pos_integer().
-in_flight_ms() -> ?IN_FLIGHT_MS.
+-doc """
+The longest a request takes on a card within its specification, from its command to
+its answer, in milliseconds: a write of n blocks n x 500 ms of busy, a read of n
+blocks n x 100 ms, a flush 1 s, each with the host's 1 s (docs/design-storage.md,
+"Data model").
+""".
+-spec worst_case_ms(request()) -> pos_integer().
+worst_case_ms(#{op := write, count := Count}) -> Count * ?WRITE_BLOCK_MS + ?HOST_MS;
+worst_case_ms(#{op := read, count := Count}) -> Count * ?READ_BLOCK_MS + ?HOST_MS;
+worst_case_ms(#{op := flush}) -> ?FLUSH_MS + ?HOST_MS.
 
 -doc """
 A request accepted at `accepted`, not yet issued. last records whether it
@@ -389,22 +402,24 @@ out of range (Physical Layer 4.3.3, p.52). A flush moves no block: it is
 CMD13 alone, issued as the status phase.
 """.
 -spec new(request()) -> transfer().
-new(#{op := flush, accepted := Accepted}) ->
-    #transfer{op = flush, accepted = Accepted};
+new(#{op := flush, accepted := Accepted} = Request) ->
+    #transfer{op = flush, accepted = Accepted, worst = worst_case_ms(Request)};
 new(#{op := Op, sector := Sector, count := Count, capacity := Capacity,
-      accepted := Accepted}) when Op =:= read; Op =:= write ->
-    #transfer{op = Op, count = Count, last = Sector + Count =:= Capacity, accepted = Accepted}.
+      accepted := Accepted} = Request) when Op =:= read; Op =:= write ->
+    #transfer{op = Op, count = Count, last = Sector + Count =:= Capacity, accepted = Accepted,
+              worst = worst_case_ms(Request)}.
 
 -doc """
-When the request's one timer must next fire: its wait limit while it
-waits, its in-flight bound once issued, none once it is finished. The
-device process arms the timer after every step and hands back
-`{tick, Now}` when it fires.
+When the request's one timer must next fire: while it waits, the moment
+from which its worst case no longer ends within blk_answer_ms of its
+acceptance; once issued, the end of its worst case; none once it is
+finished. The device process arms the timer after every step and hands
+back `{tick, Now}` when it fires.
 """.
 -spec deadline(transfer()) -> integer() | none.
-deadline(#transfer{phase = waiting, accepted = Accepted}) -> Accepted + ?WAIT_LIMIT_MS;
+deadline(#transfer{phase = waiting, accepted = Accepted, worst = Worst}) -> Accepted + ?ANSWER_MS - Worst;
 deadline(#transfer{phase = done}) -> none;
-deadline(#transfer{issued = Issued}) -> Issued + ?IN_FLIGHT_MS.
+deadline(#transfer{issued = Issued, worst = Worst}) -> Issued + Worst.
 
 -doc "The phase a transfer is in, which a failure's log line names.".
 -spec phase(transfer()) -> phase().
@@ -419,9 +434,9 @@ action, as the design drops an event with no request in flight.
 -spec step(transfer(), term()) -> {transfer(), [action()]}.
 step(#transfer{phase = done} = T, _Event) ->
     {T, []};
-step(#transfer{phase = waiting, accepted = Accepted} = T, {Offer, Now})
+step(#transfer{phase = waiting, accepted = Accepted, worst = Worst} = T, {Offer, Now})
   when (Offer =:= start orelse Offer =:= tick), is_integer(Now),
-       Now - Accepted >= ?WAIT_LIMIT_MS ->
+       Now - Accepted >= ?ANSWER_MS - Worst ->
     finish(T, {answer, {error, {device, deadline}}});
 step(#transfer{phase = waiting, op = flush} = T, {start, Now}) when is_integer(Now) ->
     {T#transfer{phase = status, issued = Now}, [{issue, status}]};
@@ -429,8 +444,8 @@ step(#transfer{phase = waiting} = T, {start, Now}) when is_integer(Now) ->
     {T#transfer{phase = command, issued = Now}, [{issue, transfer}]};
 step(#transfer{phase = waiting} = T, _Event) ->
     {T, []};
-step(#transfer{issued = Issued} = T, {tick, Now}) when is_integer(Now) ->
-    case Now - Issued >= ?IN_FLIGHT_MS of
+step(#transfer{issued = Issued, worst = Worst} = T, {tick, Now}) when is_integer(Now) ->
+    case Now - Issued >= Worst of
         true -> finish(T, {fail, in_flight_bound});
         false -> {T, []}
     end;

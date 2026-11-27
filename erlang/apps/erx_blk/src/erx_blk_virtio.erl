@@ -23,9 +23,10 @@
 %% touched, busy when the backlog is full, and {device, Detail} for a request the device
 %% failed: Detail is ioerr, unsupp, {status, N} or {length, N} from what the device wrote
 %% (erx_blk_request:decode/2), deadline for a request still held behind the full queue
-%% blk_wait_limit_ms after its acceptance, which is never posted, and broken or
-%% in_flight_bound for every request the process holds when the device breaks its queue
-%% or leaves a posted request incomplete blk_in_flight_ms after its post (abi/formats/blk.txt,
+%% once its worst case, blk_in_flight_ms for every request, would no longer end within
+%% blk_answer_ms of its acceptance, which is never posted, and broken or in_flight_bound
+%% for every request the process holds when the device breaks its queue or leaves a posted
+%% request incomplete blk_in_flight_ms after its post (abi/formats/blk.txt,
 %% docs/design-storage.md, "Data model"). Each held request carries the time it was
 %% accepted and each posted one the time it was posted, the deadlines are derived from
 %% those, and one timer wakes the process at the earliest of them.
@@ -61,9 +62,12 @@
 -define(WANTED, (1 bsl ?ERX_VIRTIO_BLK_F_FLUSH)).
 -define(GENERATION_TRIES, 4).
 %% The transport contract's bounds (abi/formats/blk.txt), in milliseconds of the monotonic
-%% clock.
--define(WAIT_LIMIT_MS, ?ERX_BLK_WAIT_LIMIT_MS).
+%% clock: every request is answered within ANSWER_MS of its acceptance, and its worst case
+%% is IN_FLIGHT_MS, since virtio bounds no device's time, so it is held at most the
+%% difference, its wait limit.
+-define(ANSWER_MS, ?ERX_BLK_ANSWER_MS).
 -define(IN_FLIGHT_MS, ?ERX_BLK_IN_FLIGHT_MS).
+-define(WAIT_LIMIT_MS, (?ANSWER_MS - ?IN_FLIGHT_MS)).
 
 -type op() :: {read, non_neg_integer(), pos_integer()} | {write, non_neg_integer(), binary()} | flush.
 -type ms() :: integer().

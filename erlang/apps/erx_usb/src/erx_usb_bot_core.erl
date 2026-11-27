@@ -104,8 +104,9 @@ of its medium.
 A flush of a medium that cannot flush is answered `{error, no_flush}`,
 never `ok`.
 
-A request still queued blk_wait_limit_ms (abi/formats/blk.txt) after its acceptance is
-answered `{error, {device, deadline}}` and never sent. One issued
+A request still queued once its worst case, blk_in_flight_ms (abi/formats/blk.txt) for
+every request, would no longer end within blk_answer_ms of its acceptance, 10 s after it,
+is answered `{error, {device, deadline}}` and never sent. One issued
 blk_in_flight_ms ago, its retries, sense and recovery included,
 is answered the same in whatever phase, and ends its unit's medium; a
 rung under way runs on to ready the device. An attempt whose bulk
@@ -229,6 +230,11 @@ end the function.
                      queue := queue:queue(entry()), units := none | #{lun() => medium()},
                      quirks := [erx_usb_quirks:kind()]}.
 
+%% Every request is answered within blk_answer_ms of its acceptance and its worst case is
+%% blk_in_flight_ms, since the Bulk-Only transport bounds no device's time, so it is queued
+%% at most the difference (docs/design-storage.md, "Data model").
+-define(WAIT_LIMIT_MS, (?ERX_BLK_ANSWER_MS - ?ERX_BLK_IN_FLIGHT_MS)).
+
 %% The phases that wait on a bulk transfer, the only ones a completion or an operation's
 %% deadline can find.
 -define(ON_BULK(Phase), (Phase =:= command orelse Phase =:= data_in orelse Phase =:= data_out
@@ -272,7 +278,7 @@ deadline(#{phase := stopped}) ->
     infinity;
 deadline(#{queue := Queue, op := Op, phase := Phase, until := Until}) ->
     Queued = case queue:peek(Queue) of
-                 {value, #{accepted := Accepted}} -> [Accepted + ?ERX_BLK_WAIT_LIMIT_MS];
+                 {value, #{accepted := Accepted}} -> [Accepted + ?WAIT_LIMIT_MS];
                  empty -> []
              end,
     Issued = case Op of
@@ -727,7 +733,7 @@ overdue(_Now, State) ->
 
 expire_queued(Now, State = #{queue := Queue}) ->
     {Expired, Kept} = lists:partition(fun(#{accepted := Accepted}) ->
-                                              Now - Accepted >= ?ERX_BLK_WAIT_LIMIT_MS
+                                              Now - Accepted >= ?WAIT_LIMIT_MS
                                       end, queue:to_list(Queue)),
     {State#{queue := queue:from_list(Kept)}, [{answer, Id, {error, {device, deadline}}} || #{id := Id} <- Expired]}.
 

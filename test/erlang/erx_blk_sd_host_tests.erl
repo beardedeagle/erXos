@@ -15,6 +15,10 @@
 -define(H, erx_blk_sd_host).
 -define(RCA, 16#B368).
 -define(ISSUED, 1000).
+%% A tick this long after the issue is past the worst case of every transfer the
+%% exhaustive walk explores (a three-block write's, 2.5 s); one 100 ms after it is before
+%% any.
+-define(LATE_MS, 3000).
 
 %%% The interrupt word
 
@@ -107,41 +111,68 @@ request(Op, Sector, Count) ->
     ?H:new(#{op => Op, sector => Sector, count => Count, capacity => 64, rca => ?RCA,
              accepted => 0}).
 
-wait_limit_test() ->
+%% The SD worst case (docs/design-storage.md, "Data model"): the card's time at the
+%% Physical Layer's limits, 500 ms of busy a block written, 100 ms a block read and 1 s a
+%% flush (4.6.2.1, 4.6.2.2, 4.17), each with the host's 1 s.
+worst_case(Op, Count) ->
+    ?H:worst_case_ms(#{op => Op, sector => 0, count => Count, capacity => 64, accepted => 0}).
+
+worst_case_known_values_test() ->
+    ?assertEqual(9000, worst_case(write, 16)),
+    ?assertEqual(1500, worst_case(write, 1)),
+    ?assertEqual(1100, worst_case(read, 1)),
+    ?assertEqual(2600, worst_case(read, 16)),
+    ?assertEqual(2000, ?H:worst_case_ms(#{op => flush, accepted => 0})).
+
+%% A request is issued while its worst case, counted from the issue, still ends within
+%% blk_answer_ms of its acceptance: a one-block read up to 26.9 s after it.
+issued_while_its_worst_case_fits_test() ->
     T = request(read, 0, 1),
-    ?assertEqual(10000, ?H:deadline(T)),
-    ?assertMatch({_, [{issue, transfer}]}, ?H:step(T, {start, 9999})),
-    ?assertMatch({_, [{answer, {error, {device, deadline}}}]}, ?H:step(T, {start, 10000})),
-    ?assertMatch({_, []}, ?H:step(T, {tick, 9999})),
-    {Done, [{answer, {error, {device, deadline}}}]} = ?H:step(T, {tick, 10000}),
+    ?assertEqual(26900, ?H:deadline(T)),
+    ?assertMatch({_, [{issue, transfer}]}, ?H:step(T, {start, 26899})),
+    ?assertMatch({_, [{answer, {error, {device, deadline}}}]}, ?H:step(T, {start, 26900})),
+    ?assertMatch({_, []}, ?H:step(T, {tick, 26899})),
+    {Done, [{answer, {error, {device, deadline}}}]} = ?H:step(T, {tick, 26900}),
     ?assertEqual(none, ?H:deadline(Done)).
 
+%% The request's own worst case decides, not a shorter one: a 16-block write waits
+%% at most 19 s.
+a_write_waits_what_its_own_worst_case_leaves_test() ->
+    T = request(write, 0, 16),
+    ?assertEqual(19000, ?H:deadline(T)),
+    ?assertMatch({_, [{issue, transfer}]}, ?H:step(T, {start, 18999})),
+    ?assertMatch({_, [{answer, {error, {device, deadline}}}]}, ?H:step(T, {start, 19000})).
+
+%% An issued request not complete when its worst case has passed, counted from its issue,
+%% fails the device process.
 in_flight_bound_test() ->
     {T, _} = ?H:step(request(write, 0, 2), {start, 9000}),
-    ?assertEqual(27000, ?H:deadline(T)),
-    ?assertMatch({_, []}, ?H:step(T, {tick, 26999})),
-    ?assertMatch({_, [{fail, in_flight_bound}]}, ?H:step(T, {tick, 27000})).
+    ?assertEqual(11000, ?H:deadline(T)),
+    ?assertMatch({_, []}, ?H:step(T, {tick, 10999})),
+    ?assertMatch({_, [{fail, in_flight_bound}]}, ?H:step(T, {tick, 11000})).
+
+%% A write of the largest request behind two writes of its length, each taking its whole
+%% worst case, is still issued, with its own worst case to finish in; behind three it is
+%% answered deadline.
+the_largest_write_behind_two_of_its_length_is_issued_test() ->
+    Max = ?H:max_sectors(),
+    Worst = worst_case(write, Max),
+    T = request(write, 0, Max),
+    {Issued, [{issue, transfer}]} = ?H:step(T, {start, 2 * Worst}),
+    ?assertEqual(3 * Worst, ?H:deadline(Issued)),
+    ?assertMatch({_, [{answer, {error, {device, deadline}}}]}, ?H:step(T, {start, 3 * Worst})).
+
+%% blk_sd_max_sectors is the largest power of two whose write fits three times in
+%% blk_answer_ms.
+the_sd_limit_is_the_largest_that_fits_three_times_test() ->
+    Max = ?H:max_sectors(),
+    ?assert(3 * worst_case(write, Max) =< ?ERX_BLK_ANSWER_MS),
+    ?assert(3 * worst_case(write, 2 * Max) > ?ERX_BLK_ANSWER_MS).
 
 %% Each layer answers before its caller gives up: erx_blk's calls wait
 %% blk_call_timeout_ms.
 deadlines_below_the_callers_test() ->
-    ?assert(?H:wait_limit_ms() + ?H:in_flight_ms() < ?ERX_BLK_CALL_TIMEOUT_MS).
-
-%% The longest a card within its specification takes over the largest request
-%% (docs/design-storage.md, "Data model"; Physical Layer 4.6.2, p.95): each block written
-%% at 250 ms of busy, the last at up to 500 ms, or each block read at 100 ms.
-largest_request_ms() ->
-    Max = ?H:max_sectors(),
-    max((Max - 1) * 250 + 500, Max * 100).
-
-in_flight_bound_covers_the_largest_request_test() ->
-    ?assert(largest_request_ms() =< ?H:in_flight_ms()).
-
-%% A request with the largest request ahead of it, accepted as that one was issued, starts
-%% once that one's worst case has passed, and is issued, not answered deadline.
-issued_after_the_largest_requests_worst_case_test() ->
-    T = request(read, 0, 1),
-    ?assertMatch({_, [{issue, transfer}]}, ?H:step(T, {start, largest_request_ms()})).
+    ?assert(?ERX_BLK_ANSWER_MS < ?ERX_BLK_CALL_TIMEOUT_MS).
 
 %%% The transfer, exhaustively
 
@@ -152,7 +183,7 @@ alphabet() ->
      buffer_read_ready, buffer_write_ready,
      {transfer_complete, 16#900}, {transfer_complete, 16#80000900},
      {transfer_complete, 16#80080900}, {transfer_complete, 1 bsl 33},
-     {error, data_crc}, {error, auto_cmd}, {tick, ?ISSUED + 100}, {tick, ?ISSUED + 18000},
+     {error, data_crc}, {error, auto_cmd}, {tick, ?ISSUED + 100}, {tick, ?ISSUED + ?LATE_MS},
      {start, ?ISSUED}, nonsense].
 
 %% What the specification and the design accept, as a script of the events
@@ -162,7 +193,7 @@ script(read, Count) -> [command] ++ lists:duplicate(Count, block) ++ [transfer];
 script(write, Count) -> [command] ++ lists:duplicate(Count, block) ++ [transfer, status].
 
 %% {continue, Actions} or fail, for Event where the script expects What.
-oracle(_Shape, _What, {tick, Now}) when Now - ?ISSUED < 18000 -> {continue, []};
+oracle(_Shape, _What, {tick, Now}) when Now - ?ISSUED < ?LATE_MS -> {continue, []};
 oracle(_Shape, _What, {tick, _}) -> fail;
 oracle(_Shape, _What, {error, _}) -> fail;
 oracle(_Shape, command, {command_complete, R1}) ->
@@ -216,7 +247,7 @@ walk(T, Shape, Script, Moved, Path, Ticks) ->
     lists:sum([visit(T, Shape, Script, Moved, Path, Ticks, E) || E <- alphabet(),
                                                                  Ticks > 0 orelse not early(E)]).
 
-early({tick, Now}) -> Now - ?ISSUED < 18000;
+early({tick, Now}) -> Now - ?ISSUED < ?LATE_MS;
 early(_) -> false.
 
 visit(T, {Op, Count, Last} = Shape, [What | Rest] = Script, Moved, Path, Ticks, Event) ->
@@ -319,7 +350,7 @@ flush_test_() ->
     New = ?H:new(#{op => flush, accepted => 0}),
     {Issued, Issue} = ?H:step(New, {start, ?ISSUED}),
     [?_assertEqual([{issue, status}], Issue),
-     ?_assertEqual(?ISSUED + 18000, ?H:deadline(Issued)),
+     ?_assertEqual(?ISSUED + 2000, ?H:deadline(Issued)),
      ?_assertMatch({_, [{answer, ok}]}, ?H:step(Issued, {command_complete, 16#900})),
      ?_assertMatch({_, [{fail, {not_ready, _}}]}, ?H:step(Issued, {command_complete, 16#800})),
      ?_assertMatch({_, [{fail, {interrupt, command_timeout}}]}, ?H:step(Issued, {error, command_timeout})),

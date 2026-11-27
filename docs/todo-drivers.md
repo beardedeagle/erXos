@@ -62,6 +62,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `/data` file read back after the storage domain is killed and restarted, a 4 GiB
   high-capacity card, the seeded medium whose data partition holds a different file, and the recovery test under a write load.
 * [Low] `erlang/apps/erx_blk/src/erx_blk_sd_host.erl`: OUT_OF_RANGE is type X in Physical Layer Table 4-42 (p.120), so a card may report the last-sector out of range of a CMD18 in the next command's R1 instead of Auto CMD12's; the transfer machine exempts only Auto CMD12's, so such a card would fail the next request and restart the storage domain. The board probe should record whether a card does this; if one does, exempt OUT_OF_RANGE alone in the first R1 after such a read.
+* [Low] `erlang/apps/erx_blk/src/erx_blk_sd_host.erl` (`worst_case_ms/1`), a discard's worst case
+  (docs/design-storage.md, "Data model" and "Discards"): when the SD discard is built, its worst case is the flat
+  18 s of `blk_in_flight_ms`, as on virtio and USB, because the erase timeout the SD status's ERASE_SIZE,
+  ERASE_TIMEOUT and ERASE_OFFSET give has not been read from the Physical Layer
+  9.10. Read its erase timeout and the SD status fields, derive a unit's erase timeout, and give the
+  discard clause that worst case if it is shorter or a card's unit needs longer.
 * [Low] hardware facts, BSC5's address: the datasheet's section 3.2 lists `0x7e205a80`, the board's tree has
   BSC5 at `0x7e205a00` (board_tree_test passes with the record at that address), so the platform record says
   `0x7e205a00` while `hw/pins/bcm2711.txt`'s `bsc5` row and docs/design-header-io.md's hardware table still say

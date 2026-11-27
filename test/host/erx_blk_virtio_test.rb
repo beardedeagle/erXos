@@ -10,8 +10,8 @@ require_relative '../fixtures/erlang_build'
 # Runs the virtio-blk device process's deadline cases (test/erlang/erx_blk_virtio_tests.erl)
 # over a device the test plays (test/erlang/stand_in/erx_device.erl), compiled from source
 # on stock's emulator (ERX_ERL and ERX_ERLC, which make check supplies). erx_blk_virtio is
-# compiled with its wait limit and in-flight bound shortened, and the cases are given the
-# same values, so a case waits a fraction of a second. Then each seeded fault is compiled
+# compiled with its answer bound and in-flight bound shortened, and so its wait limit, and
+# the cases are given the same values, so a case waits a fraction of a second. Then each seeded fault is compiled
 # in place of the module, and the cases must fail on it.
 class ErxBlkVirtioTest < Minitest::Test
   APPLICATIONS = %w[erx erx_blk].freeze
@@ -24,9 +24,10 @@ class ErxBlkVirtioTest < Minitest::Test
   LOG_STAND_IN = File.read(File.join(ROOT, 'test/fixtures/erx_log_standin.erl')).freeze
   WAIT_LIMIT_MS = 100
   IN_FLIGHT_MS = 300
+  ANSWER_MS = WAIT_LIMIT_MS + IN_FLIGHT_MS
   # The bounds' definitions in the driver, each replaced by its shortened value.
   BOUNDS = {
-    '-define(WAIT_LIMIT_MS, ?ERX_BLK_WAIT_LIMIT_MS).' => "-define(WAIT_LIMIT_MS, #{WAIT_LIMIT_MS}).",
+    '-define(ANSWER_MS, ?ERX_BLK_ANSWER_MS).' => "-define(ANSWER_MS, #{ANSWER_MS}).",
     '-define(IN_FLIGHT_MS, ?ERX_BLK_IN_FLIGHT_MS).' => "-define(IN_FLIGHT_MS, #{IN_FLIGHT_MS})."
   }.freeze
 
