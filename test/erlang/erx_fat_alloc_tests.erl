@@ -737,13 +737,25 @@ seeded_entries_are_found_test() ->
          ?assertEqual(4, map_size(entries(Base)))
      end || Name <- ["fat16.img", "fat32.img"]].
 
-%% fsimg's verify of Bytes: its exit status and what it printed.
+%% fsimg's verify of Bytes: its exit status and what it printed. Where the host test
+%% names a directory (ERX_FAT_KEEP), Bytes is kept there too, compressed, under its
+%% MD5, for the host's BSD checker to give its opinion (Erx::FatSecondOpinion); a volume
+%% that cannot be kept changes nothing this returns.
 verify(Bytes) ->
     Path = filename:absname("verify.img"),
     ok = file:write_file(Path, Bytes),
     Port = open_port({spawn_executable, os:getenv("ERX_FSIMG")},
                      [{args, ["W", "-f", Path]}, exit_status, stderr_to_stdout, binary]),
-    collect(Port, <<>>).
+    Verified = collect(Port, <<>>),
+    keep(Bytes, os:getenv("ERX_FAT_KEEP")),
+    Verified.
+
+keep(_Bytes, false) ->
+    ok;
+keep(Bytes, Directory) ->
+    Name = binary_to_list(binary:encode_hex(erlang:md5(Bytes), lowercase)) ++ ".img.gz",
+    _ = file:write_file(filename:join(Directory, Name), zlib:gzip(Bytes)),
+    ok.
 
 collect(Port, Acc) ->
     receive

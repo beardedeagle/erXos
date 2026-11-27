@@ -170,14 +170,19 @@ class UsbBootTest < Minitest::Test
   end
 
   # Stick.check runs fsimg over the volume inside the image: a volume holding TREE_AFTER
-  # verifies and extracts as it; one whose FAT copies disagree does not verify.
+  # verifies and extracts as it; one whose FAT copies disagree does not verify. The host's
+  # BSD checker, where it has one, finds nothing in the first and fault with the second.
   def test_check_verifies_and_extracts_the_volume_inside_the_image
     runner = Erx::Runner.new(owner_root: @directory, log_dir: File.join(@directory, 'logs'))
     stick = File.join(@directory, 'stick.img')
     File.binwrite(stick, STICK.image(fat_volume('docs/hello.txt' => "hello\nagain\n")))
-    assert_equal({ verified: true, tree: Erx::UsbBoot::TREE_AFTER }, STICK.check(stick, root: ROOT, runner: runner))
+    checked = STICK.check(stick, root: ROOT, runner: runner)
+    assert_equal({ verified: true, tree: Erx::UsbBoot::TREE_AFTER }, checked.slice(:verified, :tree))
+    assert checked.fetch(:second).clean?, checked.fetch(:second).summary if Erx::FatSecondOpinion.checker
     File.binwrite(stick, dirtied(File.binread(stick), copy: 0))
-    refute STICK.check(stick, root: ROOT, runner: runner).fetch(:verified)
+    damaged = STICK.check(stick, root: ROOT, runner: runner)
+    refute damaged.fetch(:verified)
+    refute damaged.fetch(:second).clean? if Erx::FatSecondOpinion.checker
   end
 
   # The fourth line's rc steps write each line as its bytes, so the shell's line needs no

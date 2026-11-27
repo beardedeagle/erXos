@@ -5,6 +5,7 @@
 require 'fileutils'
 require 'open3'
 require_relative '../../tools/lib/erx/fat_volume'
+require_relative '../../tools/lib/erx/fat_second_opinion'
 require_relative '../../tools/lib/erx/fsimg'
 
 # The FAT server's test volumes: one tree, written by fsimg as a FAT16 volume of
@@ -25,6 +26,21 @@ module FatVolumes
   }.freeze
 
   module_function
+
+  # Runs the block, a suite's run against the code as it is, with the environment that
+  # has erx_fat_alloc_tests:verify/1 ask the host's BSD checker too (Erx::FatSecondOpinion),
+  # its findings kept under build/fat-second-opinion/NAME, and prints the checker's report
+  # on standard error. What the checker finds fails nothing; the block's answer is returned.
+  def with_second_opinion(name, root:)
+    directory = File.join(root, 'build/fat-second-opinion', name)
+    answer = yield Erx::FatSecondOpinion.environment(directory)
+    begin
+      Erx::FatSecondOpinion.report(directory).each { |line| warn "#{name}: #{line}" }
+    rescue SystemCallError => e
+      warn "#{name}: no second opinion: #{e.message}"
+    end
+    answer
+  end
 
   # Writes the tree and both volumes into directory, which the caller owns.
   def write(directory, root:)

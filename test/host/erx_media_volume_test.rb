@@ -150,7 +150,7 @@ class ErxMediaVolumeTest < Minitest::Test
   end
 
   def test_the_cases_pass
-    output, status = eunit({})
+    output, status = FatVolumes.with_second_opinion('erx_media_volume', root: ROOT) { |second| eunit({}, second: second) }
     assert status.success?, output
   end
 
@@ -167,11 +167,12 @@ class ErxMediaVolumeTest < Minitest::Test
 
   private
 
-  # Compiles the applications with the replaced module texts, and the suite, and runs it.
-  def eunit(replaced)
+  # Compiles the applications with the replaced module texts, and the suite, and runs it;
+  # second is Erx::FatSecondOpinion's environment, or none.
+  def eunit(replaced, second: { 'ERX_FAT_KEEP' => nil })
     Dir.mktmpdir('erx-media-volume-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      ErlangBuild.capture_eunit({ 'ERX_FAT_IMAGES' => self.class.images, 'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT) },
+      ErlangBuild.capture_eunit({ 'ERX_FAT_IMAGES' => self.class.images, 'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT), **second },
                                 'gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
                                 ErlangBuild.eunit_eval("[#{MODULES.join(', ')}]"),
                                 chdir: work, stdin_data: '')

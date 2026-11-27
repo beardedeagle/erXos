@@ -5,6 +5,7 @@
 require 'digest'
 require 'fileutils'
 require_relative 'bounded_file'
+require_relative 'fat_second_opinion'
 require_relative 'fat_volume'
 require_relative 'fsimg'
 require_relative 'pcie_domain'
@@ -194,9 +195,11 @@ module Erx
       end
 
       # The effect step after a boot: fsimg verifies the volume inside the image at path,
-      # sliced at VOLUME_START, and extracts it into stick-extracted beside it. Returns
-      # whether it verified, and the tree it extracted (tree_of), or nil when the
-      # extraction failed.
+      # sliced at VOLUME_START, and extracts it into stick-extracted beside it; the host's
+      # BSD checker gives its opinion of the volume, cut out as stick-after.img beside it.
+      # Returns whether it verified, the tree it extracted (tree_of), or nil when the
+      # extraction failed, and the checker's verdict (FatSecondOpinion.check), which the
+      # harness notes and which passes or fails nothing.
       def check(path, root:, runner:)
         fsimg = Fsimg.checked(root: root, runner: runner)
         slice = ['-f', path, "--offset=#{VOLUME_START * SECTOR}", "--length=#{VOLUME_SECTORS * SECTOR}"]
@@ -207,7 +210,9 @@ module Erx
         extracted = succeeded do
           runner.run([fsimg, 'x', '-E', *slice, '-C', into], name: 'usb-stick-extract', deadline: 60)
         end
-        { verified: verified, tree: extracted ? tree_of(into) : nil }
+        after = File.join(File.dirname(path), 'stick-after.img')
+        File.binwrite(after, BoundedFile.read(path, maximum: SECTORS * SECTOR).byteslice(VOLUME_START * SECTOR, VOLUME_SECTORS * SECTOR) || '')
+        { verified: verified, tree: extracted ? tree_of(into) : nil, second: FatSecondOpinion.check(after) }
       end
 
       # The tree under directory: each entry's path, relative, with :directory or its
@@ -800,9 +805,11 @@ MEDIA_BODY = [
                                                             note: ->(text) { @notes << "#{cell}: #{text}" }))
         return passed unless kind.reads_stick
 
+        checked = Stick.check(stick, root: @root, runner: @runner)
+        @notes << "#{cell}: stick volume: #{checked.fetch(:second)&.summary || FatSecondOpinion::UNAVAILABLE}"
         passed + UsbBoot.host_passed(image: BoundedFile.read(stick, maximum: Stick::SECTORS * Stick::SECTOR),
                                      console: BoundedFile.read(Qemu.serial_log(boot), maximum: MAX_CONSOLE_BYTES),
-                                     checked: Stick.check(stick, root: @root, runner: @runner))
+                                     checked: checked)
                         .map { |stage| "-#{stage}" }
       end
     end

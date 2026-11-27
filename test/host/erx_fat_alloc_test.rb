@@ -91,7 +91,9 @@ class ErxFatAllocTest < Minitest::Test
   end
 
   def test_the_cases_pass
-    output, status = eunit(File.read(File.join(ROOT, CORE)))
+    output, status = FatVolumes.with_second_opinion('erx_fat_alloc', root: ROOT) do |second|
+      eunit(File.read(File.join(ROOT, CORE)), second: second)
+    end
     assert status.success?, output
   end
 
@@ -108,10 +110,11 @@ class ErxFatAllocTest < Minitest::Test
   private
 
   # Compiles the allocator as core_text, with erx_fat and the suite, and runs the suite.
-  def eunit(core_text)
+  # second is Erx::FatSecondOpinion's environment, or none.
+  def eunit(core_text, second: { 'ERX_FAT_KEEP' => nil })
     Dir.mktmpdir('erx-fat-alloc-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { CORE => core_text })
-      environment = { 'ERX_FAT_IMAGES' => self.class.images, 'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT) }
+      environment = { 'ERX_FAT_IMAGES' => self.class.images, 'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT), **second }
       ErlangBuild.capture_eunit(environment, 'gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
                                 '-eval', ErlangBuild.eunit_eval('erx_fat_alloc_tests'),
                                 chdir: work, stdin_data: '')

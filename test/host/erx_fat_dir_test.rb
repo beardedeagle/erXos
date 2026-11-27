@@ -73,7 +73,9 @@ class ErxFatDirTest < Minitest::Test
   end
 
   def test_the_cases_pass
-    output, status = eunit({}, 'erx_fat_dir_tests')
+    output, status = FatVolumes.with_second_opinion('erx_fat_dir', root: ROOT) do |second|
+      eunit({}, 'erx_fat_dir_tests', second: second)
+    end
     assert status.success?, output
   end
 
@@ -100,11 +102,12 @@ class ErxFatDirTest < Minitest::Test
 
   private
 
-  # Compiles erx_fat with replaced (path => text) and the suites, and runs tests.
-  def eunit(replaced, tests)
+  # Compiles erx_fat with replaced (path => text) and the suites, and runs tests; second
+  # is Erx::FatSecondOpinion's environment, or none.
+  def eunit(replaced, tests, second: { 'ERX_FAT_KEEP' => nil })
     Dir.mktmpdir('erx-fat-dir-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      environment = { 'ERX_FAT_IMAGES' => self.class.images, 'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT) }
+      environment = { 'ERX_FAT_IMAGES' => self.class.images, 'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT), **second }
       ErlangBuild.capture_eunit(environment, 'gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
                                 '-eval', ErlangBuild.eunit_eval(tests),
                                 chdir: work, stdin_data: '')
