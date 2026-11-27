@@ -212,7 +212,9 @@ moved(checkpoint, State) ->
         {error, eio} -> {ended, {error, eio}, State}
     end;
 moved({write, _Ino, _Placed, _Size, _Reply} = Write, State) ->
-    stored(Write, State, first);
+    stored(fun(S) -> tried(Write, S) end, State, first);
+moved({change, Change, Answer}, State) ->
+    stored(fun(S) -> applied(Change, Answer, S) end, State, first);
 moved({then, Step}, #{cache := #{blocks := Cached} = Cache} = State) ->
     Reader = reader(State),
     {Move, Blocks, Read} = need_loop(fun(Given) -> Step(Reader, Given) end, Cached, [], State),
@@ -229,41 +231,42 @@ committed(#{core := Core} = State) ->
         true -> checkpoint(State)
     end.
 
-%% A write tried on the state: its blocks claimed in the warm data log and
-%% set in their slots. The state that leaves is adopted once the blocks are
-%% written, if it leaves the next checkpoint room (erx_f2fs_core:roomy/1);
-%% else the volume checkpoints what it holds and tries once more, and
-%% answers enospc when it holds nothing to commit or the second try finds
-%% no room either. A write past the space the volume offers answers enospc
-%% at once, as a checkpoint frees none of it. Nothing is written or adopted
-%% before the write is admitted.
-stored(Write, State, Try) ->
-    case tried(Write, State) of
-        {ok, Core, Writes, State1} ->
+%% A write or a change tried on the state by Attempt: a write's blocks
+%% claimed in the warm data log and set in their slots, a change made. The
+%% state that leaves is adopted once the write's blocks are written, if it
+%% leaves the next checkpoint room (erx_f2fs_core:roomy/1); else the volume
+%% checkpoints what it holds and tries once more, and answers enospc when
+%% it holds nothing to commit or the second try finds no room either. A
+%% step past the space the volume offers answers enospc at once, as a
+%% checkpoint frees none of it. Nothing is written or adopted before the
+%% step is admitted.
+stored(Attempt, State, Try) ->
+    case Attempt(State) of
+        {ok, Core, Writes, Reply, State1} ->
             case erx_f2fs_core:roomy(Core) of
-                true -> adopted(Write, Core, Writes, State1);
-                false -> made_room(Write, State1, Try)
+                true -> adopted(Core, Writes, Reply, State1);
+                false -> made_room(Attempt, State1, Try)
             end;
         {no_room, State1} ->
-            made_room(Write, State1, Try);
+            made_room(Attempt, State1, Try);
         Refused ->
             Refused
     end.
 
-%% The write tried again after a checkpoint, when the first try found no
+%% The step tried again after a checkpoint, when the first try found no
 %% room and the state holds something to commit.
-made_room(Write, #{core := Core} = State, first) ->
+made_room(Attempt, #{core := Core} = State, first) ->
     case erx_f2fs_core:changed(Core) andalso checkpoint(State) of
         false -> {{error, enospc}, State};
-        {ok, Committed} -> stored(Write, Committed, second);
+        {ok, Committed} -> stored(Attempt, Committed, second);
         {error, eio} -> {ended, {error, eio}, State}
     end;
-made_room(_Write, State, second) ->
+made_room(_Attempt, State, second) ->
     {{error, enospc}, State}.
 
 %% The core's state after the write, and the blocks to write, {Address,
 %% Bytes} each; no_room when no free section takes the blocks.
-tried({write, Ino, Placed, Size, _Reply}, #{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
+tried({write, Ino, Placed, Size, Reply}, #{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
     {Blocks, Bytes} = lists:unzip(Placed),
     case erx_f2fs_core:allocate(Core, ?WARM_DATA, length(Placed)) of
         {ok, Addresses, Claimed} ->
@@ -274,7 +277,7 @@ tried({write, Ino, Placed, Size, _Reply}, #{core := Core, cache := #{blocks := C
             {Answer, Read, Order} = need_loop(Set, Cached, [], State),
             State1 = State#{cache := trimmed(Cache#{blocks := Read}, Order)},
             case Answer of
-                {ok, Written} -> {ok, Written, lists:zip(Addresses, Bytes), State1};
+                {ok, Written} -> {ok, Written, lists:zip(Addresses, Bytes), Reply, State1};
                 {error, {space, full}} -> {{error, enospc}, State1};
                 {unread, _Runs} -> {{error, eio}, State1};
                 {error, Failure} ->
@@ -285,8 +288,25 @@ tried({write, Ino, Placed, Size, _Reply}, #{core := Core, cache := #{blocks := C
             {no_room, State}
     end.
 
-%% The write's blocks written, then its state adopted and its answer given.
-adopted({write, _Ino, _Placed, _Size, Reply}, Core, Writes, State) ->
+%% A change made on the core's state: the state it leaves and its answer,
+%% with no block to write; a refusal answers its errno, and a failed
+%% check or read eio.
+applied(Change, Answer, #{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
+    Time = erlang:system_time(nanosecond),
+    {Result, Read, Order} = need_loop(fun(Given) -> erx_f2fs_core:change(Core, Change, Time, Given) end,
+                                      Cached, [], State),
+    State1 = State#{cache := trimmed(Cache#{blocks := Read}, Order)},
+    case Result of
+        {ok, {Made, Changed}} -> {ok, Changed, [], Answer(Made), State1};
+        {error, {refused, Errno}} -> {{error, Errno}, State1};
+        {unread, _Runs} -> {{error, eio}, State1};
+        {error, Failure} ->
+            logger:error("f2fs: a change of the namespace failed a check: ~0p", [Failure]),
+            {{error, eio}, State1}
+    end.
+
+%% A step's blocks written, then its state adopted and its answer given.
+adopted(Core, Writes, Reply, State) ->
     case written(Writes, State) of
         {ok, State1} -> {Reply, State1#{core := Core}};
         {error, eio} ->

@@ -72,10 +72,6 @@ describes.
 %% A summary block's entry_type ([F 45]).
 -define(DATA_SUMMARY, ?ERX_F2FS_SUMMARY_DATA).
 -define(NODE_SUMMARY, ?ERX_F2FS_SUMMARY_NODE).
-%% A directory's dentry file type ([T 23]).
--define(FILE_TYPE_DIR, 2).
-%% The extra attributes every inode carries: through i_inode_checksum.
--define(EXTRA_ISIZE, ?ERX_F2FS_INODE_EXTRA_OFF_I_CRTIME).
 -define(FEATURES, (?ERX_F2FS_FEATURE_EXTRA_ATTR bor ?ERX_F2FS_FEATURE_INODE_CHKSUM bor
                    ?ERX_F2FS_FEATURE_SB_CHKSUM)).
 %% The tools' release whose layout the format follows, which Linux does
@@ -273,20 +269,14 @@ summary(Entries, Type) ->
 root(Layout, Super, Version, Time, Zero) ->
     Inode = log_block(Layout, ?WARM_NODE),
     Dentries = log_block(Layout, ?WARM_DATA),
-    Fields = maps:merge(erx_abi_packed:decode(erx_f2fs_inode, <<0:(?ERX_F2FS_INODE_SIZE * 8)>>),
-                        erx_abi_packed:decode(erx_f2fs_inode_extra,
-                                              <<0:(?ERX_F2FS_INODE_EXTRA_SIZE * 8)>>)),
-    Root = Fields#{i_mode => ?ERX_F2FS_MODE_DIR bor 8#755, i_inline => ?ERX_F2FS_EXTRA_ATTR,
-                   i_links => 2, i_size => ?BLOCK_SIZE, i_blocks => 2,
-                   i_atime => Time, i_ctime => Time, i_mtime => Time,
-                   i_current_depth => 1, i_name => <<>>, i_extra_isize => ?EXTRA_ISIZE,
-                   addresses => [Dentries | lists:duplicate(?ERX_F2FS_ADDRS_PER_INODE
-                                                            - ?EXTRA_ISIZE div 4 - 1, 0)],
-                   inline_xattr => <<>>, i_nid => [0, 0, 0, 0, 0],
-                   footer => #{nid => ?ERX_F2FS_ROOT_INO, ino => ?ERX_F2FS_ROOT_INO, flag => 0,
-                               cp_ver => Version, next_blkaddr => Inode + 1}},
+    #{addresses := [_ | Unused], footer := Footer} = Blank = erx_f2fs_codec:blank_inode(Super, ?ERX_F2FS_ROOT_INO),
+    Root = Blank#{i_mode := ?ERX_F2FS_MODE_DIR bor 8#755,
+                  i_links := 2, i_size := ?BLOCK_SIZE, i_blocks := 2,
+                  i_atime := Time, i_ctime := Time, i_mtime := Time, i_current_depth := 1,
+                  addresses := [Dentries | Unused],
+                  footer := Footer#{cp_ver := Version, next_blkaddr := Inode + 1}},
     Dots = [#{slot => Slot, hash_code => erx_f2fs_codec:dentry_hash(Name),
-              ino => ?ERX_F2FS_ROOT_INO, file_type => ?FILE_TYPE_DIR, name => Name}
+              ino => ?ERX_F2FS_ROOT_INO, file_type => ?ERX_F2FS_FT_DIR, name => Name}
             || {Slot, Name} <- [{0, <<".">>}, {1, <<"..">>}]],
     Slots = erx_f2fs_codec:dentry_slots(?BLOCK_SIZE),
     [{Inode, erx_f2fs_codec:encode_inode(Super, Root)}, {Inode + 1, Zero},

@@ -35,10 +35,14 @@ order, each {Block, Bytes} merged over the old block's bytes below the
 file's size and zeros at and past it, the size once they are set and the
 write's answer, naming the bytes they take, so a write may be short. The
 volume claims the blocks, sets them in their slots and writes them
-(erx_f2fs_volume). An fsync answers the move checkpoint. A write into an inline file, one that starts past the block
+(erx_f2fs_volume). An fsync answers the move checkpoint. A make of a
+regular file or a directory, an unlink and a rename are checked here in
+erx_f2fs_core's order, the errno each refusal answers included, and
+answer the move {change, Change, Answer}: the volume makes Change on its
+state (erx_f2fs_core:change/4) and answers Answer of its result. A write into an inline file, one that starts past the block
 holding the size (which needs the truncate that raises a size) or one
-whose slot no node holds, an open for truncation or for appending and
-the other mutations answer enotsup. An open for writing needs the owner's
+whose slot no node holds, an open for truncation or for appending, a
+symlink, a hard link and setattr answer enotsup. An open for writing needs the owner's
 permission bits for its access (eacces), and a handle answers only the
 access it was opened for (ebadf).
 
@@ -73,6 +77,8 @@ one per slot.
 %% The blocks one write takes at most, so a step needs at most one free section.
 -define(WRITE_BLOCKS, 64).
 -define(NAME_MAX, ?ERX_F2FS_NAME_LEN_MAX).
+%% The owner's w bit of a mode, which adding or removing a name needs.
+-define(OWNER_WRITE, 8#200).
 -define(GETATTR_VALID, (?ERX_P9_GETATTR_MASK_MODE bor ?ERX_P9_GETATTR_MASK_NLINK
                         bor ?ERX_P9_GETATTR_MASK_UID bor ?ERX_P9_GETATTR_MASK_GID
                         bor ?ERX_P9_GETATTR_MASK_ATIME bor ?ERX_P9_GETATTR_MASK_MTIME
@@ -97,10 +103,10 @@ opened for writing, answer ebadf, as erx_ramfs_core's do.
 """.
 -type handle() :: {non_neg_integer(), read | write | read_write}.
 -doc "A check of the medium a step broke: the core's, or a readdir past its bound.".
--type failure() :: erx_f2fs_core:failure() | {dir, blocks}.
+-type failure() :: erx_f2fs_core:failure() | {dir, blocks | parent}.
 -doc "What a request does next.".
 -type move() :: {reply, term()} | {then, step()} | {failed, non_neg_integer(), failure()} |
-                checkpoint |
+                checkpoint | {change, erx_f2fs_core:change(), fun((term()) -> term())} |
                 {write, non_neg_integer(), [{non_neg_integer(), binary()}], non_neg_integer(),
                  {ok, pos_integer(), non_neg_integer()}}.
 -doc "One step of a request, over the volume and the blocks read so far.".
@@ -157,8 +163,27 @@ start({write, {Handle, Offset, Bytes}}, #{dirty := _}) ->
         {ok, Nid} ?= opened_for(Handle, write),
         {then, step(Nid, fun(Inode, Volume, Blocks) -> write(Inode, Offset, Bytes, Volume, Blocks) end)}
     end;
-start({Mutation, _Arguments}, #{dirty := _})
-  when Mutation =:= make; Mutation =:= setattr; Mutation =:= unlink; Mutation =:= rename ->
+start({make, {Dir, Name, What}}, #{dirty := _}) ->
+    case {made(What), name(Name)} of
+        {{error, _} = Refused, _} -> {reply, Refused};
+        {_, {error, _} = Refused} -> {reply, Refused};
+        {Made, ok} -> {then, step(Dir, fun(D, Volume, Blocks) -> make(D, Name, Made, Volume, Blocks) end)}
+    end;
+start({unlink, {Dir, Name, Kind}}, #{dirty := _}) ->
+    case {unlink_kind(Kind), name(Name)} of
+        {{error, _} = Refused, _} -> {reply, Refused};
+        {_, {error, _} = Refused} -> {reply, Refused};
+        {ok, ok} -> {then, step(Dir, fun(D, Volume, Blocks) -> unlink(D, Name, Kind, Volume, Blocks) end)}
+    end;
+start({rename, {Dir, Name, NewDir, NewName}}, #{dirty := _}) ->
+    case {name(Name), name(NewName)} of
+        {ok, ok} -> {then, step(Dir, fun(D, Volume, Blocks) ->
+                                             rename(D, Name, NewDir, NewName, Volume, Blocks)
+                                     end)};
+        {{error, _} = Refused, _} -> {reply, Refused};
+        {_, Refused} -> {reply, Refused}
+    end;
+start({Mutation, _Arguments}, #{dirty := _}) when Mutation =:= setattr ->
     {reply, {error, enotsup}};
 start({Mutation, _Arguments}, _Volume)
   when Mutation =:= write; Mutation =:= make; Mutation =:= setattr; Mutation =:= unlink;
@@ -307,6 +332,218 @@ of_kind(Inode, Kind, Errno) ->
     case kind(Inode) of
         Kind -> ok;
         _ -> {reply, {error, Errno}}
+    end.
+
+%%% The namespace
+
+%% What a make makes: a regular file and the access its handle opens, or a
+%% directory. A device node answers eperm, as erx_ramfs's make does, and a
+%% symlink or a hard link enotsup.
+made({file, _Mode, Flags}) when Flags band ?ERX_P9_O_ACCMODE =:= ?ERX_P9_O_ACCMODE -> {error, einval};
+made({file, Mode, Flags}) -> {file, Mode, Flags};
+made({directory, Mode, _Owner}) -> {directory, Mode};
+made({node, _Mode, _Major, _Minor}) -> {error, eperm};
+made(_What) -> {error, enotsup}.
+
+%% A make in directory Dir, checked in erx_ramfs_core's order: the
+%% directory, its search bit, the name, then a new name's w bit; a file
+%% make of a name a regular file holds opens it, unless O_EXCL.
+make(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Made, Volume, Blocks) ->
+    maybe
+        ok ?= of_kind(D, directory, enotdir),
+        ok ?= searchable(Mode),
+        {ok, Found} ?= erx_f2fs_core:lookup(Volume, D, Name, Blocks),
+        case Found of
+            none ->
+                maybe
+                    ok ?= changeable(Mode),
+                    created(Dir, Name, Made)
+                end;
+            #{ino := Ino} ->
+                existing(Ino, Made)
+        end
+    end.
+
+created(Dir, Name, {file, Mode, Flags}) ->
+    {change, {create, Dir, Name, regular, Mode},
+     fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode), {Nid, access(Flags)}} end};
+created(Dir, Name, {directory, Mode}) ->
+    {change, {create, Dir, Name, directory, Mode}, fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode)} end}.
+
+existing(_Ino, {file, _Mode, Flags}) when Flags band ?ERX_P9_O_EXCL =/= 0 ->
+    {reply, {error, eexist}};
+existing(Ino, {file, _Mode, Flags}) ->
+    {then, step(Ino, fun(Inode, _, _) ->
+                             case kind(Inode) =/= directory andalso opened(Ino, Inode, Flags, true) of
+                                 false -> {reply, {error, eisdir}};
+                                 {ok, Handle} -> {reply, {ok, Ino, qid(Inode), Handle}};
+                                 Refused -> {reply, Refused}
+                             end
+                     end)};
+existing(_Ino, {directory, _Mode}) ->
+    {reply, {error, eexist}}.
+
+unlink_kind(Kind) when Kind =:= file; Kind =:= directory -> ok;
+unlink_kind({node, Nid}) when is_integer(Nid) -> ok;
+unlink_kind(_Kind) -> {error, einval}.
+
+%% An unlink of Name in directory D, checked in erx_ramfs_core's order. A
+%% remove, {node, Nid}, takes the name only while it names that node.
+unlink(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Kind, Volume, Blocks) ->
+    maybe
+        ok ?= of_kind(D, directory, enotdir),
+        ok ?= searchable(Mode),
+        {ok, #{ino := Ino}} ?= erx_f2fs_core:lookup(Volume, D, Name, Blocks),
+        ok ?= still_names(Kind, Ino),
+        ok ?= changeable(Mode),
+        {ok, Victim} ?= erx_f2fs_core:inode(Volume, Ino, Blocks),
+        ok ?= removable(Kind, kind(Victim)),
+        ok ?= emptied(Victim, Volume, Blocks),
+        {change, {unlink, Dir, Name}, fun(ok) -> ok end}
+    else
+        {ok, none} -> {reply, {error, enoent}};
+        Other -> Other
+    end.
+
+still_names({node, Nid}, Found) when Nid =/= Found -> {reply, {error, enoent}};
+still_names(_Kind, _Found) -> ok.
+
+removable(directory, directory) -> ok;
+removable(directory, _Kind) -> {reply, {error, enotdir}};
+removable(file, directory) -> {reply, {error, eisdir}};
+removable(_Kind, _Victim) -> ok.
+
+%% A rename, checked in erx_ramfs_core's order, Linux's: both directories,
+%% the source, a directory moved below itself (einval), a target directory
+%% that holds the source (enotempty), the same node under both names (done,
+%% nothing changed), then the permissions and kinds of what is removed and
+%% added, the moved directory's own w bit, and a non-empty target directory.
+rename(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, NewDir, NewName, Volume, Blocks) ->
+    maybe
+        ok ?= of_kind(D, directory, enotdir),
+        ok ?= searchable(Mode),
+        {ok, #{i_mode := NewMode} = ND} ?= erx_f2fs_core:inode(Volume, NewDir, Blocks),
+        ok ?= of_kind(ND, directory, enotdir),
+        ok ?= searchable(NewMode),
+        {ok, #{ino := Ino}} ?= erx_f2fs_core:lookup(Volume, D, Name, Blocks),
+        {ok, #{i_mode := MovedMode} = Moved} ?= erx_f2fs_core:inode(Volume, Ino, Blocks),
+        {ok, Target} ?= erx_f2fs_core:lookup(Volume, ND, NewName, Blocks),
+        ok ?= not_below_itself(Ino, kind(Moved), NewDir, Volume, Blocks),
+        {ok, Replaced} ?= replaced(Target, Volume, Blocks),
+        ok ?= not_holding_source(Replaced, Dir, Volume, Blocks),
+        false ?= same_node(Replaced, Ino) andalso {reply, ok},
+        ok ?= changeable(Mode),
+        ok ?= changeable(NewMode),
+        ok ?= replaceable(kind(Moved), Replaced),
+        ok ?= movable(kind(Moved), MovedMode, Dir, NewDir),
+        ok ?= emptied(Replaced, Volume, Blocks),
+        {change, {rename, Dir, Name, NewDir, NewName}, fun(ok) -> ok end}
+    else
+        {ok, none} -> {reply, {error, enoent}};
+        Other -> Other
+    end.
+
+%% The inode a rename's target names, or none.
+replaced(none, _Volume, _Blocks) -> {ok, none};
+replaced(#{ino := Ino}, Volume, Blocks) -> erx_f2fs_core:inode(Volume, Ino, Blocks).
+
+not_below_itself(Ino, directory, NewDir, Volume, Blocks) ->
+    maybe
+        {ok, Above} ?= ancestors(NewDir, Volume, Blocks),
+        case lists:member(Ino, Above) of
+            true -> {reply, {error, einval}};
+            false -> ok
+        end
+    end;
+not_below_itself(_Ino, _Kind, _NewDir, _Volume, _Blocks) ->
+    ok.
+
+not_holding_source(none, _Dir, _Volume, _Blocks) ->
+    ok;
+not_holding_source(#{footer := #{ino := Target}} = Replaced, Dir, Volume, Blocks) ->
+    maybe
+        directory ?= kind(Replaced),
+        {ok, Above} ?= ancestors(Dir, Volume, Blocks),
+        case lists:member(Target, Above) of
+            true -> {reply, {error, enotempty}};
+            false -> ok
+        end
+    else
+        Kind when is_atom(Kind) -> ok;
+        Other -> Other
+    end.
+
+same_node(none, _Ino) -> false;
+same_node(#{footer := #{ino := Target}}, Ino) -> Target =:= Ino.
+
+replaceable(_Kind, none) -> ok;
+replaceable(directory, Replaced) -> of_kind(Replaced, directory, enotdir);
+replaceable(_Kind, Replaced) ->
+    case kind(Replaced) of
+        directory -> {reply, {error, eisdir}};
+        _ -> ok
+    end.
+
+%% A directory that changes parent rewrites its "..", a write to it.
+movable(directory, Mode, Dir, NewDir) when Dir =/= NewDir ->
+    case Mode band ?OWNER_WRITE of
+        0 -> {reply, {error, eacces}};
+        _ -> ok
+    end;
+movable(_Kind, _Mode, _Dir, _NewDir) ->
+    ok.
+
+%% Directory Nid and the directories above it, up its ".." entries to the
+%% root, whose ".." names itself; a ".." that leads back to a directory
+%% already passed fails {dir, parent}.
+ancestors(Nid, Volume, Blocks) -> ancestors(Nid, [Nid], Volume, Blocks).
+
+ancestors(Nid, Seen, Volume, Blocks) ->
+    maybe
+        {ok, Dir} ?= erx_f2fs_core:inode(Volume, Nid, Blocks),
+        {ok, #{ino := Parent}} ?= erx_f2fs_core:lookup(Volume, Dir, <<"..">>, Blocks),
+        if
+            Parent =:= Nid -> {ok, Seen};
+            true ->
+                case lists:member(Parent, Seen) of
+                    true -> {error, {dir, parent}};
+                    false -> ancestors(Parent, [Parent | Seen], Volume, Blocks)
+                end
+        end
+    else
+        {ok, none} -> {error, {dir, parent}};
+        Other -> Other
+    end.
+
+%% ok unless Inode is a directory holding an entry besides "." and "..",
+%% which answers enotempty; read a core call at a time, within the bound
+%% a readdir has.
+emptied(Inode, Volume, Blocks) ->
+    case Inode =/= none andalso kind(Inode) of
+        directory -> emptied(Inode, 0, 1, Volume, Blocks);
+        _ -> ok
+    end.
+
+emptied(Dir, Position, Call, Volume, Blocks) ->
+    maybe
+        ok ?= within(Call, Dir, Volume),
+        {ok, {Entries, Next}} ?= erx_f2fs_core:readdir(Volume, Dir, Position, Blocks),
+        case {[N || #{name := N} <- Entries, N =/= <<".">>, N =/= <<"..">>], Next} of
+            {[_ | _], _} -> {reply, {error, enotempty}};
+            {[], done} -> ok;
+            {[], _} -> emptied(Dir, Next, Call + 1, Volume, Blocks)
+        end
+    end.
+
+%% ok when a name may be added to or removed from a directory of Mode: its
+%% search bit and its owner's w bit, as erx_ramfs_core's changeable/1.
+changeable(Mode) ->
+    maybe
+        ok ?= searchable(Mode),
+        case Mode band ?OWNER_WRITE of
+            0 -> {reply, {error, eacces}};
+            _ -> ok
+        end
     end.
 
 %%% readdir

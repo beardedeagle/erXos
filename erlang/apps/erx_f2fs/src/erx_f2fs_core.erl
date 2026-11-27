@@ -71,9 +71,10 @@ every change since the checkpoint and no summary a commit replaced.
 
 -export([nat/2, inode/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
 -export([state/2, allocate/3, set_slot/5, set_node/5, put_node/3, put_dentries/3, logs/1,
-         free_sections/1, roomy/1, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2]).
+         free_sections/1, roomy/1, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
+         change/4]).
 -export_type([nat/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, state/0, node_value/0,
-              epoch/0]).
+              epoch/0, change/0]).
 
 -include("generated/erx_abi.hrl").
 
@@ -92,9 +93,17 @@ every change since the checkpoint and no summary a commit replaced.
 -define(CHECKPOINT_SECTIONS, 3).
 %% A summary entry no block holds yet.
 -define(NO_SUMMARY, #{nid => 0, version => 0, ofs_in_node => 0}).
+%% The links an inode holds at most, emlink at 2^32 - 1 (docs/design-f2fs.md,
+%% "The interface").
+-define(LINK_MAX, 16#ffffffff).
+%% The nodes one step frees at most (docs/design-f2fs.md, "Processes and ownership").
+-define(FREE_NODES, 64).
 
+%% nid_cursor is the lowest nid the free nid scan has not passed, and freed
+%% each nid whose inode was freed in this mount, with that inode's
+%% i_generation; no nid of freed is handed out again in the mount.
 -record(state, {volume, logs, free, summaries, sit_dirty, nodes, dentries, counts, orphans,
-                allocated}).
+                allocated, nid_cursor = 0, freed = #{}}).
 
 -doc "The NAT journal's entries by nid, read only by this module.".
 -opaque nat() :: #{non_neg_integer() => erx_f2fs_codec:nat_entry()}.
@@ -126,7 +135,8 @@ the block's index times 214 plus the slot, or its inline slot ([F 59]).
 -type failure() :: {nat, nid | free | owner | block_addr | journal_nid | journal_duplicate} |
                    {data, block_addr | owner} | {file, inline | size | type} | {dir, dot} |
                    {space, no_free_section | full} | {mode, read_only} |
-                   {sit, valid_bit | summary} | {file, unmapped} |
+                   {sit, valid_bit | summary} | {file, unmapped} | {dir, entry} |
+                   {refused, enospc | enotsup | emlink} |
                    erx_f2fs_codec:failure().
 -type blocks() :: #{non_neg_integer() => binary()}.
 -type result(Value) :: {ok, Value} | {need, [non_neg_integer()]} | {error, failure()}.
@@ -379,10 +389,28 @@ file_blocks(Volume, Inode, Range, Blocks) ->
     {Slots, _Nodes} = lists:mapfoldl(fun(Block, Nodes) ->
                                              find_slot(Volume, Inode, Block, Blocks, Nodes)
                                      end, #{}, Range),
-    owned(Volume, Slots, Blocks),
-    Addresses = data_addresses(Slots),
+    slot_blocks(Volume, Slots, Blocks).
+
+%% The bytes of each of Slots, or hole: a dirty dentry block's, as the
+%% state holds it until the next checkpoint writes it, else a valid data
+%% block's whose summary names its slot. none, a NULL_ADDR slot and a
+%% NEW_ADDR slot no dirty block fills are holes.
+slot_blocks(Volume, Slots, Blocks) ->
+    Dirty = maps:get(dirty_dentries, Volume, #{}),
+    Key = fun({Nid, Index, _Address}) -> {Nid, Index};
+             (none) -> none
+          end,
+    Clean = [Slot || Slot <- Slots, not is_map_key(Key(Slot), Dirty)],
+    owned(Volume, Clean, Blocks),
+    Addresses = data_addresses(Clean),
     Data = maps:from_list(lists:zip(Addresses, fetch(Blocks, Addresses))),
-    [block_bytes(Slot, Data) || Slot <- Slots].
+    [slot_bytes(Key(Slot), Slot, Dirty, Data) || Slot <- Slots].
+
+slot_bytes(Key, Slot, Dirty, Data) ->
+    case Dirty of
+        #{Key := Dentries} -> erx_f2fs_codec:encode_dentry_block(Dentries);
+        #{} -> block_bytes(Slot, Data)
+    end.
 
 data_addresses(Slots) ->
     lists:usort([Address || {_Nid, _Index, Address} <- Slots, real(Address)]).
@@ -455,8 +483,7 @@ entries_from(_Volume, #{inline_dentries := _} = Dir, Position, _Blocks) ->
 entries_from(Volume, Dir, Position, Blocks) ->
     {Found, Next} = dentry_blocks(Volume, Dir, Position div ?DENTRY_SLOTS, dir_end(Dir),
                                   ?READDIR_STEPS, Blocks, #{}, []),
-    owned(Volume, [Slot || {_Block, Slot} <- Found], Blocks),
-    Bytes = fetch(Blocks, [Address || {_Block, {_Nid, _Index, Address}} <- Found]),
+    Bytes = slot_blocks(Volume, [Slot || {_Block, Slot} <- Found], Blocks),
     Entries = [placed(ok(erx_f2fs_codec:dentry_block(Data)), Block * ?DENTRY_SLOTS)
                || {{Block, _Slot}, Data} <- lists:zip(Found, Bytes)],
     {from(Position, lists:append(Entries)), Next}.
@@ -514,9 +541,12 @@ extent_under(Volume, Ino, Nid, [{Offset, Index} | Path], Blocks, Nodes) ->
     end.
 
 %% The extent at the head of Slots, node Nid's slots from its slot Index on:
-%% its data block's slot, or the run of empty slots it starts.
+%% its data block's slot, or the run of empty slots it starts. A slot whose
+%% dentry block the state holds dirty holds data, whatever its address.
 slots_extent(Volume, Nid, Index, [Address | _] = Slots) ->
-    case length(lists:takewhile(fun(Slot) -> not real(Slot) end, Slots)) of
+    Dirty = maps:get(dirty_dentries, Volume, #{}),
+    Empty = fun({I, Slot}) -> not real(Slot) andalso not is_map_key({Nid, I}, Dirty) end,
+    case length(lists:takewhile(Empty, lists:enumerate(Index, Slots))) of
         0 -> {data, checked_slot(Volume, {Nid, Index, Address})};
         Count -> {empty, Count}
     end.
@@ -986,17 +1016,14 @@ replace(List, Index, Value) ->
 
 -doc """
 The volume as State holds it, for reads (docs/design-f2fs.md, "Inodes"):
-its tables, its dirty nodes and its summaries, which a read takes for a
-segment they hold over the pack's and the SSA's, and its counts, which
-statfs reads in place of the last checkpoint's. Only a checkpoint makes
-a dentry block dirty, and it commits it, so between requests the state
-holds none and the view takes none.
+its tables, its dirty nodes and dentry blocks, its summaries, which a
+read takes for a segment they hold over the pack's and the SSA's, and its
+counts, which statfs reads in place of the last checkpoint's.
 """.
 -spec view(state()) -> volume().
 view(#state{volume = Volume, nodes = Nodes, summaries = Summaries, dentries = Dentries,
-            counts = Counts})
-  when map_size(Dentries) =:= 0 ->
-    Volume#{dirty => Nodes, held => Summaries, counts => Counts}.
+            counts = Counts}) ->
+    Volume#{dirty => Nodes, dirty_dentries => Dentries, held => Summaries, counts => Counts}.
 
 -doc """
 The block a node's value is written as: its footer and its body, an
@@ -1099,3 +1126,425 @@ committed(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec :
     State#state{volume = Volume#{checkpoint := Header, pack => Pack, nat := #{}},
                 free = Free, summaries = maps:with(LogSegments, Summaries),
                 sit_dirty = [], nodes = #{}, dentries = #{}, allocated = 0}.
+
+%%% The namespace
+
+-doc """
+A change of the namespace (docs/design-f2fs.md, "Operations"), each one
+step that erx_f2fs_request has checked against the view: a new regular
+file or directory Name in directory Dir with permission bits Mode; the
+removal of Name from Dir, its inode freed when that was its last link or
+it is a directory; and the move of Name in Dir to NewName in NewDir,
+replacing what NewName named there.
+""".
+-type change() :: {create, non_neg_integer(), binary(), regular | directory, non_neg_integer()} |
+                  {unlink, non_neg_integer(), binary()} |
+                  {rename, non_neg_integer(), binary(), non_neg_integer(), binary()}.
+
+-doc """
+State with Change made at Time, in nanoseconds (docs/design-f2fs.md,
+"Directories" and "Operations"): {ok, {Answer, State1}}, Answer a create's
+{made, Nid, Inode} or ok. Every node it changes is dirty and every dentry
+block it changes dirty, written by the next checkpoint. It fails
+{refused, enospc} when the NAT has no free nid, the directory's hash
+levels no room for the name, or the volume's space not the new blocks;
+{refused, enotsup} for an inline directory, which erXos does not yet
+convert, and for an inode whose freeing takes more than ?FREE_NODES
+nodes; and {refused, emlink} for a directory at the largest link count.
+""".
+-spec change(state(), change(), non_neg_integer(), blocks()) -> result({term(), state()}).
+change(State, Change, Time, Blocks) ->
+    run(fun() ->
+                {Answer, Changed} = made(State, Change, {Time div 1000000000, Time rem 1000000000},
+                                            Blocks),
+                {Answer, within_refused(State, Changed)}
+        end).
+
+%% within_space/2 with the space's failure as a refusal.
+within_refused(Before, After) ->
+    try within_space(Before, After)
+    catch throw:{?MODULE, failure, {space, full}} -> fail({refused, enospc})
+    end.
+
+made(State0, {create, Dir, Name, Kind, Mode}, Time, Blocks) ->
+    State1 = directory_to_change(State0, Dir, Blocks),
+    {Nid, State2} = new_nid(State1, Blocks),
+    #{i_uid := Uid, i_gid := Gid} = inode_of(State2, Dir),
+    State3 = ok(set_node(put_node(State2, Nid, {inode, new_inode(State2, Nid, Kind, Mode, Uid, Gid,
+                                                                  {Dir, Name}, Time)}),
+                         Nid, Nid, ?ERX_F2FS_NEW_ADDR, Blocks)),
+    State4 = case Kind of
+                 regular -> State3;
+                 directory -> linked(edit_area(State3, Nid, 0, fun(_Empty) -> dots(Nid, Dir) end, Blocks),
+                                     Dir, 1)
+             end,
+    State5 = inserted(State4, Dir, Name, Nid, file_type(Kind), Time, Blocks),
+    {{made, Nid, inode_of(State5, Nid)}, State5};
+made(State0, {unlink, Dir, Name}, Time, Blocks) ->
+    State1 = directory_to_change(State0, Dir, Blocks),
+    #{ino := Ino} = Entry = entry(State1, Dir, Name, Blocks),
+    {ok, unnamed(removed(State1, Dir, Entry, Time, Blocks), Dir, Ino, Time, Blocks)};
+made(State0, {rename, Dir, Name, NewDir, NewName}, Time, Blocks) ->
+    State1 = directory_to_change(directory_to_change(State0, Dir, Blocks), NewDir, Blocks),
+    #{ino := Ino, file_type := Type} = Source = entry(State1, Dir, Name, Blocks),
+    State2 = removed(State1, Dir, Source, Time, Blocks),
+    State3 = case lookup(view(State2), inode_of(State2, NewDir), NewName, Blocks) of
+                 {ok, none} -> State2;
+                 {ok, #{ino := Old} = Target} ->
+                     unnamed(removed(State2, NewDir, Target, Time, Blocks), NewDir, Old, Time, Blocks);
+                 Other -> ok(Other)
+             end,
+    State4 = inserted(State3, NewDir, NewName, Ino, Type, Time, Blocks),
+    State5 = case Type =:= ?ERX_F2FS_FT_DIR andalso Dir =/= NewDir of
+                 true ->
+                     Parent = fun(Area) -> repointed(Area, 1, NewDir) end,
+                     linked(linked(edit_area(directory_to_change(State4, Ino, Blocks), Ino, 0, Parent,
+                                             Blocks), Dir, -1), NewDir, 1);
+                 false -> State4
+             end,
+    State6 = dirty_inode(State5, Ino, Blocks),
+    {ok, changed_inode(State6, Ino, fun(#{i_links := Links} = Moved) ->
+                                            parented(stamped(Moved, [ctime], Time), Links, {NewDir, NewName})
+                                    end)}.
+
+%% The entry Name of directory Dir as State holds it; the request found it.
+entry(State, Dir, Name, Blocks) ->
+    case ok(lookup(view(State), inode_of(State, Dir), Name, Blocks)) of
+        none -> fail({dir, entry});
+        Entry -> Entry
+    end.
+
+%% State with directory Dir dirty, refused when its entries are inline,
+%% which erXos does not yet convert to a dentry block.
+directory_to_change(State0, Dir, Blocks) ->
+    State = dirty_inode(State0, Dir, Blocks),
+    Inode = inode_of(State, Dir),
+    require_directory(Inode),
+    require(not is_map_key(inline_dentries, Inode), {refused, enotsup}),
+    State.
+
+inode_of(#state{nodes = Nodes}, Ino) ->
+    {inode, Inode} = maps:get(Ino, Nodes),
+    Inode.
+
+%% State with dirty inode Ino as Change makes it.
+changed_inode(State, Ino, Change) -> put_node(State, Ino, {inode, Change(inode_of(State, Ino))}).
+
+%% State with directory Dir's links moved by Delta, refused at the largest
+%% count a link adds to.
+linked(State, Dir, Delta) ->
+    changed_inode(State, Dir, fun(#{i_links := Links} = Inode) ->
+                                      require(Links + Delta < ?LINK_MAX, {refused, emlink}),
+                                      Inode#{i_links := Links + Delta}
+                              end).
+
+%% Inode with the times Fields set to Time.
+stamped(Inode, Fields, {Seconds, Nanos}) ->
+    lists:foldl(fun(atime, I) -> I#{i_atime := Seconds, i_atime_nsec := Nanos};
+                   (mtime, I) -> I#{i_mtime := Seconds, i_mtime_nsec := Nanos};
+                   (ctime, I) -> I#{i_ctime := Seconds, i_ctime_nsec := Nanos}
+                end, Inode, Fields).
+
+%% An inode of one link names its parent and its name ([F 40]).
+parented(Inode, 1, {Parent, Name}) -> Inode#{i_pino := Parent, i_name := Name, i_namelen := byte_size(Name)};
+parented(Inode, _Links, _Name) -> Inode.
+
+%% A new inode at Nid (docs/design-f2fs.md, "Inodes"): the codec's blank
+%% inode with Kind's mode and links, a directory one dentry block's size
+%% and depth 1 at i_dir_level 0, the times Time, and i_generation the low
+%% 32 bits of the version of the checkpoint that commits it. No nid of
+%% this mount's freed inodes is handed out again, so no two inodes at one
+%% nid share a generation in the mount.
+new_inode(#state{volume = #{superblock := Super, checkpoint := #{checkpoint_ver := Version}}},
+          Nid, Kind, Mode, Uid, Gid, Name, Time) ->
+    {Type, Links, Size, Depth} = case Kind of
+                                     regular -> {?ERX_F2FS_MODE_REG, 1, 0, 0};
+                                     directory -> {?ERX_F2FS_MODE_DIR, 2, ?BLOCK_SIZE, 1}
+                                 end,
+    Inode = (erx_f2fs_codec:blank_inode(Super, Nid))#{i_mode := Type bor (Mode band 8#7777),
+                                                       i_uid := Uid, i_gid := Gid, i_links := Links,
+                                                       i_size := Size,
+                                                       i_current_depth := Depth,
+                                                       i_generation := (Version + 1) band 16#ffffffff},
+    parented(stamped(Inode, [atime, mtime, ctime], Time), 1, Name).
+
+file_type(regular) -> ?ERX_F2FS_FT_REG_FILE;
+file_type(directory) -> ?ERX_F2FS_FT_DIR.
+
+%% A new directory's block 0: "." itself and ".." its parent, in slots 0
+%% and 1 ([F 61]).
+dots(Self, Parent) ->
+    Free = ?DENTRY_SLOTS - 2,
+    #{bitmap => <<2#11:2, 0:Free>>,
+      entries => [#{slot => Slot, hash_code => erx_f2fs_codec:dentry_hash(Name), ino => Ino,
+                    file_type => ?ERX_F2FS_FT_DIR, name => Name}
+                  || {Slot, Ino, Name} <- [{0, Self, <<".">>}, {1, Parent, <<"..">>}]]}.
+
+%% A dentry area with the entry at Slot pointing at Ino.
+repointed(#{entries := Entries} = Area, Slot, Ino) ->
+    Area#{entries := [case Entry of
+                          #{slot := Slot} -> Entry#{ino := Ino};
+                          #{} -> Entry
+                      end || Entry <- Entries]}.
+
+%%% Dentries
+
+%% State with Name, naming Ino of file type Type, in directory Dir
+%% (docs/design-f2fs.md, "Directories"): in the first level, from 0, whose
+%% bucket for Name's hash has a block with a run of free slots for it, the
+%% depth grown when the level is new; i_size covers the block, and the
+%% directory's mtime and ctime are Time. A block at or past the
+%% directory's end holds no entry.
+inserted(State, Dir, Name, Ino, Type, Time, Blocks) ->
+    Hash = erx_f2fs_codec:dentry_hash(Name),
+    Run = name_slots(Name),
+    {Level, Block, Slot} = free_place(State, inode_of(State, Dir), Hash, Run, 0, Blocks),
+    Entry = #{slot => Slot, hash_code => Hash, ino => Ino, file_type => Type, name => Name},
+    Placed = edit_area(State, Dir, Block,
+                       fun(#{bitmap := Bitmap, entries := Entries}) ->
+                               #{bitmap => bits(Bitmap, Slot, Run, 1),
+                                 entries => lists:sort(fun(#{slot := A}, #{slot := B}) -> A =< B end,
+                                                       [Entry | Entries])}
+                       end, Blocks),
+    changed_inode(Placed, Dir, fun(#{i_size := Size, i_current_depth := Depth} = D) ->
+                                       stamped(D#{i_size := max(Size, (Block + 1) * ?BLOCK_SIZE),
+                                                  i_current_depth := max(Depth, Level + 1)},
+                                               [mtime, ctime], Time)
+                               end).
+
+%% The level, block and slot of the first run of Run free slots in the
+%% bucket Hash gives at each level from Level on.
+free_place(_State, _Dir, _Hash, _Run, Level, _Blocks) when Level >= ?ERX_F2FS_DIR_HASH_DEPTH_MAX ->
+    fail({refused, enospc});
+free_place(State, #{i_dir_level := DirLevel} = Dir, Hash, Run, Level, Blocks) ->
+    {First, Size} = bucket(Level, DirLevel, Hash),
+    require(First + Size =< file_blocks_max(Dir), {refused, enospc}),
+    Free = [{Block, Slot} || Block <- range(First, First + Size),
+                             {ok, Slot} <- [free_run(maps:get(bitmap, area(State, Dir, Block, Blocks)), Run)]],
+    case Free of
+        [{Block, Slot} | _] -> {Level, Block, Slot};
+        [] -> free_place(State, Dir, Hash, Run, Level + 1, Blocks)
+    end.
+
+%% The first block and the blocks of Hash's bucket at level Level of a
+%% directory whose i_dir_level is DirLevel ([F 58]).
+bucket(Level, DirLevel, Hash) ->
+    Start = lists:sum([buckets_at(N, DirLevel) * bucket_blocks(N) || N <- range(0, Level)]),
+    {Start + Hash rem buckets_at(Level, DirLevel) * bucket_blocks(Level), bucket_blocks(Level)}.
+
+buckets_at(Level, DirLevel) -> 1 bsl min(Level + DirLevel, ?ERX_F2FS_DIR_BUCKETS_LOG_MAX).
+
+bucket_blocks(Level) when Level < ?ERX_F2FS_DIR_WIDE_LEVEL -> ?ERX_F2FS_DIR_BUCKET_BLOCKS;
+bucket_blocks(_Level) -> ?ERX_F2FS_DIR_WIDE_BUCKET_BLOCKS.
+
+file_blocks_max(#{addresses := Addresses}) -> length(Addresses) + lists:sum([span(D) || D <- ?TREE_DEPTHS]).
+
+name_slots(Name) -> (byte_size(Name) + ?ERX_F2FS_NAME_SLOT_SIZE - 1) div ?ERX_F2FS_NAME_SLOT_SIZE.
+
+%% The first slot of a run of Run clear bits of Bitmap.
+free_run(Bitmap, Run) -> free_run(Bitmap, Run, 0, 0).
+
+free_run(_Bitmap, Run, Start, Run) -> {ok, Start};
+free_run(Bitmap, _Run, Start, Found) when Start + Found >= bit_size(Bitmap) -> none;
+free_run(Bitmap, Run, Start, Found) ->
+    case erx_f2fs_codec:bit(Bitmap, Start + Found) of
+        0 -> free_run(Bitmap, Run, Start, Found + 1);
+        1 -> free_run(Bitmap, Run, Start + Found + 1, 0)
+    end.
+
+%% Bitmap with the Run bits from Slot set to Bit.
+bits(Bitmap, Slot, Run, Bit) ->
+    <<Before:Slot/bitstring, _:Run/bitstring, After/bitstring>> = Bitmap,
+    <<Before/bitstring, (case Bit of 1 -> (1 bsl Run) - 1; 0 -> 0 end):Run, After/bitstring>>.
+
+%% State with Entry, at its position in directory Dir, removed and the
+%% directory's mtime and ctime Time; its block stays allocated.
+removed(State, Dir, #{position := Position, name := Name}, Time, Blocks) ->
+    Slot = Position rem ?DENTRY_SLOTS,
+    Cleared = edit_area(State, Dir, Position div ?DENTRY_SLOTS,
+                        fun(#{bitmap := Bitmap, entries := Entries}) ->
+                                #{bitmap => bits(Bitmap, Slot, name_slots(Name), 0),
+                                  entries => [E || #{slot := S} = E <- Entries, S =/= Slot]}
+                        end, Blocks),
+    changed_inode(Cleared, Dir, fun(D) -> stamped(D, [mtime, ctime], Time) end).
+
+%% The dentry area of file block Block of directory Dir as State holds it:
+%% its slots, empty for a hole or a block at or past the directory's end.
+area(State, Dir, Block, Blocks) ->
+    case Block < dir_end(Dir) of
+        true ->
+            View = view(State),
+            {Slot, _Nodes} = find_slot(View, Dir, Block, Blocks, #{}),
+            case slot_blocks(View, [Slot], Blocks) of
+                [hole] -> empty_area();
+                [Bytes] -> ok(erx_f2fs_codec:dentry_block(Bytes))
+            end;
+        false ->
+            empty_area()
+    end.
+
+empty_area() ->
+    Slots = ?DENTRY_SLOTS,
+    #{bitmap => <<0:Slots>>, entries => []}.
+
+%% State with block Block of directory Dir's dentries Edit(Area), dirty:
+%% the slot made, its nodes created when none holds it, NEW_ADDR set in a
+%% hole's slot, so the block counts from now on.
+edit_area(State0, Dir, Block, Edit, Blocks) ->
+    Area = area(State0, inode_of(State0, Dir), Block, Blocks),
+    {State, Owner, Index, Address} = held_slot(State0, Dir, Block, Blocks),
+    Counted = case Address of
+                  ?ERX_F2FS_NULL_ADDR -> ok(set_slot(State, Owner, Index, ?ERX_F2FS_NEW_ADDR, Blocks));
+                  _ -> State
+              end,
+    put_dentries(Counted, {Owner, Index}, Edit(Area)).
+
+%%% Nodes
+
+%% State with the node holding file block Block of dirty inode Ino dirty,
+%% and that node's nid, the slot's index there and its address: the
+%% inode's address array, or a direct node, each node on the path to it
+%% created when its parent names none ([F 53]).
+held_slot(State, Ino, Block, Blocks) ->
+    #{addresses := Addresses, i_nid := Nids} = inode_of(State, Ino),
+    case Block < length(Addresses) of
+        true ->
+            {State, Ino, Block, lists:nth(Block + 1, Addresses)};
+        false ->
+            {Tree, Path} = place(Block - length(Addresses)),
+            held_under(State, Ino, {inode, Tree}, lists:nth(Tree + 1, Nids), Path, Blocks)
+    end.
+
+held_under(State0, Ino, Parent, Child, [{Offset, Index} | Path], Blocks) ->
+    Kind = case Path of
+               [] -> direct;
+               _ -> indirect
+           end,
+    {State, Nid} = case Child of
+                       0 -> created_node(State0, Ino, Parent, Kind, Offset, Blocks);
+                       _ -> {dirty_node(State0, Kind, Ino, Child, Offset, Blocks), Child}
+                   end,
+    case maps:get(Nid, State#state.nodes) of
+        {direct, Addresses, _Footer} -> {State, Nid, Index, lists:nth(Index + 1, Addresses)};
+        {indirect, Nids, _Footer} -> held_under(State, Ino, {Nid, Index}, lists:nth(Index + 1, Nids), Path,
+                                                Blocks)
+    end.
+
+%% A new node of inode Ino at node offset Offset, empty, linked from Parent:
+%% the inode's node id Tree, or slot Index of an indirect node.
+created_node(State0, Ino, Parent, Kind, Offset, Blocks) ->
+    {Nid, State1} = new_nid(State0, Blocks),
+    Width = case Kind of
+                direct -> ?ERX_F2FS_ADDRS_PER_BLOCK;
+                indirect -> ?ERX_F2FS_NIDS_PER_BLOCK
+            end,
+    Footer = #{nid => Nid, ino => Ino, flag => Offset bsl ?ERX_F2FS_NODE_MARK_BITS, cp_ver => 0,
+               next_blkaddr => 0},
+    State2 = ok(set_node(put_node(State1, Nid, {Kind, lists:duplicate(Width, 0), Footer}), Nid, Ino,
+                         ?ERX_F2FS_NEW_ADDR, Blocks)),
+    Linked = case Parent of
+                 {inode, Tree} ->
+                     changed_inode(State2, Ino, fun(#{i_nid := Nids} = I) -> I#{i_nid := replace(Nids, Tree, Nid)} end);
+                 {Above, Index} ->
+                     {indirect, Nids, F} = maps:get(Above, State2#state.nodes),
+                     put_node(State2, Above, {indirect, replace(Nids, Index, Nid), F})
+             end,
+    {Linked, Nid}.
+
+%% State with node Nid of inode Ino, at node offset Offset, dirty, from the
+%% medium when it was clean.
+dirty_node(#state{nodes = Nodes} = State, _Kind, _Ino, Nid, _Offset, _Blocks) when is_map_key(Nid, Nodes) ->
+    State;
+dirty_node(State, Kind, Ino, Nid, Offset, Blocks) ->
+    View = view(State),
+    {Words, _Decoded} = node(case Kind of
+                                 direct -> direct_node;
+                                 indirect -> indirect_node
+                             end, View, Ino, Nid, Offset, Blocks, #{}),
+    Footer = ok(erx_f2fs_codec:node_footer(node_block(View, Nid, Ino, Blocks))),
+    put_node(State, Nid, {Kind, tuple_to_list(Words), Footer}).
+
+%% The lowest nid at or past the scan's cursor whose NAT entry is empty and
+%% that no inode of this mount held, and State with the cursor past it; the
+%% NAT entry it takes makes it used from then on ([R 25]).
+new_nid(#state{nid_cursor = Cursor, volume = #{superblock := Super}} = State, Blocks) ->
+    Nid = first_free_nid(State, Super, Cursor, erx_f2fs_codec:nat_capacity(Super), Blocks),
+    {Nid, State#state{nid_cursor = Nid + 1}}.
+
+first_free_nid(_State, _Super, Nid, Capacity, _Blocks) when Nid >= Capacity ->
+    fail({refused, enospc});
+first_free_nid(#state{freed = Freed} = State, Super, Nid, Capacity, Blocks) ->
+    case erx_f2fs_codec:valid_nid(Super, Nid) andalso not is_map_key(Nid, Freed) andalso
+        maps:get(block_addr, nat_entry(State, Nid, Blocks)) =:= ?ERX_F2FS_NULL_ADDR of
+        true -> Nid;
+        false -> first_free_nid(State, Super, Nid + 1, Capacity, Blocks)
+    end.
+
+%%% Freeing
+
+%% State after inode Ino loses the name its entry in Dir gave it: a
+%% directory is freed, its parent losing the link its ".." gave; another
+%% inode loses a link, its ctime Time, and is freed at its last.
+unnamed(State0, Dir, Ino, Time, Blocks) ->
+    State = dirty_inode(State0, Ino, Blocks),
+    case inode_of(State, Ino) of
+        #{i_mode := Mode} when Mode band ?ERX_F2FS_MODE_TYPE_MASK =:= ?ERX_F2FS_MODE_DIR ->
+            linked(freed(State, Ino, Blocks), Dir, -1);
+        #{i_links := 1} ->
+            freed(State, Ino, Blocks);
+        #{i_links := Links} = Inode ->
+            put_node(State, Ino, {inode, stamped(Inode#{i_links := Links - 1}, [ctime], Time)})
+    end.
+
+%% State with dirty inode Ino freed (docs/design-f2fs.md, "Allocation"):
+%% every slot of its address array and its direct nodes given up, then its
+%% nodes, its xattr node and the inode itself, through set_node/5; at most
+%% ?FREE_NODES nodes below the inode, the bound of one step.
+freed(State0, Ino, Blocks) ->
+    #{i_xattr_nid := Xattr, i_generation := Generation} = Inode = inode_of(State0, Ino),
+    Nodes = nodes_below(view(State0), Inode, Blocks),
+    State1 = released(State0, Ino, maps:get(addresses, Inode, []), Blocks),
+    State2 = lists:foldl(fun({Nid, direct, Addresses}, S) -> released(S, Nid, Addresses, Blocks);
+                            ({_Nid, indirect, _Nids}, S) -> S
+                         end, State1, Nodes),
+    State3 = lists:foldl(fun(Nid, S) -> ok(set_node(S, Nid, Ino, ?ERX_F2FS_NULL_ADDR, Blocks)) end, State2,
+                         [Nid || {Nid, _Kind, _Body} <- Nodes] ++ [Xattr || Xattr =/= 0] ++ [Ino]),
+    State3#state{freed = (State3#state.freed)#{Ino => Generation}}.
+
+%% State with the slots Addresses of node Owner given up: a NEW_ADDR slot's
+%% count, and a real block's valid bit and count when its summary names
+%% the slot; a block it does not name stays its owner's ([F 46]).
+released(State, Owner, Addresses, Blocks) ->
+    lists:foldl(fun({_Index, ?ERX_F2FS_NULL_ADDR}, S) -> S;
+                   ({_Index, ?ERX_F2FS_NEW_ADDR}, S) -> count(S, none, 0, [{valid_block_count, -1}]);
+                   ({Index, Address}, S) ->
+                        case confirms(S, Address, Owner, Index, Blocks) of
+                            true -> count(unmark(S, Address), none, 0, [{valid_block_count, -1}]);
+                            false -> S
+                        end
+                end, State, lists:enumerate(0, Addresses)).
+
+%% The nodes below Inode, {Nid, Kind, Body} each, in tree order; refused
+%% past ?FREE_NODES of them.
+nodes_below(View, #{i_nid := Nids, footer := #{ino := Ino}}, Blocks) ->
+    {_Offset, Found} = lists:foldl(fun({Nid, Depth}, {Offset, Acc}) ->
+                                           {Offset + tree_nodes(Depth),
+                                            below(View, Ino, Nid, Depth, Offset, Blocks, Acc)}
+                                   end, {1, []}, lists:zip(Nids, ?TREE_DEPTHS)),
+    lists:reverse(Found);
+nodes_below(_View, #{}, _Blocks) ->
+    [].
+
+below(_View, _Ino, 0, _Depth, _Offset, _Blocks, Acc) ->
+    Acc;
+below(_View, _Ino, _Nid, _Depth, _Offset, _Blocks, Acc) when length(Acc) >= ?FREE_NODES ->
+    fail({refused, enotsup});
+below(View, Ino, Nid, 1, Offset, Blocks, Acc) ->
+    {Addresses, _} = node(direct_node, View, Ino, Nid, Offset, Blocks, #{}),
+    [{Nid, direct, tuple_to_list(Addresses)} | Acc];
+below(View, Ino, Nid, Depth, Offset, Blocks, Acc) ->
+    {Children, _} = node(indirect_node, View, Ino, Nid, Offset, Blocks, #{}),
+    lists:foldl(fun({K, Child}, A) ->
+                        below(View, Ino, Child, Depth - 1, Offset + 1 + K * tree_nodes(Depth - 1), Blocks, A)
+                end, [{Nid, indirect, tuple_to_list(Children)} | Acc],
+                lists:enumerate(0, tuple_to_list(Children))).

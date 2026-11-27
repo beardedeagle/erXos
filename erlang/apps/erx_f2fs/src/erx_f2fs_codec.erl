@@ -79,7 +79,7 @@ a summary block is always written with an empty journal.
          encode_superblock/1, encode_checkpoint/2, encode_orphan_block/3, encode_pack/4,
          encode_nat_block/1, encode_sit_block/1, encode_summary_block/2,
          encode_inode/2, encode_direct_node/2, encode_indirect_node/2,
-         encode_dentry_block/1, empty_journal/0,
+         encode_dentry_block/1, empty_journal/0, blank_inode/2,
          dentry_hash/1, dentry_slots/1, bit/2, extra_attr_features/0,
          nat_capacity/1, valid_nid/2, node_capacity/1, main_end/1, copy_blocks/1, bitmap_bytes/1,
          table_block/4, current_block/4]).
@@ -579,6 +579,32 @@ one source for its readers and tests.
 """.
 -spec empty_journal() -> binary().
 empty_journal() -> <<0:(?ERX_F2FS_JOURNAL_SIZE * 8)>>.
+
+-doc """
+A new inode at Nid on a volume whose superblock is Super, every field 0
+(docs/design-f2fs.md, "Inodes"): E, its extra attribute words, 3 on a
+volume with INODE_CHKSUM, 1 with EXTRA_ATTR alone and 0 without, as
+mkfs.f2fs gives them ([F 41]), with the EXTRA_ATTR flag when E is not 0;
+X 0, so no inline xattr area; the 923 - E addresses NULL_ADDR, no node
+ids, and the footer of node offset 0.
+""".
+-spec blank_inode(superblock(), non_neg_integer()) -> inode().
+blank_inode(#{feature := Features}, Nid) ->
+    ExtraSize = if
+                    Features band ?ERX_F2FS_FEATURE_INODE_CHKSUM =/= 0 -> ?ERX_F2FS_INODE_EXTRA_OFF_I_CRTIME;
+                    Features band ?ERX_F2FS_FEATURE_EXTRA_ATTR =/= 0 -> ?ERX_F2FS_EXTRA_ISIZE_MIN;
+                    true -> 0
+                end,
+    Fields = maps:merge(erx_abi_packed:decode(erx_f2fs_inode, <<0:(?ERX_F2FS_INODE_SIZE * 8)>>),
+                        erx_abi_packed:decode(erx_f2fs_inode_extra, <<0:(?ERX_F2FS_INODE_EXTRA_SIZE * 8)>>)),
+    Fields#{i_inline => case ExtraSize of
+                            0 -> 0;
+                            _ -> ?ERX_F2FS_EXTRA_ATTR
+                        end,
+            i_extra_isize => ExtraSize, i_name => <<>>,
+            addresses => lists:duplicate(?ERX_F2FS_ADDRS_PER_INODE - ExtraSize div ?WORD, ?ERX_F2FS_NULL_ADDR),
+            inline_xattr => <<>>, i_nid => [0, 0, 0, 0, 0],
+            footer => #{nid => Nid, ino => Nid, flag => 0, cp_ver => 0, next_blkaddr => 0}}.
 
 -doc """
 The node block of Inode, an inode of a volume whose superblock is Super,
