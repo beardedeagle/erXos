@@ -348,20 +348,34 @@ CMD12 and the CMD13 after them (*Reads and writes*,
 [The SD host controller](#the-sd-host-controller)).
 
 * **The card's busy is 500 ms a block, the last included.** The
-  Physical Layer is cited as letting an SDXC card stay busy up to
-  500 ms after each block of a multi-block write that crosses one of the
-  card's physical blocks (4.6.2.2(d), p.96); the busy after Auto CMD12
-  is taken as the last block's. A shorter reading of 4.6.2.2, 250 ms a
-  block and 500 ms for the last only, would bound a write of n blocks by
-  (n - 1) x 250 ms + 500 ms of busy. Neither reading has been checked
-  against the specification's text, so both are unverified, and the
-  transport takes the longer, which bounds both. Reading the text
-  settles which holds; a card's measured write times can show the
-  shorter reading wrong but cannot show the longer one right
+  Physical Layer holds an SDHC card to 250 ms of busy for every write.
+  An SDXC or SDUC card should keep 250 ms too, but may indicate up to
+  500 ms in four cases: the last busy of any write, the busy after
+  CMD12, the busy after the last block when CMD23 stops the write, and,
+  between blocks, the busy after each of two consecutive blocks that span
+  a physical block boundary, where every other block gap is 250 ms
+  (4.6.2.2 a to d, p.95-96). The specification gives no size for the
+  physical block, and a card does not report it, so no request can be
+  placed against the boundaries. The worst case therefore takes every
+  gap as a boundary, n x 500 ms of busy for n blocks, the Auto CMD12's
+  busy being case b. This is the bound the specification guarantees
+  with no assumption about the card, and it is why a request is 16
+  sectors. Its Application Notes tell a host to wait more than 500 ms
+  whatever busy the card indicates (p.96).
+
+  The alternative is an assumption: at most one physical block boundary
+  lies within a request of up to 32 blocks. Then a write of n blocks is
+  busy at most (n - 1) x 250 ms + 2 x 250 ms + 500 ms, 8.75 s for
+  32 blocks, and 9.75 s with the host's 1 s. Three such writes take
+  29.25 s, which the 28 s does not hold, so 32 sectors would also
+  need a longer `blk_answer_ms` and callers' deadlines above it. The
+  assumption is the card's, not the specification's: a card's measured
+  write times can support it for that card but cannot prove it
   ([todo-performance.md](todo-performance.md#storage-and-file-systems)).
 * **The host's 1 s is erXos's allowance, not the specification's.** The
-  busy and read limits leave out the data's time on the bus and the
-  host's work (unverified, from the same citation), which the 1 s covers:
+  busy and read limits are the card's delays (4.6.2.1 and 4.6.2.2,
+  p.95-96) and leave out the data's time on the bus and the
+  host's work, which the 1 s covers:
   the command and its response, one buffer-ready interrupt and 128 words
   through `data` a block, Auto CMD12 and CMD13. On a 4-bit bus at 25 MHz
   a block spends about 41 us on the bus (512 bytes at 4 bits a clock), so
@@ -391,9 +405,8 @@ the medium. A request behind
 three or more of the largest writes, each taking its whole worst case,
 may still be answered `deadline`, which its file system meets as `eio`
 and a restart. `blk_sd_max_sectors` is the largest power of two n with
-3 x (n x 500 ms + 1 s) within 28 s, which holds up to n = 16. Under the
-shorter reading the same rule, 3 x ((n - 1) x 250 ms + 500 ms + 1 s)
-within 28 s, would give 32. The callers' deadlines sit above the 28 s,
+3 x (n x 500 ms + 1 s) within 28 s, which holds up to n = 16: three
+16-block writes take 27 s, three 32-block writes 51 s. The callers' deadlines sit above the 28 s,
 each longer than the one below it, so each layer answers before its
 caller gives up: `erx_blk`'s calls wait 30 s
 (`blk_call_timeout_ms`), a window 35 s (`CALL_TIMEOUT` in
@@ -1134,7 +1147,7 @@ length is a multiple of 512. `info/0` reports the capacity in sectors,
 
 **The card's cache.** A card may keep written data in a volatile cache,
 which is off until a host turns it on (Physical Layer 3.12, p.30;
-4.17, p.179), and the specification does not say whether CMD0 or a
+4.17, p.179; Table 5-30's default for byte 260, p.269), and the specification does not say whether CMD0 or a
 power cycle turns it off. The start therefore establishes it itself, on
 every start: after the 4-bit bus, ACMD13 reads the 64-byte SD status,
 whose bit 330 says the card supports a cache (Physical Layer 4.10.2.14,
@@ -1152,7 +1165,8 @@ reads that register set, whose byte 260 holds Cache Enable in bit 0
 (Table 5-30, p.268-269). With the bit set, the start writes Flush Cache,
 byte 261 bit 0, with CMD49 (5.7.2.2, p.249), waits for DAT0 to rise,
 reads byte 261 with CMD48 until the card clears the bit, for at most the
-1 s the specification gives a flush (4.17, p.179), writes Cache Enable
+1 s the specification gives a flush (4.17, p.179; Table 5-30, byte 261,
+p.269), writes Cache Enable
 0 with CMD49, and reads byte 260 back: a card whose cache still reads
 enabled is refused. A General Information that names no Performance
 Enhancement function, or that does not parse, is refused on a card whose
@@ -3094,8 +3108,8 @@ case rather than the request's own; a host test that an SD write of
 worst case, is issued, and behind three is answered `deadline`, seeded
 with the length's worst case taken for one block; a known-value test of
 the SD worst-case function (a 16-block write 9 s, a one-block read
-1.1 s, a flush 2 s), seeded with the shorter reading's 250 ms a block
-and 500 ms for the last only, which gives the write 5.25 s, and with the
+1.1 s, a flush 2 s), seeded with 250 ms a block gap and 500 ms for the
+last only, which gives the write 5.25 s, and with the
 host's 1 s dropped; and a check that
 `blk_answer_ms` stays below `erx_blk`'s timeout, from which the
 window's and littlefs's owner's are derived. A QEMU test
@@ -3884,7 +3898,11 @@ release key outside this design are decided
   3.00 register set. Neither is vendored into the tree, whose
   redistribution their terms do not grant; each fact taken from them is
   cited by version, section where it has one, and printed page, beside
-  the BSD-licensed code below where that code encodes the same fact. GPL drivers (Linux's,
+  the BSD-licensed code below where that code encodes the same fact. The
+  Physical Layer file read is
+  `Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf`,
+  SHA-256 `ee86b20ec02b30797f14ceaf9f760feadb321de12cceb278b917aab7a65380e3`,
+  read 2026-11-27. GPL drivers (Linux's,
   U-Boot's) are used only through the facts record,
   [research-sdhci-bcm2711.md](research-sdhci-bcm2711.md), facts and
   working principles without code, written by an agent that writes no

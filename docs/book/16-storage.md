@@ -173,8 +173,9 @@ one request at a time. Every request is answered
 within 28 seconds of its acceptance, and each request's waiting time and
 time in flight follow from that bound and its own worst case on a
 medium within its specification; on the SD controller that worst case
-lets every block keep the card busy half a second, and adds a second for
-the host. This is designed.
+lets every block keep the card busy half a second, the most the
+specification allows without knowing where the card's physical blocks
+begin, and adds a second for the host. This is designed.
 
 ### 16.1.3 What a failure ends
 
