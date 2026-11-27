@@ -3415,10 +3415,24 @@ a behaviour for. Each names its consumer and the one rule it changes:
 | `no_sync_cache` | `erx_usb_bot_core` | no readiness SYNCHRONIZE CACHE; the medium is one that cannot flush, as FreeBSD's ILLEGAL REQUEST answer makes it (`umass.c:2358-2361`) |
 | `capacity_is_count` | `erx_usb_bot_core` | READ CAPACITY(10)'s last block, below all ones, is read as the count of blocks (`umass.c:2554-2562`); a count of 0 serves nothing, and all ones is left as it is, so READ CAPACITY(16) still follows |
 
-The rows come from three sources. FreeBSD's `sys/dev/usb/quirk/usb_quirk.c`
+The rows come from five sources. FreeBSD's `sys/dev/usb/quirk/usb_quirk.c`
 (release/15.1.0, BSD-2-Clause) gives every row of a mass-storage quirk
 that maps onto the set above, cited by line, with its notices
-reproduced at the top of the table. Linux's
+reproduced at the top of the table. NetBSD's `sys/dev/usb/umass_quirks.c`
+(11.1) and OpenBSD's (8.0), both BSD-2-Clause and pinned by the SHA-256
+of the release archive they were read from, give theirs the same way,
+each entry's device named through its release's `usbdevs`:
+`UMASS_QUIRK_WRONG_CSWSIG` maps to `wrong_csw_signature` (they accept
+only the Olympus signature, one of the two `wrong_csw_signature` takes),
+`UMASS_QUIRK_WRONG_CSWTAG` to `ignore_csw_tag`,
+`UMASS_QUIRK_NOGETMAXLUN` to `single_unit`, NetBSD's
+`PQUIRK_NOSYNCCACHE` and OpenBSD's `SDEV_NOSYNCCACHE` to
+`no_sync_cache`, and an entry forcing the Bulk-Only wire or the SCSI
+command set to `force_bot` or `force_scsi`. OpenBSD's
+`UMASS_QUIRK_IGNORE_RESIDUE` is set at run time, after an INQUIRY, and
+no entry carries it. A device several sources name
+for one `bcdDevice` range keeps one row, with the union of their kinds and
+every citation. Linux's
 `drivers/usb/storage/unusual_devs.h` (v6.19.14, GPL-2.0) gives facts
 only: a separate reader wrote down, in its own words, each disk-relevant
 device's identifiers, revision range and the behaviours it needs, and
@@ -3430,9 +3444,16 @@ names or ordering. Its `single_lun` maps to `single_unit`,
 history repository, cited by directory and commit, give a row for a
 device erXos found to need a behaviour: the SanDisk Cruzer Fit's
 `no_bot_reset`, bisected on the Pi 4 under Linux, where erXos's own
-sequence failed the same way through Linux's xHCI driver. macOS's mass-storage driver has no
-per-device table, so it gives no row. OpenBSD's and NetBSD's tables are
-not imported; OpenBSD's SCSI table is under a four-clause license.
+sequence failed the same way through Linux's xHCI driver. macOS's published mass-storage driver and
+the plist macOS installs for it name no device, so macOS gives no row.
+DragonFly's `usb_quirk.c` is a copy of an older FreeBSD one and gives
+no row: what it has that FreeBSD's no longer does is FreeBSD's earlier
+rows, among them `NO_SYNC_CACHE` for every product of five vendors,
+Apple's and Realtek's included, which would make each of their devices
+one that cannot flush. The SCSI-layer tables of FreeBSD (`scsi_da.c`), NetBSD
+and OpenBSD (`scsiconf.c`) name a device by its INQUIRY strings, not its
+USB identifiers, so this table cannot hold their rows; OpenBSD's is also
+under a four-clause license.
 
 What is not imported, and why: a quirk for a command the stack never
 sends (FreeBSD's `NO_START_STOP`, `NO_PREVENT_ALLOW`, `NO_INQUIRY_EVPD`;
@@ -3448,8 +3469,16 @@ answers all ones), and the rest, which no erXos consumer reads:
 `always_sync`, `write_cache_on` and `sense_after_sync`; every row of
 Linux's UAS table, and every row that forces a transport other than
 Bulk-Only or a command set other than SCSI, since erXos runs neither.
-Such a device fails safe, unserved. FreeBSD's `IGNORE` and Linux's
-`ignore_device` keep the mass-storage driver off a device whose storage
+Such a device fails safe, unserved; where another source serves the same
+device over Bulk-Only and SCSI, that source's row stands. From NetBSD and
+OpenBSD: `PQUIRK_NODOORLOCK` and `PQUIRK_NOBIGMODESENSE` (commands never
+sent), `ADEV_NOSENSE` (ATAPI), `UMASS_QUIRK_RBC_PAD_TO_12` and the Sony
+fixup (RBC), the start-up functions of CBI devices, and an entry's match
+level: their driver takes the interface of a device its table names
+whatever the interface's class, and without a forced wire and command
+set reads them from its subclass and protocol; no kind lifts the class
+check alone, so the claim keeps asking for class 08h. FreeBSD's `IGNORE`, Linux's `ignore_device` and OpenBSD's
+`UMATCH_NONE` keep the mass-storage driver off a device whose storage
 interface another driver must have instead (a modem's, a camera's);
 erXos has no such driver, so nothing would take the device, and the
 mass-storage function serving its interface fails safe, as any device
@@ -3783,7 +3812,7 @@ targeted traces carry the longer sequences.
 | the usage table, `abi/formats/hid.txt`'s map compared with FreeBSD's `evdev_usb_scancodes` read from the pinned source | one map entry changed |
 | `erx_usb_bot_core`, explored to a fixed point over two units, two media generations a unit and every CSW and sense outcome, and over the recovery ladder with time (ticks at its deadline, transfers that never complete or complete after their cancel, steps answered late, failed or never, and the function's end of a medium at any moment), and a table of BOT 1.0's thirteen cases (section 6.7) | the tag check removed; the residue rule removed; the medium reference check removed; the engine idle after status 1 with the sense queued behind it, so a queued write runs before a UNIT ATTENTION is seen; a failed sense answered by asking for sense again; a refused flush answered `ok`; the class reset sent while the transfer it gave up on is still posted; a rung waiting with no deadline of its own; a failed rung ending the function without asking for the port; a retry counter that never stops; a retry sent for a medium the function has ended; a retried write of the next block; the function's end of a medium ignored; a cancel that resets the other pipe; every device's residue taken from its data phase; the run's byte dropped from the tag, so an instance's tags are the one before it's |
 | `erx_usb_bot_core`'s quirks, a trace of each kind on a device that has it and on one that does not: `single_unit` asks no Get Max LUN and serves one unit; `no_inquiry` answers INQUIRY unsent; `ignore_csw_tag` takes a CSW of another tag; `wrong_csw_signature` takes FreeBSD's two signatures and no other; `capacity_is_count` reads a count of 0 as short, an ordinary count as one more than the last block, and leaves all ones; `no_bot_reset` goes from a cancel, or from trouble with nothing posted, to the port with no class reset | any signature taken under `wrong_csw_signature`; every device's capacity read as a count; `no_bot_reset` ignored, so the class reset is sent |
-| `tools/lib/erx/usb_quirks.rb` on each refusal (a kind outside the enum `usb_quirk`, an undeclared source, a malformed device or range, a range that ends before it starts, a kind twice, a row out of order or twice, a citation not in the form its source declares, a source line whose commit or form is malformed), then the generated `erx_usb_quirks`, its leading comment carrying erXos's copyright line and the three `usb_quirk.c` reproduces, against devices written from the sources, a FreeBSD row, a vendor-only row and the two Linux rows of one device whose ranges differ by a kind; and through the bus, a stick the table names that misreports every residue, served with its residue taken from its data phases and no flush | a lookup that ignores the range; a generator that drops a row's last kind |
+| `tools/lib/erx/usb_quirks.rb` on each refusal (a kind outside the enum `usb_quirk`, an undeclared source, a malformed device or range, a range that ends before it starts, a kind twice, a row out of order or twice, a citation not in the form its source declares, a source line whose pin or form is malformed), then the generated `erx_usb_quirks`, its leading comment carrying erXos's copyright line and the notices of `usb_quirk.c` and of NetBSD's and OpenBSD's `umass_quirks.c`, against devices written from the sources, a FreeBSD row, a vendor-only row, a Linux row that adds a kind for one release, the two Linux rows of one device whose ranges differ by a kind under a NetBSD and OpenBSD row for every release, a NetBSD row, an OpenBSD row and a FreeBSD and OpenBSD union; and through the bus, a stick the table names that misreports every residue, served with its residue taken from its data phases and no flush | a lookup that ignores the range; a generator that drops a row's last kind |
 | a BOT function's replacement, on the host, through `erx_usb_bus_core`'s restart path and `erx_usb_bot_core`, against a model BOT device whose command state (waiting for a CBW, expecting data out, holding data in, holding a CSW) survives the function's end and its pipes' resets and changes only on a port reset, a CBW, data, a CSW read or a class reset; the function killed after the device accepted a WRITE(10) CBW, halfway through a WRITE(10)'s data-out and a READ(10)'s data-in phase, and with a CSW not yet read; each time the replacement starts under a fresh reference, after its port's reset, and its first write lands whole | the BOT function restarted by its pipes' resets alone, so the model takes the replacement's first CBW as the write's data |
 | `erx_blk_write`'s BOT functions on a trial boot value | the trial check removed |
 | the HID function, `erx_usb_hid` with `erx_hid_core`'s plan, from a model device behind a stand-in of `erx_usb_pipe` through the places to the records a reader of the input tree decodes: a keyboard's attach and its requests, typing, removal with a key held, a stop mid-typing and the next instance, a refused descriptor on a boot keyboard, a report storm with no reader, and no free number | a transfer not posted again; one posted again before the stream took its records; SET_IDLE(0) not sent; a failed transfer posted again instead of ending; a refused descriptor kept in the report protocol |

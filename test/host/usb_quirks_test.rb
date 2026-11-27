@@ -12,9 +12,15 @@ require_relative '../../tools/lib/erx/usb_quirks'
 # erx_usb_quirks, compiled and run on stock's emulator (ERX_ERL and ERX_ERLC), against
 # devices written here from the sources themselves, independently of the table: FreeBSD's
 # MYSON HEDEN (04cf:8818, usb_quirk.c:328, usbdevs:180 and :3486) and its vendor-only MPMAN
-# row (1cae, :322, usbdevs:747), and the Linux facts record's two rows of 04ce:0002, whose
-# ranges differ by one kind. Two seeded faults, a lookup that ignores the range and a
-# generator that drops a row's last kind, must each fail the lookup case.
+# row (1cae, :322, usbdevs:747); FreeBSD's MELCO DUBPXXG (0411:001c, usb_quirk.c:308) with
+# the Linux facts record's row for its release 0113 alone, which adds a kind; the Linux
+# record's two rows of 04ce:0002, whose ranges differ by one kind, under NetBSD's and
+# OpenBSD's SL11R row for every release (NetBSD umass_quirks.c:103, OpenBSD :356);
+# NetBSD's Sony GPS-CS1 (054c:0298, umass_quirks.c:146, usbdevs:183 and :3337); OpenBSD's
+# Sigmatel DNSSF7X (066f:8020, umass_quirks.c:452, usbdevs:247 and :4152); and the Olympus
+# C-700 (07b4:0105) that FreeBSD (usb_quirk.c:341) and OpenBSD (umass_quirks.c:284, usbdevs
+# :311 and :3477) each give one kind. Two seeded faults, a lookup that ignores the range
+# and a generator that drops a row's last kind, must each fail the lookup case.
 class UsbQuirksTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   DEADLINE_SECONDS = '120'
@@ -27,9 +33,14 @@ class UsbQuirksTest < Minitest::Test
     ['16#04cf, 16#8818, 16#0000', '[ignore_residue, no_sync_cache]'],
     ['16#04cf, 16#8818, 16#ffff', '[ignore_residue, no_sync_cache]'],
     ['16#1cae, 16#0001, 16#0100', '[no_sync_cache]'],
+    ['16#0411, 16#001c, 16#0112', '[force_bot, force_scsi, ignore_residue]'],
+    ['16#0411, 16#001c, 16#0113', '[force_bot, force_scsi, ignore_residue, no_inquiry]'],
     ['16#04ce, 16#0002, 16#0100', '[capacity_is_count, ignore_csw_tag]'],
-    ['16#04ce, 16#0002, 16#026c', '[capacity_is_count]'],
-    ['16#04ce, 16#0002, 16#026d', '[]'],
+    ['16#04ce, 16#0002, 16#026c', '[capacity_is_count, ignore_csw_tag]'],
+    ['16#04ce, 16#0002, 16#026d', '[ignore_csw_tag]'],
+    ['16#054c, 16#0298, 16#0100', '[force_bot, single_unit]'],
+    ['16#066f, 16#8020, 16#0100', '[no_sync_cache]'],
+    ['16#07b4, 16#0105, 16#0100', '[no_sync_cache, single_unit]'],
     ['16#1234, 16#5678, 16#0100', '[]']
   ].freeze
 
@@ -40,6 +51,13 @@ class UsbQuirksTest < Minitest::Test
   def assert_refused(pattern, *rows, **options)
     error = assert_raises(Erx::UsbQuirks::TableError) { parse(*rows, **options) }
     assert_match pattern, error.message
+  end
+
+  # A source released only as an archive is pinned by the archive's SHA-256.
+  def test_an_archive_pin_parses
+    rows = parse('quirk 054c:0298 0000-ffff force_bot single_unit from netbsd:146',
+                 head: "source netbsd netbsd-11-1-RELEASE #{'6a' * 32} line\n")
+    assert_equal [%w[force_bot single_unit]], rows.map(&:kinds)
   end
 
   def test_a_row_of_closed_set_names_parses
@@ -74,8 +92,10 @@ class UsbQuirksTest < Minitest::Test
                    'quirk 1cae:* 0000-ffff no_sync_cache from linux')
     assert_refused(/a source after the first quirk row/, ROW, 'source netbsd 10.2 0123456789ab bare')
     assert_refused(/source linux is declared already/, ROW, head: HEAD + "source linux v6 0123456789ab bare\n")
-    assert_refused(/source takes a name, a release, a commit and a form/, ROW, head: "source freebsd 15.1 0123456789ab\n")
-    assert_refused(/"v6.19" is not a commit/, ROW, head: "source freebsd 15.1 v6.19 line\n")
+    assert_refused(/source takes a name, a release, a pin and a form/, ROW, head: "source freebsd 15.1 0123456789ab\n")
+    assert_refused(/"v6.19" is not a commit or an archive's SHA-256/, ROW, head: "source freebsd 15.1 v6.19 line\n")
+    assert_refused(/"#{'a' * 41}" is not a commit/, ROW, head: "source freebsd 15.1 #{'a' * 41} line\n")
+    assert_refused(/"#{'a' * 63}" is not a commit/, ROW, head: "source freebsd 15.1 #{'a' * 63} line\n")
     assert_refused(/"0123456789AB" is not a commit/, ROW, head: "source freebsd 15.1 0123456789AB line\n")
     assert_refused(/"lines" is not one of line, bare/, ROW, head: "source freebsd 15.1 0123456789ab lines\n")
     assert_refused(/a byte above 0x7f, 0xc3/, "#{ROW} # caf\xC3\xA9")
@@ -83,12 +103,15 @@ class UsbQuirksTest < Minitest::Test
   end
 
   # The leading comment, which the image's NOTICES carries, holds erXos's copyright line and
-  # usb_quirk.c's notice that the table reproduces, its copyright lines and disclaimer.
+  # the notices the table reproduces, usb_quirk.c's and the two umass_quirks.c's, each with
+  # its copyright lines and disclaimer.
   def test_the_generated_module_carries_the_notice
     header = generated.lines.take_while { |line| line.start_with?("%%") }.join
     ["Copyright (c) 2026, Stanislav Sedov", "Copyright (c) 1998 The NetBSD Foundation, Inc.",
      "Copyright (c) 1998 Lennart Augustsson.", "Copyright (c) 2008 Hans Petter Selasky.",
-     "1. Redistributions of source code must retain", "%%   SUCH DAMAGE."].each do |line|
+     "1. Redistributions of source code must retain", "%%   SUCH DAMAGE.",
+     "Copyright (c) 2001, 2004 The NetBSD Foundation, Inc.", "by Charles M. Hannum.",
+     "Copyright (c) 2001 The NetBSD Foundation, Inc.", "%%   POSSIBILITY OF SUCH DAMAGE."].each do |line|
       assert_includes header, line
     end
   end
@@ -103,7 +126,7 @@ class UsbQuirksTest < Minitest::Test
     text = generated
     {
       'a lookup that ignores the range' => ["Low =< Release, Release =< High,\n", ''],
-      "a generator that drops a row's last kind" => ['[capacity_is_count, ignore_csw_tag]', '[capacity_is_count]']
+      "a generator that drops a row's last kind" => ['[force_bot, single_unit]', '[force_bot]']
     }.each do |fault, (anchor, replacement)|
       assert_equal 1, text.scan(anchor).size, "seed anchor for #{fault} is not unique"
       output, status = run_lookup(text.sub(anchor) { replacement })

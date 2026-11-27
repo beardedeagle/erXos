@@ -32,6 +32,68 @@
 #   OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 #   SUCH DAMAGE.
 #
+# Rows from NetBSD are derived from NetBSD's sys/dev/usb/umass_quirks.c, under this
+# notice:
+#
+#   Copyright (c) 2001, 2004 The NetBSD Foundation, Inc.
+#   All rights reserved.
+#
+#   This code is derived from software contributed to The NetBSD Foundation
+#   by MAEKAWA Masahide (gehenna@NetBSD.org).
+#   This code is derived from software contributed to The NetBSD Foundation
+#   by Charles M. Hannum.
+#
+#   Redistribution and use in source and binary forms, with or without
+#   modification, are permitted provided that the following conditions
+#   are met:
+#   1. Redistributions of source code must retain the above copyright
+#      notice, this list of conditions and the following disclaimer.
+#   2. Redistributions in binary form must reproduce the above copyright
+#      notice, this list of conditions and the following disclaimer in the
+#      documentation and/or other materials provided with the distribution.
+#
+#   THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+#   ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+#   TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+#   PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+#   BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+#   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+#   SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+#   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+#   CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+#   ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+#   POSSIBILITY OF SUCH DAMAGE.
+#
+# Rows from OpenBSD are derived from OpenBSD's sys/dev/usb/umass_quirks.c, under this
+# notice:
+#
+#   Copyright (c) 2001 The NetBSD Foundation, Inc.
+#   All rights reserved.
+#
+#   This code is derived from software contributed to The NetBSD Foundation
+#   by MAEKAWA Masahide (gehenna@NetBSD.org).
+#
+#   Redistribution and use in source and binary forms, with or without
+#   modification, are permitted provided that the following conditions
+#   are met:
+#   1. Redistributions of source code must retain the above copyright
+#      notice, this list of conditions and the following disclaimer.
+#   2. Redistributions in binary form must reproduce the above copyright
+#      notice, this list of conditions and the following disclaimer in the
+#      documentation and/or other materials provided with the distribution.
+#
+#   THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+#   ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+#   TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+#   PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+#   BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+#   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+#   SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+#   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+#   CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+#   ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+#   POSSIBILITY OF SUCH DAMAGE.
+#
 # Rows from Linux carry facts only, a device's identifiers and that it needs a
 # behaviour, taken from a facts record of Linux's drivers/usb/storage/unusual_devs.h
 # written in its own words by a reader separate from this table's author; no code,
@@ -39,14 +101,16 @@
 #
 # Rows from erXos carry its own measurements, each cited bare to a source naming the
 # measurement record's directory in erXos's history repository as its RELEASE and that
-# repository's commit as its COMMIT.
+# repository's commit as its PIN.
 #
 # Lines are tokens separated by spaces, # starting a comment:
 #
-#   source NAME RELEASE COMMIT FORM    a source rows may cite, at its pinned release
+#   source NAME RELEASE PIN FORM    a source rows may cite, at its pinned release
 #   quirk VVVV:PPPP LLLL-HHHH KIND... from CITE...
 #
-# A source's COMMIT is 12 to 40 lowercase hexadecimal digits, and its FORM how rows cite
+# A source's PIN is the commit its release names, 12 to 40 lowercase hexadecimal
+# digits, or, for a source released only as an archive, that archive's SHA-256, 64
+# digits; its FORM is how rows cite
 # it: line, as NAME:LINE, the line of the source a row comes from, or bare, as NAME
 # alone. A quirk row names a device by its vendor and product identifiers, four
 # lowercase hexadecimal digits each, or * for every product of the vendor, and the
@@ -58,13 +122,25 @@
 # The files the rows were read from, by SHA-256: FreeBSD's, at the commit its source
 # line pins (the tag's peeled commit is 96841ea08dcfa84b954a32dc5ae1a26c28966cf4);
 # Linux's, at the commit its source line pins (ca1def99248052a4d954ae97063263edc6a09aae),
-# read only by the facts record's writer:
+# read only by the facts record's writer; NetBSD's and OpenBSD's, from the release
+# archives their source lines pin (NetBSD 11.1's source/sets/syssrc.tgz, whose SHA-512
+# matched the release's SHA512 file, and OpenBSD 8.0's sys.tar.gz, whose SHA-256
+# matched the release's SHA256 file); a NetBSD or OpenBSD row cites the line its
+# table entry opens on, and names its device through that release's usbdevs:
 #
 #   d3a27b7aa96ff08b6215f74e74b89895c64de0ab4a62f5d7ff0bebc149ffe115  freebsd sys/dev/usb/quirk/usb_quirk.c
 #   77ab6a7845714e87e6b932324598f0d0a8897f1fef20222e552a49e722fc49f7  freebsd sys/dev/usb/quirk/usb_quirk.h
 #   c9af7e94cf94194410508052c4c745414333396e5e57f411caace3418f395ba6  freebsd sys/dev/usb/usbdevs
 #   870e4fe1d4c9882963e5e32aa4f1e229ed540a837b152cf9f6fd635297681085  linux drivers/usb/storage/unusual_devs.h
 #   6318f0c0e03479d6987114c48f65eb803461e871f78ad2462cba3a83c323f8c6  linux include/linux/usb_usual.h
+#   ee27d0036427623f7860b4d8b9ccc44c7805a9dab0a6ffe3a43f93a38ff6d00d  netbsd sys/dev/usb/umass_quirks.c
+#   03829b65170c220d5ad7d603d53bc56a63d384ecde61009a0eabf41fe711972f  netbsd sys/dev/usb/umass_quirks.h
+#   b005dc71cf63d16e15b3eeed0bf40655d544718dd8518165ba069cd3cfecf4c3  netbsd sys/dev/usb/umassvar.h
+#   dac794a66c5709d76b0e09c1fd297fd88b08f19f89ea0ac41b89a7dd7d757219  netbsd sys/dev/usb/usbdevs
+#   97310d0524cdadfd8cde65cbfe98c84a7a30ab2bdae7661e3214cbcf4196f32e  openbsd sys/dev/usb/umass_quirks.c
+#   78f23c031803f403ff11b751ab3981e94d11a11e534791351012da2afb728e5f  openbsd sys/dev/usb/umass_quirks.h
+#   6d8b27a5e87a005209f06121a31f03332ddae4b949aac1e0d5136606bdeb43b1  openbsd sys/dev/usb/umassvar.h
+#   18394bed4030d5da527eb1183d77a218c9001c82125a8340ef942ace75730155  openbsd sys/dev/usb/usbdevs
 #
 # Which of the sources' quirks are not imported, and why, is in docs/design-usb.md,
 # "Device quirks".
@@ -75,6 +151,8 @@ source linux v6.19.14 ca1def992480 bare
 # after a Bulk-Only Mass Storage Reset and never sends its CSW; sent no reset, it reads
 # and writes rightly, on erXos and under Linux's xHCI driver alike.
 source erxos pi-stick-linux-2026-11-28 bf78bc8e6104 bare
+source netbsd netbsd-11-1-RELEASE 6452a0681e127cc05718364bc28a341e7d50a5895d21e27c0db11efbe4e4053e line
+source openbsd OPENBSD_8_0 964b1aed7839b86f4e010a0fdd03dcd409e6f569e69fe85f95e5fceb740c2aaf line
 
 quirk 03eb:2002 0100-0100 ignore_residue from linux
 quirk 03ee:6906 0003-0003 ignore_residue from linux
@@ -89,6 +167,7 @@ quirk 0419:aace 0100-0100 ignore_residue from linux
 quirk 0419:aaf5 0100-0100 ignore_residue from linux
 quirk 0419:aaf6 0100-0100 ignore_residue from linux
 quirk 041e:3295 0000-ffff no_inquiry from freebsd:231
+quirk 041e:4106 0000-ffff no_sync_cache from netbsd:211 openbsd:460
 quirk 041e:4106 0001-ffff capacity_is_count force_bot force_scsi from freebsd:229
 quirk 0420:0001 0100-0100 ignore_residue from linux
 quirk 0421:042e 0100-0100 ignore_residue capacity_is_count from linux
@@ -99,11 +178,12 @@ quirk 0421:0446 0100-0100 ignore_residue capacity_is_count from linux
 quirk 0421:044e 0100-0100 ignore_residue capacity_is_count from linux
 quirk 0436:0005 0000-ffff force_scsi from freebsd:465
 quirk 0451:5416 0100-0100 force_bot from linux
+quirk 0471:016a 0000-ffff no_sync_cache from netbsd:203
 quirk 0482:0103 0000-ffff no_inquiry force_bot force_scsi from freebsd:298
 quirk 0482:0103 0100-0100 no_inquiry from linux
 quirk 0482:0105 0000-ffff no_inquiry force_bot force_scsi from freebsd:292
 quirk 0482:0107 0100-0100 capacity_is_count from linux
-quirk 0492:0140 0000-ffff no_inquiry no_sync_cache force_bot force_scsi from freebsd:526
+quirk 0492:0140 0000-ffff no_inquiry no_sync_cache force_bot force_scsi from freebsd:526 netbsd:243
 quirk 04a5:3010 0100-0100 ignore_residue from linux
 quirk 04b0:041a 0000-ffff force_bot force_scsi from freebsd:337
 quirk 04b4:6830 0000-ffff single_unit no_sync_cache from freebsd:232
@@ -112,6 +192,7 @@ quirk 04b8:0602 0110-0110 single_unit force_bot force_scsi from linux
 quirk 04bb:0204 0000-ffff force_bot force_scsi from freebsd:281
 quirk 04bb:0206 0000-ffff force_bot force_scsi from freebsd:282
 quirk 04ce:0002 0000-026b capacity_is_count ignore_csw_tag from linux
+quirk 04ce:0002 0000-ffff ignore_csw_tag from netbsd:103 openbsd:356
 quirk 04ce:0002 026c-026c capacity_is_count from linux
 quirk 04cf:8818 0000-ffff ignore_residue no_sync_cache from freebsd:328
 quirk 04da:0d0a 0000-ffff force_bot force_scsi from freebsd:386
@@ -122,6 +203,7 @@ quirk 04e6:0002 0000-ffff force_bot force_scsi from freebsd:427
 quirk 04e6:0003 0000-ffff single_unit force_scsi from freebsd:429
 quirk 04e6:0005 0000-ffff force_scsi from freebsd:426
 quirk 04e6:0006 0205-0205 single_unit force_scsi from linux
+quirk 04e6:0325 0000-ffff ignore_csw_tag from netbsd:110
 quirk 04e8:5122 0000-9999 ignore_csw_tag from linux
 quirk 050d:0115 0000-ffff force_bot force_scsi from freebsd:223
 quirk 0525:a4a5 0000-ffff no_sync_cache from freebsd:336
@@ -145,7 +227,9 @@ quirk 054c:006d 0000-9999 no_inquiry from linux
 quirk 054c:006d 0000-ffff no_inquiry force_bot force_scsi from freebsd:442
 quirk 054c:0099 0000-9999 no_inquiry from linux
 quirk 054c:016a 0000-9999 no_inquiry from linux
+quirk 054c:0298 0000-ffff force_bot single_unit from netbsd:146
 quirk 055d:2020 0000-0210 single_unit from linux
+quirk 058f:6366 0000-ffff no_sync_cache from netbsd:339
 quirk 058f:9361 0000-ffff single_unit force_bot force_scsi from freebsd:215
 quirk 059b:0001 0000-ffff force_bot force_scsi from freebsd:283
 quirk 059b:0001 0100-0100 single_unit from linux
@@ -170,7 +254,10 @@ quirk 0634:0655 0000-ffff no_sync_cache from freebsd:312
 quirk 0636:0003 0000-9999 no_inquiry force_bot force_scsi from linux
 quirk 0636:0003 0000-ffff no_inquiry force_bot force_scsi from freebsd:478
 quirk 066f:8000 0001-0001 capacity_is_count from linux
-quirk 066f:8008 0000-ffff force_bot force_scsi from freebsd:432
+quirk 066f:8008 0000-ffff force_bot force_scsi no_sync_cache from freebsd:432 netbsd:189
+quirk 066f:8009 0000-ffff no_sync_cache from netbsd:196
+quirk 066f:8020 0000-ffff no_sync_cache from openbsd:452
+quirk 066f:8134 0000-ffff no_sync_cache from netbsd:182
 quirk 067b:2506 0000-ffff no_sync_cache from freebsd:395
 quirk 067b:2507 0001-0100 capacity_is_count from linux
 quirk 067b:3507 0001-0101 capacity_is_count from linux
@@ -182,17 +269,19 @@ quirk 0693:0002 0000-ffff force_bot force_scsi from freebsd:264
 quirk 0693:0005 0000-ffff force_bot force_scsi from freebsd:263
 quirk 0693:0005 0100-0100 force_bot force_scsi from linux
 quirk 069b:3004 0001-0001 capacity_is_count from linux
-quirk 071b:3203 0000-ffff no_sync_cache from freebsd:467
+quirk 071b:3203 0000-ffff no_sync_cache ignore_csw_tag from freebsd:467 openbsd:70
 quirk 0727:0306 0100-0100 ignore_residue from linux
 quirk 0781:0002 0000-ffff capacity_is_count force_bot force_scsi from freebsd:414
 quirk 0781:0002 0009-0009 capacity_is_count from linux
 quirk 0781:0200 0000-ffff single_unit capacity_is_count force_scsi from freebsd:400
+quirk 0781:5530 0000-ffff no_sync_cache from netbsd:254
 quirk 0781:5571 0100-0100 no_bot_reset from erxos
 quirk 0781:5581 0000-ffff no_sync_cache from freebsd:412
 quirk 0781:7100 0000-ffff ignore_residue no_sync_cache force_bot force_scsi from freebsd:404
 quirk 0781:7104 0000-ffff ignore_residue force_bot force_scsi from freebsd:406
 quirk 0781:7112 0000-ffff ignore_residue force_bot force_scsi from freebsd:408
 quirk 0781:7113 0000-ffff ignore_residue force_bot force_scsi from freebsd:410
+quirk 0781:7433 0000-ffff no_sync_cache from netbsd:267
 quirk 0781:b6ba 0000-ffff single_unit no_sync_cache from freebsd:416
 quirk 0789:0033 0000-ffff force_scsi from freebsd:305
 quirk 0789:00b3 0000-ffff force_bot force_scsi from freebsd:306
@@ -200,8 +289,8 @@ quirk 07ab:fc01 0000-ffff force_scsi from freebsd:244
 quirk 07ab:fccd 0000-9999 capacity_is_count from linux
 quirk 07af:0004 0000-ffff force_bot force_scsi from freebsd:313
 quirk 07af:0005 0000-ffff force_bot force_scsi from freebsd:315
-quirk 07b4:0102 0000-ffff single_unit wrong_csw_signature no_sync_cache force_bot force_scsi from freebsd:339 freebsd:348
-quirk 07b4:0105 0000-ffff single_unit from freebsd:341
+quirk 07b4:0102 0000-ffff single_unit wrong_csw_signature no_sync_cache force_bot force_scsi from freebsd:339 freebsd:348 netbsd:96 openbsd:276
+quirk 07b4:0105 0000-ffff single_unit no_sync_cache from freebsd:341 openbsd:284
 quirk 07b4:0118 0000-ffff single_unit no_sync_cache from freebsd:358
 quirk 07b4:012c 0000-ffff single_unit no_sync_cache from freebsd:360
 quirk 07b4:012e 0000-ffff single_unit no_sync_cache from freebsd:369

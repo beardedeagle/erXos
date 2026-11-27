@@ -210,6 +210,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Planned features
 
+* [Low] USB mass storage, quirks the table cannot hold ([design-usb.md](design-usb.md#device-quirks)): the
+  SCSI-layer quirk tables of FreeBSD (`scsi_da.c`), NetBSD and OpenBSD (`scsiconf.c`, OpenBSD's under a
+  four-clause license) name devices by INQUIRY strings, and among them are devices that stall on SYNCHRONIZE
+  CACHE rather than refuse it; erXos meets such a device as a readiness command that times out, and refuses
+  its mount. Bring a key and a consumer
+  only for a device met in testing that needs one. Likewise NetBSD's and OpenBSD's `umass_quirks.c` entries let
+  their driver take a named device's interface whatever its class; if one of those devices is met declaring a class other than 08h, a kind that lifts the class
+  check alone goes to `erx_usb_claim`.
 * [Low] USB, DWC2 on QEMU `raspi4b` ([design-usb.md](design-usb.md#dwc2)): `erx_dwc2`, a
   programmed-I/O host driver for the model's DWC2 beside `erx_xhci` under the same USB core, for low- and
   full-speed devices with control, bulk and interrupt transfers. It serves QEMU `raspi4b` alone, since a real
