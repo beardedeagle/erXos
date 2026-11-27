@@ -6,26 +6,33 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 ## Bugs by subsystem
 
 * [High] USB on the Raspberry Pi 4, a write to a Bulk-Only stick lands the wrong bytes and never completes
-  (`erx_xhci`, the device NIF's bulk-out data phase, `otp/erts/emulator/nifs/erxos/erx_device.c`): one
-  512-byte write of an MBR to sector 0 through `/media/raw/disk0/data` left sector 0 holding 512 bytes that
-  are none of the written ones, and the write was not answered: the BOT engine's retry ran out its attempt
-  deadline (`recovery failed at again: attempt_deadline; asking for a port reset`). The scratch stick's
-  FAT32 volume, written once by an earlier build, shows the same class: its first FAT's sector 0 holds a
-  byte-exact copy of the FSInfo sector, the sector the FAT server wrote two writes before the clean flag that
-  belongs there, while the second FAT is intact. Reads are right on the same stick (32 MiB read in 1 MiB
-  reads hashes equal to the bytes `cat` streamed, three times over). Wrong data from a write, answered or
-  not, points at the bulk-out buffer the controller reads: its cache clean before the doorbell on this
-  non-coherent controller, or the address and length its TRB carries. QEMU's coherent controller writes
-  right, so the check is the board's: write a pattern and read it back, as design-usb.md's QEMU suites
-  section lists for the non-coherent DMA steps. Board logs: `~/erxos-history/pi-stick-2026-11-27`.
+  (`erx_xhci` and the VL805, the bulk-out data phase): the
+  stick, high speed behind the board's USB 2 hub, takes every CBW and every read, but not a write's data.
+  The BOT engine's step trace (logged when recovery fails) shows the controller completing the data
+  phase within a millisecond, as moved, and the stick then never giving that command's CSW: a 512-byte
+  write to sector 100000 had its CSW stalled 190 ms later and, after the clear, not answered in 8 s; a
+  4 KiB write to sector 200000 had its CSW not answered in 8 s, and after reset recovery the resent
+  write's CSW failed the check. After the reboot sector 100000 held zeros, not the written pattern. The
+  stick acts as though the data packets never reached it as data while the controller reports them
+  sent, which fits a bulk-out data toggle out of step for the packet after a CBW (a stick drops a packet
+  with the toggle it last took as a repeat and acknowledges it), and fits the scratch volume's first FAT
+  sector holding a copy of a sector written two writes earlier (the stick committing its own stale
+  buffer). The bulk-out buffer's cache maintenance is not the cause on the reading of the code: the
+  publication cleans the whole buffer after its fill and before the publish barrier, the activation and
+  the doorbell (`erx_device_sequencer.c` `erx_dma_publish`, `erx_device.c` `apply_memory` and
+  `trb_ring_run`), and the CBW takes the same path and buffer. Next on the board: the CSW's tag and
+  status on a failed check, the bulk-out endpoint context the controller holds (packet size, burst,
+  state) after the hang, and the same stick on the same port under another system netbooted on the
+  board, to tell a VL805 or hub behaviour from erXos's. QEMU's controller writes right. Board logs:
+  `~/erxos-history/pi-stick-2026-11-27` and `~/erxos-history/pi-stick-write-2026-11-27`.
 * [Medium] USB, the Pi 4 stick after a write that is not answered: the bus answers `{shutdown, {reset_port,
   Rung, Reason}}` by resetting the device's port (design-usb.md, "Reattach"), but the stick does not come
   back: addressing after the reset fails with `{address, transaction_error}` and the drive shows `medium
   none` until the board reboots. Whether the stick itself is wedged by the wrong data phase above or the
   reset path is at fault is open until writes are right; re-run then and confirm the stick comes back with
   its function's runs carried over. QEMU's suite plants no fault that needs a port reset; the host tests over
-  `erx_usb_fake_stick`'s `wedge` are the only check of the rung until then. The BOT engine logs only the
-  failed rung, not its steps, so a board run that needs the steps adds a trace first.
+  `erx_usb_fake_stick`'s `wedge` are the only check of the rung until then. The BOT engine's step trace
+  shows the rungs it ran.
 * [Medium] USB, the final verdict of a device with no usable function (`erlang/apps/erx_usb/src/erx_usb_bus_core.erl:684`): an end as unusable is only recorded; when it was the device's last usable function the bus core does not yet detach the device and disable its port until its connection changes, as design-usb's Failure handling and design-recovery's final verdicts state.
 * [Medium] USB, the reset recovery as a break (`erlang/apps/erx_usb/src/erx_usb_bot.erl`,
   `erlang/apps/erx_blk/src/erx_blk_window.erl`): design-usb.md's Recovery says a reset recovery is a

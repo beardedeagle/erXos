@@ -86,6 +86,8 @@ transport's `detail`, escaped wherever it is shown.
 
 -include("generated/erx_abi.hrl").
 
+-define(TRACE_STEPS, 24).
+
 %% A unit's course: asked its INQUIRY; served by none; waiting to poll; polled; asked its
 %% capacity by READ CAPACITY(10) or (16); becoming ready; or serving a medium through its
 %% transport. `poll` is the unit's one poll timer, which arming replaces.
@@ -106,7 +108,11 @@ transport's `detail`, escaped wherever it is shown.
               %% The one recovery step the engine waits on, a pipe reset or a class request,
               %% by the reference its answer will carry; an answer under any other reference
               %% is a step the engine has given up on, and is dropped.
-              step = none :: none | {reference(), reset_pipe | control}}).
+              step = none :: none | {reference(), reset_pipe | control},
+              %% The engine's last ?TRACE_STEPS steps, newest first, each by kind alone (no
+              %% sector's bytes): the time, the event and the actions it gave. Logged when
+              %% recovery fails, so a board run shows which phase never finished.
+              trace = [] :: [{integer(), term(), [term()]}]}).
 
 -doc "Starts a function on Start, linked to the caller.".
 -spec start_link(erx_usb_bus:start()) -> {ok, pid()} | {error, term()}.
@@ -207,24 +213,63 @@ message_kind(Message) -> erx_report:reason_name(Message).
 %% are done.
 run([], B = #bot{engine = Engine}) ->
     {noreply, schedule(erx_usb_bot_core:deadline(Engine), B)};
-run([Event | Events], B = #bot{engine = Engine}) ->
-    {Next, Actions} = erx_usb_bot_core:step(Event, monotonic_ms(), Engine),
-    perform(Actions, Events, B#bot{engine = Next}).
+run([Event | Events], B = #bot{engine = Engine, trace = Trace}) ->
+    Now = monotonic_ms(),
+    {Next, Actions} = erx_usb_bot_core:step(Event, Now, Engine),
+    perform(Actions, Events, B#bot{engine = Next, trace = traced(Now, Event, Actions, Trace)}).
+
+%% A tick that gives nothing is left out, so the trace holds the steps that did something.
+traced(_Now, tick, [], Trace) ->
+    Trace;
+traced(Now, Event, Actions, Trace) ->
+    lists:sublist([{Now, event_kind(Event), [action_kind(A) || A <- Actions]} | Trace], ?TRACE_STEPS).
+
+%% Each step by kind: atoms, integers, tags and sizes alone, never a binary, a sector number
+%% or what the device sent, as format_status/1 and erx_blk_usb's view hide them.
+event_kind({request, _From, _Ref, Request}) -> {request, request_kind(Request)};
+event_kind({transfer, Tag, {ok, Moved}}) when is_binary(Moved) -> {transfer, Tag, ok, byte_size(Moved)};
+event_kind({transfer, Tag, {ok, Moved}}) when is_integer(Moved) -> {transfer, Tag, ok, Moved};
+event_kind({transfer, Tag, {error, Reason}}) -> {transfer, Tag, error, erx_report:reason_name(Reason)};
+event_kind({Kind, {ok, _}}) when Kind =:= reset_pipe; Kind =:= control -> {Kind, ok};
+event_kind({Kind, ok}) when Kind =:= reset_pipe; Kind =:= control -> {Kind, ok};
+event_kind({Kind, {error, Reason}}) when Kind =:= reset_pipe; Kind =:= control ->
+    {Kind, error, erx_report:reason_name(Reason)};
+event_kind(Event) -> erx_report:reason_name(Event).
+
+request_kind({write, _Lun, _Sector, Data}) -> {write, byte_size(Data)};
+request_kind({read, _Lun, _Sector, Count}) -> {read, Count};
+request_kind(Request) -> erx_report:reason_name(Request).
+
+action_kind({command, Tag, Command}) -> {command, Tag, request_kind(Command)};
+action_kind({data_out, Tag, {write, _Lun, _Sector, Data}}) -> {data_out, Tag, byte_size(Data)};
+action_kind({data_in, Tag, Length}) -> {data_in, Tag, Length};
+action_kind({status, Tag}) -> {status, Tag};
+action_kind({reset_pipe, Pipe}) -> {reset_pipe, Pipe};
+action_kind({answer, _To, {error, {device, Reason}}}) -> {answer, error, erx_report:reason_name(Reason)};
+action_kind({answer, _To, Reply}) -> {answer, erx_report:reason_name(Reply)};
+action_kind(Action) -> erx_report:reason_name(Action).
 
 perform([], Events, B) ->
     run(Events, B);
 %% A stop is the last action of its step (erx_usb_bot_core); one followed by another
 %% reaches act/2, which has no clause for it, and crashes the function.
-perform([{stop, Reason}], _Events, B) ->
-    {stop, stop_reason(Reason), B};
+perform([{stop, Reason}], _Events, B = #bot{trace = Trace}) ->
+    {stop, stop_reason(Reason, Trace), B};
 perform([Action | Actions], Events, B) ->
     {More, Next} = act(Action, B),
     perform(Actions, Events ++ More, Next).
 
-stop_reason({max_lun, Max}) -> erx_usb_bus_core:unusable({max_lun, Max});
-stop_reason(Ladder = {reset_port, Rung, Reason}) ->
+stop_reason({max_lun, Max}, _Trace) -> erx_usb_bus_core:unusable({max_lun, Max});
+stop_reason(Ladder = {reset_port, Rung, Reason}, Trace) ->
     logger:warning("erx_usb_bot: recovery failed at ~ts: ~ts; asking for a port reset",
                    [Rung, erx_report:reason_name(Reason)]),
+    %% One record per step, oldest first, timed in ms from the oldest: a log record holds one line.
+    case lists:reverse(Trace) of
+        [] -> ok;
+        Steps = [{Oldest, _, _} | _] ->
+            [logger:warning("erx_usb_bot: step at ~b ms: ~0p -> ~0p", [At - Oldest, Event, Actions])
+             || {At, Event, Actions} <- Steps]
+    end,
     {shutdown, Ladder}.
 
 act({command, Tag, Command}, B = #bot{out = Out}) ->
