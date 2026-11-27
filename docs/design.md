@@ -74,7 +74,7 @@ evidence, not design contracts.
 | [design-f2fs.md](design-f2fs.md) | erXos's F2FS, the main read-write file system, in Erlang |
 | [design-drives.md](design-drives.md) | drives: every medium but the boot medium served whole, its table and its volumes' formats read in the media domain, FAT, EROFS and F2FS volumes at `/media` |
 | [design-fsck-fat.md](design-fsck-fat.md) | `fsck_fat` and `fsck -t fat`: checking and repairing a FAT volume, an ordinary program over a drive's raw sectors, finding what FreeBSD's checker finds |
-| [design-newfs-msdos.md](design-newfs-msdos.md) | `newfs_msdos`: making a FAT16 or FAT32 volume on a drive's raw sectors or an image, with FreeBSD's command line and FreeBSD's bytes |
+| [design-newfs-msdos.md](design-newfs-msdos.md) | `newfs_msdos`: making a FAT16 or FAT32 volume on a drive's raw sectors or an image, with FreeBSD's command line and arithmetic, written only when erXos's own readers would mount the result writable |
 | [design-usb.md](design-usb.md) | USB: xHCI, hubs, HID and mass storage |
 | [design-network-stack.md](design-network-stack.md) | erXos's TCP/IP stack, translated from FreeBSD into Erlang, and its fast path (runs, receive merging, batching, benchmarks); [Networking](#networking) holds the choices that bound it |
 | [design-wifi.md](design-wifi.md) | WiFi on the Raspberry Pi 4's CYW43455 |

@@ -756,6 +756,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Planned features
 
+* [Low] storage, a `gpart` subset over `/media/raw/diskN/data`
+  ([design-newfs-msdos.md](design-newfs-msdos.md#a-blank-stick-and-partition-tables)): `create -s
+  mbr|gpt`, `add -t fat32|efi`, `show` and `destroy`, for a stick that must carry a partition table
+  for a reader that requires one. `newfs_msdos` formats a stick whole without a table. Design it when
+  somebody needs it.
 * [Medium] storage, clearing a FAT volume's dirty flag at mount
   ([design-fsck-fat.md](design-fsck-fat.md#clearing-the-flag-at-mount)): `erx_fat_check`'s
   first-finding mode in the volume process, the clean write, and its host test. Build it once

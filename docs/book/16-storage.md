@@ -624,12 +624,26 @@ open the same files. This is designed and not built.
 image, with FreeBSD's command line
 ([design-newfs-msdos.md](../design-newfs-msdos.md)). One pure function
 turns the options and the medium's size into a layout by FreeBSD's
-arithmetic, and a second gives the bytes of each sector the layout
-writes, so every command line it accepts writes what FreeBSD's
-`newfs_msdos` writes; every option that would take it elsewhere, FAT12
-among them, is refused by name. It writes the boot sector last, after a
-flush, so a format cut short never looks like a finished volume.
-Formatting a stick's `data` file gives a stick with no partition table,
+arithmetic, and a second gives the bytes of each sector the format
+writes. A FAT16 volume is byte for byte what FreeBSD's `newfs_msdos`
+writes; a FAT32 volume is what it writes with the backup boot record at
+sector 6, as Microsoft's specification places it, with the record's
+third sector and its copy signed. Every option that would take it
+elsewhere, FAT12 among them, is refused by name.
+
+FreeBSD's arithmetic is not always right: at some sizes it gives a FAT
+too small for its volume, or FAT16 fields over a FAT32 count. Because
+the bytes of every sector the media domain reads to recognize a volume
+follow from the plan, the formatter runs the media domain's own table
+reader, probe and mount over the plan before it opens anything, and it
+writes only a volume they read as FAT of the printed type that mounts
+writable. Those sizes, a volume too large for the ownership check, and
+an old signature that would win the probe are then one case, a refusal
+with the readers' reason; the format overwrites the sectors the probe
+reads, so nothing of an earlier format is found there. The size comes
+from the file as opened for writing, and the boot sector is written
+last, after a flush, so it holds its old bytes until every other sector
+is written. Formatting a stick's `data` file gives a stick with no partition table,
 which erXos and FreeBSD read; making a table is `gpart`'s job. The FAT
 server's test images come from both this formatter and fsimg, each
 checking the other. This is designed and not built.
