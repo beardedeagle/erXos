@@ -5,11 +5,27 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
-* [Medium] USB, the Pi 4 stick that ended mid-write and then timed out in `reset_pipe` 31 s later: re-run it
-  on the board with the BOT engine's step trace, the bus answering `{shutdown, {reset_port, Rung,
-  Reason}}` by resetting the device's port (design-usb.md, "Reattach"), and confirm the stick comes back
-  with its function's runs carried over. QEMU's suite plants no fault that needs a port reset; the host tests over
-  `erx_usb_fake_stick`'s `wedge` are the only check of the rung until then.
+* [High] USB on the Raspberry Pi 4, a write to a Bulk-Only stick lands the wrong bytes and never completes
+  (`erx_xhci`, the device NIF's bulk-out data phase, `otp/erts/emulator/nifs/erxos/erx_device.c`): one
+  512-byte write of an MBR to sector 0 through `/media/raw/disk0/data` left sector 0 holding 512 bytes that
+  are none of the written ones, and the write was not answered: the BOT engine's retry ran out its attempt
+  deadline (`recovery failed at again: attempt_deadline; asking for a port reset`). The scratch stick's
+  FAT32 volume, written once by an earlier build, shows the same class: its first FAT's sector 0 holds a
+  byte-exact copy of the FSInfo sector, the sector the FAT server wrote two writes before the clean flag that
+  belongs there, while the second FAT is intact. Reads are right on the same stick (32 MiB read in 1 MiB
+  reads hashes equal to the bytes `cat` streamed, three times over). Wrong data from a write, answered or
+  not, points at the bulk-out buffer the controller reads: its cache clean before the doorbell on this
+  non-coherent controller, or the address and length its TRB carries. QEMU's coherent controller writes
+  right, so the check is the board's: write a pattern and read it back, as design-usb.md's QEMU suites
+  section lists for the non-coherent DMA steps. Board logs: `~/erxos-history/pi-stick-2026-11-27`.
+* [Medium] USB, the Pi 4 stick after a write that is not answered: the bus answers `{shutdown, {reset_port,
+  Rung, Reason}}` by resetting the device's port (design-usb.md, "Reattach"), but the stick does not come
+  back: addressing after the reset fails with `{address, transaction_error}` and the drive shows `medium
+  none` until the board reboots. Whether the stick itself is wedged by the wrong data phase above or the
+  reset path is at fault is open until writes are right; re-run then and confirm the stick comes back with
+  its function's runs carried over. QEMU's suite plants no fault that needs a port reset; the host tests over
+  `erx_usb_fake_stick`'s `wedge` are the only check of the rung until then. The BOT engine logs only the
+  failed rung, not its steps, so a board run that needs the steps adds a trace first.
 * [Medium] USB, the final verdict of a device with no usable function (`erlang/apps/erx_usb/src/erx_usb_bus_core.erl:684`): an end as unusable is only recorded; when it was the device's last usable function the bus core does not yet detach the device and disable its port until its connection changes, as design-usb's Failure handling and design-recovery's final verdicts state.
 * [Medium] USB, the reset recovery as a break (`erlang/apps/erx_usb/src/erx_usb_bot.erl`,
   `erlang/apps/erx_blk/src/erx_blk_window.erl`): design-usb.md's Recovery says a reset recovery is a
@@ -211,8 +227,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   works on the board through the BCM2711 bridge driver, the VL805 and `erx_xhci`. Still open: the PCIe domain's
   25 MiB is QEMU virt's measurement and the USB domain's 32 MiB and the media domain's 25 MiB and 50 mcpu are
   measured nowhere, so measure all three on the board; a stick's FAT volume read at `/media/disk0/s1` is not yet
-  seen on the board (the scratch stick's one MBR partition probes as `unknown`, so it needs a FAT volume written
-  from the Mac first);
+  seen on the board (the scratch stick's FAT32 volume probed as `fat` and mounted read-only for its dirty flag,
+  and listing it answered `eio`, its first FAT's sector 0 being wrong as the write item above says; a clean
+  volume needs writes that land right, or a stick written on a host); the stick reads at 5.7 MB/s in 1 MiB
+  reads and 221 random 4 KiB reads a second (p50 4.5 ms), slow for a USB stick, so look at how a 1 MiB read
+  is split into transfers;
   the VL805's line against the bridge's `interrupt-map` is not checked at boot (see "a closed place's line against
   the tree" in [todo-liberx.md](todo-liberx.md)); the controller's level-line handling is host-tested
   (`a_level_line_neither_storms_nor_loses_an_event_test`) and not yet seen under load on the board; the
