@@ -977,7 +977,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `test/erlang/erx_blk_virtio_tests.erl` against the wall clock and the rest by the `block_device` QEMU suite's good path; they should move into a pure module whose full, held and broken cases are
   tested on the host.
 * [Medium] erx_blk: `call/1` exits from `gen_server:call` at its 30 s timeout instead of returning `{error, _}`, and
-  the device process keeps the held requests of a caller that has gone until their wait limit answers them.
+  the device process keeps the held requests of a caller that has gone until their deadline answers them.
+* [Medium] erx_blk, SD deadlines (`erx_blk_sd_host:worst_case_ms/1`; docs/design-storage.md, "Data model"): an SD
+  request must finish within its own worst case, 1.1 s for a one-block read and 2 s for a flush, so a guest stalled
+  about 1 s under TCG on a loaded host, or a card briefly out of its specification, fails the request and restarts
+  the storage domain. Settle it with a `raspi4b` TCG run under parallel load and the card write-time measurement of
+  todo-performance.md; widen the host allowance only if a run shows the stall.
+* [Low] erx_blk: the issue-or-answer rule (issue while acceptance + `blk_answer_ms` - worst case is ahead) is
+  written in each transport (`erx_blk_virtio`, `erx_usb_bot_core`, `erx_blk_sd_host`); one pure function in
+  `erx_blk_request` taking the worst case would keep the three from drifting apart.
 * [Medium] erx_blk, SD register spacing (`erx_blk_sd_regs`; docs/design-storage.md, "The SD host controller"): the
   6 us spacing between non-`data` writes holds only while every such write goes through `erx_blk_sd_regs` with the
   latest handle; spacing in the device NIF for `sdhci` records, or a chokepoint check, would make it hold by

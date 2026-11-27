@@ -2,7 +2,8 @@
 %% SPDX-License-Identifier: BSD-2-Clause
 
 %% The virtio-blk device process's deadlines (docs/design-storage.md, "Data model": every
-%% request is answered within the wait limit and the in-flight bound of its acceptance),
+%% request is answered within blk_answer_ms of its acceptance, held at most its wait limit
+%% and in flight at most its in-flight bound),
 %% over a virtio-blk device the test plays (test/erlang/stand_in/erx_device.erl): a device
 %% that takes a request and never completes it ends the process at the in-flight bound,
 %% with its caller answered; a request the full queue holds is answered at the wait limit
@@ -54,7 +55,9 @@ held_request_is_answered_at_the_wait_limit_test_() ->
         {Pid, Player} = start(full),
         Started = now_ms(),
         ?assertEqual({error, {device, deadline}}, gen_server:call(Pid, flush, ?CALL_MS)),
-        ?assert(now_ms() - Started >= ?SHORT_WAIT_LIMIT_MS),
+        Waited = now_ms() - Started,
+        ?assert(Waited >= ?SHORT_WAIT_LIMIT_MS),
+        ?assert(Waited < ?SHORT_IN_FLIGHT_MS),
         ?assertMatch({ok, #{transport := virtio_mmio}}, gen_server:call(Pid, info, ?CALL_MS)),
         stop(Pid, Player)
     end}.

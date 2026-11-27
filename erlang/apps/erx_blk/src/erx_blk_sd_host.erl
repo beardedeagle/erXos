@@ -8,8 +8,8 @@ controller"): the decode of the `interrupt` word into a closed set of
 events, the SDHCI 3.00 clock divider, one identification command's wait
 (command/1 and command_step/2), and one request's transfer as a state
 machine with the transport contract's deadlines, from its worst case
-(worst_case_ms/1). Nothing here touches a
-device; the device process, erx_blk_sd, reads and writes the registers,
+(worst_case_ms/1). Nothing here touches a device; the device process,
+erx_blk_sd, reads and writes the registers,
 performs the actions and hands back the events. Tested and fuzzed on the
 host (test/erlang/erx_blk_sd_host_tests.erl and erx_blk_sd_fuzz.erl).
 
@@ -29,8 +29,8 @@ erx_blk_write builds too;
 `read_block`, 128 words from `data`; `{write_block, Index}`, the request's
 block Index into `data`; and at the end exactly one of `{answer, ok}`,
 `{answer, {error, {device, deadline}}}` for a request whose worst case no
-longer ends within blk_answer_ms of its acceptance, never issued, or `{fail, Detail}`, after which the
-device process ends. Times are monotonic milliseconds.
+longer ends within blk_answer_ms of its acceptance, never issued, or
+`{fail, Detail}`, after which the device process ends. Times are monotonic milliseconds.
 """.
 
 -export([decode/1, ack_mask/0, enable_mask/0, signalling/1, divider/2]).
@@ -52,7 +52,8 @@ device process ends. Times are monotonic milliseconds.
 -define(MAX_SECTORS, ?ERX_BLK_SD_MAX_SECTORS).
 -define(ANSWER_MS, ?ERX_BLK_ANSWER_MS).
 %% The worst case's parts: the card's busy after each block written, taken at the
-%% 500 ms an SDXC or SDUC card may indicate for any block (Physical Layer 4.6.2.2 a to d,
+%% 500 ms an SDXC or SDUC card may indicate at a physical block boundary, every gap counted
+%% as one, since the card reports no physical block size (Physical Layer 4.6.2.2 a to d,
 %% p.95-96); its read time a block (4.6.2.1, p.95); its cache flush (4.17, p.179); and
 %% the host's own time on a request, erXos's allowance for the command, the data on the
 %% bus, the interrupts, Auto CMD12 and CMD13.

@@ -38,7 +38,10 @@ class ErxBlkVirtioTest < Minitest::Test
               to: '[]'),
     Fault.new(name: 'wait limit unchecked',
               from: 'fun({_From, _Op, Accepted}) -> Now - Accepted >= ?WAIT_LIMIT_MS end',
-              to: 'fun({_From, _Op, Accepted}) -> Now - Accepted >= ?WAIT_LIMIT_MS * 1000 end')
+              to: 'fun({_From, _Op, Accepted}) -> Now - Accepted >= ?WAIT_LIMIT_MS * 1000 end'),
+    Fault.new(name: 'wait limit the whole answer bound',
+              from: '-define(WAIT_LIMIT_MS, (?ANSWER_MS - ?IN_FLIGHT_MS)).',
+              to: '-define(WAIT_LIMIT_MS, ?ANSWER_MS).')
   ].freeze
 
   def test_deadline_cases_pass_under_eunit

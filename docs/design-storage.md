@@ -3106,8 +3106,8 @@ dropping the `ownedByNif` mark and the DMA check. A host test of the
 deadline decision (a request whose worst case no longer ends within
 `blk_answer_ms` of its acceptance answered with no register touched,
 the same request issued while it still fits, and an issued one past
-its worst case ending the process), seeded by timing the wait from the
-issue rather than the acceptance and by issuing on the shortest worst
+its worst case ending the process), seeded by timing the in-flight
+bound from the acceptance rather than the issue and by issuing on the shortest worst
 case rather than the request's own; a host test that an SD write of
 `blk_sd_max_sectors` behind two of its length, each taking its whole
 worst case, is issued, and behind three is answered `deadline`, seeded

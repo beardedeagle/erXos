@@ -156,7 +156,8 @@ in_flight_bound_test() ->
 %% answered deadline.
 the_largest_write_behind_two_of_its_length_is_issued_test() ->
     Max = ?H:max_sectors(),
-    Worst = worst_case(write, Max),
+    %% A 16-block write's worst case, as worst_case_known_values_test pins it.
+    Worst = 9000,
     T = request(write, 0, Max),
     {Issued, [{issue, transfer}]} = ?H:step(T, {start, 2 * Worst}),
     ?assertEqual(3 * Worst, ?H:deadline(Issued)),

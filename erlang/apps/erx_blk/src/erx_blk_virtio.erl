@@ -22,9 +22,9 @@
 %% write or a flush, or {error, Reason}: out_of_range and bad_count before the device is
 %% touched, busy when the backlog is full, and {device, Detail} for a request the device
 %% failed: Detail is ioerr, unsupp, {status, N} or {length, N} from what the device wrote
-%% (erx_blk_request:decode/2), deadline for a request still held behind the full queue
-%% once its worst case, blk_in_flight_ms for every request, would no longer end within
-%% blk_answer_ms of its acceptance, which is never posted, and broken or in_flight_bound
+%% (erx_blk_request:decode/2), deadline for a request, never posted, still held behind the
+%% full queue once its worst case, blk_in_flight_ms for every request, would no longer end
+%% within blk_answer_ms of its acceptance, and broken or in_flight_bound
 %% for every request the process holds when the device breaks its queue or leaves a posted
 %% request incomplete blk_in_flight_ms after its post (abi/formats/blk.txt,
 %% docs/design-storage.md, "Data model"). Each held request carries the time it was
