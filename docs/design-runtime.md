@@ -1460,10 +1460,15 @@ domain's node, `system@<host>`: the agent opens the port as `erx_lane
 system`, whose open reads every value from the page, and the system domain
 holds `spawn` on the domain from its first frame. A send, link, monitor or
 spawn toward a domain this domain has no connection with is one toward a
-node that is not connected: ERTS asks `net_kernel` to connect,
-`erx_dist:setup/5` fails at once, since only the system domain makes
-connections, and ERTS answers `noconnection`, drops the message, or
-fails the spawn, exactly as for a node it cannot reach.
+node that is not connected: ERTS asks `net_kernel` to connect, and
+`erx_dist:setup/5` asks the domain's domain pid for an introduction,
+since only the system domain makes connections. The system domain makes
+it for a domain the requester's code facet's scope holds, and the setup
+process completes the connection it makes, so what ERTS queued on the
+pending connection goes out on it; otherwise ERTS answers
+`noconnection`, drops the message, or fails the spawn, exactly as for a
+node it cannot reach
+([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)).
 
 **The system domain is a node like the others.** Its runtime runs
 `net_kernel` over `erx_dist` from its release's arguments
@@ -1787,8 +1792,11 @@ the outcome nor its timing tells the peer whether the target lives.
    both named in its boot information, before it reads its first frame,
    which is how stock `spawn_opt/5` and `spawn_request` with the domain's
    node name reach every domain the system domain created and how a
-   spawner reaches the domain it asked for, and to no other peer unless
-   the release's boot script says so.
+   spawner reaches the domain it asked for; the connection agent exports
+   it to a peer whose `erx_connection_up` carries the spawn grant, before
+   it hands that connection to `net_kernel`
+   ([design-root-session.md](design-root-session.md#spawn-follows-the-code-scope));
+   and to no other peer unless the release's boot script says so.
 
 Holders end with their name: a process's exit clears its holders (edit
 13), an alias's deactivation, under OTP's own alias rules, clears the
@@ -4411,7 +4419,7 @@ Everything not listed behaves as stock OTP 29.1.2.
 | `io:get_line`, `io:get_chars`, `io:get_password`, `io:read`, `io:fread` and every other input request, and `io:setopts`, sent to a command shell's group, the group leader of the commands it runs, by any process but that shell | `{error, enotsup}`, where stock's group would read the terminal: a command reads its standard input through `erx_cmd` (edit 74, [design-shell.md](design-shell.md#compatibility-and-migration)); in the Erlang shell, `erl`, they read as on stock |
 | `{requests, Reqs}` sent to any group, `Reqs` holding an input request or a `setopts` | `{error, request}`, where stock's group exits with `case_clause` and takes its shell with it (edit 74) |
 | `node/0`, `node/1`, `nodes/0,1`, `erlang:system_info(creation)` | stock semantics: the domain is the node `<id>@<host>` with its domain id as creation, a pid's node is its domain's, and `nodes()` lists the domains this domain is connected to ([Connections in ERTS](#connections-in-erts)) |
-| distribution | `net_kernel` runs in every domain with the `erx` carrier, no port mapper and no cookie; a send, link, monitor or spawn toward a domain this domain has no connection with behaves as toward a node that cannot be reached, since `erx_dist` makes no connection; `monitor_node/2`, `net_kernel:monitor_nodes/1` and `erlang:disconnect_node/1` keep their stock semantics; an exposed domain reaches other machines over the network service under the same name ([design-domains.md](design-domains.md#domain-ids-pids-and-references)) |
+| distribution | `net_kernel` runs in every domain with the `erx` carrier, no port mapper and no cookie; a send, link, monitor or spawn toward a domain this domain has no connection with asks the system domain for an introduction, which it makes for a domain the caller's code facet's scope holds, and otherwise behaves as toward a node that cannot be reached, since `erx_dist` makes no connection of its own ([design-root-session.md](design-root-session.md#connections-on-demand-the-carrier-asks)); `monitor_node/2`, `net_kernel:monitor_nodes/1` and `erlang:disconnect_node/1` keep their stock semantics; an exposed domain reaches other machines over the network service under the same name ([design-domains.md](design-domains.md#domain-ids-pids-and-references)) |
 | `net_ticktime`, `net_kernel:set_net_ticktime/1,2`, the `net_tick_timeout` reason | a connection between domains has no tick supervision: the carrier reports no ticks, `net_kernel`'s tick timer does not apply to it, and a peer silent past `net_ticktime`, or starved of CPU that long, stays connected ([Connections in ERTS](#connections-in-erts)); the settings keep their stock meaning for the connections of other carriers |
 | `rpc:call/4,5`, `rpc:cast/4`, `rpc:multicall`, `rpc:async_call/4`, `erpc` | work toward a domain where the caller may spawn, since they run through `spawn_request`, which the frame grammar carries; toward any other domain the call fails as a spawn into it does, with `noconnection` |
 | `net_adm:ping/1` toward a node of the machine | `pong` when the node is `node()` or in `nodes()`, `pang` otherwise, from that list alone: no call to the peer's `net_kernel` and no disconnect (edit 28). `erlang:disconnect_node/1` of the system domain's node keeps its meaning: the domain's system connection ends, and with it the domain |

@@ -740,8 +740,16 @@ stopping the whole domain (section 10.8.3).
 
 A spawn into another domain, which `erpc` and `rpc` also use, needs
 `spawn` on the domain's own name. A domain gives it to the system
-domain at boot, and to anyone else only by `erx:export/3`; without it
-the spawn fails with `noconnection`. ERTS's own code sets up
+domain and to its creator at boot, and to anyone else only by
+`erx:export/3`; without it the spawn fails with `noconnection`. In the
+design a domain also gives it to a session whose code facet may load
+code into the domain, since a spawn and a load are two ways of running
+code there: the system domain says so when it connects the two, and the
+domain's own runtime writes the export. A session's first call toward
+such a domain asks the system domain for the connection, as stock OTP
+connects on first use. This is designed and not built
+([design-root-session.md, Spawn follows the code scope](../design-root-session.md#spawn-follows-the-code-scope)).
+ERTS's own code sets up
 the child's half of the link or monitor before the child runs, so
 `spawn_link` is as atomic across a wall as across nodes
 ([design-domains.md, Spawning](../design-domains.md#spawning)). A pid

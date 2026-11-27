@@ -498,7 +498,13 @@ logs `root` in at the UART at boot, and root's session takes the line.
 The serial console shows the banner, the line
 `rc: the command shell; erl starts the Erlang shell`, and the `% `
 prompt. When that shell ends while input may still come, the console
-starts a fresh one, as `getty` starts another login.
+starts a fresh one, as `getty` starts another login. In the design, no
+shell runs at the line until root's session has it: the line says
+`starting root's session`, and what is typed before is dropped with one
+line saying so, so the first prompt at boot is always the session's.
+The built console runs the system domain's command shell there until
+the session takes the line
+([design-root-session.md, The console line from boot](../design-root-session.md#the-console-line-from-boot)).
 
 `Ctrl-G` belongs to the console and no session ever reads it, so the
 operator can always reach the real menu. The built menu lists the
@@ -558,6 +564,27 @@ session, a window or an SSH connection, carries the system shell. The
 `secure` attribute and password logins are designed and not built. In a
 development build anyone at the UART reaches the system shell through
 the `Ctrl-G` menu.
+
+When root's session cannot start, the console writes one line saying
+why and, at a login that may already reach the system shell, gives the
+line to the system domain's command shell, so the operator can read the
+log and reboot a machine whose session is broken. In the design any
+other login gets its login prompt back instead, since the command shell
+there runs with the system domain's authority
+([design-root-session.md, When root's session cannot start](../design-root-session.md#when-roots-session-cannot-start)).
+
+The system shell is no place for calls into other domains. The system
+domain decodes what other domains send it without making atoms, so an
+`erpc:call` from it whose result names an atom it lacks fails with
+`{signal, {erx_foreign_reason, Bin}}`. Root makes such calls from the
+session. In the design a session may spawn into exactly the domains its
+code facet may load code into, which for root in a development build is
+every domain but the system domain, and its first call to a domain asks
+the system domain for the connection, as stock OTP connects on first
+use; so `erpc:call(storage@erxos, erx_blk, info, [])` in root's session
+answers, and a `gen` call runs in the domain through `erpc`. This is
+designed and not built
+([design-root-session.md](../design-root-session.md)).
 
 ## 20.5 Starting services
 

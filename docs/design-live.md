@@ -166,9 +166,12 @@ on them ([One load, three routes](#one-load-three-routes)).
 ```
 
 A person at the serial console of a development build types into the
-system shell, a process of the system domain; in a release build, into
+command shell of root's session, a session domain the console logs
+`root` in to at boot, and reaches the system shell, a process of the
+system domain, only from the console's menu; in a release build, into
 the shell of a session that runs in their own domain after a login, from
-which the inspector is reached through the session's inspect facet. The
+which the inspector is reached through the session's inspect facet
+([design-root-session.md](design-root-session.md)). The
 command shell runs in the session's domain beside its terminal relay and
 command server, and serves the session's programs their `/bin`
 and other local files through the session's export. A person at a
@@ -1096,7 +1099,12 @@ through the log service, `erx_syslog`, which takes the kernel's ring with
   session, `root_1`, which takes the line once its tty names itself, so
   the first prompt a person answers is the session's command shell, and
   V6 holds in the session's own shells; the system domain's command shell,
-  with the system shell one `erl` away, is the menu's `s`. A login session
+  with the system shell one `erl` away, is the menu's `s`. Until the
+  login's session takes the line, the console's own groups hold it with
+  no shell running on them: the line says `starting root's session`,
+  bytes typed meanwhile are dropped with one line saying so, and `Ctrl-G`
+  opens the menu
+  ([design-root-session.md](design-root-session.md#the-console-line-from-boot)). A login session
   that does not report ready within the machine's boot timeout
   ([design-system.md](design-system.md#the-manifest)), as on a machine
   merely slower than its manifest allows for, is started again, as the
@@ -1107,8 +1115,11 @@ through the log service, `erx_syslog`, which takes the kernel's ring with
   that hangs is given up whatever the machine's boot timeout; each start
   is stopped at that timeout. A login session that cannot start, or still
   times out past the
-  intensity, leaves the line with the system's command shell after one
-  line saying why. When a login's session that has had the line ends,
+  intensity, leaves the line, after one line saying why, with the
+  system's command shell at a login that holds the system-shell facet,
+  and with the login prompt at any other
+  ([design-root-session.md](design-root-session.md#when-roots-session-cannot-start)).
+  When a login's session that has had the line ends,
   the console logs `root` in again, as getty starts another login, and the
   new session takes the line; one that ended before it ever had the line
   is not started again, so a session that ends as it comes up does not
@@ -2769,7 +2780,11 @@ and does not add application-state rollback.
   flag: `all`, every domain but the system domain, for a system-shell
   principal (`root` in a development build) in a development build, and
   otherwise `{principal, P}`, the principal's own domains, resolved from
-  the domain service's records at each load. Every load names its domain,
+  the domain service's records at each load. The same scope decides
+  where the facet's holder may spawn, since a spawn and a load are two
+  routes to running code in a domain
+  ([design-root-session.md](design-root-session.md#spawn-follows-the-code-scope)).
+  Every load names its domain,
   by id or by name; a domain outside the scope and one that names nothing
   get the same `{error, scope}`, and the system domain is in no code
   facet's scope, so V5 holds whatever a code facet asks (V11).
