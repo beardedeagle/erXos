@@ -167,6 +167,13 @@ partition and the data partition. From the boot value (section
 partition and on the whole record partition, for root's login keys.
 It hands windows only to processes of its own domain. This is built.
 
+A window carries at most its transport's largest request, `max_sectors`
+(8 sectors on virtio, 32 on the SD controller, 64 over USB), and answers
+one request at a time. Every request is answered
+within 28 seconds of its acceptance, and each request's waiting time and
+time in flight follow from that bound and its own worst case on a
+medium within its specification. This is designed.
+
 ### 16.1.3 What a failure ends
 
 The storage domain's supervisors restart nothing. `erx_blk_sup` and
@@ -914,6 +921,14 @@ memory errors are the limitation section 16.3.2 states.
 would let a file system trust writes a device reset discarded. Ending
 the domain cannot misreport durability, and the domain service
 already does it.
+
+**Join requests where the writer knows its run.** Linux merges
+requests in a queue that many submitters share; the BSDs, macOS and
+QNX join them in the file system and its cache, where the run is
+known. A window has one client with one request at a time, and two
+windows on a medium never touch, so a merging queue would find
+nothing to merge. The writer's phase is where adjacent writes meet,
+and joining there needs no barrier rule for flushes.
 
 **Checks where the data is used.** Trusting the storage domain to
 check hashes for everyone would save a second hash of each package

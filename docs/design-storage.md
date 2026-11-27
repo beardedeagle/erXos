@@ -309,8 +309,8 @@ window itself lies past the medium's end, and the window answers that
 transport's: 8 sectors on virtio, the sectors one pool buffer holds
 beside its header and status byte; 32 sectors on the SD controller,
 16 KiB (`blk_sd_max_sectors` of `abi/formats/blk.txt`, beside its
-deadlines), whose write a card within its specification finishes
-inside both the wait limit and the in-flight bound below. The fact of the medium that only
+deadlines), the largest power of two whose write is still issued
+behind two writes of its own length (below); 64 on USB. The fact of the medium that only
 shapes how a client writes comes from the transport the same way: on
 virtio `discard` is the device's `max_discard_sectors` when it offers
 `VIRTIO_BLK_F_DISCARD` (feature 13, virtio 1.2 sections 5.2.3 and
@@ -331,35 +331,47 @@ so no request sized by it is dropped. A device process serves
 its requests one after another in the order they arrive, holding a
 bounded backlog while the controller is busy.
 
-**Every request is answered within 28 s of its acceptance**, so a
-device process never writes for a caller that has given up. Every
-transport keeps the same two bounds, `blk_wait_limit_ms` and
-`blk_in_flight_ms` of `abi/formats/blk.txt`, and `erx_blk` waits
-`blk_call_timeout_ms` of the same file for each call. The device
-process stamps each request with the time it accepted it. It issues a
-request only within 10 s of that stamp, the wait limit, and answers one
-still in the backlog after it `{error, {device, deadline}}` without
-touching the controller; the controller and the medium are as the last
-request left them, so this is no failure of the device process. An
-issued request that is not complete 18 s after it was issued, the
-in-flight bound, is a failure: the device process ends
-([Failure](#the-sd-host-controller)) and issues nothing more, and the
-request's sectors are unknown, as for any failed write. The callers' deadlines sit above that sum, each
-longer than the one below it, so each layer answers before its caller
-gives up: `erx_blk`'s calls wait 30 s (`blk_call_timeout_ms`), a window
-35 s (`CALL_TIMEOUT` in `erx_blk_window.erl`) and littlefs's owner 60 s
-(`DEADLINE_MS` in `erx_lfs.erl`), the last two derived from the first.
-The SD controller's largest request
-takes at most 8.25 s at the specification's own limits: 32 blocks
-written at 250 ms of busy each, the last up to 500 ms (Physical Layer
-4.6.2.2, p.95), is 31 x 250 ms + 500 ms = 8.25 s, and a read of 32
-blocks at 100 ms each (4.6.2.1, p.95) 3.2 s. The in-flight bound covers
-it, and so does the wait limit: a request with one request ahead of
-it, accepted just as that one was issued, waits at most 8.25 s, within
-its 10 s, and is issued rather than answered `deadline`; one with two
-or more ahead of it may still be answered `deadline`. Wait limit and
-in-flight bound together, 10 s + 18 s = 28 s, stay below the 30 s call
-timeout.
+**Every request is answered within 28 s of its acceptance**
+(`blk_answer_ms` of `abi/formats/blk.txt`), so a device process never
+writes for a caller that has given up, and both of a request's
+deadlines follow from that one bound and the request's own **worst
+case**: the longest a request of its operation and length takes on a
+medium within its specification. Each transport has one worst-case
+function. On virtio and USB it is 18 s for every request
+(`blk_in_flight_ms`), since neither specification bounds a device's
+time. On the SD controller it is the Physical Layer's limits: a write of
+n blocks (n - 1) x 250 ms of busy plus 500 ms for the last (4.6.2.2,
+p.95), a read of n blocks n x 100 ms (4.6.2.1, p.95), and a flush 1 s
+(4.17, p.179). The device process stamps each request with the time it
+accepted it, and issues a request only while its worst case, counted
+from the moment of issue, still ends within 28 s of that stamp; a
+request still in the backlog when that last moment passes is answered
+`{error, {device, deadline}}` without touching the controller, and the
+controller and the medium are as the last request left them, so this
+is no failure of the device process. An issued request that is not
+complete when its worst case has passed is a failure: the device
+process ends ([Failure](#the-sd-host-controller)) and issues nothing
+more, and the request's sectors are unknown, as for any failed write.
+
+On virtio and USB this is 10 s of waiting and 18 s in flight for every
+request. On the SD controller a request may wait as long as its own
+worst case leaves of the 28 s: a 32-block write, whose worst case is
+31 x 250 ms + 500 ms = 8.25 s, up to 19.75 s, which covers two writes of
+its length ahead of it (16.5 s); a one-block read up to 27.9 s. Since a
+window sends one request at a time, the backlog ahead of a request holds
+at most one request of each other window on the medium. A request behind
+three or more of the largest writes, each taking its whole worst case,
+may still be answered `deadline`, which its file system meets as `eio`
+and a restart. `blk_sd_max_sectors` is the largest power of two n with
+3 x ((n - 1) x 250 ms + 500 ms) within 28 s, which holds up to n = 36.
+The 250 ms of busy a block is the Physical Layer's figure as this
+section reads it; whether SDXC cards keep it is unverified, and at
+500 ms a block the same rule gives 16 sectors. The callers' deadlines
+sit above the 28 s, each longer than the one below it, so each layer
+answers before its caller gives up: `erx_blk`'s calls wait 30 s
+(`blk_call_timeout_ms`), a window 35 s (`CALL_TIMEOUT` in
+`erx_blk_window.erl`) and littlefs's owner 60 s (`DEADLINE_MS` in
+`erx_lfs.erl`), the last two derived from the first.
 
 **Choosing the transport.** `erx_blk:start_link/0` starts the device
 process of the domain's one device record whose role is `block`, chosen
@@ -1262,8 +1274,8 @@ group, cache and TRIM, and the devices known to corrupt data on TRIM,
 wait for a supported board that has one
 ([todo-storage.md](todo-storage.md)).
 
-**Deadlines and interrupts.** A request keeps the transport contract's
-wait limit and in-flight bound ([Data model](#data-model)) with one
+**Deadlines and interrupts.** A request keeps the deadlines its worst
+case gives it ([Data model](#data-model)) with one
 timer. Each command of the start sequence and its data has a deadline
 of 1 s, above the 100 ms the specification gives a read and the 250 ms
 it gives a card's busy (Physical Layer 4.6.2.1, 4.6.2.2, p.95); the
@@ -3045,11 +3057,17 @@ device NIF's tests that `erx_device:write/3` refuses `cmdtm` taken from a
 map and that
 `erx_device:command/2` refuses a word that turns DMA on, seeded by
 dropping the `ownedByNif` mark and the DMA check. A host test of the
-deadline decision (a request past its wait limit answered with no
-register touched, an issued one past its in-flight bound ending the
-process), seeded by timing the wait from the issue rather than the
-acceptance, and a check that the bounds stay below `erx_blk`'s timeout,
-from which the window's and littlefs's owner's are derived. A QEMU test
+deadline decision (a request whose worst case no longer ends within
+`blk_answer_ms` of its acceptance answered with no register touched,
+the same request issued while it still fits, and an issued one past
+its worst case ending the process), seeded by timing the wait from the
+issue rather than the acceptance and by issuing on the shortest worst
+case rather than the request's own; a host test that an SD write of
+`blk_sd_max_sectors` behind two of its length, each taking its whole
+worst case, is issued, and behind three is answered `deadline`, seeded
+with the length's worst case taken for one block; and a check that
+`blk_answer_ms` stays below `erx_blk`'s timeout, from which the
+window's and littlefs's owner's are derived. A QEMU test
 that a trial boot's driver refuses every write but the record's (U4). The
 same storage service passes unchanged against a local window and one
 exported from a driver domain of its own. A controller that returns a
@@ -3079,7 +3097,7 @@ runs the driver whole. Each check and the seeded fault it must catch:
 | a discard on a high-capacity card with class 5 issues CMD32 with its first sector, CMD33 with its last and CMD38 with argument 0, in order, then CMD13; it answers `erofs` on a trial boot touching no register; a standard-capacity card or one without class 5 reports `discard => none` and answers `no_discard`; a count above `discard` is `bad_count` | CMD33 given the end rather than the last sector; the trial check removed from the discard function |
 | on the `raspi4b` model, a discard of a 4 GiB image's unit is answered `ok` and a later write and read of its first sector return the written bytes | the discard sent after the write it should precede |
 | the divider's clock is at most the target and the next smaller divisor exceeds it | `<` in place of `=<` |
-| the largest request's worst case at the specification's limits fits the in-flight bound, and a request with it ahead is still issued within the wait limit | the limit at 64 sectors |
+| a write of the largest request with two writes of its length ahead, each taking its whole worst case at the specification's limits, is still issued | the limit at 64 sectors |
 | no two register writes but `data`'s are less than 6 us apart, the command's included | the spacing set to zero |
 | a set 1.8 V signalling enable refuses the start before any reset or command | the check dropped |
 | the command's wait takes command complete and the data track in either order, ignores a data end on a command with neither data nor busy, and fails an out-of-order event | the data track held until command complete |
@@ -3682,6 +3700,85 @@ A package's header names an image as Android's AVB hashtree descriptor
 does: root hash, salt, block size, hash algorithm and data-block count
 ([design-packaging.md](design-packaging.md#the-package)).
 
+**Where other systems join requests.** FreeBSD joins at the buffer
+cache: `cluster_write` holds a file's sequential dirty blocks and writes
+them as one transfer up to the mount's `mnt_iosize_max`, and
+`cluster_read` reads blocks the file system maps as contiguous in one
+([S 2] lines 92-333, 633-800); FFS moves a file's new blocks to make
+them contiguous before that ([S 6] lines 479-492). Its queue below,
+`bioq_disksort`, only sorts: an ordered request or any request but a
+read, write or delete goes to the tail as a barrier, and a batch of 128
+bounds how long a sort may starve a request ([S 1] lines 27, 247-300).
+CAM's scheduler holds only deletes back, to let the driver combine
+them, and a flush releases them ([S 3] lines 320-321, 1276-1290). The
+drivers split instead of joining: the SD driver cuts a request at the
+controller's `max_data` blocks and joins only the remainders of erases
+([S 4] lines 540, 1184, 1261-1265), and virtio-blk's largest request
+follows from its segment count ([S 5] line 790). NetBSD's and OpenBSD's
+queues sort, NetBSD's with bursts by priority, OpenBSD's in scans of a
+fixed count, and never join ([S 7], [S 8] lines 238-257,
+[S 9] line 358). QNX's io-blk, the buffer cache, issues each transfer as one
+contiguous run of at most `maxio` sectors, 128 by default ([S 12]).
+macOS's IOBlockStorageDriver documents deblocking unaligned transfers
+and breaking up requests past `_maxReadByteTransfer` and
+`_maxWriteByteTransfer`, and no join ([S 13]). Linux joins in the block
+layer: a request that arrives contiguous with one already queued is
+merged into its back or front, requests held in a software staging
+queue merge with adjacent ones, which its documentation calls plugging,
+`nomerges` turns the merging off for
+random loads, and `max_sectors_kb`, at most the hardware's
+`max_hw_sectors_kb`, bounds the result; the deadline scheduler checks
+expiry only between batches of `fifo_batch` requests ([S 10], [S 11],
+[S 14]). So every system joins where the requests already meet: the
+BSDs, macOS and QNX in the file system and its cache, where the writer
+knows its run, and Linux in a queue many independent submitters share.
+In erXos the writer knows its run, as in the BSDs, and no queue holds
+requests that could meet: a window has one client and one request at a
+time, and two windows on one medium cover different partitions.
+
+**Joining in the device process.** A sorting and merging queue in each
+transport, as Linux's, would see at most one request of each window,
+and the windows of one medium never touch, so it would find nothing to
+join, while it would need barrier rules for flushes, a batch bound
+against starvation and a deadline for each merged request. Rejected.
+
+**A phase as one call to the window.** The window would take a phase
+and send its requests itself. Its call would then carry many transport
+requests, so its deadline would grow with the phase, and a drive's
+grant bounds one call to `max_request`, 64 KiB, about one request
+already. Each request crossing on its own costs a message, small next
+to a command on the medium. Rejected.
+
+**Holding requests for a while to see what follows**, as Linux's plug
+and CAM's delete batching do. The writer already holds its whole phase,
+so a timer would add latency and find nothing more. Rejected.
+
+**Joining across a gap**: reading the gap to make one read of two
+extents, or reading the old sectors under a gap to make one write.
+Each trades a command for bytes moved and, for writes, a read before
+the write; no writer here asks for it. Read-ahead is a reader's
+choice, outside the block layer. Cut.
+
+**Aligning requests to `max_sectors` boundaries of the medium**, which
+some cards may write faster. F2FS's segments are aligned already, and
+no measurement asks for it. Cut.
+
+**More than one request in flight from a window.** The SD controller
+and the USB Bulk-Only transport run one command at a time, so only
+virtio could use it, and its requests are 4 KiB until its pool buffers
+grow. Cut.
+
+**A fixed wait limit, or admission by the summed worst case of the
+backlog.** A fixed wait limit fits one worst case ahead: behind two SD
+writes of 32 blocks at the specification's limits a request waits
+16.5 s, past a 10 s limit, though both would have finished in time.
+Admitting a request only while the worst cases ahead of it and its own
+sum within the bound refuses at once what the bound would usually have
+served, since worst cases are rare, and needs a running sum. Deriving
+both deadlines from the one bound and the request's own worst case
+serves every request that can still be answered in time, and on virtio
+and USB gives the same 10 s and 18 s. Rejected.
+
 ## Risks and open questions
 
 | Risk | Likelihood | Impact | Mitigation |
@@ -3831,3 +3928,37 @@ release key outside this design are decided
   of the 256 bytes to one character,
   https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/PC/CP437.TXT
   (read 2026-10-31).
+* The joining survey's sources ([Alternatives considered](#alternatives-considered)),
+  fetched 2026-11-27 over HTTPS and read as data, BSD-licensed code and
+  documentation only; no GPL source was read. FreeBSD at tag
+  `release/14.3.0` of github.com/freebsd/freebsd-src: [S 1]
+  `sys/kern/subr_disk.c` (SHA-256 `65a9aea571db6695a4255a630e0d45a25b50362c49d38eb15e45c997db849835`),
+  [S 2] `sys/kern/vfs_cluster.c` (`98ebd40175688779c95b3210718ddb5fe96a9f8b6e1dac72e6e4d306d80ccbb6`),
+  [S 3] `sys/cam/cam_iosched.c` (`0cdaa2e607a4567a1fcc89b8087233429d7a1b03b5e0a64c883044d4dd1431f7`),
+  [S 4] `sys/dev/mmc/mmcsd.c` (`896acbb6e1e7689a006e1232f2c2ec6371b64af3931dba5c57916c5aa1c5557d`, the
+  facts record's), [S 5] `sys/dev/virtio/block/virtio_blk.c`
+  (`ffb1f9d744a7cde24d0cec360b4fd8e26b66ace0a9b12b0a68a94cd92c5330d3`) and [S 6]
+  `sys/ufs/ffs/ffs_alloc.c` (`6a6dbfc4bb6711b4f3d6948a6006de4c26df9eab7d19477b87cbe0b09bd64106`).
+  NetBSD at branch `netbsd-10` of github.com/NetBSD/src: [S 7]
+  `sys/kern/bufq_disksort.c` (`c93979f943631ca9b2dd266c6b79138136f2d7bacdde8fc1b3315f4156db1ca3`) and
+  [S 8] `sys/kern/bufq_priocscan.c` (`fb0c5b6cc3b027b6c8c49a88b316b403b0296ab7c71a99add01a91cdc4329f28`).
+  OpenBSD at branch `master` of github.com/openbsd/src on that day: [S 9]
+  `sys/kern/kern_bufq.c` (`268ef1f4d3130aa20cfef94ace1c71443fe616bcaa9e5dd6879b2f3216df78f8`).
+  Linux's documentation, not its source: [S 10] docs.kernel.org/block/blk-mq.html,
+  "Software staging queues" (`31194ae92d5d881c9255889a040f17f32c89c25387b8a2564989b802fb589211`);
+  [S 11] docs.kernel.org/block/deadline-iosched.html, `fifo_batch` and
+  `front_merges` (`87ca938a83e61ba606a75e42c223ba2a16e3181af5e11ddd6c9297ae99c3014c`);
+  [S 14] docs.kernel.org/admin-guide/abi-stable.html,
+  `queue/nomerges`, `queue/max_sectors_kb` and `queue/max_hw_sectors_kb`
+  (`96e114a30dfa3c699aaebba851ae28de1698772060c3d92f2c1502da0ca06409`).
+  [S 12] QNX Neutrino 7.1's `io-blk.so` page, `maxio`
+  (qnx.com/developers/docs/7.1/com.qnx.doc.neutrino.utilities/topic/i/io-blk.so.html,
+  `139b026d613ee618a2ff2ec67f5f47b07dfc5d7cfcca1ef75724594a8893de74`).
+  [S 13] Apple's IOBlockStorageDriver reference, the class overview and its
+  `breakUpRequest` and `_maxWriteByteTransfer` entries
+  (developer.apple.com/documentation/kernel/ioblockstoragedriver, served as JSON,
+  `28212fe603816947622a71838aba847cde856544f219fecef2e6cb0ccf517843`,
+  `755ccf8ba11a0126afb1f3f5eda723ae4840447cdec87a8ffa7d78fe81139de1`,
+  `54fb7bd702f80645cd2bf142d5799c1eb0298661e731a658c6031d72f3494299`); what
+  `breakUpRequest` does beyond its name is not documented there. The files
+  and their hashes are listed in `ORIGIN.md` beside them, outside the tree.
