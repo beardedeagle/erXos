@@ -26,7 +26,7 @@ later format by mistake.
 
 -include("generated/erx_abi.hrl").
 
--export([format/3]).
+-export([format/3, sectors/0]).
 -export_type([name/0, probe/0, read_sector/0]).
 
 -define(SECTOR, 512).
@@ -72,7 +72,12 @@ order() ->
      {fat, boot_sector},
      {ntfs, [{?ERX_PROBE_NTFS_OFFSET, ?ERX_PROBE_NTFS_MAGIC_BYTES}]}].
 
-%% Every sector a signature lies in; no signature crosses a sector's end.
+-doc """
+Every sector format/3 reads, each that a signature lies in and the boot sector; no
+signature crosses a sector's end. A formatter writes them all, so no stale
+signature outlives its format.
+""".
+-spec sectors() -> [non_neg_integer()].
 sectors() ->
     [0 | [Offset div ?SECTOR || {_Name, Signatures} <- order(), is_list(Signatures), {Offset, _} <- Signatures]].
 

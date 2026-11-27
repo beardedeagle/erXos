@@ -45,6 +45,7 @@ include formats/vc_property.txt
 include medium.txt
 include formats/erofs.txt
 include formats/f2fs.txt
+include formats/fat.txt
 include formats/ieee80211.txt
 include formats/ssh.txt
 include kernel.txt

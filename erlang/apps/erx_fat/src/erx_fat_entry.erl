@@ -20,7 +20,7 @@ names (erx_fat_name) and the directory changes (erx_fat_dir) share.
   outside FAT's range is written clamped to it.
 """.
 
--export([decode/1, encode/1, long/4, deleted/1, new/5, first/2, with_first/2, with_size/2, with_mtime/2,
+-export([decode/1, encode/1, long/4, deleted/1, new/5, label/2, first/2, with_first/2, with_size/2, with_mtime/2,
          held_mtime/1, with_read_only/2, kind/1,
          read_only/1, mtime/1]).
 -export_type([entry/0, short/0]).
@@ -100,6 +100,17 @@ new(Name, Flags, Kind, First, Time) ->
     Attributes = case Kind of file -> ?ARCHIVE; dir -> ?DIRECTORY end,
     with_first(#{name => Name, attributes => Attributes, flags => Flags, created => <<0, Clock:16/little, Date:16/little>>,
                  accessed => Date, high => 0, time => Clock, date => Date, low => 0, size => 0}, First).
+
+-doc """
+A volume label's entry in the root directory: name Name, the archive and volume
+attributes, and only the modification time and date set, to Time (UNIX seconds),
+as FreeBSD's newfs_msdos writes it (mkfs_msdos.c:755-764).
+""".
+-spec label(<<_:88>>, integer()) -> short().
+label(Name, Time) ->
+    {Date, Clock} = fat_time(Time),
+    #{name => Name, attributes => ?ARCHIVE bor ?VOLUME_ID, flags => 0, created => <<0:40>>, accessed => 0,
+      high => 0, time => Clock, date => Date, low => 0, size => 0}.
 
 -doc "A short entry's first cluster on a FAT16 or FAT32 volume.".
 -spec first(short(), 16 | 32) -> non_neg_integer().

@@ -82,7 +82,7 @@ allocator as it was.
 """.
 
 -export([new/1, chain/2, span/3, grow/3, shrink/3, free/2, held/1, commit/1, dirty/1, finish/1, finish/2, volume_flags/2, fsinfo/1, entry_place/2, run_entry/4,
-         writable/1, view/1, batch_sectors/0, held_sector_words/0]).
+         writable/1, view/1, batch_sectors/0, held_sector_words/0, first_entries/2]).
 -export_type([alloc/0, layout/0, plan/0, step/0, finding/0, cluster/0, fat_run/0]).
 
 -include("generated/erx_abi.hrl").
@@ -161,6 +161,19 @@ allocator as it was.
 %% ---------------------------------------------------------------------------
 %% The volume's state
 %% ---------------------------------------------------------------------------
+
+-doc """
+The first bytes of a new FAT of Type on a volume whose media byte is Media (the
+FAT specification, section 4.2): entry 0, the media byte with every other bit of
+the entry set; entry 1, an end-of-chain mark whose clean and no-error bits are set;
+and on FAT32 entry 2, the root directory's one cluster, an end-of-chain mark. The
+rest of the FAT's first sector is free entries.
+""".
+-spec first_entries(16 | 32, byte()) -> binary().
+first_entries(16, Media) ->
+    <<((?EOC_16 band bnot 16#ff) bor Media):16/little, ?EOC_16:16/little>>;
+first_entries(32, Media) ->
+    <<((?EOC_32 band bnot 16#ff) bor Media):32/little, ?EOC_32:32/little, ?EOC_32:32/little>>.
 
 -doc "The flags of the FAT's second entry, Entry, on a volume of FAT Type.".
 -spec volume_flags(16 | 32, non_neg_integer()) -> #{clean := boolean(), hard_error := boolean()}.

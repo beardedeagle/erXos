@@ -1,0 +1,87 @@
+# Copyright (c) 2026, Stanislav Sedov <stas@deglitch.com>
+# SPDX-License-Identifier: BSD-2-Clause
+# FAT's boot record with 512-byte sectors (docs/design-newfs-msdos.md, "One
+# declaration of each structure"): the boot sector of a FAT16 and of a FAT32
+# volume and FAT32's FSInfo sector, with the names of Microsoft's FAT
+# specification, version 1.03 (fatgen103.doc, SHA-256
+# b17d66c796d9cd3070adf4ccbc00add5a8b6b6f5491fe8ea949df778fce60172), sections
+# 3.1 to 3.3 and 5, without their BPB_ and BS_ prefixes. Every integer is
+# little-endian, and fields sit at odd offsets, so each layout is packed_le.
+# No layout has padding: every reserved region is a field, so decoding a
+# sector and encoding it again gives its bytes, and no signature is a fixed
+# value, so any 512 bytes decode and each reader checks what it checks.
+#
+# The signature at bytes 510 and 511 of every boot-record sector, 55 AA.
+limit fat_boot_signature u16 0xaa55
+# BS_BootSig: the volume ID, label and type name that follow are present.
+limit fat_extended_boot_signature u8 0x29
+# FSInfo's three signatures (section 5).
+limit fat_fsinfo_lead_signature u32 0x41615252
+limit fat_fsinfo_struct_signature u32 0x61417272
+limit fat_fsinfo_trail_signature u32 0xaa550000
+# A count of FSInfo, and FSInfo's next-free hint, that is not known.
+limit fat_fsinfo_unknown u32 0xffffffff
+# The count of clusters decides the type (section 3.5): below the FAT16
+# minimum a volume is FAT12, below the FAT32 minimum FAT16, and FAT32 up to
+# the largest count its 28-bit entries number.
+limit fat16_clusters_min u32 4085
+limit fat32_clusters_min u32 65525
+limit fat32_clusters_max u32 0x0ffffff5
+# The parameter block every FAT volume starts with (section 3.1), bytes 0
+# to 35 of its boot sector.
+layout erx_fat_bpb packed_le 1 36
+  field jmp_boot u8 0 count 3
+  field oem_name u8 3 count 8
+  field byts_per_sec u16 11
+  field sec_per_clus u8 13
+  field rsvd_sec_cnt u16 14
+  field num_fats u8 16
+  field root_ent_cnt u16 17
+  field tot_sec16 u16 19
+  field media u8 21
+  field fat_sz16 u16 22
+  field sec_per_trk u16 24
+  field num_heads u16 26
+  field hidd_sec u32 28
+  field tot_sec32 u32 32
+# A FAT16 volume's boot sector (section 3.2): the parameter block, the
+# volume's identity, the boot code and the signature.
+layout erx_fat16_boot_sector packed_le 1 512
+  field bpb erx_fat_bpb 0
+  field drv_num u8 36
+  field reserved1 u8 37
+  field boot_sig u8 38
+  field vol_id u32 39
+  field vol_lab u8 43 count 11
+  field fil_sys_type u8 54 count 8
+  field boot_code u8 62 count 448
+  field signature u16 510
+# A FAT32 volume's boot sector (section 3.3): the parameter block, the
+# FAT32 fields, the volume's identity, the boot code and the signature.
+layout erx_fat32_boot_sector packed_le 1 512
+  field bpb erx_fat_bpb 0
+  field fat_sz32 u32 36
+  field ext_flags u16 40
+  field fs_ver u16 42
+  field root_clus u32 44
+  field fs_info u16 48
+  field bk_boot_sec u16 50
+  field reserved u8 52 count 12
+  field drv_num u8 64
+  field reserved1 u8 65
+  field boot_sig u8 66
+  field vol_id u32 67
+  field vol_lab u8 71 count 11
+  field fil_sys_type u8 82 count 8
+  field boot_code u8 90 count 420
+  field signature u16 510
+# FAT32's FSInfo sector (section 5): the free count and the next-free hint
+# between their signatures.
+layout erx_fat_fsinfo packed_le 1 512
+  field lead_sig u32 0
+  field reserved1 u8 4 count 480
+  field struc_sig u32 484
+  field free_count u32 488
+  field nxt_free u32 492
+  field reserved2 u8 496 count 12
+  field trail_sig u32 508
