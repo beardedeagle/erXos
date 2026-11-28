@@ -143,7 +143,7 @@ function again once every one has answered, so its new instance never
 meets a transfer, a halt or a toggle of the old one. A function starts
 again at most `usb_function_restarts_max` times in any
 `usb_function_restart_window_ms`, counted as a port's attempts are, by
-admit/4; an end past them holds its restart, the run waiting with the end
+erx_usb_pace:admit/4; an end past them holds its restart, the run waiting with the end
 until the oldest counted end leaves the window and then restarting as that
 end asks, for as long as the device stays (docs/design-recovery.md,
 "Restarts are paced"), logged once as `{held, {function, Interface,
@@ -765,9 +765,9 @@ restart(Ref, Interface, pipes, Taken, _Now, State) ->
     reset_next_or_start(Ref, Interface, [Address || #{address := Address} <- Pipes],
                         Taken, State).
 
-%% A function's end at Now counted by its restart window (admit/4).
+%% A function's end at Now counted by its restart window (erx_usb_pace:admit/4).
 admit_end(Ends, Now) ->
-    admit(Ends, Now, ?ERX_USB_FUNCTION_RESTARTS_MAX, ?ERX_USB_FUNCTION_RESTART_WINDOW_MS).
+    erx_usb_pace:admit(Ends, Now, ?ERX_USB_FUNCTION_RESTARTS_MAX, ?ERX_USB_FUNCTION_RESTART_WINDOW_MS).
 
 %% Every held restart of device Ref that is due at Now, taken again, which the
 %% window now admits. A restart that resets the port detaches the device, so each
@@ -1118,23 +1118,11 @@ expire_port(_Id, _N, _Port, _Now, State) ->
 %% the window. A started attempt rearms the port's over-current log (over_current/4).
 attempt(Id, N, Now, State) ->
     History = #{attempts := Attempts} = history(Id, N, State),
-    case admit(Attempts, Now, ?ERX_USB_PORT_ATTEMPTS_MAX, ?ERX_USB_PORT_ATTEMPT_WINDOW_MS) of
+    case erx_usb_pace:admit(Attempts, Now, ?ERX_USB_PORT_ATTEMPTS_MAX, ?ERX_USB_PORT_ATTEMPT_WINDOW_MS) of
         {admitted, Admitted} ->
             {started, put_history(Id, N, History#{attempts := Admitted, over_current_logged := false}, State)};
         {refused, Until} ->
             {held, Until}
-    end.
-
-%% The window a port's attempts and a function's restarts are counted in: an event
-%% at Now is admitted when fewer than Max of Times, the earlier ones' times oldest
-%% first, fell in the last Window ms, and Times keeps only those and Now, so it never
-%% holds more than Max however often the event recurs; otherwise it is refused until
-%% the oldest of them leaves the window.
-admit(Times, Now, Max, Window) ->
-    Recent = [T || T <- Times, Now - T < Window],
-    case length(Recent) < Max of
-        true -> {admitted, Recent ++ [Now]};
-        false -> {refused, hd(Recent) + Window}
     end.
 
 %% A device for the port at the end of its reset recovery, under a fresh reference.

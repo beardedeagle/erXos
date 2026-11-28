@@ -31,6 +31,8 @@ turn. Its phases are the design's table:
 * `cancel`: `reset_pipe` on the pipe whose transfer is still posted,
   which the controller answers `stopped`; then reset recovery, or for a
   `no_bot_reset` device the port;
+* `held`: a reset recovery the pace of breaks refused, until it admits it;
+  then `reset_1`;
 * `reset_1` to `reset_3`: the Bulk-Only Mass Storage Reset, then
   `reset_pipe` on bulk-in, then on bulk-out; then the operation sent
   again, done or failed;
@@ -51,6 +53,18 @@ failed on the wire is sent again, at most usb_bot_retries times and
 within its answer bound, as is one whose sense is MEDIUM ERROR,
 HARDWARE ERROR or ABORTED COMMAND, which FreeBSD retries by default; every
 command of the subset is idempotent, so a repeat moves the same blocks.
+
+**The pace of breaks** (docs/design-recovery.md, "Every break is
+admitted"). Each reset recovery is a break, and the engine admits it by
+the window rule (erx_usb_pace:admit/4) over the times of its breaks,
+which no success clears: at most usb_bot_breaks_max in any
+usb_bot_break_window_ms, so a device that fails once in every operation
+is not reset at every one. A reset recovery the rule refuses is held:
+the engine waits in `held`, whose deadline is the time the oldest break
+leaves the window, and then sends the class reset. The held operation
+and the requests behind it wait meanwhile and fail at their own
+deadlines; nothing gives up. The history is the engine's instance's: a
+new instance starts with none, its starts paced by the bus core.
 
 A failed `reset_pipe` outside reset recovery goes to reset recovery. A
 data phase that fails in any way is cleared and followed by the status, as
@@ -215,7 +229,7 @@ end the function.
 -type rung() :: cancel | reset_1 | reset_2 | reset_3 | again.
 
 -type phase() :: new | idle | command | data_in | data_out | clear_data | status | clear_status | status_again
-               | cancel | reset_1 | reset_2 | reset_3 | max_lun | stopped.
+               | cancel | held | reset_1 | reset_2 | reset_3 | max_lun | stopped.
 
 -type medium() :: none | #{ref := medium_ref(), flush := boolean()}.
 
@@ -230,10 +244,12 @@ end the function.
                 tag := non_neg_integer(), length := non_neg_integer(), moved := non_neg_integer(),
                 data := binary()}.
 
-%% `until` is the deadline of the step a recovery phase waits on, none in any other phase.
+%% `until` is the deadline of the step a recovery phase waits on, or in `held` the time its
+%% reset recovery is admitted, none in any other phase. `breaks` is the times of the
+%% engine's admitted breaks, oldest first, those still in the window at the last.
 -opaque state() :: #{phase := phase(), tag := non_neg_integer(), op := op() | none, until := integer() | none,
                      queue := queue:queue(entry()), units := none | #{lun() => medium()},
-                     quirks := [erx_usb_quirks:kind()]}.
+                     quirks := [erx_usb_quirks:kind()], breaks := [integer()]}.
 
 %% The phases that wait on a bulk transfer, the only ones a completion or an operation's
 %% deadline can find.
@@ -263,7 +279,7 @@ the bus core's count of its starts, which the tags carry.
 -spec new([erx_usb_quirks:kind()], pos_integer()) -> state().
 new(Quirks, Run) ->
     #{phase => new, tag => (Run band 16#ff) bsl 24, op => none, until => none, queue => queue:new(),
-      units => none, quirks => Quirks}.
+      units => none, quirks => Quirks, breaks => []}.
 
 -doc "The next state on Event at time Now, in milliseconds, and the actions the function performs.".
 -spec step(event(), integer(), state()) -> {state(), [action()]}.
@@ -554,12 +570,17 @@ recover(Posted, _Reason, Now, State) ->
     end.
 
 %% The ladder's one reset decision, taken with no transfer posted: rung 2, the class
-%% reset, or for a device a class reset breaks (no_bot_reset) rung 3, the port.
-reset(Now, State = #{quirks := Quirks}) ->
+%% reset, once the pace of breaks admits it and held until then, or for a device a
+%% class reset breaks (no_bot_reset) rung 3, the port.
+reset(Now, State = #{quirks := Quirks, breaks := Breaks}) ->
     case erx_usb_quirks:has(no_bot_reset, Quirks) of
         true -> stop({reset_port, reset_1, no_bot_reset}, State);
-        false -> wait(reset_1, class_reset, Now, State)
+        false -> paced(erx_usb_pace:admit(Breaks, Now, ?ERX_USB_BOT_BREAKS_MAX, ?ERX_USB_BOT_BREAK_WINDOW_MS),
+                       Now, State)
     end.
+
+paced({admitted, Breaks}, Now, State) -> wait(reset_1, class_reset, Now, State#{breaks := Breaks});
+paced({refused, At}, _Now, State) -> {State#{phase := held, until := At}, []}.
 
 %% The pipe a phase waiting on a bulk transfer has it posted on.
 posted(Phase) when Phase =:= command; Phase =:= data_out -> out;
@@ -723,7 +744,7 @@ late(_Now, State) ->
 
 %% A bulk transfer still posted for an operation answered at its deadline, or past its
 %% attempt's, climbs the ladder from its cancel; a step of recovery past its own deadline
-%% fails as `timeout`.
+%% fails as `timeout`; a held reset recovery at its admission time is decided again.
 overdue(Now, State = #{phase := Phase, op := Op}) when ?ON_BULK(Phase) ->
     case Op of
         none -> recover(posted(Phase), deadline, Now, State);
@@ -732,6 +753,7 @@ overdue(Now, State = #{phase := Phase, op := Op}) when ?ON_BULK(Phase) ->
     end;
 overdue(Now, State = #{phase := Phase, until := Until}) when is_integer(Until), Now >= Until ->
     case Phase of
+        held -> reset(Now, State);
         Control when Control =:= reset_1; Control =:= max_lun -> controlled(Phase, {error, timeout}, Now, State);
         _PipeReset -> pipe_reset(Phase, {error, timeout}, Now, State)
     end;

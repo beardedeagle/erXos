@@ -32,12 +32,16 @@ require_relative '../fixtures/erlang_build'
 # answer bound (erx_blk_request:answer_by/1) counted as the worst case alone, so an issued
 # request fails 18 s after its acceptance instead of 28 s, and one the sweep of a request
 # as it is queued, so a request that reaches an idle engine past its issue limit, counted
-# from its acceptance at the transport, is sent.
+# from its acceptance at the transport, is sent. Five seed the pace of breaks
+# (docs/design-usb.md, "Recovery"), each failing BREAK_PACE: every reset recovery
+# admitted, a success clearing the history, a held reset recovery with no deadline or
+# never run at it, and a refused one giving up to the port.
 class ErxUsbBotCoreTest < Minitest::Test
   APPLICATIONS = %w[erx_usb].freeze
   CORE = 'erlang/apps/erx_usb/src/erx_usb_bot_core.erl'
   TESTS = %w[test/erlang/erx_usb_bot_core_tests.erl].freeze
   EXPLORATION = 'the_engine_explored_keeps_its_invariants_test_'
+  BREAK_PACE = 'a_device_failing_every_operation_meets_the_pace_of_its_breaks_test'
   DEADLINE_SECONDS = '600'
 
   # A fault planted by replacing anchor, and the case that must fail on it.
@@ -73,8 +77,9 @@ class ErxUsbBotCoreTest < Minitest::Test
              anchor: 'Pipe -> wait(cancel, {reset_pipe, Pipe}, Now, Marked)',
              replacement: '_Pipe -> reset(Now, Marked)'),
     Seed.new(fault: 'a rung with no deadline',
-             anchor: "false -> wait(reset_1, class_reset, Now, State)",
-             replacement: "false -> {State\#{phase := reset_1}, [class_reset]}"),
+             anchor: "paced({admitted, Breaks}, Now, State) -> wait(reset_1, class_reset, Now, State\#{breaks := Breaks});",
+             replacement: "paced({admitted, Breaks}, _Now, State) -> " \
+                          "{State\#{phase := reset_1, breaks := Breaks}, [class_reset]};"),
     Seed.new(fault: 'a failed recovery that stops instead of escalating',
              anchor: '    stop({reset_port, Rung, Reason}, State).',
              replacement: '    stop({reset, Reason}, State).'),
@@ -123,7 +128,27 @@ class ErxUsbBotCoreTest < Minitest::Test
                      "    {Next, Actions} = next(Now, Swept),\n" \
                      '    {Next, Expired ++ Actions};',
              replacement: '    next(Now, State#{queue := queue:in(Entry, Queue)});',
-             test: 'a_request_reaching_the_engine_past_its_issue_limit_is_never_sent_test')
+             test: 'a_request_reaching_the_engine_past_its_issue_limit_is_never_sent_test'),
+    Seed.new(fault: 'every reset recovery admitted, the pace of breaks ignored',
+             anchor: 'paced(erx_usb_pace:admit(Breaks, Now, ?ERX_USB_BOT_BREAKS_MAX, ?ERX_USB_BOT_BREAK_WINDOW_MS),',
+             replacement: 'paced({admitted, Breaks},',
+             test: BREAK_PACE),
+    Seed.new(fault: "an operation's success clearing the history of breaks",
+             anchor: 'Idle = State#{phase := idle, op := none},',
+             replacement: 'Idle = State#{phase := idle, op := none, breaks := []},',
+             test: BREAK_PACE),
+    Seed.new(fault: 'a held reset recovery waiting with no deadline',
+             anchor: 'paced({refused, At}, _Now, State) -> {State#{phase := held, until := At}, []}.',
+             replacement: 'paced({refused, _At}, _Now, State) -> {State#{phase := held, until := none}, []}.',
+             test: BREAK_PACE),
+    Seed.new(fault: 'a held reset recovery never run at its admission time',
+             anchor: '        held -> reset(Now, State);',
+             replacement: '        held -> {State, []};',
+             test: BREAK_PACE),
+    Seed.new(fault: 'a refused reset recovery giving up to the port',
+             anchor: 'paced({refused, At}, _Now, State) -> {State#{phase := held, until := At}, []}.',
+             replacement: 'paced({refused, _At}, _Now, State) -> stop({reset_port, reset_1, paced}, State).',
+             test: BREAK_PACE)
   ].freeze
 
   def test_bot_core_cases_pass_under_eunit

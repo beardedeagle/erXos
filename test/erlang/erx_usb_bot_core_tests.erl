@@ -128,12 +128,12 @@ model(Name) ->
     %% command was sent, `marked` whether it has been through recovery; `rung` is the rung
     %% of the ladder the engine waits on; `posted` the tag of a bulk transfer the engine
     %% has cancelled and the controller not yet stopped, `stale` one that has stopped and
-    %% whose completion may still arrive.
+    %% whose completion may still arrive; `breaks` the times of the class resets sent.
     {State, #{refs => Refs, script => Script, cursor => 1, answered => [], mode => Mode, pending => none,
               current => #{0 => Current, 1 => none}, dead => [], flushless => [], held => none,
               sense_allowed => none, last_key => #{0 => none, 1 => none}, wire => none, wire_tag => none,
               moved => 0, stopped => false, now => 0, op => none, attempts => 0, marked => false, rung => none,
-              posted => none, stale => none, ends => Name =:= ladder}}.
+              posted => none, stale => none, ends => Name =:= ladder, breaks => []}}.
 
 explore([], Seen) ->
     {ok, map_size(Seen)};
@@ -322,19 +322,37 @@ observe(Heard, Actions, Model, {Before, After}) ->
                                                 {function_end_not_taken, Lun});
             _Other -> ok
         end,
-        case expects_reset(Heard, Model) of
-            none -> ok;
-            true -> check(lists:member(class_reset, Actions) orelse (maps:get(marked, Model) andalso again(Actions)),
-                          {reset_expected, true});
-            false -> check(not lists:member(class_reset, Actions), {reset_expected, false})
+        case {expects_reset(Heard, Model), maps:get(marked, Model), pace(Model)} of
+            {none, _Marked, _Pace} ->
+                ok;
+            {true, false, {refused, At}} ->
+                %% A break past the pace is held, and sent at its admission time; the
+                %% walk stops there, the held path being the pace case's.
+                {_Admitted, AtActions} = erx_usb_bot_core:step(tick, At, After),
+                check(Actions =:= [] andalso lists:member(class_reset, AtActions), {break_not_held, At}),
+                throw({held, Model#{stopped := true}});
+            {true, Marked, _Pace} ->
+                check(lists:member(class_reset, Actions) orelse (Marked andalso again(Actions)), {reset_expected, true});
+            {false, _Marked, _Pace} ->
+                check(not lists:member(class_reset, Actions), {reset_expected, false})
         end,
         rung(Heard, Actions, Model),
         Allowed = sense_allowed(Heard, Model),
-        Observed = idle(lists:foldl(fun action/2, Model#{sense_allowed := Allowed}, Actions)),
+        Breaks = maps:get(breaks, Model) ++ [maps:get(now, Model) || lists:member(class_reset, Actions)],
+        Observed = idle(lists:foldl(fun action/2, Model#{sense_allowed := Allowed, breaks := Breaks}, Actions)),
         bounded(After, Observed),
         {ok, Observed}
     catch
-        throw:{violation, Why} -> {error, Why}
+        throw:{violation, Why} -> {error, Why};
+        throw:{held, Held} -> {ok, Held}
+    end.
+
+%% The pace of breaks as abi/formats/usb.txt sets it, 3 class resets in any 60 s, over the
+%% model's own record of the class resets the engine sent, which no success clears.
+pace(#{breaks := Breaks, now := Now}) ->
+    case [T || T <- Breaks, Now - T < 60000] of
+        Recent when length(Recent) >= 3 -> {refused, hd(Recent) + 60000};
+        _Fewer -> admitted
     end.
 
 again(Actions) ->
@@ -678,6 +696,35 @@ a_second_recovery_goes_to_the_port_test() ->
     {_, Spent, []} = run(Ready, [{request, t, Ref, Tur}],
                          lists:append(lists:duplicate(4, Medium)) ++ [ok, {csw, 0, 2}, ok, ok, ok]),
     ?assertEqual([{error, {device, reset}}], replies(Spent)).
+
+%% A device that fails every operation once on the wire, a phase error that reset recovery
+%% and one retry get past, meets the pace of the engine's breaks (usb_bot_breaks_max, 3,
+%% in usb_bot_break_window_ms, 60 s): its history of reset recoveries is one no success
+%% clears, so the fourth in the window is held until the oldest leaves it, with the held
+%% operation waiting and a request behind it failing at its own queue deadline
+%% (blk_wait_limit_ms, 10 s); then the recovery runs, and nothing gives up.
+a_device_failing_every_operation_meets_the_pace_of_its_breaks_test() ->
+    {Ready, Ref} = ready(started(), 0, true),
+    Tur = {test_unit_ready, 0},
+    Once = [ok, {csw, 0, 2}, ok, ok, ok, ok, {csw, 0, 0}],
+    Paced = lists:foldl(fun(At, State) ->
+                                {Next, Actions, []} = run_at(At, State, [{request, At, Ref, Tur}], Once),
+                                ?assertEqual([ok], replies(Actions)),
+                                ?assertEqual(1, length([R || R = class_reset <- Actions])),
+                                Next
+                        end, Ready, [0, 1000, 2000]),
+    %% The fourth break, at 50 s, finds three in the window: nothing goes out until 60 s.
+    {Held, HeldActions, Left} = run_at(50000, Paced, [{request, held, Ref, Tur}], Once),
+    ?assertEqual([], [A || A <- HeldActions, A =:= class_reset orelse element(1, A) =:= stop]),
+    ?assertEqual([ok, ok, ok, ok, {csw, 0, 0}], Left),
+    ?assertEqual(60000, erx_usb_bot_core:deadline(Held)),
+    {Behind, []} = erx_usb_bot_core:step({request, behind, Ref, Tur}, 50000, Held),
+    ?assertMatch({_, []}, erx_usb_bot_core:step(tick, 59999, Behind)),
+    {Admitted, [{answer, behind, {error, {device, deadline}}}, class_reset]} =
+        erx_usb_bot_core:step(tick, 60000, Behind),
+    {_, Recovered, []} = answer_at(60000, Admitted, [class_reset], [class_reset], Left),
+    ?assertEqual([ok], replies(Recovered)),
+    ?assertEqual([], [Stop || Stop = {stop, _} <- Recovered]).
 
 a_medium_is_ready_only_once_its_synchronize_cache_answers_test() ->
     {Flushing, Ref} = ready(started(), 0, true),
@@ -1063,21 +1110,30 @@ ready(State, Lun, Flush) ->
 %% Steps Events, then answers each transfer the engine asks for from Script, in order, at
 %% time 0; returns the state, every action, and what is left of Script.
 run(State, Events, Script) ->
+    run_at(0, State, Events, Script).
+
+%% run/3 at time Now.
+run_at(Now, State, Events, Script) ->
     {S, Actions} = lists:foldl(fun(Event, {S0, As}) ->
-                                       {S1, New} = step(Event, S0),
+                                       {S1, New} = erx_usb_bot_core:step(Event, Now, S0),
                                        {S1, As ++ New}
                                end, {State, []}, Events),
-    answer(S, Actions, Actions, Script).
+    answer_at(Now, S, Actions, Actions, Script).
 
-answer(State, [], All, Script) ->
+%% Answers each transfer of Actions from Script at time 0, after the actions All.
+answer(State, Actions, All, Script) ->
+    answer_at(0, State, Actions, All, Script).
+
+%% answer/4 at time Now.
+answer_at(_Now, State, [], All, Script) ->
     {State, All, Script};
-answer(State, [Action | Rest], All, Script) ->
+answer_at(Now, State, [Action | Rest], All, Script) ->
     case {transfer(Action), Script} of
         {true, [Reply | Left]} ->
-            {Next, New} = step(event(Action, Reply), State),
-            answer(Next, Rest ++ New, All ++ New, Left);
+            {Next, New} = erx_usb_bot_core:step(event(Action, Reply), Now, State),
+            answer_at(Now, Next, Rest ++ New, All ++ New, Left);
         {_Output, _Script} ->
-            answer(State, Rest, All, Script)
+            answer_at(Now, State, Rest, All, Script)
     end.
 
 transfer(Action) ->

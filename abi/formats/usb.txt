@@ -338,6 +338,12 @@ enum usb_bot_status u8
 limit usb_bot_attempt_ms u32 8000
 limit usb_bot_recovery_step_ms u32 5000
 limit usb_bot_retries u32 4
+# The BOT engine's breaks, its reset recoveries, in any usb_bot_break_window_ms,
+# counted over the engine's history, which no success clears, as a function's
+# restarts are; a reset recovery past them is held until the oldest leaves the window
+# (design-usb.md, "Recovery"; design-recovery.md, "Every break is admitted").
+limit usb_bot_breaks_max u32 3
+limit usb_bot_break_window_ms u32 60000
 # How often a unit is polled with TEST UNIT READY until its medium is ready, and a
 # removable unit's medium after (design-usb.md, "The SCSI subset"), as FreeBSD's disk
 # driver polls (scsi_da.c:3060-3065, as the design cites it).
