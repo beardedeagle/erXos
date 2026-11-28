@@ -70,6 +70,13 @@ class BenchArgumentsTest < Minitest::Test
     assert_equal(OPERATIONS.to_h { |operation| [operation, 'timed_out'] }, statuses(timed))
   end
 
+  # A board entry whose end was not seen is not judged: its cells keep the reader's reason.
+  def test_a_boot_whose_end_was_not_seen_stays_not_run
+    answer = Measurement.boot([], asked(ASKED_WORDS), not_run: 'the end of its boot was not seen')
+    assert_equal(OPERATIONS.to_h { |operation| [operation, 'not_run'] }, statuses(answer))
+    assert_equal ['the end of its boot was not seen'], reasons(answer)
+  end
+
   # A damaged CLOCK line is no report of the arguments: the run is rejected whole.
   def test_a_damaged_clock_line_costs_the_run
     damaged = Fuzz.clock_line(arguments: ASKED_WORDS).sub('"posix"', '"posiy"')

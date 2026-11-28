@@ -201,7 +201,7 @@ module Erx
     def boot(lines, asked, timed_out: false, not_run: NOT_RUN)
       whole, broken = joined(lines)
       clocks, others = whole.partition { |text| line_of?(text, 'CLOCK') }
-      refusal = arguments_refusal(clocks, asked, timed_out: timed_out)
+      refusal = arguments_refusal(clocks, asked, timed_out: timed_out, not_run: not_run)
       return refusal if refusal
 
       benches, trailing = with_windows(others)
@@ -235,8 +235,10 @@ module Erx
     # rejected, or timed_out when no line reported them and the boot timed out first.
     # That is a refusal of the run, not a missing calibration, which would keep another
     # run's clock-independent failures and gaps in this one's record. nil when the boot
-    # asked no arguments or its run reported them.
-    def arguments_refusal(clocks, asked, timed_out:)
+    # asked no arguments or its run reported them. A boot whose end was not seen (a reader's
+    # not_run reason other than NOT_RUN) and that reported nothing is not judged: its cells
+    # are not_run with that reason.
+    def arguments_refusal(clocks, asked, timed_out:, not_run:)
       return if asked.arguments.nil?
 
       reported = clocks.map { |text| judged { clock(text) } }.grep(Hash).filter_map { |group| group[ARGUMENTS] }
@@ -244,6 +246,7 @@ module Erx
 
       reason = reported.empty? ? 'the run did not report its arguments' : 'the run reported arguments other than its line'
       status = reported.empty? && timed_out ? 'timed_out' : 'rejected'
+      status, reason = 'not_run', not_run if reported.empty? && !timed_out && not_run != NOT_RUN
       { clock: nil, cells: rejected(asked, reason: reason, status: status), refused: [reason] }
     end
 
