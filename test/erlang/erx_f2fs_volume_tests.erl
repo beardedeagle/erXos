@@ -344,6 +344,18 @@ node(Volume, Path) ->
     {ok, <<"data">>, Root, _} = erx_f2fs:root(Volume),
     lists:foldl(fun(Name, Node) -> {ok, Child, _} = erx_f2fs:walk(Node, Name, Volume), Child end, Root, Path).
 
+%% A window whose `info` names max_sectors as no integer, as a buggy serving domain's
+%% might, is refused einval at the mount rather than crashing it.
+a_window_naming_no_integer_max_sectors_is_refused_test() ->
+    [begin
+         Window = spawn(fun() ->
+                                receive {'$gen_call', From, info} ->
+                                        gen:reply(From, {ok, #{role => drive, sectors => 4096, max_sectors => Max}})
+                                end
+                        end),
+         ?assertEqual({error, einval}, erx_f2fs_volume:start_link(Window, #{allowance => ?ALLOWANCE}))
+     end || Max <- [many, 128.0]].
+
 each_callback_refuses_what_it_cannot_do_test() ->
     {Volume, _Device, #{superblock := Super, checkpoint := Header}, Paths} = some_tree(),
     {ok, _, Root, {?ERX_P9_QTDIR, 0, _}} = erx_f2fs:root(Volume),

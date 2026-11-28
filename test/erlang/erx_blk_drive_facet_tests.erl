@@ -218,6 +218,54 @@ another_domain_s_and_an_oversized_request_are_dropped_test() ->
         cleanup(S)
     end.
 
+%% The proxy's `info` answer names no more sectors than one call within max_request
+%% carries: over a window that names 128 sectors, a write of the answer's max_sectors
+%% is admitted and reaches the window, where a write of the window's own 128 would be
+%% dropped unanswered, and it stays within max_request even from the largest caller
+%% names a grantee can have (far_caller/0) at a 64-bit sector. A window that names
+%% fewer, an SD transport's 32, keeps them, and an answer without max_sectors or an
+%% error passes unchanged.
+the_proxy_s_info_names_no_more_sectors_than_max_request_admits_test() ->
+    S = #{facet := Facet} = setup(8),
+    try
+        {ok, Proxy} = call(Facet, window),
+        Info = #{role => drive, sectors => 4096, max_sectors => 128},
+        {ok, #{max_sectors := Max} = Clamped} = answered(Proxy, info, {ok, Info}),
+        ?assertEqual(maps:remove(max_sectors, Info), maps:remove(max_sectors, Clamped)),
+        ?assert(Max >= 1 andalso Max < 128),
+        ?assertEqual(ok, answered(Proxy, {write, 0, binary:copy(<<0>>, Max * 512)}, ok)),
+        {Pid, Alias} = far_caller(),
+        Farthest = {'$gen_call', {Pid, [alias | Alias]}, {write, 1 bsl 64 - 1, binary:copy(<<0>>, Max * 512)}},
+        ?assert(erlang:external_size(Farthest) =< 65536),
+        ?assertEqual({ok, Info#{max_sectors := 32}}, answered(Proxy, info, {ok, Info#{max_sectors := 32}})),
+        NoMax = maps:remove(max_sectors, Info),
+        ?assertEqual({ok, NoMax}, answered(Proxy, info, {ok, NoMax})),
+        ?assertEqual({error, eio}, answered(Proxy, info, {error, eio}))
+    after
+        cleanup(S)
+    end.
+
+%% A pid and an alias of another node whose name is the longest an atom holds, 255
+%% characters of four UTF-8 bytes each, the alias of the most words a reference has:
+%% the largest caller names a call's envelope can carry.
+far_caller() ->
+    Node = unicode:characters_to_binary(lists:duplicate(255, 16#1F600)),
+    Atom = <<118, (byte_size(Node)):16, Node/binary>>,
+    Pid = binary_to_term(<<131, 88, Atom/binary, 1:32, 0:32, 1:32>>),
+    Alias = binary_to_term(<<131, 90, 5:16, Atom/binary, 1:32, 1:32, 2:32, 3:32, 4:32, 5:32>>),
+    {Pid, Alias}.
+
+%% The grantee's Request through Proxy, which the stand-in window answers Answer: the
+%% answer the grantee gets, or none when the request never reaches the window.
+answered(Proxy, Request, Answer) ->
+    Caller = spawn_call(Proxy, Request),
+    receive
+        {got, From, Got} when Got =:= Request ->
+            gen:reply(From, Answer),
+            receive {answer, Caller, Reply} -> Reply after 500 -> none end
+    after 500 -> none
+    end.
+
 %% A grant that ends while it holds a proxy's ask ends that proxy unexported, and the
 %% facet answers the ask {error, failed}.
 the_grant_s_end_before_its_answer_fails_the_ask_test() ->

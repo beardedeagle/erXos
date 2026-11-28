@@ -116,7 +116,7 @@ call(Volume, Request) ->
 init({Window, Allowance, Mode}) ->
     case erx_blk_window:info(Window) of
         {ok, #{sectors := Sectors, max_sectors := MaxSectors, role := Role}}
-          when MaxSectors >= ?SECTORS_PER_BLOCK ->
+          when is_integer(MaxSectors), MaxSectors >= ?SECTORS_PER_BLOCK ->
             Effects = #{window => Window, max_blocks => MaxSectors div ?SECTORS_PER_BLOCK,
                         cache => #{blocks => #{}, order => queue:new(), limit => ?CACHE_BLOCKS},
                         monitors => #{}, stuck => []},

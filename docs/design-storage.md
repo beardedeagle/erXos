@@ -321,7 +321,11 @@ them. The
 block service reads it from `info/0` when it starts a window, and the
 window refuses a larger request with `einval`; the window's own `info`
 names it as `max_sectors`, beside its role and length, so a file system
-sizes its long reads to it. A device process serves
+sizes its long reads to it. The window proxy that carries a window to
+the media domain clamps it to what one call within its grant's
+`max_request` carries
+([design-drives.md](design-drives.md#how-the-grant-reaches-the-media-domain)),
+so no request sized by it is dropped. A device process serves
 its requests one after another in the order they arrive, holding a
 bounded backlog while the controller is busy.
 
@@ -1943,9 +1947,7 @@ designed. It maps the format onto the file protocol as follows:
   A step's writes reach the window as **runs**: the step's sectors of the
   first FAT, data and directories in ascending order, then each copy's,
   each run the longest stretch of contiguous sectors up to the most one
-  request carries (the window's `max_sectors`, and no more than half the
-  drive grant's `max_request`, so the call stays within what the window
-  proxy admits), written as one request.
+  request carries (the window's `max_sectors`), written as one request.
   No flush lies inside a step, so no rule orders its writes and a medium
   may land them in any order and any part; the runs change how many
   requests carry them, not which states a cut can leave. So a sequential
@@ -2106,8 +2108,8 @@ designed. It maps the format onto the file protocol as follows:
   stack are arrays outside the process's heap, sized before the check reads
   a sector, which the bound counts at exactly that size; each pass over
   the FAT reads it in runs of as many sectors as one window request
-  carries (the window's `max_sectors`, 32 KiB over USB), at most half
-  the drive grant's `max_request`, 32 KiB,
+  carries (the window's `max_sectors` as the drive's window proxy clamps
+  it, 32 KiB over USB), at most 32 KiB,
   so a medium that costs a round trip a request is not read a sector at
   a time, and builds no list of its sectors or entries; a directory is read within the size the read path admits,
   so the rest of what the check holds is the same for every size of

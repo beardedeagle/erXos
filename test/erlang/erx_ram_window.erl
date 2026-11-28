@@ -20,16 +20,10 @@
 %%   each write with its bytes and answer, each flush with its answer, and each mark
 %%   the workload driver sends by mark/2 (false). A recording window takes no
 %%   fault, neither a cut nor a failing flush, and refuses to start with one:
-%%   the trace's epochs take every write as landed once a flush answers ok;
-%% * `max_sectors`, the most sectors a request carries, which `info` reports
-%%   (max_sectors/0);
-%% * `max_request`, a drive grant's max_request: a call past max_request encoded bytes
-%%   is dropped unanswered, as the window proxy's admission path (erx_facet:admitted/2)
-%%   drops it (none). Only the size is checked: the test's calls are local, and a
-%%   local call without a timeout carries no alias, which the proxy's check of the
-%%   caller's names would take for another domain's.
+%%   the trace's epochs take every write as landed once a flush answers ok.
 %%
-%% A read of one to `max_sectors` sectors, which `info` reports, answers a copy of its sectors, as the window does, never a sub-binary of
+%% A read of one to max_sectors/0 sectors, a USB transport's max_sectors, which `info`
+%% reports, answers a copy of its sectors, as the window does, never a sub-binary of
 %% the whole medium, which a volume's memory bound counts; a longer read or write is
 %% `einval`, as the window's. The window keeps a tally of the reads it was asked for, by their
 %% counts of sectors, which reads/1 answers. Sent `stall`, the window
@@ -54,7 +48,7 @@
 
 %% A window over Medium with Options, as above, linked to the caller.
 -spec start(medium(), #{flush => answer(), cut => non_neg_integer() | infinity, notify => pid() | none,
-                        record => boolean(), max_sectors => pos_integer(), max_request => pos_integer() | none}) -> pid().
+                        record => boolean()}) -> pid().
 start(_Medium, #{record := true} = Options) when map_get(flush, Options) =/= ok; map_get(cut, Options) =/= infinity ->
     error({refused, record_with_faults, maps:with([flush, cut], Options)});
 start(Medium, Options) ->
@@ -62,9 +56,7 @@ start(Medium, Options) ->
     State = #{medium => Medium, sectors => sectors(Medium), written => #{}, writes => 0, reads => 0, tally => #{}, log => [],
               trace => [], fail_reads => false,
               flush => maps:get(flush, Options, ok), cut => maps:get(cut, Options, infinity),
-              notify => maps:get(notify, Options, none), record => maps:get(record, Options, false),
-              max_sectors => maps:get(max_sectors, Options, ?MAX_SECTORS),
-              max_request => maps:get(max_request, Options, none)},
+              notify => maps:get(notify, Options, none), record => maps:get(record, Options, false)},
     spawn_link(fun() -> erlang:monitor(process, Owner), serve(State) end).
 
 %% A writable medium cut after Cut writes, every flush answered ok.
@@ -115,8 +107,7 @@ reads(Window) ->
     Window ! {tally, self()},
     receive {tally, Window, Tally} -> Tally end.
 
-%% The most sectors a request carries unless `max_sectors` says otherwise, a USB
-%% transport's max_sectors.
+%% The most sectors a read asks for.
 -spec max_sectors() -> pos_integer().
 max_sectors() -> ?MAX_SECTORS.
 
@@ -135,8 +126,10 @@ serve(S) ->
         {'DOWN', _, process, _Owner, _} -> ok;
         stop -> ok;
         stall -> stalled();
-        {'$gen_call', _From, _Request} = Call ->
-            serve(called(admitted(Call, S), S));
+        {'$gen_call', From, Request} ->
+            {Answer, S1} = answer(Request, tallied(Request, S)),
+            gen:reply(From, Answer),
+            serve(S1);
         {fail_reads, Test} ->
             Test ! reads_failing, serve(S#{fail_reads := true});
         {counts, Test} ->
@@ -153,23 +146,9 @@ serve(S) ->
 stalled() ->
     receive stop -> ok; _Unanswered -> stalled() end.
 
-%% A call as the window proxy admits it by size; with no `max_request`, every call.
-admitted({'$gen_call', From, Request} = Call, #{max_request := MaxRequest}) ->
-    case MaxRequest =:= none orelse erlang:external_size(Call) =< MaxRequest of
-        true -> {call, From, Request};
-        false -> drop
-    end.
-
-called({call, From, Request}, S) ->
-    {Answer, S1} = answer(Request, tallied(Request, S)),
-    gen:reply(From, Answer),
-    S1;
-called(drop, S) ->
-    S.
-
-answer(info, #{sectors := Sectors, max_sectors := Max} = S) ->
-    {{ok, #{role => drive, sectors => Sectors, max_sectors => Max}}, S};
-answer({read, _Lba, Count}, #{max_sectors := Max} = S) when not is_integer(Count); Count < 1; Count > Max ->
+answer(info, #{sectors := Sectors} = S) ->
+    {{ok, #{role => drive, sectors => Sectors, max_sectors => ?MAX_SECTORS}}, S};
+answer({read, _Lba, Count}, S) when not is_integer(Count); Count < 1; Count > ?MAX_SECTORS ->
     {{error, einval}, S};
 answer({read, _Lba, _Count}, #{fail_reads := true} = S) ->
     {{error, eio}, S};
@@ -181,7 +160,7 @@ answer({read, _Lba, _Count}, S) ->
 answer(flush, #{flush := Flush, notify := Notify, log := Log} = S) ->
     _ = Notify =:= none orelse (Notify ! {flushed, self()}),
     {Flush, traced({flush, Flush}, S#{log := [flush | Log]})};
-answer({write, _Lba, Bytes}, #{max_sectors := Max} = S) when is_binary(Bytes), byte_size(Bytes) > Max * ?SECTOR ->
+answer({write, _Lba, Bytes}, S) when is_binary(Bytes), byte_size(Bytes) > ?MAX_SECTORS * ?SECTOR ->
     {{error, einval}, S};
 answer({write, Lba, Bytes}, #{writes := Writes, cut := Cut} = S) when Writes >= Cut ->
     {{error, eio}, traced({write, Lba, Bytes, {error, eio}}, S)};
