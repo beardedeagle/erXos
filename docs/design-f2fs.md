@@ -736,7 +736,9 @@ writes the checksum whenever the volume has `INODE_CHKSUM`, the inode
 has `EXTRA_ATTR` and `i_extra_isize` reaches the field, which is when
 Linux checks it ([T 92]), and `i_ext` with `len` 0 whatever the value
 holds. The core sets `i_name`, `i_namelen` and `i_pino` at a new
-inode's link and at every rename of an inode with one link ([F 40]),
+inode's link and at every rename of an inode with one name, a directory
+or another inode with one link ([F 40]), since `fsck.f2fs` checks a
+directory's `..` against its `i_pino`,
 and leaves `i_advise`, `i_flags`, `i_gc_failures`,
 `i_inline_xattr_size`, the projid and the inline xattr bytes as it found
 them: the codec's value of an inode holds every byte of its extra

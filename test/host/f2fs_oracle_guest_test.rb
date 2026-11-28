@@ -17,8 +17,9 @@ require_relative '../../tools/lib/erx/runner'
 # and judges what the guest prints, and how it lays out a batch; then, with
 # ERX_F2FS_ORACLE=1 and the guest's pins fetched, two boots. The first checks erXos's
 # fresh formats and Linux's own at the same sizes with fsck.f2fs and Linux's mount; the
-# second has Linux list every corpus image and compares each listing with erXos's. Each
-# boot's files stay in build/f2fs-oracle/ until the next run.
+# second has Linux list every corpus image and compares each listing with erXos's; the
+# third checks and lists the images erXos's read-write volume wrote. Each boot's files
+# stay in build/f2fs-oracle/ until the next run.
 class F2fsOracleGuestTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   GUEST = Erx::F2fsOracleGuest
@@ -221,6 +222,40 @@ class F2fsOracleGuestTest < Minitest::Test
       erxos(work, 'oracle_compare', trees, GUEST::HASHED_BYTES.to_s, seconds: 180)
     end
     assert_operator File.readlines(File.join(trees, 'compared.txt')).size, :>=, 2
+    differences = File.binread(File.join(trees, 'differences.txt')).lines
+    assert_empty differences, differences.first(40).map { |line| Erx::LineEscape.escape(line.chomp) }.join("\n")
+  end
+
+  # Each image erXos's read-write volume leaves after a workload of the namespace
+  # operations (erx_f2fs_volume_tests:oracle_written/1: creates, writes, mkdirs, renames
+  # within and across directories, a directory's among them, over a file, unlinks, rmdirs,
+  # a directory's second hash level, an fsync and the unmount) passes fsck.f2fs as Linux's
+  # own format of its size does, and Linux's listing of it equals erXos's, compared by
+  # oracle_compare/1 as the corpus's listings are.
+  def test_linux_reads_what_erxos_wrote
+    runner, directory = guest('written')
+    trees = File.join(directory, 'trees')
+    Dir.mkdir(trees)
+    Dir.mktmpdir('erx-f2fs-oracle-erlang') do |work|
+      ErlangBuild.compile(work, applications: %w[erx erx_files erx_blk erx_f2fs], tests: TESTS)
+      erxos(work, 'oracle_written', trees, seconds: 60)
+      images = Dir.glob(File.join(trees, '*.img')).sort.map do |path|
+        GUEST::Image.new(name: File.basename(path, '.img'), path: path)
+      end
+      control = GUEST::Probe.new(name: 'linux-data', mib: File.size(images.first.path) >> 20)
+      batch, = GUEST.run(root: ROOT, runner: runner, images: images, probes: [control], directory: directory)
+      keep(directory, batch)
+      assert batch.done, 'the guest did not reach its end'
+      images.each do |image|
+        result = batch.results.fetch(image.name, NOTHING)
+        verdict = GUEST.fsck_verdict(result, control: batch.results.fetch(control.name, NOTHING))
+        assert_equal :pass, verdict, "#{image.name}:\n#{escaped(result, 'fsck')}"
+        assert_equal 0, result.statuses['list'], "#{image.name}:\n#{escaped(result, 'mount')}#{escaped(result, 'dmesg')}"
+        File.binwrite(File.join(trees, "#{image.name}.linux"), result.outputs.fetch('list'))
+      end
+      erxos(work, 'oracle_compare', trees, GUEST::HASHED_BYTES.to_s, seconds: 60)
+    end
+    assert_equal 3, File.readlines(File.join(trees, 'compared.txt')).size
     differences = File.binread(File.join(trees, 'differences.txt')).lines
     assert_empty differences, differences.first(40).map { |line| Erx::LineEscape.escape(line.chomp) }.join("\n")
   end

@@ -927,30 +927,25 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   inode-checksum rule, which only replay needs.
 * [Medium] storage, F2FS namespace operations' open review findings (erx_f2fs_core, erx_f2fs_request):
   the free nid scan restarts its step for every NAT block it reads, quadratic on a crafted or full
-  NAT, until the design's free nid pool keeps each block's free nids; a rename takes the moved
-  inode's kind from its dentry's file type, not its `i_mode`, so a crafted entry can skip the ".."
-  rewrite; the hash-level geometry, the largest file block, a name's slot count and the walk that
-  dirties a slot's node each have two implementations (`buckets/6` and `bucket/3`, `dir_end/1` and
-  `file_blocks_max/1`, `name_slots/1` and the codec's run, `place_block/5` and `held_slot/4`); a
-  create with O_APPEND or O_TRUNC is accepted while an open with them answers `enotsup`; a crafted
-  inode with no links, or a directory with fewer than two, has its count driven below them; a new
-  inode takes its parent's uid and gid, which the design does not state. Regression tests still to
-  write: a crafted directory whose node id names its own inode or another file's node (the slot
-  walk's checks), a crafted `i_xattr_nid` naming another file's node, and a freed image inode above
-  the scan's cursor, which the freed set alone keeps from a new inode
+  NAT, until the design's free nid pool keeps each block's free nids; a crafted inode with no links,
+  or a directory with fewer than two, has its count driven below them; a new inode takes its
+  parent's uid and gid, which the design does not state. Regression test still to write: a freed
+  image inode above the scan's cursor, which the freed set alone keeps from a new inode
   ([design-f2fs.md](design-f2fs.md#directories)).
 * [Medium] test, F2FS checkpoint writer's remaining table rows and seeds: a property that every valid
   block's summary names its owner after each commit, with the "SSA blocks written only for the
   segments a log left" seed; the shared-section and hot-data-log seeds; an inode created and freed
   through set_node; the set_node volume made one fsck.f2fs accepts (its nodes linked from the root)
   before the guest's placement check uses it ([design-f2fs.md](design-f2fs.md#unit-and-property-tests)).
-* [High] test, F2FS two-log placement in the oracle guest: before the namespace operations build on the
-  checkpoint writer, the guest takes an erXos image whose warm node log holds a directory's inode and an
+* [High] test, F2FS two-log placement in the oracle guest: the guest checks the images erXos's volume
+  writes after the namespace workloads (`test_linux_reads_what_erxos_wrote`: `fsck.f2fs` clean, Linux's
+  listing equal to erXos's), but no such image holds an indirect node, and Linux never writes to one.
+  Still to do: the guest takes an erXos image whose warm node log holds a directory's inode and an
   indirect node, written by erx_f2fs_plan (the set_node case's volume), runs `fsck.f2fs`, mounts and
-  churns it in Linux writing all six logs, and runs `fsck.f2fs` again; a failure stops the writer and
-  reopens the placement ([design-f2fs.md](design-f2fs.md#unit-and-property-tests)). The same run
-  records what a NAT entry freed by Linux holds in `ino`, which erXos keeps as it was (no facts
-  record says).
+  churns it in Linux writing all six logs, and runs `fsck.f2fs` again, a read-write step the guest's
+  script does not have yet; a failure stops the writer and reopens the placement
+  ([design-f2fs.md](design-f2fs.md#unit-and-property-tests)). The same run records what a NAT entry
+  freed by Linux holds in `ino`, which erXos keeps as it was (no facts record says).
 * [Medium] storage, F2FS replay's stale owner: set_slot refuses, as a bug that ends the volume, a real
   address another slot already holds; clearing that slot first, as only replaying a Linux chain needs,
   lands with replay ([design-f2fs.md](design-f2fs.md#allocation)).
@@ -985,7 +980,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   case drives its checkpoint-and-retry or a write past the space to enospc, only the core's plan
   cases; unmount writes an ordinary checkpoint, without UMOUNT or the node summaries,
   and the design's `checkpoint(Volume, #{freeze := boolean()})` is not built; the write move's
-  allocation and pairing sit in erx_f2fs_volume rather than the pure step; `place_block/5` digs the
-  direct node out of find_slot's decoded map; erx_f2fs_plan's `ino/2` copies erx_f2fs_core's; the walk
+  allocation and pairing sit in erx_f2fs_volume rather than the pure step; erx_f2fs_plan's `ino/2`
+  copies erx_f2fs_core's; the walk
   reruns the whole mount per block it reads
   ([design-f2fs.md](design-f2fs.md#operations)).

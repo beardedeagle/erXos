@@ -16,7 +16,7 @@
 
 -module(erx_f2fs_volume_tests).
 
--export([oracle_images/1, oracle_compare/1]).
+-export([oracle_images/1, oracle_written/1, oracle_compare/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include("generated/erx_abi.hrl").
@@ -496,8 +496,19 @@ oracle_images([Directory]) ->
     lists:foreach(fun({Name, Image}) -> ok = file:write_file(filename:join(Directory, Name ++ ".img"), Image) end,
                   corpus()).
 
-%% oracle_compare([Directory, HashedBytes]) compares, for each corpus image
-%% erx_f2fs_mount mounts, Linux's listing with erXos's listing of the whole
+%% oracle_written([Directory]) writes to Directory, as NAME.img, the image
+%% erXos's read-write volume leaves after each workload of the namespace
+%% operations, for the F2FS oracle guest to check and list.
+oracle_written([Directory]) ->
+    lists:foreach(fun({Name, Workload}) ->
+                          {{Partition, Blocks}, _Expected} = made_on(fresh(), Workload),
+                          ok = file:write_file(filename:join(Directory, Name ++ ".img"), image(Partition, Blocks))
+                  end, [{"namespace", fun namespace_workload/2}, {"names", fun names_workload/2},
+                        {"levels", fun levels_workload/2}]).
+
+%% oracle_compare([Directory, HashedBytes]) compares, for each image
+%% Directory holds as NAME.img that erx_f2fs_mount mounts, Linux's listing
+%% with erXos's listing of the whole
 %% tree, each file's first HashedBytes hashed. Linux's listing is read from
 %% NAME.linux, the guest's record, which the host writes only for an image
 %% Linux mounted and listed. Writes to Directory the names compared
@@ -508,9 +519,12 @@ oracle_images([Directory]) ->
 %% directory, which erXos does not read). An error at the root, or at a name
 %% Linux states as anything but a directory, is a difference.
 oracle_compare([Directory, HashedBytes]) ->
+    Images = [{filename:basename(Path, ".img"), Image}
+              || Path <- lists:sort(filelib:wildcard(filename:join(Directory, "*.img"))),
+                 {ok, Image} <- [file:read_file(Path)]],
     Results = [oracle_compared(Name, core_reader(Image, Mounted, list_to_integer(HashedBytes)),
                                file:read_file(filename:join(Directory, Name ++ ".linux")))
-               || {Name, Image} <- corpus(), {ok, Mounted} <- [mounted(Image)]],
+               || {Name, Image} <- Images, {ok, Mounted} <- [mounted(Image)]],
     Write = fun(File, Lines) -> ok = file:write_file(filename:join(Directory, File), Lines) end,
     Write("compared.txt", [[Name, $\n] || {Name, _, _} <- Results]),
     Write("differences.txt", [Lines || {_, Lines, _} <- Results]),
@@ -942,38 +956,43 @@ paths_on(Medium) ->
     Paths.
 
 %% Files and directories made, written, renamed within and across
-%% directories, over a file and onto themselves, and removed read back
-%% before and after the fsync that commits them, and from the medium the
-%% unmount leaves; every crash state of what the volume wrote mounts at one
-%% of its checkpoints, with the empty root before the fsync's and the whole
-%% tree from it on.
+%% directories, over a file and onto themselves, and removed on Volume
+%% below Root, read back before and after the fsync that commits them:
+%% the paths left.
+namespace_workload(Volume, Root) ->
+    {_A, Handle} = file(Volume, Root, <<"a">>),
+    ?assertEqual({ok, 5, 0}, erx_f2fs:write(Handle, 0, <<"hello">>, Volume)),
+    D = directory(Volume, Root, <<"d">>),
+    {_B, B} = file(Volume, D, <<"b">>),
+    ?assertEqual({ok, 3, 0}, erx_f2fs:write(B, 0, <<"bye">>, Volume)),
+    {_Gone, _} = file(Volume, D, <<"gone">>),
+    E = directory(Volume, D, <<"e">>),
+    _F = directory(Volume, E, <<"f">>),
+    ?assertEqual(ok, erx_f2fs:rename(Root, <<"a">>, D, <<"c">>, Volume)),
+    ?assertEqual(ok, erx_f2fs:rename(D, <<"b">>, D, <<"gone">>, Volume)),
+    ?assertEqual(ok, erx_f2fs:rename(D, <<"gone">>, D, <<"gone">>, Volume)),
+    ?assertEqual(ok, erx_f2fs:rename(D, <<"e">>, Root, <<"e2">>, Volume)),
+    directory(Volume, Root, <<"tmp">>),
+    ?assertEqual(ok, erx_f2fs:unlink(Root, <<"tmp">>, directory, Volume)),
+    Expected = [{[<<"d">>], directory}, {[<<"d">>, <<"c">>], <<"hello">>},
+                {[<<"d">>, <<"gone">>], <<"bye">>}, {[<<"e2">>], directory},
+                {[<<"e2">>, <<"f">>], directory}],
+    ?assertEqual(Expected, paths(Volume, Root)),
+    ?assertEqual(ok, erx_f2fs:fsync(Handle, Volume)),
+    ?assertEqual(Expected, paths(Volume, Root)),
+    Expected.
+
+%% The namespace workload's changes read back from the medium the unmount
+%% leaves; every crash state of what the volume wrote mounts at one of its
+%% checkpoints, with the empty root before the fsync's and the whole tree
+%% from it on.
 namespace_changes_survive_fsync_unmount_and_every_cut_test_() ->
     {timeout, 900,
      fun() ->
              Medium = fresh(),
              V0 = version(Medium),
              {Volume, Device} = start_on(Medium, read_write),
-             Root = root_of(Volume),
-             {_A, Handle} = file(Volume, Root, <<"a">>),
-             ?assertEqual({ok, 5, 0}, erx_f2fs:write(Handle, 0, <<"hello">>, Volume)),
-             D = directory(Volume, Root, <<"d">>),
-             {_B, B} = file(Volume, D, <<"b">>),
-             ?assertEqual({ok, 3, 0}, erx_f2fs:write(B, 0, <<"bye">>, Volume)),
-             {_Gone, _} = file(Volume, D, <<"gone">>),
-             E = directory(Volume, D, <<"e">>),
-             _F = directory(Volume, E, <<"f">>),
-             ?assertEqual(ok, erx_f2fs:rename(Root, <<"a">>, D, <<"c">>, Volume)),
-             ?assertEqual(ok, erx_f2fs:rename(D, <<"b">>, D, <<"gone">>, Volume)),
-             ?assertEqual(ok, erx_f2fs:rename(D, <<"gone">>, D, <<"gone">>, Volume)),
-             ?assertEqual(ok, erx_f2fs:rename(D, <<"e">>, Root, <<"e2">>, Volume)),
-             directory(Volume, Root, <<"tmp">>),
-             ?assertEqual(ok, erx_f2fs:unlink(Root, <<"tmp">>, directory, Volume)),
-             Expected = [{[<<"d">>], directory}, {[<<"d">>, <<"c">>], <<"hello">>},
-                         {[<<"d">>, <<"gone">>], <<"bye">>}, {[<<"e2">>], directory},
-                         {[<<"e2">>, <<"f">>], directory}],
-             ?assertEqual(Expected, paths(Volume, Root)),
-             ?assertEqual(ok, erx_f2fs:fsync(Handle, Volume)),
-             ?assertEqual(Expected, paths(Volume, Root)),
+             Expected = namespace_workload(Volume, root_of(Volume)),
              ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
              {After, Journal} = gen_server:call(Device, journal),
              ?assertEqual(V0 + 2, version(After)),
@@ -989,20 +1008,38 @@ namespace_changes_survive_fsync_unmount_and_every_cut_test_() ->
                                    end)
      end}.
 
-%% A name of every dentry slot length, 1 to 32 slots of 8 bytes, is found
-%% by its walk and listed by readdir, before the unmount and after it.
+%% A name of every dentry slot length, 1 to 32 slots of 8 bytes, made on
+%% Volume below Root, found by its walk and listed by readdir: the paths.
+names_workload(Volume, Root) ->
+    Names = [binary:copy(<<"n">>, 1)] ++
+        [<<(integer_to_binary(K))/binary, ":", (binary:copy(<<"x">>, 8 * K - 1 - byte_size(integer_to_binary(K))))/binary>>
+         || K <- lists:seq(1, 31)] ++ [binary:copy(<<"y">>, 255)],
+    ?assertEqual(lists:seq(1, 32), lists:usort([(byte_size(N) + 7) div 8 || N <- Names])),
+    [file(Volume, Root, Name) || Name <- Names],
+    Expected = lists:sort([{[Name], <<>>} || Name <- Names]),
+    ?assertEqual(Expected, paths(Volume, Root)),
+    Expected.
+
+%% A directory whose level 0 bucket fills and opens level 1, made on
+%% Volume below Root, with one name removed and one renamed out of it: the
+%% paths.
+levels_workload(Volume, Root) ->
+    D = directory(Volume, Root, <<"d">>),
+    Names = [<<"a", (integer_to_binary(I))/binary>> || I <- lists:seq(1, 440)],
+    [file(Volume, D, Name) || Name <- Names],
+    ?assertEqual(ok, erx_f2fs:unlink(D, <<"a7">>, file, Volume)),
+    ?assertEqual(ok, erx_f2fs:rename(D, <<"a8">>, Root, <<"out">>, Volume)),
+    Expected = lists:sort([{[<<"d">>], directory}, {[<<"out">>], <<>>}] ++
+                              [{[<<"d">>, Name], <<>>} || Name <- Names -- [<<"a7">>, <<"a8">>]]),
+    ?assertEqual(Expected, paths(Volume, Root)),
+    Expected.
+
+%% The names workload's names listed after the unmount too.
 names_of_every_slot_length_test_() ->
     {timeout, 600,
      fun() ->
-             Names = [binary:copy(<<"n">>, 1)] ++
-                 [<<(integer_to_binary(K))/binary, ":", (binary:copy(<<"x">>, 8 * K - 1 - byte_size(integer_to_binary(K))))/binary>>
-                  || K <- lists:seq(1, 31)] ++ [binary:copy(<<"y">>, 255)],
-             ?assertEqual(lists:seq(1, 32), lists:usort([(byte_size(N) + 7) div 8 || N <- Names])),
              {Volume, Device} = start_on(fresh(), read_write),
-             Root = root_of(Volume),
-             [file(Volume, Root, Name) || Name <- Names],
-             Expected = lists:sort([{[Name], <<>>} || Name <- Names]),
-             ?assertEqual(Expected, paths(Volume, Root)),
+             Expected = names_workload(Volume, root_of(Volume)),
              ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
              {After, _Journal} = gen_server:call(Device, journal),
              ?assertEqual(Expected, paths_on(After))
@@ -1224,8 +1261,9 @@ a_crafted_xattr_nid_never_frees_another_files_node_test() ->
 %% A rename takes the moved inode's kind from its i_mode, not from its
 %% entry's file type (review M3): on a crafted image whose root names
 %% directory e with a regular file's type, moving e into directory o
-%% rewrites e's "..", so o is then below e and cannot move into it, and
-%% moves a link from the root to o; the moved entry is a directory's.
+%% rewrites e's "..", and e's i_pino, so o is then below e and cannot move
+%% into it, and moves a link from the root to o; the moved entry is a
+%% directory's.
 a_rename_takes_the_kind_from_the_inode_test() ->
     {Base, {Root, E, O}} = made_on(fresh(), fun(Volume, Root) ->
                                                     {Root, directory(Volume, Root, <<"e">>),
@@ -1251,6 +1289,10 @@ a_rename_takes_the_kind_from_the_inode_test() ->
     ?assertEqual({4, 2}, {Links(Root), Links(O)}),
     ?assertEqual(ok, erx_f2fs:rename(Root, <<"e">>, O, <<"e">>, Volume)),
     ?assertEqual({3, 3}, {Links(Root), Links(O)}),
+    %% A directory has one name, so its i_pino follows it, as fsck.f2fs
+    %% checks against its "..".
+    ?assertMatch(#{dirty := #{E := {inode, #{i_pino := O, i_name := <<"e">>}}}},
+                 erx_f2fs_core:view(maps:get(core, sys:get_state(Volume)))),
     ?assertEqual({error, einval}, erx_f2fs:rename(Root, <<"o">>, E, <<"o">>, Volume)),
     ?assertMatch({ok, E, {?ERX_P9_QTDIR, _, _}}, erx_f2fs:walk(O, <<"e">>, Volume)),
     {ok, Handle} = erx_f2fs:open(O, 0, Volume),

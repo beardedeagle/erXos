@@ -1181,9 +1181,7 @@ made(State0, {rename, Dir, Name, NewDir, NewName}, Time, Blocks) ->
                                              Blocks), Dir, -1), NewDir, 1);
                  false -> State4
              end,
-    {ok, changed_inode(State5, Ino, fun(#{i_links := Links} = Moved) ->
-                                            parented(stamped(Moved, [ctime], Time), Links, {NewDir, NewName})
-                                    end)}.
+    {ok, changed_inode(State5, Ino, fun(Moved) -> parented(stamped(Moved, [ctime], Time), {NewDir, NewName}) end)}.
 
 %% The entry Name of directory Dir as State holds it; the request found it.
 entry(State, Dir, Name, Blocks) ->
@@ -1223,9 +1221,14 @@ stamped(Inode, Fields, {Seconds, Nanos}) ->
                    (ctime, I) -> I#{i_ctime := Seconds, i_ctime_nsec := Nanos}
                 end, Inode, Fields).
 
-%% An inode of one link names its parent and its name ([F 40]).
-parented(Inode, 1, {Parent, Name}) -> Inode#{i_pino := Parent, i_name := Name, i_namelen := byte_size(Name)};
-parented(Inode, _Links, _Name) -> Inode.
+%% An inode of one name, a directory or another inode of one link, names
+%% its parent and its name ([F 40]); fsck.f2fs checks a directory's ".."
+%% against its i_pino.
+parented(#{i_mode := Mode, i_links := Links} = Inode, {Parent, Name})
+  when Links =:= 1; Mode band ?ERX_F2FS_MODE_TYPE_MASK =:= ?ERX_F2FS_MODE_DIR ->
+    Inode#{i_pino := Parent, i_name := Name, i_namelen := byte_size(Name)};
+parented(Inode, _Name) ->
+    Inode.
 
 %% A new inode at Nid (docs/design-f2fs.md, "Inodes"): the codec's blank
 %% inode with Kind's mode and links, a directory one dentry block's size
@@ -1244,7 +1247,7 @@ new_inode(#state{volume = #{superblock := Super, checkpoint := #{checkpoint_ver 
                                                        i_size := Size,
                                                        i_current_depth := Depth,
                                                        i_generation := (Version + 1) band 16#ffffffff},
-    parented(stamped(Inode, [atime, mtime, ctime], Time), 1, Name).
+    parented(stamped(Inode, [atime, mtime, ctime], Time), Name).
 
 %% A new directory's block 0: "." itself and ".." its parent, in slots 0
 %% and 1 ([F 61]).

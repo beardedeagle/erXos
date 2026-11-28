@@ -52,10 +52,11 @@ module Erx
     CPUS = 2
     # A batch's deadlines: the boot, then each image's and probe's checks. A boot takes
     # under a minute and a batch of 19 corpus images under one more. The guest test's
-    # files fit the test runner's 900 s for one file (TEST_FILE_DEADLINE in tools/erx)
-    # even at every deadline: its formats batch of six names 180 s, its corpus batch of
-    # 19 images 310 s and its two runs of erXos's side 60 s and 180 s, 730 s in all,
-    # leaving the rest for compiling and formatting.
+    # file runs its formats batch of six names in 180 s at most, its corpus batch of 19
+    # images in 310 s, its batch of erXos's written images and a probe in 160 s, and its
+    # four runs of erXos's side in 60 s, 180 s, 60 s and 60 s, 1010 s in all, past the
+    # test runner's 900 s for one file (TEST_FILE_DEADLINE in tools/erx) only when every
+    # step reaches its deadline.
     BOOT_SECONDS = 120
     IMAGE_SECONDS = 10
     # The serial log read, at most: a 1 GiB probe's gzipped image is about 1.5 MiB of lines.
