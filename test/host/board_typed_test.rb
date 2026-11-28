@@ -216,6 +216,13 @@ class BoardTypedTest < Minitest::Test
     end
   end
 
+  # The stand-in board's shell whose reboot's ssh cannot be started.
+  class SpawnlessShell < Shell
+    def start_reboot(at:)
+      Erx::BoardRun::Ssh.new('root@board', start: ->(*_argv) { raise Errno::ENOENT, 'ssh' }).start_reboot(at: at)
+    end
+  end
+
   # The stand-in board's shell whose reboot's ssh reboots the board, then hangs: its output
   # never ends, and it fails at its deadline.
   class HangingShell < Shell
@@ -394,6 +401,16 @@ class BoardTypedTest < Minitest::Test
     walk, read, = walk(2, shell: HangingShell) { |boot, _name| boot == 1 ? { slow: 2 * Erx::BoardRun::Ssh::DEADLINE_SECONDS } : {} }
     assert_equal [%w[ended ended], [['measured'], ['measured']]], [walk.outcomes, statuses(read)], said(walk, read)
     refute_includes @board.typed.join, Erx::BoardRun::CONSOLE_REBOOT
+  end
+
+  # An ssh that cannot be started has failed: the walk types the console's reboot and goes
+  # on, and writes its walk.json at its end.
+  def test_a_reboot_ssh_that_cannot_be_started_is_typed_on_the_console
+    walk, read, = walk(2, shell: SpawnlessShell)
+    assert_equal [%w[ended ended], 'returned', [['measured'], ['measured']]], [walk.outcomes, walk.ending, statuses(read)],
+                 said(walk, read)
+    assert_equal 2, @board.typed.join.scan(Erx::BoardRun::CONSOLE_REBOOT).size
+    assert_equal walk, Erx::BoardFiles.read_walk(File.join(@ran.fetch(0).directory, Erx::BoardFiles::WALK))
   end
 
   def test_the_walk_types_after_the_sessions_banner_in_either_order

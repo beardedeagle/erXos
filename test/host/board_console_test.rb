@@ -178,4 +178,43 @@ class BoardConsoleTest < Minitest::Test
       refute File.exist?(File.join(directory, 'b.log'))
     end
   end
+
+  # The board's side of a console: what each write_nonblock gave it.
+  class Pieces
+    attr_reader :written
+
+    def initialize = @written = []
+
+    def write_nonblock(bytes, exception:)
+      @written << [bytes, exception]
+      bytes.bytesize
+    end
+  end
+
+  # type writes at most TYPE_PIECE bytes at a time, TYPE_PAUSE_SECONDS apart, and never
+  # pauses before the first piece.
+  def test_the_console_types_in_pieces_of_eight_bytes_a_pause_apart
+    board = Pieces.new
+    pauses = []
+    console = Erx::BoardConsole.new(board, log: @log, clock: -> { 0 }, pause: ->(seconds) { pauses << seconds })
+    assert console.type("erx_peer_bench posix 4\r")
+    assert_equal ['erx_peer', '_bench p', 'osix 4' + "\r"], board.written.map(&:first)
+    assert_equal [Erx::BoardConsole::TYPE_PAUSE_SECONDS] * 2, pauses
+    assert_equal [8, 0.02], [Erx::BoardConsole::TYPE_PIECE, Erx::BoardConsole::TYPE_PAUSE_SECONDS]
+  end
+
+  # A quiet console's read is woken by the end of ssh's output, closes that pipe, and
+  # gives no event, long before its deadline.
+  def test_the_end_of_ssh_output_wakes_a_quiet_read_and_closes_its_pipe
+    console = Erx::BoardConsole.new(@reader, log: @log, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+    wake, ssh = IO.pipe
+    ssh.write('Connection to board closed by remote host.')
+    ssh.close
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    reads = Array.new(2) { console.read(started + 30, wake: wake) }
+    assert_equal [[], []], reads
+    assert_predicate wake, :closed?
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 5
+    assert_kind_of Erx::BoardWalk::Quiet, console.read(Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.05, wake: wake).first
+  end
 end

@@ -242,7 +242,8 @@ class BoardWalkTest < Minitest::Test
   end
 
   def typed_events(now)
-    [*events(now), line(SESSION, at: now, bytes: 1), line(ESHELL, at: now, bytes: 1), Walk::RebootFailed.new(at: now)]
+    [*events(now), line(SESSION, at: now, bytes: 1), line(ESHELL, at: now, bytes: 1), Walk::RebootFailed.new(at: now),
+     Walk::RebootFailed.new(at: now + STEP_SECONDS)]
   end
 
   # Over every sequence of seven events of a typed walk: the walk ends within its
