@@ -5,6 +5,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Low] Bluetooth, `abi/formats/bluetooth.txt` and `erx_bt_adv`: `bt_ad_flags_octets` is declared
+  by hand rather than derived from the Flags structure `erx_bt_adv` builds, and `erx_bt_adv` does
+  not use it, so the manifest check's count and the builder agree only by the group test.
+* [Low] Bluetooth, `erlang/apps/erx_bt_client/src/erx_gatt.erl`: the attribute value bound is the
+  literal 512 rather than an ABI limit; the client fuzz target's third seeded fault is anchored on
+  that text and moves with it.
+* [Low] fuzz drivers (`tools/fuzz/*.rb`): about ten drivers each declare their own `Fault` record;
+  one shared definition would do.
 * [Medium] Bluetooth, `erx_bt_line_tx` and `erx_bt_host_sup` (`erlang/apps/erx_bt/src/`): the line's
   writer ends at its first failed write of `data` or `ctl` within milliseconds of its start, and nothing
   holds it, so a controller that never answers, as on QEMU's `raspi4b` model, which has no Bluetooth chip
