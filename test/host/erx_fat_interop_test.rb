@@ -34,20 +34,17 @@ require_relative '../fixtures/fat_interop'
 #   so a case fsimg fills expects none (model/1).
 # * mformat writes, in an unpartitioned volume's boot sector, a partition entry that
 #   starts at sector 0 and covers the volume; macOS, mtools and fsimg read the volume
-#   whole, and erXos reads sector 0 as an MBR whose one entry it skips, so it serves
-#   no volume (TODO.md, erx_media_table).
+#   whole, and erXos's media table, finding no usable entry, serves the medium whole.
 class ErxFatInteropTest < Minitest::Test
 
   Case = Data.define(:name, :formatter, :geometry, :populate, :fill)
 
   FREEBSD = ENV.fetch('ERX_FAT_INTEROP_FREEBSD', nil)
-  # The cases a plain run takes, one of each formatter on the host; ERX_FAT_INTEROP=all
+  # The test is opt-in, for its time (about a minute for the quick cases, several for all):
+  # ERX_FAT_INTEROP=quick runs one case of each formatter on the host, ERX_FAT_INTEROP=all
   # runs every case.
   QUICK = %w[macos-newfs-fat32-512 mformat-fat16-2k-mbr fsimg-fat32-512].freeze
   ALL = ENV['ERX_FAT_INTEROP'] == 'all'
-  # Every case fails its written step on the volume's memory bound (docs/todo-storage.md,
-  # "a FAT volume ended at its memory bound"), so the test runs only when asked for
-  # (ERX_FAT_INTEROP=quick or all) until that is fixed.
   ASKED = ENV.key?('ERX_FAT_INTEROP')
 
   def self.g(type, mib, cluster, mbr: false) = FatInterop::Geometry.new(type: type, mib: mib, cluster: cluster, mbr: mbr)

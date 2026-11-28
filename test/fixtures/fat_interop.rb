@@ -202,7 +202,7 @@ module FatInterop
   # erXos's FAT server on the development host's stock OTP, compiled once.
   class Server
     APPLICATIONS = %w[erx erx_fat erx_media].freeze
-    TESTS = %w[test/erlang/erx_media_volume_write_tests.erl test/erlang/erx_fat_interop.erl].freeze
+    TESTS = %w[test/erlang/erx_ram_window.erl test/erlang/erx_fat_interop.erl].freeze
 
     Dump = Data.define(:tree, :mount, :check)
 

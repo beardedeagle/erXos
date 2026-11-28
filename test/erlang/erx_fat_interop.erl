@@ -114,14 +114,14 @@ with_volume(Medium, Volume, Fun) ->
     Answer.
 
 with_volume_medium(Medium, Volume, Fun) ->
-    Proxy = erx_media_volume_write_tests:ram(Medium, infinity),
+    Proxy = erx_ram_window:ram(Medium, infinity),
     ok = erx_media_volume:new_mounts(),
     process_flag(trap_exit, true),
     {ok, Pid} = erx_media_volume:start_link(Proxy, Volume),
     Answer = Fun(Pid),
     exit(Pid, shutdown),
     receive {'EXIT', Pid, _} -> ok end,
-    {After, _Writes, _Log} = erx_media_volume_write_tests:ram_final(Proxy),
+    {After, _Writes, _Log} = erx_ram_window:ram_final(Proxy),
     {Answer, After}.
 
 %% ---------------------------------------------------------------------------
