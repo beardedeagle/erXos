@@ -1906,33 +1906,43 @@ nothing else, and whose run the walk types.
   `erlang/apps/erx/src/erx_tty_master.erl:162`). A byte lost or changed
   before it reaches the board, in the host's serial adapter or the
   bridge behind a TCP console, is not seen there.
-* **The walk types only its reboot request.** `BoardRun` types
-  `CONSOLE_REBOOT`, `reboot` and a carriage return, when ssh cannot ask
-  for the reboot (`tools/lib/erx/board_run.rb:43`, `:242`), through
-  `BoardConsole#type`, which writes its bytes at once without waiting
-  (`tools/lib/erx/board_console.rb:127-132`). `BoardWalk` has no state for
-  a typed step, and `BoardConsole` reports whole lines only, so a
-  prompt, which ends no line, never reaches the walk. Its ssh runs to its
-  end before the walk reads on (`Shell#reboot`, `board_run.rb:102-106`),
-  and `BoardConsole#read` waits on the console alone until the walk's
-  deadline (`board_console.rb:111-113`), so nothing else can wake it.
+* **The walk types a typed entry's steps and asks each entry's reboot.**
+  `BoardWalk` holds a typed entry's wait, the steps typed of it, whether
+  its session's banner came, the tail and whether the latest reboot is
+  unanswered (`State`, `tools/lib/erx/board_walk.rb:87-90`), and its acts,
+  each numbered, are a step to type, a reboot to ask over ssh and the
+  console's reboot (`Act`, `:72`). `BoardRun` does each act once
+  (`act`, `tools/lib/erx/board_run.rb:321`): it types a step through
+  `BoardConsole#type`, in pieces of `TYPE_PIECE` bytes `TYPE_PAUSE_SECONDS`
+  apart (`tools/lib/erx/board_console.rb:148`), and starts the reboot's
+  ssh as a child (`Ssh#start_reboot`, `board_run.rb:152`), with
+  `ConnectTimeout` and `ServerAliveInterval` in its argument vector
+  (`:118`). `BoardConsole#read` waits on the console and on ssh's output
+  pipe together (`board_console.rb:127`), and the run reaps ssh once its
+  output ends or its deadline passes (`answered`, `board_run.rb:341`). A
+  failure, an ssh that could not be started among them, is
+  `BoardWalk::RebootFailed`, stepped after the console's events of the
+  same read (`stepped`, `board_run.rb:310`), and the walk answers it with
+  the console's reboot only while no banner, nor the next entry's first
+  naming line, has come since the request (`board_walk.rb:116`). The
+  walk's first reboot, before any entry, runs ssh to its end and types
+  `CONSOLE_REBOOT` when it fails (`reboot`, `board_run.rb:352`).
+  `BoardConsole` reports whole lines only, so a prompt never reaches the
+  walk.
 * **A board walk's outcomes reach the disk only at its end.**
   `BoardRun#ended` writes `walk.json` as the walk ends
-  (`board_run.rb:248-249`), and the import takes the log without it
-  when it is missing (`BoardRecord.import`,
-  `tools/lib/erx/board_record.rb:166-167`), judging each entry from its
-  lines alone (`BoardLog.boot`, `tools/lib/erx/board_log.rb:161-174`).
-  That is sound for a bench boot, which marks its own deadline on the
-  console, and is not for an entry whose end only the host decides.
-* **Nothing checks a result line's bytes.** `BenchMeasurement` checks
-  each field's type and bound and the line's consistency
-  (`tools/lib/erx/bench_measurement.rb:362-372`,
-  `tools/lib/erx/bench_record.rb:156-164`), so a digit changed on its way,
-  a histogram bucket's `1081` read as `1082` or a `wait_rounding` of 24
-  read as 2, is taken as the guest's; a `CLOCK` line refused leaves a
-  boot's clock-independent failures `failed`
-  (`BenchMeasurement#verdict`, `bench_measurement.rb:276-284`) and its
-  unreported cells `not_run`.
+  (`board_run.rb:361`). The import takes a bench set's log without it,
+  judging each entry from its lines alone, and refuses a typed set's,
+  whose entries end only where the walk says (`BoardRecord.import`,
+  `UNWALKED`, `tools/lib/erx/board_record.rb:41`, `:184-191`).
+* **Every result line carries its checksum.** Each `BENCH`, `CLOCK` and
+  `WINDOW` line ends with the CRC-32 of its bytes
+  (`BenchMeasurement.checksum`, `sealed`,
+  `tools/lib/erx/bench_measurement.rb:147-152`), checked once on every
+  line read, which refuses a line whose checksum is missing or does not
+  match (`:154-161`). A typed entry is judged by `BoardLog.typed`
+  (`tools/lib/erx/board_log.rb:227`), which also rejects its cells when the
+  console line left the root session (`LEFT`, `:39`).
 
 #### The construction: the walk types one line, and the run says what it was given
 
@@ -2110,13 +2120,21 @@ Each requirement follows:
   resets. Every line naming the entry the walk has just ended, read before
   the next banner, is that boot's tail: the walk counts its bytes to that
   boot and reads it as nothing, and the entry's cells stay `timed_out`.
+  A line naming no entry, read then, is the tail's too: its name was
+  changed on its way back.
   After a banner, a line naming an ended entry is a boot repeated, as for
   every set: the walk ends, and `BoardLog` finds the entry's naming lines
   on both sides of a banner and rejects its cells.
 * **The walk ends each boot.** At the run's `done` form, or at a deadline,
   the walk asks for the reboot as step 3 of [the walk](#the-walk) asks: ssh
   first, and when ssh fails, `Ctrl-C`, `reboot` and a carriage return on
-  the console, typed in pieces as a step is. `Ctrl-C` discards a damaged
+  the console, typed in pieces as a step is, but only while no banner,
+  nor the next entry's first naming line, has come since the reboot was
+  asked: either shows the board has booted again, and a reboot typed then
+  would end the next entry's boot. ssh runs with `ConnectTimeout` and
+  `ServerAliveInterval`, so a board that does not answer, or stops
+  answering as it resets, fails it well within its deadline, and an ssh
+  that cannot be started has failed. `Ctrl-C` discards a damaged
   request and ends a program still running, so the console's `reboot`
   reaches the command shell after a lost line too; at the Erlang shell it
   is unverified, and if the board does not restart within the boot
@@ -2143,6 +2161,8 @@ hold for a typed entry, with these in place of its end deadline:
 | a wait's deadline passing | the entry has `timed_out`; the walk asks for the reboot and goes on as above |
 | a line naming no entry while it waits on a run | that run's, whose name was changed on its way: counted to the boot, read as nothing |
 | a line naming the entry it has just ended, before the next banner | that boot's tail: counted to it, read as nothing |
+| a line naming no entry, after it ended a typed entry and before the next banner | that boot's tail, whose name was changed on its way: counted, read as nothing |
+| the reboot's ssh failing, or not starting | it types the console's reboot if no banner, nor the next entry's first naming line, came since the reboot was asked; otherwise nothing |
 
 Any other banner, a later session banner of the same boot among them,
 the console's close and the shells' prompts are read as nothing by the
@@ -2270,6 +2290,8 @@ which ends the console's wait on it as its exit would.
 | a damaged reply (host, the same stand-in) | the stand-in changes one digit of one `BENCH` line on its way to the host: that cell is `rejected` and the entry's others are `measured`; it changes one digit of the `CLOCK` line: every cell of the entry is `rejected` | `BoardLog` passing the entry's lines to the judge without their checksums' check: the changed cell is `measured`, and the case fails |
 | a lost line (host, the same stand-in) | the stand-in swallows the whole run line, and in a second case only its carriage return: the entry's wait for the run's first naming line passes on the test's clock, the entry is `timed_out` with its cells, the walk asks one reboot, and the next entry is `measured` | the typed entry's timeout taken as a native entry's end deadline, which ends the walk: the next entry is `not_run`, and the case fails |
 | a reply out of order (host, the same stand-in) | the stand-in answers entry 1's run after the walk's deadline for it: its lines naming entry 1 come after the walk asked for the reboot and before entry 2's banner; the walk goes on, entry 1 stays `timed_out` and entry 2 is `measured`; and the same lines after entry 2's banner end the walk with `the board booted an entry again`, entry 1's cells `rejected` | the tail rule removed: the late line ends the walk at once and entry 2 is `not_run`; and `BoardLog` judging a timed-out typed entry from its lines: entry 1 is `measured` from the late run, and the case fails |
+| a changed name in a late reply (host, the same stand-in) | entry 1's late lines, before entry 2's banner, name another name of no entry: the walk goes on, entry 1 is `timed_out` and entry 2 `measured` | the tail rule taking only the ended entry's name: the walk ends `booted_again` and entry 2 is `not_run`, and the case fails |
+| a late reboot failure (host, the same stand-in) | the reboot's ssh reboots the board, then hangs to its deadline while entry 2 runs: nothing is typed on the console, and both entries are `measured`; an ssh that cannot be started has the console's reboot typed for each entry, and the walk writes `walk.json` | the console's reboot typed on every failure: entry 2 is rebooted under its run and `timed_out`, and the case fails |
 | readiness (host, the same stand-in) | the stand-in prints root's session's banner a while after the boot's naming line in one case and before it in another, the system shell's banner and `% ` before both; the walk types the first step after the session's banner in both, and the stand-in records that no byte reached its system shell; an `erl` entry types `erl` after the session's banner and its run line after the stand-in's `Eshell V` line; the stand-in's output is cut into reads at every byte of the banners, prompts and echoes in turn, and the walk types at the same points each time | the walk typing at the first `% `: the stand-in's system shell gets the run line, and the case fails |
 | a session not admitted (host, the same stand-in) | the stand-in prints the system shell's banner, `erx_console: the login session did not start: ...` and `% `, and never a session's banner: nothing is typed, the entry is `timed_out` with its cells, and the next entry, admitted, is `measured` | the walk ready at either command shell's banner: the run line reaches the stand-in's system shell, which runs the stand-in program, its cells are `measured`, and the case fails |
 | a session that ends before the run (host, the same stand-in) | the stand-in prints root's session's banner, then, before the walk's line reaches it, the console's close and `session root_1 ended: {halt,0}`, and hands what is typed after to its system shell, which runs the stand-in program to its `done` form: every cell is `rejected`, `the console line left the root session` | `BoardLog`'s close rule removed: the cells are `measured`, and the case fails |
