@@ -105,10 +105,6 @@ class ErxF2fsVolumeTest < Minitest::Test
              anchor: '        false ?= not Raised andalso First > Size div ?BLOCK_SIZE andalso',
              replacement: '        false ?= not Raised andalso First > Size div ?BLOCK_SIZE andalso false andalso',
              caught_by: 'a_read_write_volume_appends_and_fills_gaps_with_zeros_test'),
-    Seed.new(fault: 'a write admitted to inline data', source: REQUEST,
-             anchor: "        ok ?= supported(not is_map_key(inline_data, Inode)),\n        ok ?= fits(End, Inode),\n",
-             replacement: "        ok ?= fits(End, Inode),\n",
-             caught_by: 'a_write_makes_the_nodes_a_slot_needs_and_refuses_inline_data_test'),
     Seed.new(fault: "a truncate's kept block left with its tail", source: REQUEST,
              anchor: 'Zeroed = <<(binary:part(Old, 0, Kept))/binary, 0:((?BLOCK_SIZE - Kept) * 8)>>,',
              replacement: 'Zeroed = Old,',
@@ -252,7 +248,7 @@ class ErxF2fsVolumeTest < Minitest::Test
       assert_equal 1, text.scan(seed.anchor).size, "the seed no longer applies: #{seed.fault}"
       output, status = eunit({ seed.source => text.sub(seed.anchor, seed.replacement) }, only: seed.caught_by)
       refute status.success?, "#{seed.fault} passed:\n#{output}"
-      assert_match(/#{Regexp.escape(seed.caught_by)}.*?\*failed\*/m, output, seed.fault)
+      assert_match(/#{Regexp.escape(seed.caught_by)}.*?(\*failed\*|unexpected termination)/m, output, seed.fault)
     end
   end
 

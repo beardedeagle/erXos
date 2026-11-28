@@ -908,6 +908,7 @@ an_idle_clean_volume_writes_nothing_test_() ->
 %% A read-write volume over Medium whose checkpoint timer runs every
 %% Period milliseconds, and its device.
 start_timed(Medium, Period) ->
+    ok = erx_fs_version:init(),
     Device = recorder(Medium),
     {ok, Volume} = erx_f2fs_volume:start_link(window_on(Medium, Device),
                                               #{allowance => ?ALLOWANCE, mode => read_write, period => Period}),
