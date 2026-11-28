@@ -2027,8 +2027,9 @@ designed. It maps the format onto the file protocol as follows:
   check (below) refuses as it refuses a crafted one. Freeing or
   shrinking a file of any length needs memory for one step's FAT sectors
   and the chains waiting, not for its chain. A chain whose clusters lie
-  in a row, as a long copy leaves them, takes two rounds for each 255 FAT
-  sectors it crosses, and each sector it crossed into is written twice;
+  in a row, as a long copy leaves them, takes about two rounds for each
+  256 FAT sectors it crosses, and most sectors it crosses into are
+  written twice;
   a release that freed a sector at a time with a flush between, the
   other order a cut cannot break, would take a flush for every FAT
   sector of the chain, 8,192 for a 4 GiB file of 4 KiB clusters on

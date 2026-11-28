@@ -35,7 +35,9 @@ and no chain reaches a free cluster.
   enters another FAT sector it writes the cluster it enters as an end-of-chain
   mark, follows that cluster's old link on, and keeps the cluster as a chain of
   its own, which the next commit's round frees after the flush between them
-  (release/3). A cut then leaves lost pieces of a chain, never an allocated entry
+  (release/3); it keeps one only while the chains it leaves waiting stay within
+  ?BATCH_SECTORS, and otherwise leaves that chain waiting from the cluster it
+  entered. A cut then leaves lost pieces of a chain, never an allocated entry
   linking to a free cluster. A chain a round does not finish waits from the
   cluster it reached, for the next commit. Releases are chosen only at commit,
   after every allocation of the batch, and a waiting chain's entries are not
@@ -578,60 +580,73 @@ crosses(Alloc, Cluster, Value) ->
 %% next round frees once this one's flush has freed the entry that linked to it. It
 %% keeps one only while the chains it leaves waiting, with a place for each it has
 %% still to walk, stay within ?BATCH_SECTORS, and otherwise leaves that chain to wait
-%% from the cluster it entered, written as it is, and goes on with the next.
+%% from the cluster it entered, unwritten, and goes on with the next.
 %%
-%% The round's sectors, sorted, and the chains still waiting: when its sectors filled,
-%% the one it stopped in, from the cluster it reached with what is left of its budget,
-%% and those it did not reach; then those it left, each from the cluster it left with
-%% its budget, a kept cluster's the one cluster it is. A chain past its budget loops;
-%% a cluster is freed or left before its link is followed, so a link back to one
-%% reads it free or left, and either is does_not_read.
+%% The answer is the round's sectors, sorted, and the chains still waiting, each as
+%% its first cluster and its budget: when the sectors filled, the chain the round
+%% stopped in, from the cluster it reached, and those it did not reach; then those it
+%% left waiting, a kept cluster with a budget of one, the one cluster it is. A chain
+%% past its budget loops; a cluster is freed or left waiting before its link is
+%% followed, so a link back to one reads it free or finds it waiting, and either is
+%% does_not_read.
 release(Alloc, BySector, Waiting) ->
     round(Alloc, BySector, [{Cluster, Left, free} || {Cluster, Left} <- Waiting], #{}, #{}).
 
 %% Walk holds the chains the round has still to walk, the one it is walking first,
-%% each as {Cluster, Left, How}: How is what the round writes in Cluster's entry, free
-%% for a chain's first cluster and for one its chain reaches within a FAT sector, keep
-%% for one it enters from another. Kept maps each cluster the round leaves waiting to
-%% its budget.
-round(_Alloc, _BySector, [], Sectors, Kept) ->
-    {lists:sort(maps:to_list(Sectors)), lists:sort(maps:to_list(Kept))};
-round(_Alloc, _BySector, [{_Cluster, 0, _How} | _Rest], _Sectors, _Kept) ->
+%% each as {Cluster, Left, How}: How says how the round reached Cluster, free for a
+%% chain's first cluster and for one its chain reaches within a FAT sector, which it
+%% frees, and keep for one its chain enters from another, which it keeps. Waits maps
+%% the first cluster of each chain the round leaves waiting to its budget.
+round(_Alloc, _BySector, [], Sectors, Waits) ->
+    {lists:sort(maps:to_list(Sectors)), lists:sort(maps:to_list(Waits))};
+round(_Alloc, _BySector, [{_Cluster, 0, _How} | _Rest], _Sectors, _Waits) ->
     fail(does_not_read);
-round(Alloc, BySector, [{Cluster, Left, keep} | Rest] = Walk, Sectors, Kept)
-  when map_size(Kept) + length(Walk) >= ?BATCH_SECTORS ->
-    is_map_key(Cluster, Kept) andalso fail(does_not_read),
-    round(Alloc, BySector, Rest, Sectors, Kept#{Cluster => Left});
-round(Alloc, BySector, [{Cluster, Left, How} | Rest] = Walk, Sectors, Kept) ->
+round(Alloc, BySector, [{Cluster, Left, keep} | Rest] = Walk, Sectors, Waits)
+  when map_size(Waits) + length(Walk) >= ?BATCH_SECTORS ->
+    reached(Alloc, Cluster, Sectors, Waits),
+    round(Alloc, BySector, Rest, Sectors, Waits#{Cluster => Left});
+round(Alloc, BySector, [{Cluster, Left, How} | Rest] = Walk, Sectors, Waits) ->
     Index = entry_sector(Alloc, Cluster),
     case Sectors of
         #{Index := Sector} ->
-            is_map_key(Cluster, Kept) andalso fail(does_not_read),
-            Value = entry_value(Alloc, Cluster, Sector),
-            {Entry, Kept1} = case How of
-                                 free -> {?FREE, Kept};
-                                 keep -> {eoc(Alloc), Kept#{Cluster => 1}}
-                             end,
-            Round = Sectors#{Index := put_entry(Alloc, Cluster, Entry, Sector)},
+            Value = reached(Alloc, Cluster, Sectors, Waits),
+            {Entry, Waits1} = case How of
+                                  free -> {?FREE, Waits};
+                                  keep -> {eoc(Alloc), Waits#{Cluster => 1}}
+                              end,
+            Freed = Sectors#{Index := put_entry(Alloc, Cluster, Entry, Sector)},
             case end_of_chain(Alloc, Value) of
                 true ->
-                    round(Alloc, BySector, Rest, Round, Kept1);
+                    round(Alloc, BySector, Rest, Freed, Waits1);
                 false ->
                     Next = data_cluster(Alloc, Value),
-                    Next1 = case entry_sector(Alloc, Next) of Index -> free; _ -> keep end,
-                    round(Alloc, BySector, [{Next, Left - 1, Next1} | Rest], Round, Kept1)
+                    NextHow = case entry_sector(Alloc, Next) of Index -> free; _ -> keep end,
+                    round(Alloc, BySector, [{Next, Left - 1, NextHow} | Rest], Freed, Waits1)
             end;
         #{} when map_size(Sectors) >= ?BATCH_SECTORS ->
-            stopped(Walk, Sectors, Kept);
+            stopped(Walk, Sectors, Waits);
         #{} ->
             Overlay = upto(lists:last(?STEPS), maps:get(Index, BySector, [])),
-            round(Alloc, BySector, Walk, Sectors#{Index => patched(Alloc, Index, Overlay)}, Kept)
+            round(Alloc, BySector, Walk, Sectors#{Index => patched(Alloc, Index, Overlay)}, Waits)
+    end.
+
+%% Cluster's entry as the round leaves it, when the round holds its sector, else
+%% none: does_not_read when the round reached it before, freed or left waiting.
+reached(Alloc, Cluster, Sectors, Waits) ->
+    is_map_key(Cluster, Waits) andalso fail(does_not_read),
+    case maps:find(entry_sector(Alloc, Cluster), Sectors) of
+        {ok, Sector} ->
+            Value = entry_value(Alloc, Cluster, Sector),
+            Value =:= ?FREE andalso fail(does_not_read),
+            Value;
+        error ->
+            none
     end.
 
 %% The round ended, its sectors full, before Walk's first cluster, which it leaves as
 %% it is.
-stopped(Walk, Sectors, Kept) ->
-    {lists:sort(maps:to_list(Sectors)), [{Cluster, Left} || {Cluster, Left, _How} <- Walk] ++ lists:sort(maps:to_list(Kept))}.
+stopped(Walk, Sectors, Waits) ->
+    {lists:sort(maps:to_list(Sectors)), [{Cluster, Left} || {Cluster, Left, _How} <- Walk] ++ lists:sort(maps:to_list(Waits))}.
 
 %% FAT sector Index of the first FAT with Entries, each of which lies in it, written,
 %% a later entry of a cluster over an earlier one. The sector is built once, whatever
