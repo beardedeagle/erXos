@@ -289,11 +289,8 @@ module Erx
 
       until state.ended?
         events = console.read([state.deadline, @rebooting&.until_at].compact.min, wake: @rebooting&.io)
-        [*events, *answered].each do |event|
-          state = BoardWalk.step(plan, state, event)
-          state, acted = act(plan, state, console, acted)
-          break if state.ended?
-        end
+        state, acted = stepped(plan, state, events, console, acted)
+        state, acted = stepped(plan, state, answered, console, acted) unless state.ended?
       end
       say("bench: #{BoardWalk.said(plan, state)}")
       [state, nil]
@@ -305,6 +302,18 @@ module Erx
     end
 
     def closed(plan, state) = BoardWalk.step(plan, state, BoardWalk::Stop.new(ending: 'console_closed', at: @clock.call))
+
+    # The state after events, each stepped and its act done until the walk ends; [the
+    # state, the last act's number done]. The reboot's failure is answered only after the
+    # console's events of the same read, so a reboot an entry's end asks among them ends
+    # the outstanding one first, and the failure read is always the latest request's.
+    def stepped(plan, state, events, console, acted)
+      events.reduce([state, acted]) do |(now, done), event|
+        break [now, done] if now.ended?
+
+        act(plan, BoardWalk.step(plan, now, event), console, done)
+      end
+    end
 
     # Does the state's act if it is one not yet done: types a step, starts the reboot's
     # ssh, ending one still outstanding, or types the console's reboot; [the state, the

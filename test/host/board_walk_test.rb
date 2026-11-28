@@ -8,6 +8,8 @@ require_relative '../../tools/fuzz/bench_line'
 require_relative '../../tools/lib/erx/board_files'
 require_relative '../../tools/lib/erx/board_log'
 require_relative '../../tools/lib/erx/board_walk'
+require_relative '../../tools/lib/erx/console_lines'
+require_relative '../../tools/lib/erx/system_bench'
 
 # The board walk's decisions (docs/design-bench.md, "The walk", and its row of
 # "Verification"): each entry runs in order and the walk ends on the found pair's banner;
@@ -179,6 +181,96 @@ class BoardWalkTest < Minitest::Test
       events(now).each { |event| explore.call(Walk.step(small, state, event), event.at, depth - 1) }
     end
     explore.call(Walk.start(small, at: 0), 0, 8)
+    assert_operator seen.size, :>, 500
+  end
+
+  # A typed walk of A, an Erlang entry of two steps, and B, a run of one, on small deadlines.
+  Step = Erx::SystemBench::Step
+  SESSION = Erx::ConsoleLines::SESSION_BANNER
+  ESHELL = 'Eshell V16.0 (press Ctrl+G to abort, type help(). for help)'
+  TYPED_SMALL = Walk::Deadlines.new(boot_seconds: 10, end_seconds: 20, return_seconds: 10, session_seconds: 5)
+  TYPED_STEPS = [[Step.new(after: :session, line: 'erl'), Step.new(after: :erlang, line: 'erx_erl_bench:main(["erl"]).')],
+                 [Step.new(after: :session, line: 'erx_peer_bench posix 4')]].freeze
+
+  def typed_plan(deadlines: TYPED_SMALL, byte_limit: Erx::BenchRecord::LOG_BYTES)
+    Walk::Plan.new(names: [A, B], identities: [BENCH, BENCH], return_identity: FOUND, deadlines: deadlines,
+                   byte_limit: byte_limit, steps: TYPED_STEPS)
+  end
+
+  # The states after each of events, from the reboot request at 0.
+  def typed_states(events, plan: typed_plan)
+    events.each_with_object([Walk.start(plan, at: 0)]) { |event, states| states << Walk.step(plan, states.last, event) }
+  end
+
+  def acts(states) = states.map(&:act).uniq.compact.map { |act| [act.kind, act.text] }
+
+  def test_an_erlang_entry_types_erl_at_the_sessions_banner_and_its_line_at_the_erlang_shells
+    texts = [Fuzz.banner(**Fuzz::BENCH_BUILD), "erx: bench: boot #{A}", SESSION, ESHELL, "erx: bench: boot #{A}",
+             "erx: bench: boot #{A} done"]
+    states = typed_states(texts.each.with_index(1).map { |text, at| line(text, at: at) })
+    assert_equal [[:type, 'erl'], [:type, TYPED_STEPS[0][1].line], [:reboot, nil]], acts(states)
+    assert_equal ['ended', nil], states.last.outcomes
+    # Without the Erlang shell's banner the second step is never typed, and the entry
+    # times out at the session deadline.
+    states = typed_states([*texts.first(3).each.with_index(1).map { |text, at| line(text, at: at) }, Walk::Quiet.new(at: 9)])
+    assert_equal [[[:type, 'erl'], [:reboot, nil]], 'timed_out'], [acts(states), states.last.outcomes[0]]
+  end
+
+  # The reboot's failure asks the console's reboot only while no banner has come since
+  # the request, and once.
+  def test_a_reboot_failure_types_the_consoles_reboot_only_before_the_next_banner
+    run = [Fuzz.banner(**Fuzz::BENCH_BUILD), "erx: bench: boot #{A}", SESSION, ESHELL, "erx: bench: boot #{A}",
+           "erx: bench: boot #{A} done"].each.with_index(1).map { |text, at| line(text, at: at) }
+    failed = Walk::RebootFailed.new(at: 7)
+    early = typed_states([*run, failed, failed])
+    assert_equal [:console_reboot, nil], acts(early).last
+    assert_equal 1, early.map(&:act).uniq.count { |act| act&.kind == :console_reboot }
+    late = typed_states([*run, line(Fuzz.banner(**Fuzz::BENCH_BUILD), at: 7), failed])
+    assert_equal [:reboot, nil], acts(late).last
+  end
+
+  # A name of no entry is read as nothing while a typed run is awaited and while the tail
+  # is set; elsewhere it ends the walk.
+  def test_a_name_of_no_entry_is_the_runs_or_the_tails_in_a_typed_walk
+    other = "erx: bench: boot #{'0' * 32}"
+    banner = Fuzz.banner(**Fuzz::BENCH_BUILD)
+    timed = ->(*texts) { texts.each.with_index(1).map { |text, at| text == :quiet ? Walk::Quiet.new(at: 50) : line(text, at: at < 6 ? at : 50 + at) } }
+    tail = typed_states(timed.call(banner, "erx: bench: boot #{A}", SESSION, ESHELL, other, :quiet, other)).last
+    assert_equal [false, 'timed_out', 0], [tail.ended?, tail.outcomes[0], tail.tail]
+    after = typed_states(timed.call(banner, "erx: bench: boot #{A}", SESSION, ESHELL, :quiet, banner, other)).last
+    assert_equal 'booted_again', after.ending
+  end
+
+  def typed_events(now)
+    [*events(now), line(SESSION, at: now, bytes: 1), line(ESHELL, at: now, bytes: 1), Walk::RebootFailed.new(at: now)]
+  end
+
+  # Over every sequence of seven events of a typed walk: the walk ends within its
+  # deadlines exactly once, no event makes more than one act, and the console's reboot is
+  # asked only for a reboot no banner has answered.
+  def test_every_sequence_of_seven_typed_events_ends_within_the_deadlines_and_acts_at_most_once_an_event
+    small = typed_plan(byte_limit: 6)
+    waits = TYPED_STEPS.sum { |steps| TYPED_SMALL.boot_seconds + (TYPED_SMALL.session_seconds * (steps.size + 1)) + TYPED_SMALL.end_seconds }
+    bound = waits + TYPED_SMALL.return_seconds
+    seen = Set.new
+    explore = lambda do |state, now, depth|
+      assert_operator state.deadline, :<=, bound
+      if state.ended?
+        typed_events(now).each { |event| assert_same state, Walk.step(small, state, event) }
+        next
+      end
+      # A typed entry's deadline moves the walk on, so a quiet board ends it within three.
+      assert_predicate((1..3).reduce(state) { |quiet, times| Walk.step(small, quiet, Walk::Quiet.new(at: times * 10**6)) }, :ended?)
+      next if depth.zero? || !seen.add?([state, now, depth])
+
+      typed_events(now).each do |event|
+        after = Walk.step(small, state, event)
+        assert_operator (after.act&.number || 0) - (state.act&.number || 0), :<=, 1
+        assert state.unanswered, 'a console reboot no reboot asked for' if after.act&.kind == :console_reboot && !after.act.equal?(state.act)
+        explore.call(after, event.at, depth - 1)
+      end
+    end
+    explore.call(Walk.start(small, at: 0), 0, 7)
     assert_operator seen.size, :>, 500
   end
 end

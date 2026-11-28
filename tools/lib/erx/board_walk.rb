@@ -99,13 +99,15 @@ module Erx
     end
 
     # The state after event. A typed entry's deadline passing times it out and the walk
-    # goes on, so the event that showed the deadline passed is then read as any other.
+    # goes on, so the event that showed the deadline passed is then read as any other, but
+    # a reboot's failure: the entry's end has asked a new reboot, or the walk has ended, so
+    # the failure of the one before asks for nothing. So no event makes more than one act.
     def step(plan, state, event)
       return state if state.ended?
 
       if event.at >= state.deadline
         expired = expire(plan, state, event.at)
-        return expired.ended? || event.is_a?(Quiet) ? expired : step(plan, expired, event)
+        return expired.ended? || event.is_a?(Quiet) || event.is_a?(RebootFailed) ? expired : step(plan, expired, event)
       end
 
       case event
