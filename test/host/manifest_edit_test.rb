@@ -92,6 +92,20 @@ class ManifestEditTest < Minitest::Test
     end
   end
 
+  # A copy is a record of the same kind and fields under the new name, and nothing else
+  # changes; a name its kind already has, a record that is not there, the machine and
+  # a name that would not read back as the copy's (a space, a line of its
+  # own) are refused.
+  def test_copy_adds_the_record_under_a_new_name_and_nothing_else
+    copied = Edit.copy(SOURCE, record: 'limits session', name: 'own')
+    assert_equal records(SOURCE), records(copied).reject { |key, _| key == %w[limits own] }
+    assert_equal records(SOURCE).fetch(%w[limits session]), records(copied).fetch(%w[limits own])
+    [['limits session', 'own'], ['limits session', 'native'], ['limits absent', 'other'], %w[machine other],
+     ['limits session', 'a b'], ['limits session', "x\n  memory 1"]].each do |record, name|
+      assert_raises(Erx::Error, "#{record} as #{name}") { Edit.copy(copied, record: record, name: name) }
+    end
+  end
+
   # Named records are taken out and nothing else: no budget moves. A record that is not
   # there, one a record left in names, or the machine, which is never taken, is refused.
   def test_without_takes_only_the_named_records

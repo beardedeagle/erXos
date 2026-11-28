@@ -20,17 +20,24 @@ class PosixBenchTest < Minitest::Test
 
   def value(text, record, field) = Erx::Manifest::Edit.value(text, record: record, field: field)
 
-  # The session's /tmp cap is 48 MiB, and the memory that backs it grows by as much at
-  # each level that admits it; the QEMU machine gains that RAM.
+  # Root's session's /tmp cap is 64 MiB, and the memory that backs it grows by twice that at
+  # each level that admits it; the QEMU machine gains that RAM. Root's session alone
+  # takes it: its template reads its own copies of the session limits, and the session
+  # limits every other template reads are unchanged.
   def test_manifest_raises_the_session_tmp_cap_and_the_memory_behind_it
     edited = Erx::PosixBench.manifest(@source)
-    assert_equal 48 * MIB, value(edited, 'runtime_limits session', 'tmp')
-    [['limits session', 'memory'], ['principal system', 'memory'], %w[machine root_memory]].each do |record, field|
-      assert_equal value(@source, record, field) + (48 * MIB), value(edited, record, field), "#{record} #{field}"
+    assert_equal 'root_session', Erx::Manifest::Edit.referenced(edited, record: 'session system', field: 'limits').name
+    assert_equal 'root_session', Erx::Manifest::Edit.referenced(edited, record: 'limits root_session', field: 'runtime_limits').name
+    assert_equal 64 * MIB, value(edited, 'runtime_limits root_session', 'tmp')
+    assert_equal value(@source, 'runtime_limits session', 'tmp'), value(edited, 'runtime_limits session', 'tmp')
+    assert_equal value(@source, 'limits session', 'memory'), value(edited, 'limits session', 'memory')
+    [['limits root_session', 'limits session', 'memory'], ['principal system', 'principal system', 'memory'],
+     %w[machine machine root_memory]].each do |record, original, field|
+      assert_equal value(@source, original, field) + (128 * MIB), value(edited, record, field), "#{record} #{field}"
     end
     # The system principal's ceiling, the system domain's runtime limits, admits that cap.
-    assert_equal 48 * MIB, value(edited, 'runtime_limits system', 'tmp')
-    assert_equal @platform.memory_mib + 48, Erx::PosixBench.machine(@platform).memory_mib
+    assert_equal 64 * MIB, value(edited, 'runtime_limits system', 'tmp')
+    assert_equal @platform.memory_mib + 128, Erx::PosixBench.machine(@platform).memory_mib
   end
 
   # A board's RAM is its hardware's: the typed set built for the Raspberry Pi 4 boots on

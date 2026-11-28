@@ -8,7 +8,8 @@ require_relative 'manifest'
 module Erx
   module Manifest
     # How a harness changes a manifest: a number of a named record read, grown or set, the
-    # record a reference names read (referenced), a reference pointed elsewhere, named records taken out (without), a facet's parameter
+    # record a reference names read (referenced), a reference pointed elsewhere, a named record copied under another
+    # name (copy), named records taken out (without), a facet's parameter
     # taken out (without_parameter), the session templates taken out (without_sessions), the apps row taken out with the room it took
     # (without_apps), or a configured domain taken out with the records only it uses
     # (without_domain). Each reads the text with the manifest's own
@@ -58,6 +59,29 @@ module Erx
 
         token = ABI::Token.new(value: to.dup.freeze, quoted: false).freeze
         Frontend.render(replaced(source, found, with_field(found, field, token)))
+      end
+
+      # text with the named record named record copied as one of the same kind called
+      # name, which no record of that kind is yet: what repoint then points one row at, so
+      # an edit of the copy changes that row alone and every other row that names the
+      # record keeps reading it. The machine, a directive and a name the reader would not
+      # read back as that record's are refused.
+      def copy(text, record:, name:)
+        source = Frontend.read(text)
+        found = named(source, record)
+        raise Error, "the manifest's #{found.header} record has no name to copy it under another" if
+          found.equal?(source.machine) || found.name.nil?
+
+        siblings = source.records.fetch(found.kind)
+        raise Error, "the manifest already has a #{found.kind} #{name} record" if siblings.any? { |each| each.name == name }
+
+        copied = Record.new(**found.to_h, name: name.dup.freeze).freeze
+        records = source.records.merge(found.kind => [*siblings, copied].freeze).freeze
+        Frontend.render(Source.new(**source.to_h, records: records).freeze).tap do |rendered|
+          named(Frontend.read(rendered), "#{found.kind} #{name}")
+        rescue Error
+          raise Error, "#{name.inspect} is no name a #{found.kind} record can take"
+        end
       end
 
       # text without the records records names, each by its first line ("domain network",

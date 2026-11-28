@@ -1994,10 +1994,13 @@ Each requirement follows:
   the manifest edit that raises root's session's `/tmp` to 64 MiB and its
   memory by 128 MiB. The development card image carries none of these,
   and is no test image, so it cannot print the boot's name. One set serves
-  all four benchmarks; each walk takes one of them. Whether the grown
-  manifest fits the board's 1 GiB is unverified here: a session the
-  system cannot admit prints no session banner, so nothing is typed, its
-  entries time out and nothing is measured.
+  all four benchmarks; each walk takes one of them. The grown manifest
+  passes the manifest's check and the domain library's plan on the
+  board's record, its `ntpd` and `bleuart` start rows' sessions
+  included (`test/host/dom_planner_test.rb`,
+  `test_the_typed_sets_manifest_is_admitted_on_each_platform`); a session
+  the system still cannot admit at boot prints no session banner, so
+  nothing is typed, its entries time out and nothing is measured.
 * **The boot names itself.** `erx_bench_boot:announce/0` reads the value
   of `-erx_bench_boot`, as `main/0` does, writes `erx: bench: boot NAME`
   in one `erx_console:write/1` call that opens with a newline, and
@@ -3977,11 +3980,14 @@ holds what the rows use: the image's 64 MiB `/tmp` and the session's
 bench image's `peer` holds neither: it takes `@runtime_limits.system`,
 whose `tmp` is 4 MiB (`config/manifest/development.txt:67-72`,
 `tools/lib/erx/medium_boot.rb:100-106`), and no network client. On
-Linux the Erlang rows run in Linux's Erlang guest, which for these
-rows boots with the `posix` image's RAM (`PosixBench.machine`) instead
-of its own `NativeBench::MEMORY_MIB`
-(`tools/lib/erx/linux_erlang_guest.rb:328`), so its `/tmp`, which lies
-in that RAM, holds the same files. On the Raspberry Pi 4 the walk types
+Linux the Erlang rows run in Linux's Erlang guest, which boots with its
+own `NativeBench::MEMORY_MIB`, 512 MiB, as every boot of that guest does
+(`tools/lib/erx/linux_erlang_guest.rb:328`, and its record's
+`memory_mib`, `:382`), not with the `posix` image's RAM
+(`PosixBench.machine`) that Linux's posix guest takes
+(`tools/lib/erx/linux_guest.rb:109-113`). That its `/tmp` holds the
+rows' files, at most the 64 MiB cap, within those 512 MiB is
+unverified: the guest's `/tmp` mount and its size are not read here. On the Raspberry Pi 4 the walk types
 erXos's rows at root's command shell, each with its boot's name
 ([The program rows on the board](#the-program-rows-on-the-board)). Every erXos boot of
 these rows, as every erXos benchmark boot, runs with the kernel's trace
@@ -4226,9 +4232,8 @@ the two 16 MiB files of `read-seq` and `copy`, `untar`'s extraction,
 `rand-io`'s file and the files of the `copy-blocks` rate cells exceed,
 so the image's build (`PosixBench.manifest`) raises the session's `tmp`
 limit to 64 MiB. Every cell removes its own files when it ends, the
-16 MiB files included, which the program today removes only after its
-last cell (`bench/peer/erx_peer_bench.c:2573-2576`), so the cap bounds
-the files of one cell, not of a run. The largest is
+16 MiB files included, so the cap bounds the files of one cell, not of
+a run. The largest is
 `rate.copy-blocks`'s at 4,096 and 8,000 with four copies: eight files
 of 8,000 KiB, 62.5 MiB of 4 KiB chunks, and eight nodes and entries of
 `/tmp`'s fixed charges ([design-tmp.md](design-tmp.md#data-model)), under
@@ -4242,9 +4247,16 @@ The development manifest gives a session 36 MiB
 services' 18 MiB holding the shell, the terminal relay, the handler, the
 pipe server and the 2 MiB `/tmp` the development manifest allows. For
 the services' half to hold the 64 MiB cap beside those 18 MiB, the
-build grows the session's memory (`limits session`) by twice the cap,
+build grows root's session's memory by twice the cap,
 128 MiB, to 164 MiB: 82 MiB for the services and `/tmp`, and 82 MiB of
-pool for the program, its rate copies and what they start. The same
+pool for the program, its rate copies and what they start. Root's
+session alone grows: the build points the system principal's session
+template at copies of `limits session` and `runtime_limits session`,
+called `root_session`, and changes only the copies, so every other
+template of the session limits keeps them, as the Raspberry Pi 4's
+`ntpd` and `bleuart` templates do, whose principals' memory holds one
+such session each (`config/manifest/raspi4b-development.txt`,
+`principal ntpd` and `principal bleuart`). The same
 128 MiB grows each budget that holds the session's: the system
 principal's memory, which admits the session, and the machine's
 `root_memory`, which holds the principal's

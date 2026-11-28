@@ -13,6 +13,7 @@ require_relative '../../tools/lib/erx/manifest'
 require_relative '../../tools/lib/erx/net_device'
 require_relative '../../tools/lib/erx/network_domain'
 require_relative '../../tools/lib/erx/pcie_domain'
+require_relative '../../tools/lib/erx/posix_bench'
 require_relative '../../tools/lib/erx/production_image'
 require_relative '../../tools/lib/erx/runner'
 require_relative '../../tools/lib/erx/system_domain'
@@ -1065,6 +1066,21 @@ class DomPlannerTest < Minitest::Test
   def admit_development(source)
     context = Erx::Manifest::Context.new(**ManifestContextFixture.arguments(@codec).merge(platform: @context.platform))
     Erx::Manifest.admit(source: source, codec: @codec, context: context, planner: @planner).bytes
+  end
+
+  # The typed set's manifest (Erx::PosixBench.manifest) is admitted on its own machine on
+  # each platform the set is built for: its larger /tmp grows root's session alone, so
+  # the board's ntpd and bleuart principals, whose memory holds one session of the common
+  # part's session limits, still admit their start rows' sessions.
+  # Erx::Manifest.admit raises on a refusal, so the admissions are the assertions.
+  def test_the_typed_sets_manifest_is_admitted_on_each_platform
+    %w[qemu-virt raspi4b].each do |name|
+      platform = Erx::Platform.load(root: ROOT, name: name)
+      record = Erx::PosixBench.machine(platform).record
+      context = Erx::Manifest::Context.new(**ManifestContextFixture.arguments(@codec).merge(platform: record))
+      Erx::Manifest.admit(source: Erx::PosixBench.manifest(platform.manifest_source(ROOT)), codec: @codec,
+                          context: context, planner: @planner)
+    end
   end
 
   # The domain library writes -erx_record system_image into the boot page of the configured

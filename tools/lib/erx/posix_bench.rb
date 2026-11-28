@@ -30,38 +30,64 @@ module Erx
   module PosixBench
     PROGRAM = 'erx_peer_bench'
     OUTPUT = 'build/posix-bench'
-    # Root's session's /tmp cap: the two 16 MiB files of read-seq and copy, and untar's
-    # extraction, exceed the development manifest's 2 MiB.
-    TMP_MIB = 48
+    # Root's session's /tmp cap: the largest cell's files, rate.copy-blocks's eight files
+    # of 8,000 KiB, 62.5 MiB, fit under it (docs/design-bench.md, "How erXos runs the
+    # program"), and the development manifest's 2 MiB holds none of read-seq's.
+    TMP_MIB = 64
+    # What the manifest grows root's session, and every budget that holds it, by: twice
+    # the cap, since the session keeps half its budget for its own services, which /tmp
+    # is charged to, and carves the other half as its programs' pool
+    # (docs/design-system.md, "Resource policy").
+    GROWTH_MIB = 2 * TMP_MIB
     # The program's define on erXos, beside PeerBench.flags and a seed's.
     ERXOS_FLAG = '-DERX_PEER_ERXOS'
+    # The name of root's session's own limits and runtime limits in the image's manifest.
+    ROOT_SESSION = 'root_session'
 
     module_function
 
     # The image's manifest: source, the development manifest, with root's session's /tmp
-    # cap set to TMP_MIB. /tmp is charged to the session's budget as it is used, so the
-    # session's memory grows by as much, and so do the system principal's memory, which
-    # admits the session, and the machine's root_memory, which holds the principal's. A
-    # session's runtime limits stay within its principal's ceiling (dom_limits_within,
-    # liberx/system/dom_core.c), the system principal's native limits, whose runtime
-    # limits are the system domain's own, so their /tmp cap is raised to TMP_MIB too: a
-    # cap, charged only as the system domain's /tmp is used, which nothing here uses.
+    # cap set to TMP_MIB. Root's session alone takes it: the system principal's session
+    # template is pointed at copies of the session limits and their runtime limits, called
+    # ROOT_SESSION, and only the copies change, so every other template of the session
+    # limits (a board's ntpd and bleuart, whose principals hold one such session each)
+    # keeps them. Root's session's memory grows by GROWTH_MIB, and so do the system
+    # principal's memory, which admits the session, and the machine's root_memory, which
+    # holds the principal's. A session's runtime limits stay within its principal's
+    # ceiling (dom_limits_within, liberx/system/dom_core.c), the system principal's native
+    # limits, whose runtime limits are the system domain's own, so their /tmp cap is
+    # raised to TMP_MIB too: a cap, charged only as the system domain's /tmp is used,
+    # which nothing here uses.
     def manifest(source)
       tmp = TMP_MIB << 20
-      grown = Manifest::Edit.grow(source, { ['limits session', 'memory'] => tmp, ['principal system', 'memory'] => tmp,
-                                            %w[machine root_memory] => tmp })
-      Manifest::Edit.set(grown, { ['runtime_limits session', 'tmp'] => tmp, ['runtime_limits system', 'tmp'] => tmp })
+      growth = GROWTH_MIB << 20
+      with_root_session = Manifest::Edit.copy(source, record: 'runtime_limits session', name: ROOT_SESSION)
+                                        .then { |text| Manifest::Edit.copy(text, record: 'limits session', name: ROOT_SESSION) }
+                                        .then { |text| repointed(text, record: "limits #{ROOT_SESSION}", field: 'runtime_limits') }
+                                        .then { |text| repointed(text, record: 'session system', field: 'limits') }
+      grown = Manifest::Edit.grow(with_root_session, { ["limits #{ROOT_SESSION}", 'memory'] => growth,
+                                                       ['principal system', 'memory'] => growth,
+                                                       %w[machine root_memory] => growth })
+      Manifest::Edit.set(grown, { ["runtime_limits #{ROOT_SESSION}", 'tmp'] => tmp, ['runtime_limits system', 'tmp'] => tmp })
     end
 
+    # text with field of record, which names the session's record of the field's own kind
+    # (a limits field names limits, a runtime_limits field runtime limits), naming
+    # ROOT_SESSION's instead.
+    def repointed(text, record:, field:)
+      Manifest::Edit.repoint(text, record: record, field: field, from: "@#{field}.session", to: "@#{field}.#{ROOT_SESSION}")
+    end
+    private_class_method :repointed
+
     # The machine the image boots on: the platform's own. QEMU virt's RAM is whatever -m
-    # gives, so it grows by TMP_MIB for the root_memory the manifest adds; any other
+    # gives, so it grows by GROWTH_MIB for the root_memory the manifest adds; any other
     # platform's RAM is its hardware's, and the manifest's check proves the grown
     # root_memory within it.
     def machine(platform)
       development = ProductionImage::Machine.development(platform)
       return development unless platform.name == Platform::DEVELOPMENT_NAME
 
-      development.with(memory_mib: platform.memory_mib + TMP_MIB)
+      development.with(memory_mib: platform.memory_mib + GROWTH_MIB)
     end
 
     # The program's flags beyond the tree's for runs under accel: erXos's define,

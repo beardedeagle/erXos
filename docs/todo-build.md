@@ -258,8 +258,7 @@ design does not have, to be deleted so no side-by-side table can show it under s
   not yet written); `PeerBench.run_deadline` derived from a run's rate cells; `-DERX_PEER_NO_FORK` and
   `-DERX_PEER_NO_EXECVE` from the `llvm-nm` listing of the `libc.a` each static build links; the shell
   script, its input and expected output from the generator, and toybox's `sort`, `sed` and `sh` in
-  Linux's initramfs; the posix image's 64 MiB `/tmp` with its session grown by twice that, every cell
-  removing its own files, and `erl` and `erl-rate` at root's session's Erlang shell; the index in
+  Linux's initramfs; every cell removing its own files, and `erl` and `erl-rate` at root's session's Erlang shell; the index in
   `Erx::BenchSideBySide`; and the other suites' rows
   ([design-bench.md](design-bench.md#the-other-suites-operations)) are designed and not built.
 * [Low] benchmarks, FreeBSD as a compared system ([design-bench.md](design-bench.md#the-common-benchmarks-rows)):
@@ -529,6 +528,11 @@ design does not have, to be deleted so no side-by-side table can show it under s
 
 ## Bugs by subsystem
 
+* [Medium] Board principals sized by hand, `config/manifest/raspi4b-development.txt` (`principal ntpd`,
+  `principal bleuart`): each principal's memory is written as one session of `limits session` and 1 MiB more,
+  a derived fact declared by hand, so any change that grows `limits session` (development.txt, or a harness's
+  edit) makes the domain library refuse their start rows' sessions with `nomem` on the board. The manifest
+  check catches it at build time. Derive those principals' memory from the limits their template names.
 * [Low] Side locks' stale-tree refusal, `Dependencies#stale` (`tools/lib/erx/dependencies.rb`): a side lock's
   stale tree (`fetch --l4re`, `--linux`, `--genode`) is reported as `build/third_party/ID` not holding
   `deps.lock`'s pin, while the tree is under the guest's workspace (`build/genode-sources/build/third_party/ID`)
