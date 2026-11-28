@@ -967,6 +967,7 @@ an_overdue_tick_is_taken_between_a_long_requests_steps_test_() ->
              Written = binary:copy(<<16#3c>>, 1000),
              ?assertEqual({ok, 1000, 0}, erx_f2fs:write(Handle, 0, Written, Volume)),
              {Mounted, _Journal} = gen_server:call(Device, journal),
+             #{valid_node_count := Whole} = counts_on(Mounted),
              ok = gen_server:call(Device, {failing, {slow, 10}}),
              Test = self(),
              _ = spawn_link(fun() -> Test ! {truncated, erx_f2fs:setattr({node, F}, #{size => 0}, Volume)} end),
@@ -976,9 +977,10 @@ an_overdue_tick_is_taken_between_a_long_requests_steps_test_() ->
              ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
              {Truncated, _} = gen_server:call(Device, journal),
              %% The checkpoint fell between the truncate's steps: it lists
-             %% nodes of f's that the truncate's last steps free.
+             %% fewer of f's nodes than the mount's, and some the truncate's
+             %% last steps free.
              #{valid_node_count := Freed} = counts_on(Truncated),
-             ?assertMatch(#{valid_node_count := Held} when Held > Freed, counts_on(During)),
+             ?assertMatch(#{valid_node_count := Held} when Held > Freed andalso Held < Whole, counts_on(During)),
              ?assertEqual(Written, file_on(During, [<<"g">>]))
      end}.
 
@@ -1373,11 +1375,11 @@ a_moved_directorys_version_follows_its_parent_entry_test() ->
 %% only their directory, empties what it keeps at the last write, and
 %% through it every write still gives the file it changed a version above
 %% any it had, as files no step since changed take one too ("Nodes and
-%% identity").
+%% identity"). The bound has no observable but the volume's own state, so
+%% the case reads the size of what it keeps from there.
 a_volumes_kept_versions_stay_bounded_test_() ->
     {timeout, 600,
      fun() ->
-             ok = erx_fs_version:init(),
              {Volume, _Device} = start_on(fresh(), read_write),
              Root = root_of(Volume),
              Kept = fun() -> #{versions := {_Stamp, Changed}} = sys:get_state(Volume), map_size(Changed) end,

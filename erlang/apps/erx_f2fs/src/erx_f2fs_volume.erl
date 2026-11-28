@@ -362,7 +362,7 @@ handle_cast(_Request, State) ->
 %% messages, a tick's among them, are dropped.
 -doc false.
 handle_info({timeout, Tick, checkpoint}, #{tick := Tick} = State) ->
-    case tocked(State) of
+    case tick_taken(State) of
         {ok, Committed} -> {noreply, Committed};
         {error, eio} -> {stop, eio, State}
     end;
@@ -387,7 +387,7 @@ ticked(#{period := Period} = State) ->
 
 %% What a tick that fell due calls for: a checkpoint, when the epoch changed
 %% anything, and the next tick.
-tocked(State) -> committed(ticked(State)).
+tick_taken(State) -> committed(ticked(State)).
 
 %% Every orphan no grant holds freed by reap steps: {ok, State}, or {ended,
 %% State} when a checkpoint between the steps failed. An orphan whose
@@ -477,21 +477,21 @@ committed(#{core := Core} = State) ->
 %% request takes, no tick waits for its answer. The tick's message, left in
 %% the mailbox, is a stray once the state names the next tick. A state with
 %% no tick, a read-only volume's or a mount's before its checkpoint, has
-%% none due.
+%% none due. Only made_room/3's second try enters attempted/3 directly.
 stored(Attempt, #{tick := Tick} = State) ->
     case erlang:read_timer(Tick) of
         false ->
-            case tocked(State) of
-                {ok, Committed} -> stored(Attempt, Committed, first);
+            case tick_taken(State) of
+                {ok, Committed} -> attempted(Attempt, Committed, first);
                 {error, eio} -> {ended, {error, eio}, State}
             end;
         _Left ->
-            stored(Attempt, State, first)
+            attempted(Attempt, State, first)
     end;
 stored(Attempt, State) ->
-    stored(Attempt, State, first).
+    attempted(Attempt, State, first).
 
-stored(Attempt, State, Try) ->
+attempted(Attempt, State, Try) ->
     case Attempt(State) of
         {ok, Core, Writes, Files, Reply, State1} ->
             case erx_f2fs_core:room(Core, step) of
@@ -509,7 +509,7 @@ stored(Attempt, State, Try) ->
 made_room(Attempt, #{core := Core} = State, first) ->
     case erx_f2fs_core:changed(Core) andalso checkpoint(State) of
         false -> {{error, enospc}, State};
-        {ok, Committed} -> stored(Attempt, Committed, second);
+        {ok, Committed} -> attempted(Attempt, Committed, second);
         {error, eio} -> {ended, {error, eio}, State}
     end;
 made_room(_Attempt, State, second) ->

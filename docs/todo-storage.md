@@ -668,6 +668,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   stable paths across a close would need a persistent identity the formats
   lack ([design-storage.md](design-storage.md#data-model)).
 
+* **[Medium] storage, an F2FS setattr of a lower size and other attributes can be checkpointed half done** (`erx_f2fs_request:setattr/5`). Its moves are the size step, the prune steps and a last setattr of the mode and times, so a checkpoint at a step's start between them, a tick's or the room rule's, commits the new size with the old mode and times, a tree the recorder model's crash rule ("the tree before it and the tree after it") does not allow; nothing answered is lost. Fixed by construction by carrying the other attributes in the size step, which a size step that is a partial block's write cannot carry today, or by stating the half-done setattr in the crash rule and the model; a recorder case for a setattr of size and mode lands with either.
+
 ## Security residuals
 
 * [Low] files, the domain's file version counter as an activity channel (`erlang/apps/erx_files/src/erx_fs_version.erl`;

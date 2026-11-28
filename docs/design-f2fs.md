@@ -683,11 +683,11 @@ storage domain's grant. Repeated writes can cross many data segments
 while the dirty nodes stay few, so the charge alone bounds neither the
 summaries nor the NAT entries a large unlink dirties; a step that would
 pass the share waits for a checkpoint, which empties it, as a step that
-would pass the charge does. The freed generations are the one part a
-checkpoint does not empty: they are admitted entry by entry, and when
+would pass the charge does. The freed generations and the files' versions are the parts a
+checkpoint does not empty. The freed generations are admitted entry by entry, and when
 they would pass their own share the volume ends after its next commit,
 as at the bound of 2^32 epochs ([Inodes](#inodes)), and the restart
-begins a new life without them. The files' versions are kept for at most
+begins a new life without them; the files' versions are kept for at most
 `f2fs_versions_max` files ([Nodes and identity](#the-interface)).
 
 ### Allocation
@@ -1079,13 +1079,12 @@ checkpoint, waits for a checkpoint instead, which makes the whole tree
 durable as it stands. So `sync; rename(a, b); fsync(b)` leaves `b`, and
 no `a`, after any later cut.
 
-A checkpoint runs at least every 30 s while anything is dirty, the
-volume taking a tick that falls due during a long request before that
-request's next step rather than after its answer, when the
+A checkpoint runs at least every 30 s while anything is dirty, when the
 epoch's charge or its dirty state reaches its bound, when the cleaner
 needs prefree sections
 freed, at an `fsync` that a record cannot express, and on the durability
-facet. A write the volume answered is in the next checkpoint whatever its
+facet. A tick that falls due during a long request is taken before that
+request's next step, not after its answer. A write the volume answered is in the next checkpoint whatever its
 file's state, since the checkpoint writes every dirty node.
 
 ### Checkpoints

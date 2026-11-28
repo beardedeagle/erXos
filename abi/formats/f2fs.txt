@@ -3,7 +3,8 @@
 # F2FS's on-disk format as Linux reads and writes it with 4096-byte blocks
 # (docs/design-f2fs.md, "Reading the medium"): the facts erx_f2fs_codec reads
 # a volume's records with. Every field and value is from
-# the F2FS facts record, part 1, cited as [F n] beside it. Every integer is
+# the F2FS facts record, part 1, cited as [F n] beside it, except a row its
+# comment marks erXos's own. Every integer is
 # little-endian, and the records are packed: a field may sit at any byte
 # offset, so each layout is packed_le, which only Erlang reads, by bit-syntax
 # matching.
