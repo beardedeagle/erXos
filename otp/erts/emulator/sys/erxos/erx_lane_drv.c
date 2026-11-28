@@ -833,8 +833,9 @@ open_word(const char **at, uint64_t max, uint64_t *value)
  * connection, whose table it writes for the domain pid of PidNumber and PidSerial; or
  * "erx_lane Side PeerSide PeerBell Label OutSize InSize PeerId PeerNode". The node name is
  * checked by copy_name's length and by every frame's sender rule, which compares it whole.
- * open holds the three slots once their words are read, even when a later word refuses
- * the command, so the introduced form's open takes exactly the capabilities it names.
+ * open starts empty and holds the three slots once their words are read, even when a
+ * later word refuses the command, so the introduced form's open takes exactly the
+ * capabilities it names.
  */
 static bool
 lane_open_parse(const char *command, lane_open_t *open)
@@ -847,6 +848,7 @@ lane_open_parse(const char *command, lane_open_t *open)
 	size_t count = 7;
 	bool table = false;
 
+	*open = (lane_open_t){ 0 };	/* no slot until the words name one */
 	if (strcmp(at, system_word) == 0) {
 		const erx_boot_info_t *const boot = erx_runtime_boot();
 		const erx_boot_connection_t *const sys = &boot->system_connection;
