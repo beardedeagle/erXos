@@ -507,10 +507,8 @@ module Erx
     def screen_boot(inputs)
       path = ProductionImage.clear_directory(root: @root, path: File.join(@root, STUB_DIRECTORY, 'tcg-4cpu'))
       directory = OutputDirectory.prepare(root: @root, path: path, mode: 0o700)
-      built = FB.build(root: @root, runner: @runner, compiler: @compiler, linker: @linker, model: inputs.fetch(:dtb),
-                       directory: directory)
       socket = File.join(directory, 'qmp.sock')
-      report = boot(inputs, dtb: built.tree, points: screen_checkpoints(directory), machine_end: true, firmware: built.program,
+      report = boot(inputs, dtb: inputs.fetch(:dtb), points: screen_checkpoints(directory), machine_end: true, stand_in_directory: directory,
                             display: QemuPlan::Display.new(qmp_socket: socket), directory: directory)
       serial = File.binread(report.fetch(:serial))
       raise Error, "raspi4b: the serial log holds no root line #{ROOT_LINE.inspect}" unless serial.match?(/(?:^|: )#{Regexp.escape(ROOT_LINE)}\r*$/n)
@@ -712,13 +710,27 @@ module Erx
       raise Error, "raspi4b: the card's sector #{PROBE_SECTOR} does not hold the probe's bytes after the run" unless found == PROBE_BYTES
     end
 
-    def boot(inputs, dtb:, points:, machine_end:, line: nil, disks: [], firmware: nil, display: nil, directory: nil)
+    # Boots inputs on a copy of dtb that carries model_line(line). With stand_in_directory,
+    # the firmware's framebuffer stand-in is built there from that copy, as the tree's last
+    # edit: its program writes cells at addresses fixed when it is compiled, so nothing may
+    # move them after.
+    def boot(inputs, dtb:, points:, machine_end:, line: nil, disks: [], stand_in_directory: nil, display: nil, directory: nil)
       check_loads(inputs)
+      tree, firmware = boot_media(boot_tree(dtb, line), stand_in_directory)
       report = Qemu.new(root: @root, runner: @runner, program: @qemu)
-                   .run(platform: @platform, accel: 'tcg', cpus: CPUS, image: inputs.fetch(:image), stub: inputs.fetch(:stub), dtb: boot_tree(dtb, line),
-                        memory_mib: @machine.memory_mib, hostlink: HOSTLINK, checkpoints: points, machine_end: machine_end,
-                        disks: disks, firmware: firmware, display: display, directory: directory)
+                   .run(platform: @platform, accel: 'tcg', cpus: CPUS, image: inputs.fetch(:image), stub: inputs.fetch(:stub),
+                        dtb: tree, memory_mib: @machine.memory_mib, hostlink: HOSTLINK, checkpoints: points,
+                        machine_end: machine_end, disks: disks, firmware: firmware, display: display, directory: directory)
       { serial: report.fetch('serial_log'), seconds: report.fetch('elapsed_seconds') }.freeze
+    end
+
+    # The tree QEMU loads and the program CPU 0 runs first: tree alone, or, with a
+    # stand-in directory, the stand-in's copy of tree and its program.
+    def boot_media(tree, stand_in_directory)
+      return [tree, nil] if stand_in_directory.nil?
+
+      built = FB.build(root: @root, runner: @runner, compiler: @compiler, linker: @linker, model: tree, directory: stand_in_directory)
+      [built.tree, built.program]
     end
   end
 end

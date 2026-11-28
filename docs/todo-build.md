@@ -500,6 +500,14 @@ design does not have, to be deleted so no side-by-side table can show it under s
 * [Low] tooling, `tools/erx pack` and the raspi4b suite share `build/production-image/raspi4b/`, cleared before
   each build: a suite run replaces the card last packed, two packs of one platform at once remove each other's
   files, and a failed pack leaves the directory partial. Build into a sibling directory and rename it into place.
+* [Medium] QEMU harness, the raspi4b suite's firmware framebuffer stand-in (`tools/lib/erx/raspi4b_firmware_fb.rb`,
+  `test/raspi4b/firmware_fb.c`): the program writes the model's screen at cell addresses compiled in from the tree,
+  so only the order of `Raspi4bShell#boot`'s steps keeps a later edit of the tree from moving the cells, and a
+  moved cell has the program write over the tree, so bootstrap prints nothing. Have the program find its unique
+  placeholder words in the loaded tree instead, so no edit can move them.
+* [Low] QEMU harness, `Raspi4bShell#boot_tree` (`tools/lib/erx/raspi4b_shell.rb`): every raspi4b boot copies and
+  edits the one `build/raspi4b-stub/model-boot.dtb`, so two runs at once can boot each other's command line or a
+  half-written tree. Write it into the boot's own directory.
 * [Medium] QEMU harness, `QemuPlan::MACHINES['raspi4b']` (`tools/lib/erx/qemu.rb`): the loader's
   addresses for BL31 (0) and the bootable file (0x200000) are not checked against the builds that
   fix them (TF-A's BL31 base, bootstrap's `DEFAULT_RELOC_arm64-arm_gen`); a change there hangs the
