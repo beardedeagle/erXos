@@ -888,7 +888,7 @@ rather than pass.
 | --- | --- | --- |
 | **Landing**, with the QEMU suites a change touches | `tools/erx check-qemu --suite bench`: the landing matrix below | a suite cell that is not `passed` (table below) |
 | **Milestone** | `make check-qemu` runs the `bench` suite fresh, as every suite; the full matrix runs by hand, and joins this gate only when CLAUDE.md's milestone gate list names it ([The full matrix](#the-full-matrix)) | the same |
-| **Plan gates and on demand** | `tools/erx bench NAME --profile full`, `--paired`, FD32's runs, and the Raspberry Pi 4's runs by hand | the board limits, for the milestones that ship on the board |
+| **Plan gates and on demand** | the full form of a session ([A comparison session](#a-comparison-session)), `--paired`, FD32's runs, and the Raspberry Pi 4's runs by hand | the board limits, for the milestones that ship on the board |
 
 **The landing matrix.** Four boots, each running its cells one after
 another and never two at once, so that sharing a boot changes no cell's
@@ -1290,7 +1290,7 @@ erXos's ticks times 128 are counts of the same clock. TCG was not run.
 ### The walk
 
 `tools/erx bench NAME --env pi4-4gb-erxos --console DEVICE|tcp:HOST:PORT --ssh DEST
---key FILE [--http DIR] [--runs N] [--profile landing|full] [--set DIR ...]` runs it,
+--key FILE [--http DIR] [--runs N] [--set DIR ...]` runs it,
 with `--http DIR` the served link that `tools/erx netboot --http` stages and
 `tools/erx netboot serve --http` serves (`~/erxos-http` when not given):
 
@@ -1461,8 +1461,7 @@ of its record and makes the comparison inconclusive:
 
 ### Importing a log
 
-`tools/erx bench import NAME --env pi4-4gb-erxos --queue FILE [--profile
-P] LOG` makes the record of a walk from its log, when the walk's own
+`tools/erx bench import NAME --env pi4-4gb-erxos --queue FILE LOG` makes the record of a walk from its log, when the walk's own
 record was not written (a history root refused, a host that died). The
 queue's file, `queue.json`, which the walk writes beside its log under
 `build/bench-board/` before it serves the queue, names when it was made,
@@ -2535,9 +2534,8 @@ read).
 **In a session.** Linux's guest (`LinuxGuest::Guest`,
 `tools/lib/erx/linux_guest.rb`) builds the initramfs once per session and
 boots in one CPU and in the landing boot's count. `erx_peer_bench` is
-built with the landing profiles, so the guest refuses `--profile full`,
-and it refuses a session while its lock is not fetched, naming the
-fetch. The program prints a line for every cell of the boot, a
+built with the landing profiles, and the guest refuses a session while
+its lock is not fetched, naming the fetch. The program prints a line for every cell of the boot, a
 counterpart's timing or `unsupported` with its reason, so its record
 keeps each one.
 

@@ -471,6 +471,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   application, its bound from `identifier_max`, so a front end's prompt checks a user name as the facet
   does, and bounds the names of principals with a session template in the manifest check, since a
   principal named in 62 or 63 bytes has a session name `NAME_N` that is no identifier.
+* [Low] domain service, the session start's bond (`erx_domain:start_session_request/2`, the `ends_with`
+  start key, `erx_domain_srv`'s `bonds` and `bond/3` to `unbond_session/2`): its one caller was the login
+  service's session start, which the interface no longer declares, so only `erx_domain_tests`'
+  `session_ends_with` reaches it, and `erx_domain`'s moduledoc still names the login service as its user.
+  Delete it with its tests, and bring it back with the credential operations above.
 * [Medium] SSH, stage 2's source of root's keys ([design-ssh.md](design-ssh.md#roots-login-keys-on-the-medium)):
   stage 1 reads root's home copy, `/root/.ssh/authorized_keys`, imported from `login_keys`, while the design's
   stage 2 facet reads `login_keys` from the record volume. The direction is that 0.2's storage domain serves
