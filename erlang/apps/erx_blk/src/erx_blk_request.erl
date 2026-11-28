@@ -7,6 +7,10 @@
 %% decisions are tested and fuzzed on the host (test/erlang/erx_blk_request_tests.erl and
 %% erx_blk_request_fuzz.erl).
 %%
+%% It also holds what every block transport shares: the range check, range/4, and the
+%% transport contract's deadline rule, issue_by/2 and answer_by/1, which the SD host
+%% controller's core and the USB Bulk-Only core call with their own worst case.
+%%
 %% A request is virtio's (section 5.2.6 of the specification): a 16-byte header the device
 %% reads, then the sectors it reads or writes, then one status byte it writes. Its segments
 %% are built and posted by erx_blk_write, the one module that posts and so the driver's one

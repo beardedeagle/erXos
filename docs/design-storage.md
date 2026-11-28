@@ -395,7 +395,7 @@ CMD12 and the CMD13 after them (*Reads and writes*,
 The device process stamps each request with the time it
 accepted it, and issues a request only while its worst case, counted
 from the moment of issue, still ends within 28 s of that stamp; a
-request still in the backlog when that last moment passes is answered
+request found in the backlog past that last moment is answered
 `{error, {device, deadline}}` without touching the controller, and the
 controller and the medium are as the last request left them, so this
 is no failure of the device process. An issued request that is not

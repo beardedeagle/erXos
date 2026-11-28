@@ -268,13 +268,16 @@ resume(State = #state{waiting = Waiting}, Now) ->
         {empty, _} ->
             {noreply, State};
         {{value, {From, Op, Accepted}}, Rest} ->
-            resume(From, Op, late(Accepted, Now), Rest, State, Now)
+            case late(Accepted, Now) of
+                true ->
+                    gen_server:reply(From, {error, {device, deadline}}),
+                    resume(State#state{waiting = Rest}, Now);
+                false ->
+                    resume_post(From, Op, Rest, State, Now)
+            end
     end.
 
-resume(From, _Op, true, Rest, State, Now) ->
-    gen_server:reply(From, {error, {device, deadline}}),
-    resume(State#state{waiting = Rest}, Now);
-resume(From, Op, false, Rest, State, Now) ->
+resume_post(From, Op, Rest, State, Now) ->
     case post(From, Op, Now, State#state{waiting = Rest}) of
         {posted, Next} ->
             resume(Next, Now);

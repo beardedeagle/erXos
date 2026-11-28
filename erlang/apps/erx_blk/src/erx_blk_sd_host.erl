@@ -386,6 +386,7 @@ within blk_answer_ms, a 64-block write's 33 s does not.
 -spec max_sectors() -> pos_integer().
 max_sectors() -> largest_issued_alone(1).
 
+%% Count is issued alone (a one-block write is, 1.5 s); doubles it while its double is too.
 largest_issued_alone(Count) ->
     Worst = worst_case_ms(#{op => write, count => 2 * Count}),
     case erx_blk_request:issue_by(0, Worst) > 0 of
