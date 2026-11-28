@@ -75,6 +75,45 @@ coordinator_test() ->
         exit(Pid, kill)
     end.
 
+%% The freeze's log line for each outcome of a facet's freezing checkpoint: only ok is a
+%% notice; an error, any other answer, no answer and an end first are each an error, and
+%% a term that is no atom reaches the line only by its kind.
+outcome_test() ->
+    Line = fun(Response) -> {Level, Text} = erx_machine:outcome(durability, Response), {Level, iolist_to_binary(Text)} end,
+    ?assertEqual({notice, <<"durability froze">>}, Line({reply, ok})),
+    ?assertEqual({error, <<"durability did not freeze: eio">>}, Line({reply, {error, eio}})),
+    ?assertEqual({error, <<"durability did not freeze: an answer no checkpoint gives">>}, Line({reply, {error, "\e[2J"}})),
+    ?assertEqual({error, <<"durability did not freeze: an answer no checkpoint gives">>}, Line({reply, yes})),
+    ?assertEqual({error, <<"durability did not freeze within 5000 ms">>}, Line(timeout)),
+    ?assertEqual({error, <<"durability ended before it froze: noproc">>}, Line({error, {noproc, self()}})),
+    ?assertEqual({error, <<"durability ended before it froze">>}, Line({error, {{shutdown, "\e]0;x\a"}, self()}})).
+
+%% A facet that never answers and one that has ended prevent no end: the stop comes once
+%% the freeze's deadline passes, after each facet was asked, and the one that answers is
+%% asked for a freezing checkpoint alone.
+freeze_prevents_no_end_test_() ->
+    {timeout, 30, fun() ->
+        Self = self(),
+        Silent = spawn(fun() -> receive {'$gen_call', _From, Request} -> Self ! {silent, Request}, receive after infinity -> ok end end end),
+        Dead = spawn(fun() -> ok end),
+        Answers = spawn(fun() -> receive {'$gen_call', From, Request} -> Self ! {answers, Request}, gen_server:reply(From, ok) end end),
+        Facets = #{a_silent => Silent, b_dead => Dead, c_answers => Answers},
+        {ok, Pid} = erx_machine:start_link(#{stop => fun(End) -> Self ! {stopped, End}, ok end,
+                                             durability => fun() -> Facets end}),
+        try
+            Started = erlang:monotonic_time(millisecond),
+            ?assertEqual(ok, erx_machine:request(off, <<"root">>)),
+            Freeze = {checkpoint, #{freeze => true}},
+            ?assertEqual({silent, Freeze}, receive {silent, _} = S -> S after 6000 -> none end),
+            ?assertEqual({answers, Freeze}, receive {answers, _} = A -> A after 6000 -> none end),
+            ?assertEqual({stopped, off}, receive {stopped, _} = E -> E after 10000 -> none end),
+            ?assert(erlang:monotonic_time(millisecond) - Started >= 4900)
+        after
+            unlink(Pid),
+            [exit(P, kill) || P <- [Pid, Silent, Answers]]
+        end
+    end}.
+
 next() ->
     receive Message -> Message after 100 -> none end.
 

@@ -43,7 +43,7 @@ It is preloaded beside prim_file and erx_path, since every resolution of a
 path reads it, the code loader's included.
 """.
 
--export([find/1, pids/0, install/1, value/2, generation/0, await/3, changed/1, is_name/1, is_interface/1, is_facet/2,
+-export([find/1, pids/0, pids/1, install/1, value/2, generation/0, await/3, changed/1, is_name/1, is_interface/1, is_facet/2,
          files/3, table/1, program/1, program_table/1, file_grant/2]).
 -export_type([name/0, interface/0, facet/0, program/0]).
 
@@ -106,6 +106,11 @@ find(Name) ->
 -spec pids() -> #{name() => pid()}.
 pids() ->
     #{Name => pid(Facet) || Name := {_Interface, Facet} <- registry()}.
+
+-doc "The pid of every facet the domain holds of the interface numbered `Interface`, by name.".
+-spec pids(interface()) -> #{name() => pid()}.
+pids(Interface) ->
+    #{Name => pid(Facet) || Name := {Of, Facet} <- registry(), Of =:= Interface}.
 
 -doc """
 Installs each of `Facets` under its name with its service's interface number,

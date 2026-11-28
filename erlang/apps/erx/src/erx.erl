@@ -11,7 +11,7 @@ from another domain that erx_facet asks, which does its small work itself.
 """.
 
 -export([i/0, i/1, inspect/2, source/1, trace/1, trace_stop/1, export/3, exports/1, owner/1,
-         limits/0, call_from/3, cap/1, caps/0, granted/0, granted/1, app/0]).
+         limits/0, call_from/3, cap/1, caps/0, caps/1, granted/0, granted/1, app/0]).
 -export_type([app_record/0]).
 
 %%% Source lines: erx:source/1.
@@ -210,6 +210,17 @@ facets.
 -spec caps() -> #{erx_facets:name() => pid()}.
 caps() ->
     erx_facets:pids().
+
+-doc """
+The facets caps/0 answers whose service is of the interface numbered
+`Interface` in abi/services, such as `?ERX_SERVICE_DURABILITY`: how the
+system domain, which has no ready answer and so no granted/1, finds every
+grant of one interface it holds, as the ordered end finds each durability
+facet (erx_machine).
+""".
+-spec caps(pos_integer()) -> #{erx_facets:name() => pid()}.
+caps(Interface) ->
+    erx_facets:pids(Interface).
 
 -doc """
 The names of the facets of configured domains the manifest grants this
