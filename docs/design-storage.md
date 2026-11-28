@@ -490,7 +490,7 @@ function per BOT act: the CBW, built from its SCSI table with the trial
 check before any WRITE, and the data phase of a write whose CBW it
 built. The BOT engine names a request and never a CBW's bytes, and these
 functions are the only callers of `erx_usb_pipe:bulk_out/3`, which the
-build check's `device-posters` rule below holds as it holds
+build check's `usb-bulk-out` rule holds, as `device-posters` holds
 `erx_device:post/4` ([design-usb.md](design-usb.md#the-block-transport)).
 The transfer-mode half of every command word it builds leaves DMA off,
 and `erx_device:command/2` refuses a word that turns it on, so no

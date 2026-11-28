@@ -290,8 +290,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Low] USB, `test/erlang/erx_xhci_tests.erl`: a case that runs past 1 s after its controller's install meets the
   core's status read of `USBSTS` where it expects another call; the cases finish in milliseconds, but a loaded host
   could make one flake. A failed case also leaves its controller waiting on the stand-in.
-* [Medium] USB, `tools/lib/erx/chokepoint_rules/device.rb` ([design-usb.md](design-usb.md#the-block-transport)):
-  nothing names `erx_blk_write` as the one caller of `erx_usb_pipe:bulk_out/3`. Add it, with a seeded violation.
 * [Low] USB, `abi/formats/evdev.txt` ([design-usb.md](design-usb.md#the-usage-table)): the key codes FreeBSD's
   `evdev_usb_scancodes` maps that the file lacks (keypad keys, F13 to F24, `KEY_102ND`, `KEY_COMPOSE` and the others).
   Add them, since the file holds every code erXos reads.

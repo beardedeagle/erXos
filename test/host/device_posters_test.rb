@@ -4,9 +4,10 @@
 
 require_relative 'chokepoints_helper'
 
-# The chokepoint "only the block driver's one write path issues writes", held by
-# construction: a call of erx_device:post/4 outside erx_blk_write fails, in the driver's
-# own modules too, in every spelling of ErlangCallSpellings.
+# The chokepoint "only the block driver's one write path issues writes": a call of
+# erx_device:post/4 or command/2 outside the posting sites, or of erx_usb_pipe:bulk_out/3
+# outside erx_blk_write, fails, in the driver's own modules too, in every spelling of
+# ErlangCallSpellings.
 class DevicePostersTest < Minitest::Test
   include ChokepointsHelper
 
@@ -14,7 +15,7 @@ class DevicePostersTest < Minitest::Test
   DRIVER = 'erlang/apps/erx_blk/src/erx_blk_virtio.erl'
   SEEDED = "p(D, Q, T, S) -> erx_device:post(D, Q, T, S).\n"
 
-  RULES = %w[device-posters device-commands].freeze
+  RULES = %w[device-posters device-commands usb-bulk-out].freeze
 
   def lines_of(files) = erlang_found(RULES, files).map { |_, path, line| [path, line] }
 
@@ -23,6 +24,7 @@ class DevicePostersTest < Minitest::Test
     assert_empty evaluate(RULES.map { |name| rule(name) }, files).map(&:to_s)
     assert_match rule('device-posters').pattern, files.fetch(WRITE_PATH)
     assert_match rule('device-commands').pattern, files.fetch(WRITE_PATH)
+    assert_match rule('usb-bulk-out').pattern, files.fetch(WRITE_PATH)
   end
 
   def test_a_seeded_post_outside_the_write_path_is_refused
@@ -52,6 +54,23 @@ class DevicePostersTest < Minitest::Test
     assert_equal [[net, 1]], lines_of(net => COMMANDED)
     assert_equal [[net, 1]], lines_of(net => "-import(erx_device, [command/2]).\n")
     assert_empty lines_of(WRITE_PATH => COMMANDED)
+  end
+
+  # bulk_out/3 posts a bulk-out transfer to a USB device, the data phase of a write
+  # included, so the write path that builds every request is its one caller.
+  BULKED = "b(P, T, D) -> erx_usb_pipe:bulk_out(P, T, D).\n"
+
+  def test_a_seeded_bulk_out_outside_the_write_path_is_refused
+    ErlangCallSpellings.all('erx_usb_pipe', 'bulk_out').each do |spelling|
+      assert_equal [['usb-bulk-out', DRIVER, spelling.line]], erlang_found(%w[usb-bulk-out], DRIVER => spelling.source),
+                   spelling.form
+    end
+    ErlangCallSpellings.unrelated('erx_usb_pipe', 'bulk_out').each { |source| assert_empty lines_of(DRIVER => source), source }
+    bot = 'erlang/apps/erx_usb/src/erx_usb_bot.erl'
+    assert_equal [[bot, 1]], lines_of(bot => BULKED)
+    assert_equal [[DRIVER, 1]], lines_of(DRIVER => "-import(erx_usb_pipe, [bulk_out/3]).\n")
+    assert_empty lines_of(WRITE_PATH => BULKED)
+    assert_empty lines_of(DRIVER => "f(P, T) -> erx_usb_pipe:bulk_in(P, T, 512), erx_usb_pipe:new(P, T, 1).\n")
   end
 
   def test_other_device_calls_the_write_path_and_tests_are_not_refused

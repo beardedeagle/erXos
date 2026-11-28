@@ -341,6 +341,18 @@ module Erx
           pattern: ErlangText.calls(module_name: 'erx_device', functions: %w[command]),
           sites: [BLK_WRITE],
           seed: { 'erlang/apps/erx_net/erxos/erx_virtio_net.erl' => "f(D) -> apply(erx_device, command, [D, 0]).\n" }
+        ),
+        # A bulk-out transfer to a USB medium carries a CBW or the data phase of a write,
+        # and erx_blk_write builds both, so it is the one caller of bulk_out/3
+        # (docs/design-usb.md, "The block transport"). The rule refuses the call, as its
+        # neighbours do; a raw message to the controller in erx_usb_pipe's own tuple is
+        # outside it, as a module held in a variable is (ErlangText's header).
+        Chokepoints::ErlangForbidden.new(
+          name: 'usb-bulk-out', rule: "only the block driver's one write path, erx_blk_write, calls erx_usb_pipe:bulk_out/3",
+          design: 'docs/design-usb.md#the-block-transport',
+          pattern: ErlangText.calls(module_name: 'erx_usb_pipe', functions: %w[bulk_out]),
+          sites: [BLK_WRITE],
+          seed: { 'erlang/apps/erx_usb/src/erx_usb_bot_seeded.erl' => "f(P, T, D) -> erx_usb_pipe:bulk_out(P, T, D).\n" }
         )
       ],
       unchecked_objects: []
