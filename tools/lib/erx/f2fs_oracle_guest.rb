@@ -208,6 +208,7 @@ module Erx
       names = [*images, *probes, *churns].map(&:name)
       raise Error, 'f2fs oracle: a batch names each image, probe and churn once' unless names.uniq.size == names.size
       raise Error, 'f2fs oracle: a batch holds images of one origin' unless images.map(&:origin).uniq.size <= 1
+      raise Error, 'f2fs oracle: a churn starts from an image of its batch' unless churns.all? { |churn| images.include?(churn.from) }
       refused = refusal(root: root, runner: runner)
       raise Error, refused if refused
 
