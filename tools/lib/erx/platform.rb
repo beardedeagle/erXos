@@ -146,8 +146,9 @@ module Erx
     # RAM's first address, where the root's place is counted from (ProductionImage::Machine).
     def ram_first = record.fetch('ram_first')
     def memory_mib = record.fetch('ram_bytes') >> 20
-    # What a boot keeps from RAM less fiasco_reserve besides the archive and the pool's
-    # page index, in bytes (Manifest::RootStartup.boot_kept).
+    # What a boot keeps from RAM less fiasco_reserve besides the archive, the kernel's and
+    # sigma0's extents, the contiguous pool and the pool's page index, in bytes
+    # (Manifest::RootStartup.boot_kept).
     def root_withheld = record.fetch('root_withheld')
     # The ARM clock a bench set's config.txt holds, in hertz, checked as the record loaded;
     # nil for a board that names none.

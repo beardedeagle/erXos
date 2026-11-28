@@ -263,20 +263,21 @@ class ElfPlanTest < Minitest::Test
     ElfFixture.integer(bytes, 16, 2, width: 2)
     reject(bytes, 'fixed_dynamic')
   end
-# The extent bootstrap holds for its kernel or sigma0, which the packer counts the
-# boot keeping: from the lowest load's page to the highest load's end, rounded up. A
-# kernel whose zero-filled tail grows by 2 MiB, as one does with a static array, is
-# counted 2 MiB larger, because the size is read from the file, not declared.
-def test_a_kernel_image_is_counted_at_its_extent
-  extent = lambda do |tail|
-    bytes = ElfFixture.valid(extra: [ElfFixture.program(type: 1, flags: 6, offset: 0, address: 0x12000,
-                                                        file_size: 16, memory_size: tail)])
-    path = File.join(@directory, 'kernel.elf')
-    File.binwrite(path, bytes)
-    record = @runner.run([@planner, '--kernel', path], name: 'plan-kernel', deadline: 30)
-    Erx::JsonInput.parse(File.read(record.fetch('log'))).values_at('start', 'end')
+
+  # The extent bootstrap holds for its kernel or sigma0, which the packer counts the
+  # boot keeping: from the lowest load's page to the highest load's end, rounded up. A
+  # kernel whose zero-filled tail grows by 2 MiB, as one does with a static array, is
+  # counted 2 MiB larger, because the size is read from the file, not declared.
+  def test_a_kernel_image_is_counted_at_its_extent
+    extent = lambda do |tail|
+      bytes = ElfFixture.valid(extra: [ElfFixture.program(type: 1, flags: 6, offset: 0, address: 0x12000,
+                                                          file_size: 16, memory_size: tail)])
+      path = File.join(@directory, 'kernel.elf')
+      File.binwrite(path, bytes)
+      record = @runner.run([@planner, '--kernel', path], name: 'plan-kernel', deadline: 30)
+      Erx::JsonInput.parse(File.read(record.fetch('log'))).values_at('start', 'end')
+    end
+    assert_equal [0x10000, 0x13000], extent.call(0x10)
+    assert_equal [0x10000, 0x213000], extent.call(0x200010)
   end
-  assert_equal [0x10000, 0x13000], extent.call(0x10)
-  assert_equal [0x10000, 0x213000], extent.call(0x200010)
-end
 end

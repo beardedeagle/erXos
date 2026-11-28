@@ -1150,7 +1150,7 @@ class ManifestCheckTest < Minitest::Test
   # A boot of the production image (the Apple M3 Max host, HVF, 1 guest CPU, QEMU
   # 11.1.3) whose kernel carries the trace rings' 2 MiB array: bootstrap held 2.5 MiB
   # for it and 100 KiB for sigma0, and the manifest's devices' memory took a 16 MiB
-  # pool. The record's root_withheld, unchanged by the kernel, still covers it, because
+  # pool. The record's root_withheld, which names no kernel size, covers it, because
   # the packer reads the kernel's extent from the file it packs. The seeded fault is
   # the same boot counted with the smaller kernel's extent. Its devices' memory here is
   # a figure that takes the same 16 MiB pool.

@@ -1978,7 +1978,9 @@ archive packs at `boot_kernel_path` and `boot_sigma0_path`: the pack tools' plan
 `ElfPlanner#kernel_extent`) plans each with `erx_elf_plan_kernel`, as `bootstrap` does, and takes its
 page-rounded extent at its link addresses with `erx_elf_kernel_extent`, the range `erx_boot_load_plan`
 holds for the image wherever it places it. A kernel that grows, as one does with a static array, is
-counted as it grows, and no record states its size. `root_withheld` counts the rest: the device tree,
+counted as it grows, and no record states its size. The unit `bootstrap` aligns the kernel to leaves
+free pages before and after the kernel's extent, and those reach the root: the production boot
+below lists them free in `sigma0`'s map of RAM. `root_withheld` counts the rest: the device tree,
 the handoff page, and the pool's object table, the root's range table and its thread table.
 The packer sizes the contiguous pool from the
 `dma_memory` of the manifest check's report by `RootStartup.contiguous_pool_bytes`, the rule `erx_fiasco_contig_order` applies at boot to

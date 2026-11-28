@@ -257,7 +257,8 @@ module Erx
     # that lacks them boots nothing and they count nothing here.
     def loaded_bytes(rows)
       paths = %w[boot_kernel_path boot_sigma0_path].map { |name| @codec.fixed_bytes(name) }
-      rows.select { |row| paths.include?(row.fetch('path').b) }
+      file = @codec.member('entry_kind', 'file')
+      rows.select { |row| row.fetch('kind') == file && paths.include?(row.fetch('path').b) }
           .sum { |row| @planner.kernel_extent(row.fetch('snapshot')) }
     end
 
