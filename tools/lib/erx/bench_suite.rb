@@ -79,14 +79,17 @@ module Erx
     # cells what a program pays for its POSIX calls (docs/design-bench.md, "What a program
     # sees: `posix` and `erl`"). The kind is the environment the landing gate boots it in,
     # nil for a boot the gate does not boot: the program table's boots run in comparison
-    # sessions, which choose their accelerator, and on demand only.
+    # sessions, which choose their accelerator, and on demand only. The blk boot's cells
+    # time the block driver through the storage domain's data window; it runs on demand
+    # only (tools/erx bench blk, Erx::BlkBench), on QEMU's virt and raspi4b and on a board.
     Boot = Data.define(:kind, :cpus, :layer) do
       def gate = !kind.nil?
     end
     BOOTS = {
       'native' => Boot.new(kind: 'qemu-hvf', cpus: 4, layer: 'kernel'),
       'xdomain' => Boot.new(kind: 'qemu-hvf', cpus: 4, layer: 'Erlang'),
-      'posix' => Boot.new(kind: nil, cpus: 4, layer: 'program')
+      'posix' => Boot.new(kind: nil, cpus: 4, layer: 'program'),
+      'blk' => Boot.new(kind: nil, cpus: 1, layer: 'driver')
     }.freeze
 
     # A benchmark: its operations by name and its landing cells per boot, each naming a

@@ -651,6 +651,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   configuration gives the block device a domain of its own, and measure
   the extra connection's cost with `tools/erx bench blk`
   ([design-storage.md](design-storage.md#risks-and-open-questions)).
+* [Low] storage, `tools/erx bench blk` on a USB stick: the benchmark
+  times the data window only, which a stick, carrying no erXos layout,
+  does not have. Time `erx_blk` on the `usb_bot` transport's device
+  process instead, on any region of a scratch stick, and say in the
+  report which device it timed (`Erx::BlkBench`,
+  [design-bench.md](design-bench.md#the-benchmarks-other-designs-name)).
 * [Low] storage, the boot-selection record: a torn record leaves the
   update service refusing every update until an installation writes the
   record afresh, since no normal boot may rewrite it. Consider a repair

@@ -47,6 +47,7 @@ begin
   require_relative 'lib/erx/bench'
   require_relative 'lib/erx/bench_boot'
   require_relative 'lib/erx/bench_bytes'
+  require_relative 'lib/erx/blk_bench'
   require_relative 'lib/erx/bench_g3'
   require_relative 'lib/erx/bench_g5'
   require_relative 'lib/erx/bench_session'
@@ -1528,6 +1529,7 @@ module Erx
       name = arguments.shift
       return bench_import(arguments) if name == 'import'
       return bench_net(name, arguments) if name.to_s.start_with?('net-')
+      return bench_blk(arguments) if name == 'blk'
       return bench_board(name, arguments) if arguments.any? { |argument| argument == '--env' || argument.start_with?('--env=') }
 
       options = {}
@@ -1851,6 +1853,43 @@ module Erx
       report = BenchG5.new(root: ROOT).run(accel: options.fetch(:accel))
       Terminal.puts("G5 benchmark (#{options.fetch(:accel)}): #{report.fetch('report')}")
       Terminal.puts("G5 BeamAsm speedup: #{report.fetch('speedup').inspect}")
+      report.fetch('complete') ? 0 : 1
+    end
+
+    # tools/erx bench blk [--platform qemu-virt|raspi4b] | --print-input FILE | --import LOG:
+    # the block driver through the storage domain's data window (BlkBench). A QEMU run boots
+    # virt under HVF or raspi4b under TCG; on a board, --print-input writes the lines to
+    # type at its system Erlang shell and --import judges the console log captured. The
+    # exit status is nonzero unless every cell was measured or unsupported.
+    def self.bench_blk(arguments)
+      options = { platform: 'qemu-virt' }
+      OptionParser.new do |flags|
+        flags.on('--platform NAME', BlkBench::Run::PLATFORMS.keys) { |value| options[:platform] = value }
+        flags.on('--print-input FILE', 'write the lines a board types at its system Erlang shell') { |value| options[:print] = value }
+        flags.on('--import LOG', "judge a board's captured console log") { |value| options[:import] = value }
+      end.parse!(arguments)
+      raise OptionParser::InvalidArgument, 'unexpected arguments' unless arguments.empty?
+      raise OptionParser::InvalidArgument, '--print-input and --import exclude each other' if options.key?(:print) && options.key?(:import)
+
+      if options.key?(:print)
+        bench = Bench.new(root: ROOT)
+        beams = BlkBench::MODULES.to_h { |name| [name, bench.compile_beam(name: name).bytes] }
+        File.write(options.fetch(:print), BlkBench.input_lines(beams, BlkBench.asked).map { |line| "#{line}\n" }.join)
+        Terminal.puts("bench blk: the board's input is #{options.fetch(:print)}")
+        return 0
+      end
+      report = if options.key?(:import)
+                 serial = File.binread(options.fetch(:import))
+                 BlkBench.report(serial, context: { 'imported' => File.expand_path(options.fetch(:import)), 'baseline' => 'none' },
+                                         timed_out: false)
+               else
+                 BlkBench::Run.new(root: ROOT).call(platform: options.fetch(:platform))
+               end
+      report.fetch('cells').each do |cell|
+        figure = cell.slice('mib_per_second', 'iops', 'median_us').map { |key, value| "#{key} #{value}" }.join(', ')
+        Terminal.puts("bench blk: #{cell.fetch('operation')} #{cell.fetch('sectors')}: #{cell.fetch('status')} #{figure}")
+      end
+      Terminal.puts("bench blk: #{report.fetch('report')}") if report.key?('report')
       report.fetch('complete') ? 0 : 1
     end
 

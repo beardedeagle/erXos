@@ -3453,6 +3453,29 @@ another system. They share the implementation, `erx_peer_bench`'s
 harness and line writer, and the form of their declarations, never
 cells; a number of one is never read as the other's.
 
+[design-storage.md](design-storage.md#performance) names `tools/erx
+bench blk`: the block driver's throughput and request rate as a client
+of the block service sees them, through the data partition's window,
+which reaches the data partition and nothing else. Its four operations,
+`seq-read`, `seq-write`, `rand-read` and `rand-write`, run at 1, 8 and 32
+sectors a request, one request outstanding, on the partition's last
+32,768 sectors, at the expensive profile: a sequential sample is 64
+requests in order, whose bytes over its ticks are the throughput, and a
+random sample one request at a sector a seeded generator draws, whose
+inverse is the rate. Every write puts back the bytes an untimed read of
+the same sectors took, and the partition's file system is stopped for
+the run and started after it, so no other writer reaches those sectors
+and a run leaves the partition as it found it; a write cell ends with
+an untimed flush. A size above the transport's
+largest request is `unsupported`, never split. Its cells are the `blk`
+boot's, which the landing gate does not boot: the guest,
+`bench/erx_blk_bench.erl`, runs in the storage domain, loaded there by
+erpc from the system's Erlang shell, and `Erx::BlkBench` boots QEMU's
+`virt` under HVF or `raspi4b` under TCG, or writes the lines a board's
+system shell is given and reads its console log back. The report names
+the driver's start line (its transport, and for the SD card the bus
+width and clock), read whole from the kernel log or reported unknown.
+
 ### What it needs
 
 Each is new and named here; nothing else is added.

@@ -4,12 +4,14 @@
 
 require 'fileutils'
 require_relative 'abi_theme'
+require_relative 'bench_guest'
 require_relative 'bench_measurement'
 require_relative 'bench_suite'
 require_relative 'bl31'
 require_relative 'boot_partition'
 require_relative 'board_tree'
 require_relative 'generated_abi'
+require_relative 'json_input'
 require_relative 'manifest_frontend'
 require_relative 'native_bench'
 require_relative 'native_root'
@@ -297,6 +299,32 @@ module Erx
       report = boot(inputs, dtb: dtb, points: bench_checkpoints(laid), machine_end: true)
       check_bench_boot(File.binread(report.fetch(:serial)))
       report
+    end
+
+    # One boot of the development image with the card it was packed with on EMMC2's bus,
+    # as tcg-sd-card's, to the system's command shell through root's session and the
+    # Ctrl-G menu, then the checkpoints the block makes of that shell's point (BlkBench).
+    # Returns the serial log's path, the CPU count, QEMU's version and the checkpoint
+    # timeout that ended the boot early, or nil.
+    def system_shell_boot(jobs: 4, build: true)
+      inputs = build ? build_inputs(jobs: jobs) : located_inputs
+      card = File.join(OutputDirectory.prepare(root: @root, path: File.join(@root, STUB_DIRECTORY)), BootPartition::IMAGE)
+      QemuPlan.card_copy(inputs.fetch(:card), to: card)
+      run = ProductionImage::Run
+      shell = point('system-shell', run::MENU_LEFT)
+      points = [*release_checkpoints(CPUS),
+                point('root_1-shell', line(SessionDomain::SESSION_SHELL_BANNER), type: run::ERL_LINE),
+                run::ERLANG_SHELL.merge(name: 'root_1-erlang-shell', seconds: STEP_SECONDS, type: run::CTRL_G).freeze,
+                point('ctrl-g-menu', run::CTRL_G_MENU, type: SYSTEM_SHELL_KEY), *yield(shell)]
+      directory = OutputDirectory.prepare(root: @root, path: File.join(@root, 'build/qemu', "raspi4b-system-shell-#{Process.pid}"))
+      timed_out = begin
+        boot(inputs, dtb: inputs.fetch(:dtb), points: points, machine_end: false, disks: [QemuPlan::Disk.new(path: card)], directory: directory)
+        nil
+      rescue TranscriptTimeout => e
+        e.message
+      end
+      report = BenchGuest.read_report(File.join(directory, 'report.json'))
+      { serial: report.fetch('serial_log') { raise Error, 'QEMU wrote no report of the boot' }, cpus: CPUS, qemu_version: report['qemu_version'], timed_out: timed_out }.freeze
     end
 
     # From the release to the system's command shell, its kernel log lines for the card,

@@ -1,0 +1,213 @@
+# Copyright (c) 2026, Stanislav Sedov <stas@deglitch.com>
+# SPDX-License-Identifier: BSD-2-Clause
+# frozen_string_literal: true
+
+require 'json'
+require 'time'
+require_relative 'bench'
+require_relative 'bench_guest'
+require_relative 'bench_measurement'
+require_relative 'bench_suite'
+require_relative 'error'
+require_relative 'medium_boot'
+require_relative 'native_bench'
+require_relative 'output_directory'
+require_relative 'production_image'
+require_relative 'raspi4b_shell'
+require_relative 'xdomain_bench'
+
+module Erx
+  # tools/erx bench blk (docs/design-storage.md, "Performance"): the block driver's
+  # throughput and request rate through the storage domain's data window, the cells of
+  # the blk boot (benches/blk.rb). At the system's command shell the harness asks the
+  # kernel log for the driver's start line, then at the system's Erlang shell it finds
+  # the storage domain's node, loads erx_bench_hist and erx_blk_bench there by erpc (as
+  # XdomainBench loads its guests into peer) and prints the lines erx_bench_hist:run/1
+  # answers there: one CLOCK line, then the BENCH lines BenchMeasurement.boot judges.
+  #
+  # Everything the guest prints is untrusted: the BENCH and CLOCK lines go through
+  # BenchMeasurement, and the driver's start line is matched whole by START_LINES, each
+  # number bounded, or reported unknown. The report holds no guest text.
+  #
+  # It boots QEMU's virt (virtio-blk on a release medium, under HVF, MediumBoot) or
+  # raspi4b (the SD card on EMMC2's bus, under TCG, Raspi4bShell). On a board the same
+  # lines are typed at its system Erlang shell (input_lines) and the captured console log
+  # is read back with import.
+  module BlkBench
+    BOOT = 'blk'
+    BENCHMARK = 'blk'
+    MODULES = %w[erx_bench_hist erx_blk_bench].freeze
+    # The shell variable that holds the storage domain's node once found.
+    NODE = 'BlkN'
+    FIND_NODE = "#{NODE} = hd([Nd || #\{name := {erx_ident, <<\"storage\">>}, node := Nd} <- " \
+                'erx_domain_core:domains(maps:get(core, sys:get_state(erx_domain_srv)))]).' "\r"
+    NODE_ANSWER = /\A#{ProductionImage::Run::SHELL_PROMPT}'?storage@[a-z0-9_.-]{1,64}'?\r*\n\z/n
+    DONE = 'erx: bench: done'
+    LOAD_SECONDS = 120
+    # A cell's work under TCG on raspi4b's SD model is the slowest the harness waits for.
+    ERPC_SECONDS = 3600
+    RUN_SECONDS = ERPC_SECONDS + 60
+    START_QUERY = 'erx_blk: '
+    # The driver's start lines (erx_blk_sd and erx_blk_virtio's init/1), each matched whole
+    # after the kernel log record's header, its numbers bounded.
+    START_TEXTS = {
+      'sdhci' => 'erx_blk: SD card, (?<capacity>standard|high) capacity, (?<sectors>[0-9]{1,12}) sectors, ' \
+                 '(?<bus_width>[148])-bit bus at (?<clock_hz>[0-9]{1,10}) Hz',
+      'virtio_mmio' => 'erx_blk: virtio-mmio version (?<version>[0-9]{1,3}), capacity (?<sectors>[0-9]{1,15}) sectors'
+    }.freeze
+    # Each start line as a whole kernel log record, and the checkpoint that waits for either.
+    START_LINES = START_TEXTS.transform_values { |text| Raspi4bShell.kernel_log_line(text) }.freeze
+    START_LINE = Raspi4bShell.kernel_log_line("(?:#{START_TEXTS.values.join('|')})")
+    SECTOR_BYTES = 512
+
+    module_function
+
+    def benchmark = BenchSuite.benchmark(BENCHMARK)
+
+    # What the boot asks of its guest: every blk cell at its landing profile, on the counter.
+    def asked
+      BenchMeasurement::Asked.new(benchmarks: [NativeBench.wanted(benchmark, boot: BOOT)], clock: 'counter', pairs: [])
+    end
+
+    # The map erx_blk_bench:cells/2 takes, from the declared cells and their profile.
+    def arguments(asked)
+      wanted = asked.find(BENCHMARK)
+      profile = only(wanted.cells.map { |cell| wanted.profiles.fetch(cell.operation) }, 'blk cells mix profiles')
+      parameters = wanted.cells.map(&:parameters)
+      requests = only(parameters.map { |given| given.fetch('requests') }.reject { |count| count == 1 }, 'blk asks two sequential lengths')
+      scratch = only(parameters.map { |given| given.fetch('scratch') }, 'blk asks two scratch regions')
+      sizes = parameters.map { |given| given.fetch('sectors') }.uniq
+      "\#{warmup=>#{profile.warmup},samples=>#{profile.samples},requests=>#{requests},scratch=>#{scratch},sizes=>[#{sizes.join(',')}]}"
+    end
+
+    def run_line(asked)
+      "[io:put_chars([BlkL,$\\n])||BlkL<-erpc:call(#{NODE},erx_bench_hist,run,[[{erx_blk_bench,#{arguments(asked)}}]]," \
+        "#{ERPC_SECONDS * 1000})],io:format(\"#{DONE}~n\").\r"
+    end
+
+    # Everything typed at the system's Erlang shell, each with the answer that says it was
+    # handled: the storage node's lookup, each module's load lines, then the run line.
+    def exchanges(beams, asked)
+      loads = MODULES.each_with_index.flat_map do |name, index|
+        lines = BenchGuest.load_lines(beams.fetch(name), module_name: name, prefix: "Blk#{index}x", node: NODE)
+        lines.each_with_index.map do |line, step|
+          answer = step == lines.size - 1 ? BenchGuest::BEAM_DIGEST : BenchGuest::SHELL_OK
+          BenchGuest::Exchange.new("load-#{name}-#{step}", line, answer, LOAD_SECONDS)
+        end
+      end
+      [BenchGuest::Exchange.new('storage-node', FIND_NODE, NODE_ANSWER, LOAD_SECONDS), *loads,
+       BenchGuest::Exchange.new('cells', run_line(asked), /\A#{Regexp.escape(DONE)}\r*\n\z/n, RUN_SECONDS)]
+    end
+
+    # What a board's system Erlang shell is given, a line each, in order.
+    def input_lines(beams, asked) = exchanges(beams, asked).map { |step| step.line.delete_suffix("\r") }
+
+    # The checkpoints from the system's command shell point on: the kernel log query, the
+    # Erlang shell, then each exchange.
+    def checkpoints(shell, steps)
+      start = { name: 'driver-start', pattern: START_LINE, seconds: LOAD_SECONDS, type: ProductionImage::Run::ERL_LINE }
+      [shell.merge(type: Raspi4bShell.kernel_log(START_QUERY)).freeze, start.freeze,
+       ProductionImage::Run::ERLANG_SHELL.merge(seconds: LOAD_SECONDS, type: steps.first.line).freeze,
+       *BenchGuest.answers(steps)].freeze
+    end
+
+    # The driver's start line in a serial log, as its fields: the last one the log holds,
+    # since a driver restart logs another, or unknown.
+    def driver(serial)
+      found = serial.b.split(/(?<=\n)/n).filter_map do |line|
+        START_LINES.each_pair.lazy.filter_map { |transport, pattern| pattern.match(line)&.then { |match| [transport, match] } }.first
+      end
+      return { 'status' => 'unknown', 'reason' => 'the log holds no start line of the block driver' } if found.empty?
+
+      transport, match = found.last
+      fields = match.named_captures.to_h { |name, value| [name, name == 'capacity' ? value : Integer(value, 10)] }
+      { 'status' => 'known', 'transport' => transport, **fields }
+    end
+
+    # A cell's figures from its raw samples: the median and the maximum in microseconds,
+    # and at the median the throughput (MiB/s) of a sample's requests, or for a cell of
+    # one request a sample the request rate (requests a second). A cell without samples,
+    # or whose median is zero ticks, which no request takes, has none.
+    def figures(cell)
+      raw = cell.detail['raw']
+      return {} unless cell.status == 'measured' && raw.is_a?(Array) && !raw.empty?
+
+      hz = cell.detail.fetch('frequency_hz')
+      median = raw.sort[(raw.size - 1) / 2]
+      return {} unless median.positive?
+
+      seconds = median.to_r / hz
+      sectors, requests = cell.conditions.parameters.values_at('sectors', 'requests')
+      { 'median_us' => microseconds(median, hz), 'max_us' => microseconds(raw.max, hz), **rate(sectors, requests, seconds) }
+    end
+
+    def microseconds(ticks, hz) = (ticks.to_r / hz * 1_000_000).to_f.round(1)
+
+    def rate(sectors, requests, seconds)
+      return { 'iops' => (1 / seconds).to_f.round(1) } if requests == 1
+
+      { 'mib_per_second' => (sectors * requests * SECTOR_BYTES / seconds / (1 << 20)).to_f.round(3) }
+    end
+
+    # The guest's lines in a serial log, the last dropped when a timeout cut it.
+    def lines(serial, timed_out:) = XdomainBench.lines(serial, timed_out: timed_out)
+
+    # The report of one run: its context, the driver's start line and each cell judged.
+    def report(serial, context:, timed_out:)
+      judged = BenchMeasurement.boot(lines(serial, timed_out: timed_out), asked, timed_out: timed_out)
+      cells = judged.fetch(:cells).map do |cell|
+        { 'operation' => cell.operation, 'sectors' => cell.conditions.parameters.fetch('sectors'),
+          'requests' => cell.conditions.parameters.fetch('requests'), 'status' => cell.status, 'reason' => cell.reason,
+          **figures(cell) }.compact
+      end
+      { 'benchmark' => BENCHMARK, 'context' => context, 'driver' => driver(serial), 'cells' => cells,
+        'refused' => judged.fetch(:refused), 'complete' => cells.all? { |cell| %w[measured unsupported].include?(cell['status']) } }
+    end
+
+    def only(values, mixed) = values.uniq.then { |found| found.one? ? found.first : raise(Error, mixed) }
+    private_class_method :only, :microseconds, :rate
+
+    # One run on QEMU: the platform's boot with the checkpoints above, then its report,
+    # written to build/bench/blk-<platform>-<time>/result.json. The context line names the
+    # host, accelerator, QEMU version, compiler, workload and baseline.
+    class Run
+      PLATFORMS = { 'qemu-virt' => 'hvf', 'raspi4b' => 'tcg' }.freeze
+
+      def initialize(root:, runner: Runner.new(owner_root: root, log_dir: File.join(root, 'build/logs')))
+        @root = File.realpath(root)
+        @runner = runner
+        @bench = Bench.new(root: @root, runner: @runner)
+      end
+
+      def call(platform:, jobs: 4)
+        accel = PLATFORMS.fetch(platform) { raise Error, "bench blk boots #{PLATFORMS.keys.join(' or ')}, not #{platform}" }
+        beams = MODULES.to_h { |name| [name, @bench.compile_beam(name: name)] }
+        steps = BlkBench.exchanges(beams.transform_values(&:bytes), BlkBench.asked)
+        booted = boot(platform, steps, jobs: jobs)
+        serial = File.binread(File.expand_path(booted.fetch(:serial), @root))
+        context = { 'host' => @bench.host_description, 'platform' => platform, 'accelerator' => accel, 'cpus' => booted.fetch(:cpus),
+                    'qemu' => booted[:qemu_version], 'compiler' => ENV.fetch('ERX_CLANG', 'default clang'),
+                    'workload' => beams.transform_values(&:sha256), 'baseline' => 'none', 'serial' => booted.fetch(:serial),
+                    'timed_out' => booted[:timed_out] }
+        write(BlkBench.report(serial, context: context, timed_out: !booted[:timed_out].nil?), platform)
+      end
+
+      private
+
+      def boot(platform, steps, jobs:)
+        if platform == 'raspi4b'
+          Raspi4bShell.new(root: @root, runner: @runner).system_shell_boot(jobs: jobs) { |shell| BlkBench.checkpoints(shell, steps) }
+        else
+          MediumBoot::Run.new(root: @root, runner: @runner).system_shell_boot(jobs: jobs) { |shell| BlkBench.checkpoints(shell, steps) }
+        end
+      end
+
+      def write(report, platform)
+        directory = OutputDirectory.prepare(root: @root, path: File.join(@root, 'build/bench', "blk-#{platform}-#{Time.now.utc.strftime('%Y%m%dT%H%M%SZ')}"))
+        path = File.join(directory, 'result.json')
+        File.write(path, "#{JSON.pretty_generate(report)}\n")
+        report.merge('report' => path)
+      end
+    end
+  end
+end

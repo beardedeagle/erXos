@@ -8,12 +8,15 @@ require 'json'
 require 'optparse'
 require_relative '../lib/erx/bench_measurement'
 require_relative '../lib/erx/bench_suite'
+require_relative '../lib/erx/blk_bench'
 require_relative '../lib/erx/board_log'
 require_relative '../lib/erx/board_record'
 
 # The BENCH, CLOCK and WINDOW line validators (Erx::BenchMeasurement.cell, .clock and
 # .window) over mutated lines, as a guest could print them, and the board log's reader
-# (Erx::BoardLog) over mutated board logs, as a console could deliver them.
+# (Erx::BoardLog) over mutated board logs, as a console could deliver them, and the block
+# driver's start line reader (Erx::BlkBench.driver) over every input, which answers its
+# fields or unknown and never raises.
 # Each input either raises Erx::Error and nothing else, or answers a clock group, a
 # window of a line within its bound, or a cell whose histogram holds no more samples
 # than its profile asked for, or, for a board log, one boot per entry whose slices are
@@ -152,7 +155,8 @@ module Erx
         [clock_line, clock_line(frequency_hz: 1_000_000_000, increment: 41, wait_rounding: 1_000_000, pairs: []),
          line('erlang-timer', frequency_hz: 1_000_000_000, status: 'failed', reason: 'a timer message did not come',
                               counts: { 'lost' => 1, 'early' => 0, 'missed' => 3 }),
-         window_line, longest_window_line, board_log]
+         window_line, longest_window_line, board_log,
+         "#1 2.000000 debug space 7: erx_blk: SD card, high capacity, 1953792 sectors, 4-bit bus at 25000000 Hz\r\n"]
     end
 
     # A seed's text mutated: bytes changed, cut or inserted, and the histogram's first
@@ -178,6 +182,9 @@ module Erx
     end
 
     def exercise(text)
+      raise 'the start line reader answered neither known nor unknown' unless
+        %w[known unknown].include?(Erx::BlkBench.driver(text).fetch('status'))
+
       return board(text) if text.include?("\r\n")
       return split_boot(text) if text.include?("\n")
       return MEASUREMENT.clock(text) if text.start_with?('CLOCK')

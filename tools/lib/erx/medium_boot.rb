@@ -7,8 +7,10 @@ require 'fileutils'
 require 'json'
 require_relative 'abi_model'
 require_relative 'abi_source'
+require_relative 'bench_guest'
 require_relative 'boot_record'
 require_relative 'generated_abi'
+require_relative 'json_input'
 require_relative 'error'
 require_relative 'fiasco'
 require_relative 'manifest_edit'
@@ -564,14 +566,45 @@ module Erx
                                         .build_medium(directory: directory, machine: @machine, manifest_source: @manifest)
         codec = ABI::Codec.new(ABI::Generator.plan(root: @root).schema)
         domain = MediumBoot.domain_in(built.archive, codec: codec)
-        cpus.to_h { |count| ["hvf-#{count}cpu", boot(count, built, written, domain)] }
+        cpus.to_h do |count|
+          boot(count, built, written, boot_directory(count)) do |points, choice|
+            MediumBoot.checkpoints(points, choice, release: built.release, domain: domain, grant: MediumBoot.created_grant(@manifest))
+          end
+          ["hvf-#{count}cpu", 'passed']
+        end
+      end
+
+      # One boot of the packed image on a fresh medium at one CPU, its checkpoints the
+      # production ones to the system's command shell and then what the block makes of
+      # that shell's point (BlkBench). Returns the serial log's path, the CPU count, QEMU's
+      # version and the checkpoint timeout that ended the boot early, or nil.
+      def system_shell_boot(jobs: 4, build: true)
+        fiasco = Fiasco.new(root: @root, runner: @runner, compiler: @compiler)
+        fiasco.build(jobs: jobs) if build
+        directory = ProductionImage.clear_directory(root: @root, path: File.join(@root, 'build/medium-boot/image'))
+        built, written = ProductionImage.new(root: @root, runner: @runner, compiler: @compiler, linker: @linker, machine: @machine,
+                                             fiasco: fiasco)
+                                        .build_medium(directory: directory, machine: @machine, manifest_source: @manifest)
+        directory = boot_directory(1)
+        report, timed_out = begin
+          [boot(1, built, written, directory) { |points, _choice| [*points[0...-1], *yield(points.last)] }, nil]
+        rescue TranscriptTimeout => e
+          [BenchGuest.read_report(File.join(directory, 'boot', 'report.json')), e.message]
+        end
+        { serial: report.fetch('serial_log') { raise Error, 'QEMU wrote no report of the boot' }, cpus: 1, qemu_version: report['qemu_version'], timed_out: timed_out }.freeze
       end
 
       private
 
-      def boot(count, built, written, domain)
-        directory = OutputDirectory.prepare(root: @root, mode: 0o700,
-                                            path: File.join(@root, 'build/medium-boot', "hvf-#{count}cpu-#{Process.pid}-#{Random.bytes(8).unpack1('H*')}"))
+      def boot_directory(count)
+        OutputDirectory.prepare(root: @root, mode: 0o700,
+                                path: File.join(@root, 'build/medium-boot', "hvf-#{count}cpu-#{Process.pid}-#{Random.bytes(8).unpack1('H*')}"))
+      end
+
+      # Boots count CPUs from a fresh copy of the medium in directory, QEMU's files under
+      # its boot/, with the checkpoints the block makes of the production ones and the
+      # slot chosen; answers Qemu#run's report.
+      def boot(count, built, written, directory)
         medium = written.fresh(directory: directory)
         choice = BootRecord.read(medium)
         image = BootRecord.extract(medium, choice, output: File.join(directory, 'slot.boot'))
@@ -582,10 +615,7 @@ module Erx
                                                   memory_mib: @machine.memory_mib)
         Qemu.new(root: @root, runner: @runner, program: @qemu)
             .run(platform: @machine.platform, accel: 'hvf', cpus: count, image: image, memory_mib: @machine.memory_mib, directory: File.join(directory, 'boot'),
-                 checkpoints: MediumBoot.checkpoints(points, choice, release: built.release, domain: domain,
-                                                       grant: MediumBoot.created_grant(@manifest)), dtb: firmware_tree(count, image, disks, choice, directory),
-                 disks: disks)
-        'passed'
+                 checkpoints: yield(points, choice), dtb: firmware_tree(count, image, disks, choice, directory), disks: disks)
       end
 
       def firmware_tree(count, image, disks, choice, directory)

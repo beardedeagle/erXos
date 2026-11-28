@@ -191,6 +191,5 @@ module Erx
 
       JsonInput.parse(File.binread(path, 1024 * 1024 + 1), max_bytes: 1024 * 1024, label: 'QEMU report')
     end
-    private_class_method :read_report
   end
 end
