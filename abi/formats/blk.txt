@@ -4,23 +4,20 @@
 # choice, which every block transport keeps: virtio-blk's and the SD host controller's
 # device processes and the USB Bulk-Only transport's core. Every request is answered within
 # blk_answer_ms of its acceptance. Each transport has one worst-case function, the longest a
-# request of its operation and length takes on a medium within its specification: a request
-# is issued only while its worst case, counted from the moment of issue, ends before
-# blk_answer_ms after its acceptance, and is answered {device, deadline} unissued once it
-# no longer does; one issued and not complete when its worst case has passed is a failure
-# that ends its device process, or for a USB unit its medium. erx_blk's calls to a transport
-# wait blk_call_timeout_ms, above blk_answer_ms, so the transport answers before its caller
-# gives up.
+# request of its operation and length takes on a medium within its specification, and the
+# rule is erx_blk_request's: a request is issued only while its worst case, counted from
+# the moment of issue, ends before blk_answer_ms after its acceptance, and is answered
+# {device, deadline} unissued once it no longer does; one issued and not complete
+# blk_answer_ms after its acceptance is a failure that ends its device process, or for a
+# USB unit its medium. erx_blk's calls to a transport wait blk_call_timeout_ms, above
+# blk_answer_ms, so the transport answers before its caller gives up.
 limit blk_call_timeout_ms u32 30000
 limit blk_answer_ms u32 28000
 # The worst case of every request on virtio-blk and USB, whose specifications bound no
 # device's time, and of a discard on every transport, so each waits at most
-# blk_answer_ms - blk_in_flight_ms, 10 s.
+# blk_answer_ms - blk_in_flight_ms, 10 s. virtio-blk and USB also fail a request still
+# not complete blk_in_flight_ms after its issue, which the issue rule keeps within
+# blk_answer_ms of its acceptance. The SD controller's request limit follows from its
+# worst case (erx_blk_sd_host:max_sectors/0), virtio-blk's from its pool buffer and USB's
+# from the xHCI bulk buffer.
 limit blk_in_flight_ms u32 18000
-# The most sectors one SD host controller request moves, 8 KiB: the largest power of two n
-# whose write, three times over, fits in blk_answer_ms at the worst case the Physical Layer
-# guarantees, 500 ms of busy a block and the host's 1 s (Physical Layer 9.10, 4.6.2.2 a to d,
-# p.95-96): 16 x 500 ms + 1 s = 9 s, and three take 27 s, so a write with two of its length
-# ahead of it is still issued. It is the SD transport's own limit; virtio-blk's follows from
-# its pool buffer and USB's from the xHCI bulk buffer.
-limit blk_sd_max_sectors u32 16

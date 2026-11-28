@@ -10,7 +10,7 @@ require_relative '../fixtures/erlang_build'
 # Runs the virtio-blk device process's deadline cases (test/erlang/erx_blk_virtio_tests.erl)
 # over a device the test plays (test/erlang/stand_in/erx_device.erl), compiled from source
 # on stock's emulator (ERX_ERL and ERX_ERLC, which make check supplies). erx_blk_virtio is
-# compiled with its answer bound and in-flight bound shortened, and so its wait limit, and
+# compiled with its in-flight bound and erx_blk_request with its answer bound shortened, and so the wait limit, and
 # the cases are given the same values, so a case waits a fraction of a second. Then each seeded fault is compiled
 # in place of the module, and the cases must fail on it.
 class ErxBlkVirtioTest < Minitest::Test
@@ -18,6 +18,8 @@ class ErxBlkVirtioTest < Minitest::Test
   TESTS = %w[test/erlang/stand_in/erx_device.erl test/erlang/stand_in/erx_irq_line.erl
              test/erlang/erx_blk_virtio_tests.erl].freeze
   DRIVER = 'erlang/apps/erx_blk/src/erx_blk_virtio.erl'
+  # The contract's deadline rule, whose answer bound is shortened beside the driver's.
+  REQUEST = 'erlang/apps/erx_blk/src/erx_blk_request.erl'
   ROOT = File.expand_path('../..', __dir__)
   # erx_log's NIF does not load on stock's emulator; its stand-in keeps nothing.
   LOG = 'erlang/apps/erx/src/erx_log.erl'
@@ -25,11 +27,9 @@ class ErxBlkVirtioTest < Minitest::Test
   WAIT_LIMIT_MS = 100
   IN_FLIGHT_MS = 300
   ANSWER_MS = WAIT_LIMIT_MS + IN_FLIGHT_MS
-  # The bounds' definitions in the driver, each replaced by its shortened value.
-  BOUNDS = {
-    '-define(ANSWER_MS, ?ERX_BLK_ANSWER_MS).' => "-define(ANSWER_MS, #{ANSWER_MS}).",
-    '-define(IN_FLIGHT_MS, ?ERX_BLK_IN_FLIGHT_MS).' => "-define(IN_FLIGHT_MS, #{IN_FLIGHT_MS})."
-  }.freeze
+  # The bounds' definitions, each replaced by its shortened value.
+  ANSWER_BOUND = { '-define(ANSWER_MS, ?ERX_BLK_ANSWER_MS).' => "-define(ANSWER_MS, #{ANSWER_MS})." }.freeze
+  IN_FLIGHT_BOUND = { '-define(IN_FLIGHT_MS, ?ERX_BLK_IN_FLIGHT_MS).' => "-define(IN_FLIGHT_MS, #{IN_FLIGHT_MS})." }.freeze
 
   Fault = Data.define(:name, :from, :to)
   FAULTS = [
@@ -37,11 +37,11 @@ class ErxBlkVirtioTest < Minitest::Test
               from: '[Posted + ?IN_FLIGHT_MS || {_From, _Request, Posted} <- maps:values(Pending)]',
               to: '[]'),
     Fault.new(name: 'wait limit unchecked',
-              from: 'fun({_From, _Op, Accepted}) -> Now - Accepted >= ?WAIT_LIMIT_MS end',
-              to: 'fun({_From, _Op, Accepted}) -> Now - Accepted >= ?WAIT_LIMIT_MS * 1000 end'),
+              from: 'fun({_From, _Op, Accepted}) -> late(Accepted, Now) end',
+              to: 'fun({_From, _Op, Accepted}) -> late(Accepted, Now - 1000000) end'),
     Fault.new(name: 'wait limit the whole answer bound',
-              from: '-define(WAIT_LIMIT_MS, (?ANSWER_MS - ?IN_FLIGHT_MS)).',
-              to: '-define(WAIT_LIMIT_MS, ?ANSWER_MS).')
+              from: 'erx_blk_request:issue_by(Accepted, ?IN_FLIGHT_MS)',
+              to: 'erx_blk_request:issue_by(Accepted, 1)')
   ].freeze
 
   def test_deadline_cases_pass_under_eunit
@@ -61,16 +61,18 @@ class ErxBlkVirtioTest < Minitest::Test
 
   private
 
-  def shortened
-    BOUNDS.reduce(File.read(File.join(ROOT, DRIVER))) do |text, (from, to)|
-      assert_equal 1, text.scan(from).size, "#{from} must occur once in #{DRIVER}"
+  def shortened(path = DRIVER, bounds = IN_FLIGHT_BOUND)
+    bounds.reduce(File.read(File.join(ROOT, path))) do |text, (from, to)|
+      assert_equal 1, text.scan(from).size, "#{from} must occur once in #{path}"
       text.sub(from, to)
     end
   end
 
   def run_cases(driver)
     Dir.mktmpdir('erx-blk-virtio-test') do |work|
-      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { DRIVER => driver, LOG => LOG_STAND_IN },
+      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS,
+                                replaced: { DRIVER => driver, REQUEST => shortened(REQUEST, ANSWER_BOUND),
+                                            LOG => LOG_STAND_IN },
                                 defines: ["SHORT_WAIT_LIMIT_MS=#{WAIT_LIMIT_MS}", "SHORT_IN_FLIGHT_MS=#{IN_FLIGHT_MS}"])
       ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
                                 '-eval', ErlangBuild.eunit_eval('erx_blk_virtio_tests'),

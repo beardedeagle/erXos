@@ -15,10 +15,10 @@
 -define(H, erx_blk_sd_host).
 -define(RCA, 16#B368).
 -define(ISSUED, 1000).
-%% A tick this long after the issue is past the worst case of every transfer the
-%% exhaustive walk explores (a three-block write's, 2.5 s); one 100 ms after it is before
-%% any.
--define(LATE_MS, 3000).
+%% A tick this long after the issue, at the answer bound of the acceptance at 0, fails
+%% every issued transfer the exhaustive walk explores; one 100 ms after the issue fails
+%% none.
+-define(LATE_MS, (?ERX_BLK_ANSWER_MS - ?ISSUED)).
 
 %%% The interrupt word
 
@@ -112,17 +112,17 @@ request(Op, Sector, Count) ->
              accepted => 0}).
 
 %% The SD worst case (docs/design-storage.md, "Data model"): the card's time at the
-%% Physical Layer's limits, 500 ms of busy a block written, 100 ms a block read and 1 s a
-%% flush (4.6.2.1, 4.6.2.2, 4.17), each with the host's 1 s.
+%% Physical Layer's limits, 500 ms of busy a block written and 100 ms a block read
+%% (4.6.2.1, 4.6.2.2), each with the host's 1 s; a flush is CMD13 alone, the host's 1 s.
 worst_case(Op, Count) ->
     ?H:worst_case_ms(#{op => Op, sector => 0, count => Count, capacity => 64, accepted => 0}).
 
 worst_case_known_values_test() ->
-    ?assertEqual(9000, worst_case(write, 16)),
+    ?assertEqual(17000, worst_case(write, 32)),
     ?assertEqual(1500, worst_case(write, 1)),
     ?assertEqual(1100, worst_case(read, 1)),
-    ?assertEqual(2600, worst_case(read, 16)),
-    ?assertEqual(2000, ?H:worst_case_ms(#{op => flush, accepted => 0})).
+    ?assertEqual(4200, worst_case(read, 32)),
+    ?assertEqual(1000, ?H:worst_case_ms(#{op => flush, accepted => 0})).
 
 %% A request is issued while its worst case, counted from the issue, still ends within
 %% blk_answer_ms of its acceptance: a one-block read up to 26.9 s after it.
@@ -135,40 +135,35 @@ issued_while_its_worst_case_fits_test() ->
     {Done, [{answer, {error, {device, deadline}}}]} = ?H:step(T, {tick, 26900}),
     ?assertEqual(none, ?H:deadline(Done)).
 
-%% The request's own worst case decides, not a shorter one: a 16-block write waits
-%% at most 19 s.
+%% The request's own worst case decides, not a shorter one: a 32-block write waits
+%% at most 11 s.
 a_write_waits_what_its_own_worst_case_leaves_test() ->
-    T = request(write, 0, 16),
-    ?assertEqual(19000, ?H:deadline(T)),
-    ?assertMatch({_, [{issue, transfer}]}, ?H:step(T, {start, 18999})),
-    ?assertMatch({_, [{answer, {error, {device, deadline}}}]}, ?H:step(T, {start, 19000})).
-
-%% An issued request not complete when its worst case has passed, counted from its issue,
-%% fails the device process.
-in_flight_bound_test() ->
-    {T, _} = ?H:step(request(write, 0, 2), {start, 9000}),
+    T = request(write, 0, 32),
     ?assertEqual(11000, ?H:deadline(T)),
-    ?assertMatch({_, []}, ?H:step(T, {tick, 10999})),
-    ?assertMatch({_, [{fail, in_flight_bound}]}, ?H:step(T, {tick, 11000})).
+    ?assertMatch({_, [{issue, transfer}]}, ?H:step(T, {start, 10999})),
+    ?assertMatch({_, [{answer, {error, {device, deadline}}}]}, ?H:step(T, {start, 11000})).
 
-%% A write of the largest request behind two writes of its length, each taking its whole
-%% worst case, is still issued, with its own worst case to finish in; behind three it is
-%% answered deadline.
-the_largest_write_behind_two_of_its_length_is_issued_test() ->
-    Max = ?H:max_sectors(),
-    %% A 16-block write's worst case, as worst_case_known_values_test pins it.
-    Worst = 9000,
-    T = request(write, 0, Max),
-    {Issued, [{issue, transfer}]} = ?H:step(T, {start, 2 * Worst}),
-    ?assertEqual(3 * Worst, ?H:deadline(Issued)),
-    ?assertMatch({_, [{answer, {error, {device, deadline}}}]}, ?H:step(T, {start, 3 * Worst})).
+%% An issued request is answered by blk_answer_ms after its acceptance: one not complete
+%% then fails the device process, however early it was issued and however short its
+%% worst case.
+issued_answered_by_the_answer_bound_test() ->
+    {Late, _} = ?H:step(request(write, 0, 2), {start, 9000}),
+    ?assertEqual(28000, ?H:deadline(Late)),
+    ?assertMatch({_, []}, ?H:step(Late, {tick, 27999})),
+    ?assertMatch({_, [{fail, answer_bound}]}, ?H:step(Late, {tick, 28000})),
+    {Early, _} = ?H:step(request(read, 0, 1), {start, 0}),
+    ?assertEqual(28000, ?H:deadline(Early)),
+    ?assertMatch({_, []}, ?H:step(Early, {tick, 1100})),
+    ?assertMatch({_, [{fail, answer_bound}]}, ?H:step(Early, {tick, 28000})).
 
-%% blk_sd_max_sectors is the largest power of two whose write fits three times in
-%% blk_answer_ms.
-the_sd_limit_is_the_largest_that_fits_three_times_test() ->
-    Max = ?H:max_sectors(),
-    ?assert(3 * worst_case(write, Max) =< ?ERX_BLK_ANSWER_MS),
-    ?assert(3 * worst_case(write, 2 * Max) > ?ERX_BLK_ANSWER_MS).
+%% The largest request, 32 sectors, is issued with nothing ahead of it; behind a write of
+%% its length that takes its whole worst case it is answered deadline unissued.
+the_largest_write_issues_alone_test() ->
+    ?assertEqual(32, ?H:max_sectors()),
+    T = request(write, 0, ?H:max_sectors()),
+    {Issued, [{issue, transfer}]} = ?H:step(T, {start, 0}),
+    ?assertEqual(28000, ?H:deadline(Issued)),
+    ?assertMatch({_, [{answer, {error, {device, deadline}}}]}, ?H:step(T, {start, 17000})).
 
 %% Each layer answers before its caller gives up: erx_blk's calls wait
 %% blk_call_timeout_ms.
@@ -351,7 +346,7 @@ flush_test_() ->
     New = ?H:new(#{op => flush, accepted => 0}),
     {Issued, Issue} = ?H:step(New, {start, ?ISSUED}),
     [?_assertEqual([{issue, status}], Issue),
-     ?_assertEqual(?ISSUED + 2000, ?H:deadline(Issued)),
+     ?_assertEqual(?ERX_BLK_ANSWER_MS, ?H:deadline(Issued)),
      ?_assertMatch({_, [{answer, ok}]}, ?H:step(Issued, {command_complete, 16#900})),
      ?_assertMatch({_, [{fail, {not_ready, _}}]}, ?H:step(Issued, {command_complete, 16#800})),
      ?_assertMatch({_, [{fail, {interrupt, command_timeout}}]}, ?H:step(Issued, {error, command_timeout})),

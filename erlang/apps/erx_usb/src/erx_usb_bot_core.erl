@@ -230,11 +230,6 @@ end the function.
                      queue := queue:queue(entry()), units := none | #{lun() => medium()},
                      quirks := [erx_usb_quirks:kind()]}.
 
-%% Every request is answered within blk_answer_ms of its acceptance and its worst case is
-%% blk_in_flight_ms, since the Bulk-Only transport bounds no device's time, so it is queued
-%% at most the difference (docs/design-storage.md, "Data model").
--define(WAIT_LIMIT_MS, (?ERX_BLK_ANSWER_MS - ?ERX_BLK_IN_FLIGHT_MS)).
-
 %% The phases that wait on a bulk transfer, the only ones a completion or an operation's
 %% deadline can find.
 -define(ON_BULK(Phase), (Phase =:= command orelse Phase =:= data_in orelse Phase =:= data_out
@@ -278,7 +273,7 @@ deadline(#{phase := stopped}) ->
     infinity;
 deadline(#{queue := Queue, op := Op, phase := Phase, until := Until}) ->
     Queued = case queue:peek(Queue) of
-                 {value, #{accepted := Accepted}} -> [Accepted + ?WAIT_LIMIT_MS];
+                 {value, #{accepted := Accepted}} -> [wait_limit(Accepted)];
                  empty -> []
              end,
     Issued = case Op of
@@ -731,9 +726,15 @@ overdue(Now, State = #{phase := Phase, until := Until}) when is_integer(Until), 
 overdue(_Now, State) ->
     {State, []}.
 
+%% A queued request's wait limit, from the contract's issue rule (erx_blk_request:issue_by/2)
+%% and its worst case, blk_in_flight_ms, since the Bulk-Only transport bounds no device's
+%% time (docs/design-storage.md, "Data model"): the moment from which it is answered
+%% deadline, never sent.
+wait_limit(Accepted) -> erx_blk_request:issue_by(Accepted, ?ERX_BLK_IN_FLIGHT_MS).
+
 expire_queued(Now, State = #{queue := Queue}) ->
     {Expired, Kept} = lists:partition(fun(#{accepted := Accepted}) ->
-                                              Now - Accepted >= ?WAIT_LIMIT_MS
+                                              Now >= wait_limit(Accepted)
                                       end, queue:to_list(Queue)),
     {State#{queue := queue:from_list(Kept)}, [{answer, Id, {error, {device, deadline}}} || #{id := Id} <- Expired]}.
 

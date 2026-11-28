@@ -62,12 +62,9 @@
 -define(WANTED, (1 bsl ?ERX_VIRTIO_BLK_F_FLUSH)).
 -define(GENERATION_TRIES, 4).
 %% The transport contract's bounds (abi/formats/blk.txt), in milliseconds of the monotonic
-%% clock: every request is answered within ANSWER_MS of its acceptance, and its worst case
-%% is IN_FLIGHT_MS, since virtio bounds no device's time, so it is held at most the
-%% difference, its wait limit.
--define(ANSWER_MS, ?ERX_BLK_ANSWER_MS).
+%% clock: every request's worst case is IN_FLIGHT_MS, since virtio bounds no device's time,
+%% and a posted one still incomplete IN_FLIGHT_MS after its post fails the device.
 -define(IN_FLIGHT_MS, ?ERX_BLK_IN_FLIGHT_MS).
--define(WAIT_LIMIT_MS, (?ANSWER_MS - ?IN_FLIGHT_MS)).
 
 -type op() :: {read, non_neg_integer(), pos_integer()} | {write, non_neg_integer(), binary()} | flush.
 -type ms() :: integer().
@@ -270,22 +267,31 @@ resume(State = #state{waiting = Waiting}, Now) ->
     case queue:out(Waiting) of
         {empty, _} ->
             {noreply, State};
-        {{value, {From, _Op, Accepted}}, Rest} when Now - Accepted >= ?WAIT_LIMIT_MS ->
-            gen_server:reply(From, {error, {device, deadline}}),
-            resume(State#state{waiting = Rest}, Now);
-        {{value, {From, Op, _Accepted}}, Rest} ->
-            case post(From, Op, Now, State#state{waiting = Rest}) of
-                {posted, Next} ->
-                    resume(Next, Now);
-                full ->
-                    {noreply, State};
-                broken ->
-                    fail(broken, [From], State#state{waiting = Rest});
-                {refused, Reason} ->
-                    gen_server:reply(From, {error, Reason}),
-                    resume(State#state{waiting = Rest}, Now)
-            end
+        {{value, {From, Op, Accepted}}, Rest} ->
+            resume(From, Op, late(Accepted, Now), Rest, State, Now)
     end.
+
+resume(From, _Op, true, Rest, State, Now) ->
+    gen_server:reply(From, {error, {device, deadline}}),
+    resume(State#state{waiting = Rest}, Now);
+resume(From, Op, false, Rest, State, Now) ->
+    case post(From, Op, Now, State#state{waiting = Rest}) of
+        {posted, Next} ->
+            resume(Next, Now);
+        full ->
+            {noreply, State};
+        broken ->
+            fail(broken, [From], State#state{waiting = Rest});
+        {refused, Reason} ->
+            gen_server:reply(From, {error, Reason}),
+            resume(State#state{waiting = Rest}, Now)
+    end.
+
+%% A held request's wait limit, from the contract's issue rule and its worst case: the
+%% moment from which it is answered deadline, never posted.
+wait_limit(Accepted) -> erx_blk_request:issue_by(Accepted, ?IN_FLIGHT_MS).
+
+late(Accepted, Now) -> Now >= wait_limit(Accepted).
 
 %% The deadlines due at Now: a posted request past its in-flight bound fails the device;
 %% otherwise the held requests past their wait limit are answered deadline.
@@ -308,7 +314,7 @@ due(State = #state{pending = Pending, waiting = Waiting}, Now) ->
         true ->
             in_flight_bound;
         false ->
-            {Late, Held} = lists:splitwith(fun({_From, _Op, Accepted}) -> Now - Accepted >= ?WAIT_LIMIT_MS end,
+            {Late, Held} = lists:splitwith(fun({_From, _Op, Accepted}) -> late(Accepted, Now) end,
                                            queue:to_list(Waiting)),
             {[From || {From, _Op, _Accepted} <- Late], State#state{waiting = queue:from_list(Held)}}
     end.
@@ -320,7 +326,7 @@ due(State = #state{pending = Pending, waiting = Waiting}, Now) ->
 next_deadline(#state{pending = Pending, waiting = Waiting}) ->
     InFlight = [Posted + ?IN_FLIGHT_MS || {_From, _Request, Posted} <- maps:values(Pending)],
     Held = case queue:peek(Waiting) of
-               {value, {_From, _Op, Accepted}} -> [Accepted + ?WAIT_LIMIT_MS];
+               {value, {_From, _Op, Accepted}} -> [wait_limit(Accepted)];
                empty -> []
            end,
     lists:min([infinity | InFlight ++ Held]).

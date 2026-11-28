@@ -15,6 +15,9 @@
 -include("generated/erx_abi.hrl").
 
 -define(W, erx_blk_write).
+%% The SD transport's request limit, 32 sectors, which erx_blk_sd_host:max_sectors/0
+%% derives from its worst case (pinned by erx_blk_sd_host_tests).
+-define(SD_MAX_SECTORS, 32).
 -define(BLOCK_CARD, #{addressing => block, sectors => 64, rca => 16#1234}).
 -define(BYTE_CARD, #{addressing => byte, sectors => 64, rca => 16#1234}).
 %% Command half: index << 8 | flags, placed in the word's upper half.
@@ -97,11 +100,11 @@ read_test_() ->
                      blksizecnt => (3 bsl 16) bor 512, dat => true}, Three),
      ?_assertEqual(5 * 512, maps:get(argument, Bytes)),
      ?_assertEqual({error, bad_count}, ?W:sd_read_command(0, 0, ?BLOCK_CARD)),
-     ?_assertEqual({error, bad_count}, ?W:sd_read_command(0, ?ERX_BLK_SD_MAX_SECTORS + 1, ?BLOCK_CARD)),
+     ?_assertEqual({error, bad_count}, ?W:sd_read_command(0, ?SD_MAX_SECTORS + 1, ?BLOCK_CARD)),
      ?_assertEqual({error, out_of_range}, ?W:sd_read_command(62, 3, ?BLOCK_CARD)),
      ?_assertEqual({error, out_of_range}, ?W:sd_read_command(-1, 1, ?BLOCK_CARD)),
      ?_assertMatch({ok, _}, ?W:sd_read_command(61, 3, ?BLOCK_CARD)),
-     ?_assertMatch({ok, _}, ?W:sd_read_command(0, ?ERX_BLK_SD_MAX_SECTORS, ?BLOCK_CARD))].
+     ?_assertMatch({ok, _}, ?W:sd_read_command(0, ?SD_MAX_SECTORS, ?BLOCK_CARD))].
 
 write_test_() ->
     {ok, One} = ?W:sd_write_command(5, <<0:4096>>, ?BYTE_CARD),

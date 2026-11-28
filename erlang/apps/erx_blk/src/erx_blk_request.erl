@@ -20,6 +20,7 @@
 
 -export([capacity/2, range/4, decode/2]).
 -export([max_sectors/0, buffer_size/0]).
+-export([issue_by/2, answer_by/1]).
 
 -export_type([request/0, reason/0]).
 
@@ -29,6 +30,9 @@
 %% sectors and the status byte, end to end in one buffer (erx_device:queue_create/4).
 -define(MAX_SECTORS, 8).
 -define(STATUS_BYTES, 1).
+%% The transport contract's one bound (abi/formats/blk.txt): every request is answered
+%% within blk_answer_ms of its acceptance.
+-define(ANSWER_MS, ?ERX_BLK_ANSWER_MS).
 
 %% What a completion answers, as the device process remembers it beside the tag it posted.
 -type request() :: {read, Count :: pos_integer()} | write | flush.
@@ -41,6 +45,19 @@ max_sectors() -> ?MAX_SECTORS.
 -spec buffer_size() -> pos_integer().
 buffer_size() ->
     ?ERX_VIRTIO_BLK_REQ_HEADER_SIZE + ?MAX_SECTORS * ?ERX_VIRTIO_BLK_SECTOR_SIZE + ?STATUS_BYTES.
+
+%% The transport contract's deadline rule, which every transport keeps
+%% (docs/design-storage.md, "Data model"), in monotonic milliseconds. A request accepted at
+%% Accepted, whose worst case on its transport is Worst, is issued only before
+%% issue_by(Accepted, Worst), so that its worst case, counted from the issue, still ends
+%% within the answer bound; at that moment or after, it is answered {device, deadline}
+%% unissued. An issued request still not complete at answer_by(Accepted) is a failure of
+%% its device.
+-spec issue_by(integer(), pos_integer()) -> integer().
+issue_by(Accepted, Worst) -> Accepted + ?ANSWER_MS - Worst.
+
+-spec answer_by(integer()) -> integer().
+answer_by(Accepted) -> Accepted + ?ANSWER_MS.
 
 %% The capacity in sectors from the configuration space's two 32-bit words.
 -spec capacity(0..16#ffffffff, 0..16#ffffffff) -> non_neg_integer().

@@ -13,6 +13,9 @@
 -include("generated/erx_abi.hrl").
 
 -define(W, erx_blk_write).
+%% The SD transport's request limit, 32 sectors, which erx_blk_sd_host:max_sectors/0
+%% derives from its worst case (pinned by erx_blk_sd_host_tests).
+-define(SD_MAX_SECTORS, 32).
 -define(CARD, #{addressing => block, sectors => 64, rca => 16#1234}).
 %% present: command inhibit is bit 0, data inhibit bit 1 (SDHCI_CMD_INHIBIT,
 %% SDHCI_DAT_INHIBIT, sdhci.h:148-149).
@@ -93,18 +96,18 @@ step_feed_test() ->
     ok = ?W:sd_feed(erx_blk_sd_regs:new(dev), Plan, 0),
     ?assertEqual(Block, << <<W:32/little>> || {write, data, W} <- ops(erx_device:calls()) >>).
 
-%% The largest write the SD transport takes, blk_sd_max_sectors (docs/design-storage.md,
+%% The largest write the SD transport takes, SD_MAX_SECTORS (docs/design-storage.md,
 %% "Data model"), is one command sequence: one CMD25 with that block count and Auto
 %% CMD12, each block of the caller's data fed through `data` on its
 %% buffer-ready event, and CMD13 after transfer complete. One sector more is refused by the
 %% plan builder, which is pure, so before the device is touched.
 largest_write_test() ->
-    Data = << <<(I rem 251):8>> || I <- lists:seq(0, ?ERX_BLK_SD_MAX_SECTORS * 512 - 1) >>,
+    Data = << <<(I rem 251):8>> || I <- lists:seq(0, ?SD_MAX_SECTORS * 512 - 1) >>,
     {ok, Plan} = ?W:sd_write_plan(0, Data, ?CARD),
     {{ok, Regs}, Calls} = issue(Plan, #{}),
     [Word] = [W || {command, W} <- ops(Calls)],
     ?assertEqual({25, ?MULTI_WRITE_MODE}, {(Word bsr 24) band 16#3f, Word band 16#ffff}),
-    ?assertEqual([(?ERX_BLK_SD_MAX_SECTORS bsl 16) bor 512], [S || {write, blksizecnt, S} <- ops(Calls)]),
+    ?assertEqual([(?SD_MAX_SECTORS bsl 16) bor 512], [S || {write, blksizecnt, S} <- ops(Calls)]),
     ?assertEqual(Data, fed(Plan, Regs)),
     ?assertEqual({error, bad_count}, ?W:sd_write_plan(0, <<Data/binary, 0:4096>>, ?CARD)).
 

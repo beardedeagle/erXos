@@ -44,22 +44,18 @@ longer ends within blk_answer_ms of its acceptance, never issued, or
 -include("generated/erx_abi.hrl").
 -include("generated/erx_hw_sdhci.hrl").
 
-%% The transport contract (docs/design-storage.md, "Data model"; the bounds are
-%% abi/formats/blk.txt's): a request moves at most blk_sd_max_sectors and is answered
-%% within blk_answer_ms of its acceptance. It is issued only while its worst case,
-%% counted from the issue, ends before that, and one issued must be complete when its
-%% worst case has passed.
--define(MAX_SECTORS, ?ERX_BLK_SD_MAX_SECTORS).
--define(ANSWER_MS, ?ERX_BLK_ANSWER_MS).
-%% The worst case's parts: the card's busy after each block written, taken at the
-%% 500 ms an SDXC or SDUC card may indicate at a physical block boundary, every gap counted
-%% as one, since the card reports no physical block size (Physical Layer 4.6.2.2 a to d,
-%% p.95-96); its read time a block (4.6.2.1, p.95); its cache flush (4.17, p.179); and
-%% the host's own time on a request, erXos's allowance for the command, the data on the
-%% bus, the interrupts, Auto CMD12 and CMD13.
+%% The transport contract (docs/design-storage.md, "Data model"): its deadline rule is
+%% erx_blk_request's issue_by/2 and answer_by/1, given this transport's worst case,
+%% worst_case_ms/1. The worst case's parts: the card's busy after each block written,
+%% taken at the 500 ms an SDXC or SDUC card may indicate at a physical block boundary,
+%% every gap counted as one, since the card reports no physical block size (Physical Layer
+%% 4.6.2.2 a to d, p.95-96); its read time a block (4.6.2.1, p.95); and the host's own
+%% time on a request, erXos's allowance for the command and its response, the data on the
+%% bus, the interrupts, Auto CMD12 and CMD13. A flush is CMD13 alone: the card's cache is
+%% off and every write before it has waited for its programming, so it has the host's
+%% time only.
 -define(WRITE_BLOCK_MS, 500).
 -define(READ_BLOCK_MS, 100).
--define(FLUSH_MS, 1000).
 -define(HOST_MS, 1000).
 %% SDHCI 3.00's largest divisor of the 10-bit divided clock (Host
 %% Controller p.68-69; SDHCI_300_MAX_DIVIDER).
@@ -95,8 +91,7 @@ longer ends within blk_answer_ms of its acceptance, never issued, or
                    count = 0 :: non_neg_integer(),
                    last = false :: boolean(),
                    accepted :: integer(),
-                   issued :: undefined | integer(),
-                   worst :: pos_integer(),
+                   issue_by :: integer(),
                    moved = 0 :: non_neg_integer()}).
 -opaque transfer() :: #transfer{}.
 
@@ -381,20 +376,33 @@ data_action(transfer_complete) -> [].
 
 %%% The transfer
 
--doc "The most sectors one request moves, which info/0 of erx_blk reports as max_sectors.".
+-doc """
+The most sectors one request moves, which info/0 of erx_blk reports as
+max_sectors: the largest power of two whose write, taking its whole worst
+case, is still issued with nothing ahead of it, so every request a window
+may send can be served. That is 32, 16 KiB: a 32-block write's 17 s ends
+within blk_answer_ms, a 64-block write's 33 s does not.
+""".
 -spec max_sectors() -> pos_integer().
-max_sectors() -> ?MAX_SECTORS.
+max_sectors() -> largest_issued_alone(1).
+
+largest_issued_alone(Count) ->
+    Worst = worst_case_ms(#{op => write, count => 2 * Count}),
+    case erx_blk_request:issue_by(0, Worst) > 0 of
+        true -> largest_issued_alone(2 * Count);
+        false -> Count
+    end.
 
 -doc """
 The longest a request takes on a card within its specification, from its command to
 its answer, in milliseconds: a write of n blocks n x 500 ms of busy, a read of n
-blocks n x 100 ms, a flush 1 s, each with the host's 1 s (docs/design-storage.md,
-"Data model").
+blocks n x 100 ms, each with the host's 1 s, and a flush the host's 1 s alone
+(docs/design-storage.md, "Data model").
 """.
 -spec worst_case_ms(request()) -> pos_integer().
 worst_case_ms(#{op := write, count := Count}) -> Count * ?WRITE_BLOCK_MS + ?HOST_MS;
 worst_case_ms(#{op := read, count := Count}) -> Count * ?READ_BLOCK_MS + ?HOST_MS;
-worst_case_ms(#{op := flush}) -> ?FLUSH_MS + ?HOST_MS.
+worst_case_ms(#{op := flush}) -> ?HOST_MS.
 
 -doc """
 A request accepted at `accepted`, not yet issued. last records whether it
@@ -404,23 +412,26 @@ CMD13 alone, issued as the status phase.
 """.
 -spec new(request()) -> transfer().
 new(#{op := flush, accepted := Accepted} = Request) ->
-    #transfer{op = flush, accepted = Accepted, worst = worst_case_ms(Request)};
+    #transfer{op = flush, accepted = Accepted, issue_by = issue_by(Request)};
 new(#{op := Op, sector := Sector, count := Count, capacity := Capacity,
       accepted := Accepted} = Request) when Op =:= read; Op =:= write ->
     #transfer{op = Op, count = Count, last = Sector + Count =:= Capacity, accepted = Accepted,
-              worst = worst_case_ms(Request)}.
+              issue_by = issue_by(Request)}.
+
+issue_by(#{accepted := Accepted} = Request) ->
+    erx_blk_request:issue_by(Accepted, worst_case_ms(Request)).
 
 -doc """
 When the request's one timer must next fire: while it waits, the moment
 from which its worst case no longer ends within blk_answer_ms of its
-acceptance; once issued, the end of its worst case; none once it is
-finished. The device process arms the timer after every step and hands
+acceptance; once issued, blk_answer_ms after its acceptance; none once it
+is finished. The device process arms the timer after every step and hands
 back `{tick, Now}` when it fires.
 """.
 -spec deadline(transfer()) -> integer() | none.
-deadline(#transfer{phase = waiting, accepted = Accepted, worst = Worst}) -> Accepted + ?ANSWER_MS - Worst;
+deadline(#transfer{phase = waiting, issue_by = IssueBy}) -> IssueBy;
 deadline(#transfer{phase = done}) -> none;
-deadline(#transfer{issued = Issued, worst = Worst}) -> Issued + Worst.
+deadline(#transfer{accepted = Accepted}) -> erx_blk_request:answer_by(Accepted).
 
 -doc "The phase a transfer is in, which a failure's log line names.".
 -spec phase(transfer()) -> phase().
@@ -435,19 +446,18 @@ action, as the design drops an event with no request in flight.
 -spec step(transfer(), term()) -> {transfer(), [action()]}.
 step(#transfer{phase = done} = T, _Event) ->
     {T, []};
-step(#transfer{phase = waiting, accepted = Accepted, worst = Worst} = T, {Offer, Now})
-  when (Offer =:= start orelse Offer =:= tick), is_integer(Now),
-       Now - Accepted >= ?ANSWER_MS - Worst ->
+step(#transfer{phase = waiting, issue_by = IssueBy} = T, {Offer, Now})
+  when (Offer =:= start orelse Offer =:= tick), is_integer(Now), Now >= IssueBy ->
     finish(T, {answer, {error, {device, deadline}}});
 step(#transfer{phase = waiting, op = flush} = T, {start, Now}) when is_integer(Now) ->
-    {T#transfer{phase = status, issued = Now}, [{issue, status}]};
+    {T#transfer{phase = status}, [{issue, status}]};
 step(#transfer{phase = waiting} = T, {start, Now}) when is_integer(Now) ->
-    {T#transfer{phase = command, issued = Now}, [{issue, transfer}]};
+    {T#transfer{phase = command}, [{issue, transfer}]};
 step(#transfer{phase = waiting} = T, _Event) ->
     {T, []};
-step(#transfer{issued = Issued, worst = Worst} = T, {tick, Now}) when is_integer(Now) ->
-    case Now - Issued >= Worst of
-        true -> finish(T, {fail, in_flight_bound});
+step(#transfer{accepted = Accepted} = T, {tick, Now}) when is_integer(Now) ->
+    case Now >= erx_blk_request:answer_by(Accepted) of
+        true -> finish(T, {fail, answer_bound});
         false -> {T, []}
     end;
 step(T, {error, Name}) ->

@@ -168,14 +168,16 @@ partition and on the whole record partition, for root's login keys.
 It hands windows only to processes of its own domain. This is built.
 
 A window carries at most its transport's largest request, `max_sectors`
-(8 sectors on virtio, 16 on the SD controller, 64 over USB), and answers
+(8 sectors on virtio, 32 on the SD controller, 64 over USB), and answers
 one request at a time. Every request is answered
-within 28 seconds of its acceptance, and each request's waiting time and
-time in flight follow from that bound and its own worst case on a
-medium within its specification; on the SD controller that worst case
-lets every block keep the card busy half a second, the most the
-specification allows without knowing where the card's physical blocks
-begin, and adds a second for the host. This is designed.
+within 28 seconds of its acceptance. A request is issued only while
+its own worst case on a medium within its specification still ends
+inside that bound, and once issued it has the whole bound; on the SD
+controller that worst case lets every block written keep the card busy
+half a second, the most the specification allows without knowing
+where the card's physical blocks begin, and adds a second for the
+host, and the controller's largest request is the largest power of
+two whose write still fits with nothing ahead of it. This is designed.
 
 ### 16.1.3 What a failure ends
 
