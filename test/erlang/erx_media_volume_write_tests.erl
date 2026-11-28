@@ -740,3 +740,62 @@ a_held_sector_costs_its_share_of_heap_test() ->
     Words = erts_debug:flat_size(Batch) - erts_debug:flat_size(Before),
     ?assert(Words =< erx_fat_alloc:held_sector_words() * (Held - erx_fat_dir:held(Before)), {words, Words, Held}),
     finish(Pid).
+
+%% ---------------------------------------------------------------------------
+%% Releases without a finish
+%% ---------------------------------------------------------------------------
+
+%% A removed file's chain reaches the medium in the batch the volume's own timer
+%% commits, with no fsync and no finish: of 200 small files, half are removed by name
+%% with no fid on them, and half removed while a walked fid names them, read through
+%% that fid before and after the remove, so the removed node holds a chain position,
+%% then forgotten. After the last change the batch holds the removals and the timer is
+%% armed; once the timer has committed, the batch holds nothing, no removed file is
+%% left in the table, and the medium as the volume leaves it, killed without its
+%% finish (last_batch/1), holds no lost cluster: erx_fat_check finds the volume dirty
+%% and nothing else.
+removed_chains_reach_the_medium_without_a_finish_test_() ->
+    {timeout, 120, fun released_without_finish/0}.
+
+released_without_finish() ->
+    Base = image("fat32.img"),
+    Proxy = ram(Base, infinity),
+    Pid = volume(Proxy, Base),
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    {ok, dir, Small} = erx_media_volume:mkdir(Pid, Root, <<"small">>),
+    {Unheld, Held} = lists:partition(fun(Seed) -> Seed rem 2 =:= 0 end, lists:seq(1, 200)),
+    [small_file(Pid, Small, Seed) || Seed <- Unheld ++ Held],
+    [removed_by_name(Pid, Small, Seed) || Seed <- Unheld],
+    [removed_under_a_fid(Pid, Small, Seed) || Seed <- Held],
+    #{timer := Timer, batch := Waiting} = sys:get_state(Pid),
+    ?assert(is_reference(Timer) andalso erx_fat_dir:held(Waiting) > 0),
+    #{batch := B, nodes := Nodes} = timer_committed(Pid, 200),
+    ?assertEqual({0, []}, {erx_fat_dir:held(B), [Path || Path := {removed, _, _} <- Nodes]}),
+    exit(Pid, kill),
+    receive {'EXIT', Pid, killed} -> ok end,
+    {Medium, _, _} = ram_final(Proxy),
+    Read = fun(Lba) -> {ok, binary:part(Medium, Lba * ?SECTOR, ?SECTOR)} end,
+    ?assertMatch({ok, [dirty], _}, erx_fat_check:check(Read, byte_size(Medium) div ?SECTOR)).
+
+small_file(Pid, Dir, Seed) ->
+    {ok, file, F} = erx_media_volume:create(Pid, Dir, integer_to_binary(Seed)),
+    {ok, 3000} = erx_media_volume:write(Pid, F, 0, pattern(3000, Seed)),
+    ok = erx_media_volume:forget(Pid, F).
+
+removed_by_name(Pid, Dir, Seed) ->
+    ok = erx_media_volume:remove(Pid, Dir, integer_to_binary(Seed)).
+
+removed_under_a_fid(Pid, Dir, Seed) ->
+    {ok, file, F} = erx_media_volume:walk(Pid, Dir, integer_to_binary(Seed)),
+    ?assertEqual({ok, pattern(3000, Seed)}, read(Pid, F, 0, 65536)),
+    ok = erx_media_volume:remove(Pid, Dir, integer_to_binary(Seed)),
+    ?assertEqual({ok, pattern(3000, Seed)}, read(Pid, F, 0, 65536)),
+    ok = erx_media_volume:forget(Pid, F).
+
+%% The volume's state once its batch timer has fired and committed, polled every 100 ms
+%% at most Rounds times.
+timer_committed(Pid, Rounds) ->
+    case sys:get_state(Pid) of
+        #{timer := none} = State -> State;
+        #{} when Rounds > 0 -> timer:sleep(100), timer_committed(Pid, Rounds - 1)
+    end.
