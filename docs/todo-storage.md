@@ -917,7 +917,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   on a device with GB_CL_EN that matches no row of FreeBSD's TRIM exclusions (`mmc.c:115-130`), after its
   board probe shows sectors outside a discarded range unchanged ([design-storage.md](design-storage.md)).
 * [High] storage, F2FS's read-write volume beyond its first operations: erx_f2fs_volume mounts
-  read-write, writes the mount checkpoint, checkpoints at each fsync and at unmount, writes anywhere
+  read-write, writes the mount checkpoint, checkpoints at each fsync, at unmount and every 30 s while anything is dirty, writes anywhere
   in a file, truncates and raises sizes, keeps holds and orphans, and creates regular files and
   directories, unlinks, removes directories, renames and sets attributes, appends through a handle
   opened with O_APPEND, makes symlinks and hard links, each change adopted through the room rule. A

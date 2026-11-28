@@ -553,7 +553,7 @@ the domain's supervisor, with two kinds of process:
   window, and waits for the window's answers under the window's own
   deadline: the window answers every request within `erx_blk`'s call
   timeout, `eio` for a device that did not answer, so the volume keeps
-  no timer of its own, as the FAT volume's window proxy does.
+  no deadline of its own, as the FAT volume's window proxy does.
 * **The `erx_fs` processes** that run the callback module `erx_f2fs`: one
   grant process per grant, which calls the callbacks itself
   ([design-files.md](design-files.md#serving-the-erx_fs-behaviour)).

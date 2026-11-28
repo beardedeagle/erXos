@@ -31,9 +31,10 @@ otherwise, with a log line naming why. A read-write mount builds
 erx_f2fs_core's state and writes the mount checkpoint before it serves
 anything ("Read-write mounts: the mount checkpoint"). Its requests read
 the state's view, and every change is held in the state until an fsync,
-or unmount/1, runs erx_f2fs_plan's checkpoint: each phase's blocks
-written, contiguous ones as one request, all sent at once, then a flush,
-and the committed state adopted only once the last flush is answered
+unmount/1 or the checkpoint timer runs erx_f2fs_plan's checkpoint: each
+phase's blocks written, contiguous ones as one request, all sent at
+once, then a flush, and the committed state adopted only once the last
+flush is answered
 ("Checkpoints"). A write's blocks are claimed in the warm data log and
 set in their slots in a state of its own, which is adopted only once the
 blocks are written, so a checkpoint's first flush covers them (ordering
@@ -44,6 +45,13 @@ whatever it held at that address, so no read and no plan takes a block
 older than the medium's. A write or flush the window refuses ends the
 volume with eio: until the last flush, the medium holds the committed
 checkpoint whole, and the restart mounts it.
+
+A read-write volume runs the checkpoint timer of "What is durable when":
+a tick every period from its mount, 30 s unless start_link is given
+another, on which the volume, between two requests, checkpoints what the
+epoch holds, if anything. So a change no fsync commits is durable within
+one period of being made, whichever request, release or step made it,
+and a volume with nothing to commit writes nothing.
 
 A read-write volume keeps the holds of "The interface" in its core state:
 a walk's or a make's answer holds the node for the grant that called,
@@ -77,6 +85,9 @@ step stored, then runs Next.
 -define(CACHE_BLOCKS, 1024).
 %% The log a write's blocks are claimed in (docs/design-f2fs.md, "Scope: features and forms").
 -define(WARM_DATA, 1).
+%% The checkpoint timer's period unless start_link is given one, 30 s in
+%% milliseconds (docs/design-f2fs.md, "What is durable when").
+-define(TIMER_PERIOD, 30000).
 
 %% The blocks a request's steps may use: the cache's, by address, the
 %% order they joined it in, oldest first, and how many it keeps.
@@ -90,12 +101,15 @@ eintegrity for an image that fails a check or holds a chain to replay,
 enomem for one whose tables pass the allowance, eio for a block read,
 write or flush that failed or a window whose info fails, and einval for a
 window whose requests cannot carry a block. Mode, read_only unless given,
-asks for a read-write mount.
+asks for a read-write mount; period, in milliseconds, is its checkpoint
+timer's, 30 s unless given.
 """.
--spec start_link(pid(), #{allowance := non_neg_integer(), mode => read_only | read_write}) ->
+-spec start_link(pid(), #{allowance := non_neg_integer(), mode => read_only | read_write,
+                          period => pos_integer()}) ->
           {ok, pid()} | {error, term()}.
 start_link(Window, #{allowance := Allowance} = Options) when is_pid(Window) ->
-    gen_server:start_link(?MODULE, {Window, Allowance, maps:get(mode, Options, read_only)}, []).
+    gen_server:start_link(?MODULE, {Window, Allowance, maps:get(mode, Options, read_only),
+                                    maps:get(period, Options, ?TIMER_PERIOD)}, []).
 
 -doc """
 Unmounts Volume: a read-write volume writes a checkpoint of everything it
@@ -112,19 +126,23 @@ call(Volume, Request) ->
 %%% The mount
 
 -doc false.
--spec init({pid(), non_neg_integer(), read_only | read_write}) -> {ok, map()} | {error, term()}.
-init({Window, Allowance, Mode}) ->
+-spec init({pid(), non_neg_integer(), read_only | read_write, pos_integer()}) ->
+          {ok, map()} | {error, term()}.
+init({Window, Allowance, Mode, Period}) ->
     case erx_blk_window:info(Window) of
         {ok, #{sectors := Sectors, max_sectors := MaxSectors, role := Role}}
           when is_integer(MaxSectors), MaxSectors >= ?SECTORS_PER_BLOCK ->
             Effects = #{window => Window, max_blocks => MaxSectors div ?SECTORS_PER_BLOCK,
                         cache => #{blocks => #{}, order => queue:new(), limit => ?CACHE_BLOCKS},
-                        monitors => #{}, stuck => []},
+                        monitors => #{}, stuck => [], period => Period},
             Partition = Sectors div ?SECTORS_PER_BLOCK,
             Mount = fun(Blocks) -> erx_f2fs_mount:mount(Partition, Allowance, Blocks) end,
             case need_loop(Mount, #{}, [], Effects) of
                 {{ok, Volume}, Blocks, _Read} ->
-                    mounted(Effects#{volume => Volume}, writable(Mode, Role, Volume), Blocks);
+                    case mounted(Effects#{volume => Volume}, writable(Mode, Role, Volume), Blocks) of
+                        {ok, #{core := _} = Writable} -> {ok, ticked(Writable)};
+                        Mounted -> Mounted
+                    end;
                 {Failed, _Blocks, _Read} ->
                     {error, refused(Failed)}
             end;
@@ -262,9 +280,15 @@ handle_cast({Release, Grant, Node}, #{core := Core} = State)
 handle_cast(_Request, State) ->
     {noreply, State}.
 
-%% A grant's end releases its holds; the window's late answers and stray
-%% messages are dropped.
+%% A grant's end releases its holds, and a read-write volume's tick
+%% checkpoints what the epoch holds; the window's late answers and stray
+%% messages, a tick's among them, are dropped.
 -doc false.
+handle_info({timeout, Tick, checkpoint}, #{tick := Tick} = State) ->
+    case committed(ticked(State)) of
+        {ok, Committed} -> {noreply, Committed};
+        {error, eio} -> {stop, eio, State}
+    end;
 handle_info({'DOWN', Monitor, process, Grant, _Why}, #{core := Core, monitors := Monitors} = State)
   when map_get(Grant, Monitors) =:= Monitor ->
     after_release(State#{core := erx_f2fs_core:release_grant(Core, Grant),
@@ -277,6 +301,12 @@ after_release(State) ->
         {ok, State1} -> {noreply, State1};
         {ended, State1} -> {stop, eio, State1}
     end.
+
+%% State with its next checkpoint tick due one period from now, the one
+%% tick it answers. A tick over a clean epoch writes nothing, as
+%% committed/1 checkpoints only a changed one.
+ticked(#{period := Period} = State) ->
+    State#{tick => erlang:start_timer(Period, self(), checkpoint)}.
 
 %% Every orphan no grant holds freed by reap steps: {ok, State}, or {ended,
 %% State} when a checkpoint between the steps failed. An orphan whose

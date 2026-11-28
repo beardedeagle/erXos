@@ -28,8 +28,10 @@
 -define(CHUNK, 65536).
 -define(FOLD_BYTES, (1 bsl 20)).
 -define(TYPE_MASK, 8#170000).
-%% The checkpoint timer's period in the timer's cases, in milliseconds.
--define(TIMER_PERIOD, 50).
+%% The checkpoint timer's period in the timer's cases, and in every other
+%% read-write case one longer than any case runs, in milliseconds.
+-define(TEST_PERIOD, 50).
+-define(LONG_PERIOD, (24 * 3600 * 1000)).
 
 %%% The device and the window
 
@@ -722,7 +724,8 @@ recorder_loop(Medium, Journal, Failing) ->
 start_on(Medium, Mode) ->
     Device = recorder(Medium),
     {ok, Volume} = erx_f2fs_volume:start_link(window_on(Medium, Device),
-                                              #{allowance => ?ALLOWANCE, mode => Mode}),
+                                              #{allowance => ?ALLOWANCE, mode => Mode,
+                                                period => ?LONG_PERIOD}),
     {Volume, Device}.
 
 %% A window over Medium, through its own device or Device.
@@ -862,14 +865,14 @@ landings(Writes, Medium) ->
 
 %% A write no fsync commits is in a checkpoint the timer takes within its
 %% period, and so is a second one made after that checkpoint; once the
-%% epoch is clean the timer writes nothing more ("What is durable when").
+%% epoch is clean its ticks write nothing more ("What is durable when").
 an_unsynced_write_is_in_the_checkpoint_the_timer_takes_test_() ->
     {timeout, 120,
      fun() ->
              {Medium, Path, _Mounted, _File} = writable_file(fun any_size/1),
              V0 = version(Medium),
              Old = file_on(Medium, Path),
-             {Volume, Device} = start_timed(Medium, ?TIMER_PERIOD),
+             {Volume, Device} = start_timed(Medium, ?TEST_PERIOD),
              {ok, Handle} = erx_f2fs:open(node(Volume, Path), ?ERX_P9_O_RDWR, Volume),
              First = binary:copy(<<16#5a>>, 1000),
              ?assertEqual({ok, 1000, 0}, erx_f2fs:write(Handle, 0, First, Volume)),
@@ -884,12 +887,12 @@ an_unsynced_write_is_in_the_checkpoint_the_timer_takes_test_() ->
      end}.
 
 %% A volume that mounts read-write and is then left idle writes nothing
-%% after its mount checkpoint, however many periods pass.
+%% after its mount checkpoint, however many of its ticks pass.
 an_idle_clean_volume_writes_nothing_test_() ->
     {timeout, 120,
      fun() ->
              {Medium, _Path, _Mounted, _File} = writable_file(fun any_size/1),
-             {Volume, Device} = start_timed(Medium, ?TIMER_PERIOD),
+             {Volume, Device} = start_timed(Medium, ?TEST_PERIOD),
              {Mounted, _Journal} = gen_server:call(Device, journal),
              ?assertEqual(version(Medium) + 1, version(Mounted)),
              ?assertEqual([], idle_writes(Volume, Device)),
@@ -917,15 +920,17 @@ checkpointed(Device, Version, Polls) ->
         V when Polls =:= 0 ->
             error({no_checkpoint, Version, V});
         _ ->
-            timer:sleep(?TIMER_PERIOD),
+            timer:sleep(?TEST_PERIOD),
             checkpointed(Device, Version, Polls - 1)
     end.
 
 %% What Device records while Volume sits idle for ten timer periods; a
-%% call to the volume after them sees any timer message handled first.
+%% call to the volume before and after them sees any checkpoint it was
+%% taking finished first.
 idle_writes(Volume, Device) ->
+    _ = sys:get_state(Volume),
     {_Medium, Before} = gen_server:call(Device, journal),
-    timer:sleep(10 * ?TIMER_PERIOD),
+    timer:sleep(10 * ?TEST_PERIOD),
     _ = sys:get_state(Volume),
     {_Medium1, After} = gen_server:call(Device, journal),
     lists:nthtail(length(Before), After).

@@ -218,7 +218,15 @@ class ErxF2fsVolumeTest < Minitest::Test
     Seed.new(fault: "a hard link's target read by its nid alone", source: REQUEST,
              anchor: 'presented(Node, fun(Inode, _Volume, _Blocks) ->',
              replacement: 'step(erx_f2fs_core:ref_nid(Node), fun(Inode, _Volume, _Blocks) ->',
-             caught_by: 'stale_nodes_and_handles_never_reach_the_file_at_their_nid_test')
+             caught_by: 'stale_nodes_and_handles_never_reach_the_file_at_their_nid_test'),
+    Seed.new(fault: 'the checkpoint tick not sent again after its first', source: VOLUME,
+             anchor: 'case committed(ticked(State)) of',
+             replacement: 'case committed(State) of',
+             caught_by: 'an_unsynced_write_is_in_the_checkpoint_the_timer_takes_test_'),
+    Seed.new(fault: 'a checkpoint tick writing over a clean epoch', source: VOLUME,
+             anchor: 'case committed(ticked(State)) of',
+             replacement: 'case checkpoint(ticked(State)) of',
+             caught_by: 'an_idle_clean_volume_writes_nothing_test_')
   ].freeze
 
   def test_eunit_cases_pass
