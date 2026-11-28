@@ -11,6 +11,7 @@ require_relative 'bench_record'
 require_relative 'board_console'
 require_relative 'board_files'
 require_relative 'board_log'
+require_relative 'board_record'
 require_relative 'board_walk'
 require_relative 'boot_file'
 require_relative 'boot_partition'
@@ -22,6 +23,8 @@ require_relative 'native_bench'
 require_relative 'netboot'
 require_relative 'netboot_entry'
 require_relative 'output_directory'
+require_relative 'session_domain'
+require_relative 'system_bench'
 
 module Erx
   # A board run's walk (docs/design-bench.md, "The walk"): `tools/erx bench NAME --env
@@ -34,13 +37,21 @@ module Erx
   # an interruption included. The found pair's identity, what the board returns to, is read
   # from the found target when it is a stage Netboot made (return_identity).
   #
+  # A typed walk (docs/design-bench.md, "The program rows on the board") also does the
+  # walk's acts (BoardWalk::Act), each once: it types each step on the console, and asks
+  # for the reboot at each entry's end over ssh, run as a child while the console's read
+  # goes on and woken by ssh's end, typing CONSOLE_REBOOT when ssh fails.
+  #
   # Every byte of the board's that the run shows, from the console or from ssh, reaches
   # the output only through LineEscape; a boot name only selects an entry the host made.
+  # The run reads no key: an ssh identity is only ever a path in ssh's argument vector.
   class BoardRun
     ENVIRONMENT = BenchRecord::Environment.new(kind: 'pi4', model: nil, cpus: 4, system: 'erxos', details: {}).name
     LOG = 'console.log'
-    # What the walk types on the console when ssh cannot ask for the reboot.
-    CONSOLE_REBOOT = "reboot\r"
+    # What the walk types on the console when ssh cannot ask for the reboot: Ctrl-C, which
+    # discards a damaged request and ends a program still running, then reboot.
+    CONSOLE_REBOOT = "\x03reboot\r"
+    TYPED_MANY = 'a typed walk runs one set: the program table compares systems, and no paired typed walk has a consumer'
     QUEUE_LEFT = 'the served link names a queue an earlier run left; stage a build first'
     # The boot deadline's starting value (docs/design-bench.md, "The walk", item 5).
     BOOT_SECONDS = 180
@@ -49,8 +60,11 @@ module Erx
 
     # A set the walk boots: its boot set (Netboot::BootSet), the path of its build record,
     # the identity its banner names (BoardFiles::Identity, nil when unknown), the guest's
-    # deadline its root is built with and the root's flags (nil when not known).
-    Subject = Data.define(:set, :record, :identity, :deadline_seconds, :root_flags)
+    # deadline its root is built with, the root's flags (nil when not known), and whether
+    # its entries are typed (SystemBench::TypedSets).
+    Subject = Data.define(:set, :record, :identity, :deadline_seconds, :root_flags, :typed) do
+      def initialize(set:, record:, identity:, deadline_seconds:, root_flags:, typed: false) = super
+    end
     # A sensors' reading, named for when it was read: the board's bytes, or nil when ssh did
     # not answer with them.
     Reading = Data.define(:taken, :text)
@@ -59,28 +73,32 @@ module Erx
     Ran = Data.define(:directory, :queue, :walk, :before, :after)
 
     # The subject of a set BoardSets laid out (NativeBench::BoardSets::Laid).
-    def self.laid_subject(laid)
+    def self.laid_subject(laid, typed: false)
       Subject.new(set: Netboot.boot_set(File.dirname(laid.set.files), record: BootPartition::SET_RECORD),
                   record: laid.set.record,
                   identity: BoardFiles::Identity.new(build: laid.image.build_id, index: laid.image.index_hash),
-                  deadline_seconds: laid.deadline_seconds, root_flags: laid.root_flags)
+                  deadline_seconds: laid.deadline_seconds, root_flags: laid.root_flags, typed: typed)
     end
 
     # The subject of a set's directory given by --set: its banner's identity and its root's
     # flags are not known here, and its guest's deadline is the caller's: the landing
     # form's for a bench set, the plan's for a system set.
-    def self.directory_subject(directory, deadline_seconds: NativeBench::LANDING_DEADLINE_SECONDS)
+    def self.directory_subject(directory, deadline_seconds: NativeBench::LANDING_DEADLINE_SECONDS, typed: false)
       Subject.new(set: Netboot.boot_set(directory, record: BootPartition::SET_RECORD),
                   record: File.join(directory, BootPartition::SET_RECORD), identity: nil,
-                  deadline_seconds: deadline_seconds, root_flags: nil)
+                  deadline_seconds: deadline_seconds, root_flags: nil, typed: typed)
     end
 
     # The ssh calls of a run: `ssh -o BatchMode=yes ... -T -- DEST reboot` and the read of
     # /proc/sensors/status, each an argument vector, never a shell line, within
     # DEADLINE_SECONDS. BatchMode makes ssh fail at once where it would ask for a password,
-    # which no one at the run answers.
+    # which no one at the run answers. identity, a path, is handed to ssh as -i FILE -o
+    # IdentitiesOnly=yes and never opened here; without it ssh uses the developer's own
+    # configuration.
     class Ssh
       DEADLINE_SECONDS = 30
+      # How long a reboot's ssh, whose output has ended, is given to be reaped.
+      REAP_SECONDS = 2
       SENSORS = '/proc/sensors/status'
       # A reading larger than this is no reading.
       SENSOR_BYTES = 4096
@@ -92,16 +110,38 @@ module Erx
       # `reboot` with success while the board stays up, and nothing else, since SshHardening
       # forwards nothing of the user's. The residual is in TODO.md's security residuals.
       SSH = [*%w[ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-                 -o GlobalKnownHostsFile=/dev/null -T], *SshHardening::OPTIONS, '--'].freeze
+                 -o GlobalKnownHostsFile=/dev/null -T], *SshHardening::OPTIONS].freeze
 
-      def initialize(dest, spawn: Open3.method(:popen3), deadline: DEADLINE_SECONDS)
+      # A reboot asked over ssh, running: io, ssh's output, ends when it exits; until_at is
+      # its deadline on the run's clock.
+      Reboot = Data.define(:io, :waiter, :until_at) do
+        # Whether ssh ran the reboot: reaped once its output ended, stopped otherwise.
+        def finish
+          io.close unless io.closed?
+          return waiter.value.success? if waiter.join(REAP_SECONDS)
+
+          CodeSsh.stop(waiter)
+          false
+        end
+      end
+
+      def initialize(dest, identity: nil, spawn: Open3.method(:popen3), start: Open3.method(:popen2e), deadline: DEADLINE_SECONDS)
         @dest = CodeSsh.destination(dest)
+        @identity = identity ? ['-i', identity, '-o', 'IdentitiesOnly=yes'] : []
         @spawn = spawn
+        @start = start
         @deadline = deadline
       end
 
-      def reboot_argv = [*SSH, @dest, 'reboot']
-      def sensors_argv = [*SSH, @dest, 'cat', SENSORS]
+      def reboot_argv = [*SSH, *@identity, '--', @dest, 'reboot']
+      def sensors_argv = [*SSH, *@identity, '--', @dest, 'cat', SENSORS]
+
+      # The reboot asked as a child, at at on the run's clock (Reboot).
+      def start_reboot(at:)
+        stdin, output, waiter = @start.call(*reboot_argv)
+        stdin.close
+        Reboot.new(io: output, waiter: waiter, until_at: at + @deadline)
+      end
 
       # Whether ssh ran the reboot.
       def reboot = run(reboot_argv).first
@@ -160,6 +200,7 @@ module Erx
     # signed with the key at key; returns the walk (BoardFiles::Walk).
     def call(benchmark:, subjects:, runs:, key:)
       raise Error, 'bench: --runs is below 1' unless runs.is_a?(Integer) && runs.positive?
+      raise Error, "bench: #{TYPED_MANY}" if subjects.size > 1 && subjects.any?(&:typed)
 
       entries = Array.new(runs) { subjects }.flatten
       Netboot.locked(@link) do
@@ -190,7 +231,7 @@ module Erx
       directory = run_directory(benchmark)
       queue = queue_of(benchmark, entries, names, returning, queue_path)
       BoardFiles.write_queue(directory, queue)
-      state, interruption = served_walk(plan_of(entries, names, returning), directory, queue_path) { served = true }
+      state, interruption = served_walk(plan_of(benchmark, entries, names, returning), directory, queue_path) { served = true }
       restored = point_back(found, queue_path)
       [directory, queue, state, interruption, restored]
     ensure
@@ -220,11 +261,15 @@ module Erx
     def walk(plan, console)
       asked = reboot(console)
       state = BoardWalk.start(plan, at: @clock.call)
-      state = BoardWalk.step(plan, state, BoardWalk::Stop.new(ending: 'console_closed', at: @clock.call)) unless asked
+      state = closed(plan, state) unless asked
+      acted = 0
 
       until state.ended?
-        console.read(state.deadline).each do |event|
+        events = console.read([state.deadline, @rebooting&.until_at].compact.min, wake: @rebooting&.io)
+        state = settled(plan, state, console)
+        events.each do |event|
           state = BoardWalk.step(plan, state, event)
+          state, acted = act(plan, state, console, acted)
           break if state.ended?
         end
       end
@@ -232,6 +277,41 @@ module Erx
       [state, nil]
     rescue SignalException => e
       [BoardWalk.step(plan, state || BoardWalk.start(plan, at: @clock.call), BoardWalk::Stop.new(ending: 'interrupted', at: @clock.call)), e]
+    ensure
+      @rebooting&.finish
+      @rebooting = nil
+    end
+
+    def closed(plan, state) = BoardWalk.step(plan, state, BoardWalk::Stop.new(ending: 'console_closed', at: @clock.call))
+
+    # Does the state's act if it is one not yet done: types a step, or starts the reboot's
+    # ssh, ending one still outstanding; [the state, the last act's number done].
+    def act(plan, state, console, acted)
+      act = state.act
+      return [state, acted] if act.nil? || act.number <= acted
+
+      case act.kind
+      in :type then [console.type(act.text) ? state : closed(plan, state), act.number]
+      in :reboot
+        @rebooting&.finish
+        @rebooting = @shell.start_reboot(at: @clock.call)
+        [state, act.number]
+      end
+    end
+
+    # Once the outstanding reboot's ssh has ended, or its deadline passed: reaps it, and
+    # when it failed types CONSOLE_REBOOT; a console that cannot be written closes the walk.
+    def settled(plan, state, console)
+      return state unless @rebooting && (@rebooting.io.closed? || @clock.call >= @rebooting.until_at)
+
+      succeeded = @rebooting.finish
+      @rebooting = nil
+      return state if succeeded || state.ended?
+
+      typed = console.type(CONSOLE_REBOOT)
+      say(typed ? 'bench: ssh could not ask the board to reboot; the walk typed reboot on its console' :
+                  'bench: ssh could not ask the board to reboot, and the console could not be written')
+      typed ? state : closed(plan, state)
     end
 
     # Asks the board to reboot over ssh, or, when ssh cannot, by typing reboot on the
@@ -309,15 +389,20 @@ module Erx
       )
     end
 
-    def plan_of(entries, names, returning)
+    # The walk's plan; a typed walk's entries carry their steps (SystemBench.steps), each
+    # made from the entry's own name.
+    def plan_of(benchmark, entries, names, returning)
       # One end deadline for the walk: the longest guest deadline of its sets, so a paired
       # walk's shorter set waits as long as the longer.
       guest = entries.map(&:deadline_seconds).max
+      steps = (entries.zip(names).map { |entry, name| SystemBench.steps(benchmark, cpus: BoardRecord::CPUS, boot_name: name) } if
+        entries.any?(&:typed))
       BoardWalk::Plan.new(names: names, identities: entries.map(&:identity), return_identity: returning,
                           deadlines: BoardWalk::Deadlines.new(boot_seconds: BOOT_SECONDS,
                                                               end_seconds: guest + NativeBench::DEADLINE_MARGIN_SECONDS,
-                                                              return_seconds: BOOT_SECONDS),
-                          byte_limit: BoardLog.boot_bytes(names.size))
+                                                              return_seconds: BOOT_SECONDS,
+                                                              session_seconds: SessionDomain::SESSION_SECONDS),
+                          byte_limit: BoardLog.boot_bytes(names.size), steps: steps)
     end
 
     def reading(taken) = reading_of(taken, @shell.sensors)

@@ -21,16 +21,36 @@ module Erx
   # meets it. A run lasts at most the queue's length times the boot and end deadlines, plus
   # the return's.
   #
+  # A typed entry (docs/design-bench.md, "The program rows on the board", "The walk's
+  # typed entries") is one whose Plan has steps: the walk types each step once the banner
+  # it names is read, the session's command shell's or the Erlang shell's, and asks for
+  # the reboot at the run's done form or when a wait's deadline passes, which times the
+  # entry out and goes on. Each such wait has its own deadline: the session deadline for
+  # each banner and for the run's first naming line, the end deadline for the run's done
+  # form. What the run must do, type a line or ask for the reboot, is the state's act,
+  # numbered, so the run does each act once. Lines naming the typed entry the walk has just
+  # ended, read before the next banner, are that boot's tail: counted to it, read as
+  # nothing.
+  #
   # Each boot's bytes are held to the byte limit as BoardLog later slices them: a boot's own
   # bytes run to its last naming line, or the end line after it, and the bytes after that go
   # to whichever boot claims them next, the next entry's or, after the last entry, the last's.
   module BoardWalk
-    # The deadlines in seconds (docs/design-bench.md, "The walk", item 5).
-    Deadlines = Data.define(:boot_seconds, :end_seconds, :return_seconds)
+    # The deadlines in seconds (docs/design-bench.md, "The walk", item 5), and a typed
+    # entry's session deadline, nil for a walk of none.
+    Deadlines = Data.define(:boot_seconds, :end_seconds, :return_seconds, :session_seconds) do
+      def initialize(boot_seconds:, end_seconds:, return_seconds:, session_seconds: nil) = super
+    end
     # The walk's subject: the bench entries' boot names in queue order, the identity each
     # one's set's banner names (BoardFiles::Identity, nil when unknown), the found pair's
-    # return identity (nil when unknown), the deadlines, and a boot's byte limit.
-    Plan = Data.define(:names, :identities, :return_identity, :deadlines, :byte_limit)
+    # return identity (nil when unknown), the deadlines, a boot's byte limit, and each
+    # entry's steps (SystemBench::Step: after, :session or :erlang, and line), nil for a
+    # walk whose entries type nothing.
+    Plan = Data.define(:names, :identities, :return_identity, :deadlines, :byte_limit, :steps) do
+      def initialize(names:, identities:, return_identity:, deadlines:, byte_limit:, steps: nil) = super
+
+      def typed?(position) = !steps.nil? && !steps.fetch(position).empty?
+    end
 
     # What the console gives, each with the time it was read: a whole line, its text
     # classified by BoardLog.classify (nil for a line the walk does not read) and its bytes
@@ -41,15 +61,23 @@ module Erx
     Bytes = Data.define(:bytes, :at)
     Quiet = Data.define(:at)
     Stop = Data.define(:ending, :at)
+    # What the run must do for the walk: type text (kind :type) or ask the board to reboot
+    # (:reboot, text nil). number counts the walk's acts from 1, so the run does each once.
+    Act = Data.define(:number, :kind, :text)
 
     # phase is :waiting for the entry at position (the boot deadline), :running the entry
-    # at position (the end deadline), :returning after the last (the return deadline) or
-    # :ended. outcomes holds one BoardFiles outcome or nil (not yet decided) per entry;
-    # deadline is the instant the phase's deadline passes; bytes are the current boot's own,
-    # pending those read since its last own edge, and open whether an end line is still the
-    # current boot's; seen is the identity of a banner read while waiting; ending and
-    # returned are set once ended.
-    State = Data.define(:phase, :position, :outcomes, :deadline, :bytes, :pending, :open, :seen, :ending, :returned) do
+    # at position (the end deadline, or a typed entry's wait's), :returning after the last
+    # (the return deadline) or :ended. outcomes holds one BoardFiles outcome or nil (not yet
+    # decided) per entry; deadline is the instant the phase's deadline passes; bytes are the
+    # current boot's own, pending those read since its last own edge, and open whether an
+    # end line is still the current boot's; seen is the identity of a banner read while
+    # waiting; ending and returned are set once ended. For typed entries: wait is what the
+    # running entry waits for (:session or :erlang, the banner its next step is typed after;
+    # :run, the run's first naming line; :done, its done form), typed the steps typed of
+    # it, session whether the boot's session banner came since its banner, act the latest
+    # act, and tail the position of the ended entry whose boot is still the board's.
+    State = Data.define(:phase, :position, :outcomes, :deadline, :bytes, :pending, :open, :seen, :ending, :returned,
+                        :wait, :typed, :session, :act, :tail) do
       def ended? = phase == :ended
     end
 
@@ -59,13 +87,18 @@ module Erx
     def start(plan, at:)
       State.new(phase: :waiting, position: 0, outcomes: Array.new(plan.names.size).freeze,
                 deadline: at + plan.deadlines.boot_seconds, bytes: 0, pending: 0, open: false, seen: nil, ending: nil,
-                returned: nil)
+                returned: nil, wait: nil, typed: 0, session: false, act: nil, tail: nil)
     end
 
-    # The state after event.
+    # The state after event. A typed entry's deadline passing times it out and the walk
+    # goes on, so the event that showed the deadline passed is then read as any other.
     def step(plan, state, event)
       return state if state.ended?
-      return expire(state) if event.at >= state.deadline
+
+      if event.at >= state.deadline
+        expired = expire(plan, state, event.at)
+        return expired.ended? || event.is_a?(Quiet) ? expired : step(plan, expired, event)
+      end
 
       case event
       in Stop(ending:) then finish(state, ending)
@@ -96,10 +129,11 @@ module Erx
       end
     end
 
-    # The deadline of the phase has passed.
-    def expire(state)
+    # The deadline of the phase has passed, read at at.
+    def expire(plan, state, at)
       case state.phase
       in :waiting then finish(state, 'boot_deadline')
+      in :running if plan.typed?(state.position) then ended(plan, state, at, outcome: 'timed_out')
       in :running then finish(state, 'end_deadline')
       in :returning then finish(state, 'returned')
       end
@@ -108,7 +142,7 @@ module Erx
     # Counts a line's bytes into the boot they belong to (the module's comment).
     def count(plan, state, kept, bytes)
       claimed = kept&.kind == :naming && kept.name && plan.names.index(kept.name)
-      if claimed && claimed == state.position && state.phase == :running
+      if claimed && ((claimed == state.position && state.phase == :running) || claimed == state.tail)
         state.with(bytes: state.bytes + state.pending + bytes, pending: 0, open: true)
       elsif claimed && state.outcomes[claimed].nil? && claimed >= state.position
         state.with(bytes: state.pending + bytes, pending: 0, open: true)
@@ -134,6 +168,8 @@ module Erx
       in :banner then banner(plan, state, kept)
       in :end then kept.form == 'off' ? finish(state, 'halted') : state
       in :naming if kept.name then named(plan, state, plan.names.index(kept.name), kept.form, at)
+      in :session then banner_read(plan, state.with(session: true), :session, at)
+      in :erlang then banner_read(plan, state, :erlang, at)
       else state
       end
     end
@@ -141,34 +177,80 @@ module Erx
     def banner(plan, state, kept)
       identity = identity(kept)
       case state.phase
-      in :waiting then state.with(seen: identity)
+      in :waiting then state.with(seen: identity, session: false, tail: nil)
       in :returning then finish(state, 'returned', returned: returned(plan, identity))
       in :running then state
       end
     end
 
-    # A line naming the entry at index (nil for a name of no entry), with its form.
+    # A line naming the entry at index (nil for a name of no entry), with its form. While a
+    # typed entry runs, a name of no entry is its run's, changed on its way; a line naming
+    # the tail's entry is its boot's; both are read as nothing.
     def named(plan, state, index, form, at)
+      return state if index && index == state.tail
+      return state if index.nil? && state.phase == :running && plan.typed?(state.position)
       return finish(state, 'booted_again') if index.nil? || index < state.position || !state.outcomes[index].nil?
-      return state.phase == :running && form ? ended(plan, state, at) : state if index == state.position && state.phase == :running
+      return running_named(plan, state, form, at) if index == state.position && state.phase == :running
 
       outcomes = state.outcomes.dup
       outcomes[state.position] = 'ended_unseen' if state.phase == :running
       ((state.phase == :running ? state.position + 1 : state.position)...index).each { |skipped| outcomes[skipped] = 'not_run' }
       begun = state.with(phase: :running, position: index, outcomes: outcomes.freeze, deadline: at + plan.deadlines.end_seconds,
-                         seen: nil)
+                         seen: nil, tail: nil)
+      return typed_begun(plan, begun, at) if plan.typed?(index)
+
       form ? ended(plan, begun, at) : begun
     end
 
-    # The running entry has ended: the boot deadline starts for the next, or the return
-    # deadline after the last.
-    def ended(plan, state, at)
+    # A line naming the running entry: a bench entry's done or deadline form ends it; a
+    # typed entry's is its run's first naming line, which starts the end deadline, or its
+    # run's form, which ends it, once its last step was typed.
+    def running_named(plan, state, form, at)
+      return form ? ended(plan, state, at) : state unless plan.typed?(state.position)
+
+      case [state.wait, form]
+      in [:run | :done, String] then ended(plan, state, at)
+      in [:run, nil] then state.with(wait: :done, deadline: at + plan.deadlines.end_seconds)
+      else state
+      end
+    end
+
+    # A typed entry has begun: its first step is typed now if its boot's session banner
+    # came since the boot's banner, or once it comes.
+    def typed_begun(plan, state, at)
+      waiting = state.with(wait: :session, typed: 0, deadline: at + plan.deadlines.session_seconds)
+      state.session ? typed_step(plan, waiting, at) : waiting
+    end
+
+    # A banner of kind read: the running typed entry's next step is typed if it waits for it.
+    def banner_read(plan, state, kind, at)
+      return state unless state.phase == :running && plan.typed?(state.position) && state.wait == kind
+
+      typed_step(plan, state, at)
+    end
+
+    # The running typed entry's next step typed: the walk then waits within the session
+    # deadline for the banner the step after names, or for the run's first naming line.
+    def typed_step(plan, state, at)
+      steps = plan.steps.fetch(state.position)
+      following = steps[state.typed + 1]
+      state.with(act: act(state, :type, steps.fetch(state.typed).line), typed: state.typed + 1,
+                 wait: following ? following.after : :run, deadline: at + plan.deadlines.session_seconds)
+    end
+
+    def act(state, kind, text = nil) = Act.new(number: (state.act&.number || 0) + 1, kind: kind, text: text)
+
+    # The running entry has ended, with outcome: the boot deadline starts for the next, or
+    # the return deadline after the last. A typed entry's boot is the walk's to end: the
+    # reboot is asked, and its late lines are the tail until the next banner.
+    def ended(plan, state, at, outcome: 'ended')
       outcomes = state.outcomes.dup
-      outcomes[state.position] = 'ended'
+      outcomes[state.position] = outcome
+      after = plan.typed?(state.position) ? state.with(act: act(state, :reboot), wait: nil, session: false, tail: state.position) : state
       if state.position == plan.names.size - 1
-        state.with(phase: :returning, outcomes: outcomes.freeze, deadline: at + plan.deadlines.return_seconds)
+        after.with(phase: :returning, outcomes: outcomes.freeze, deadline: at + plan.deadlines.return_seconds)
       else
-        state.with(phase: :waiting, position: state.position + 1, outcomes: outcomes.freeze,
+        after.with(phase: :waiting, position: state.position + 1, outcomes: outcomes.freeze,
                    deadline: at + plan.deadlines.boot_seconds)
       end
     end
@@ -214,7 +296,7 @@ module Erx
       "#{waited}; a banner of another build, #{seen.build} index #{seen.index}, came: the board runs it until it is reset"
     end
 
-    private_class_method :expire, :count, :limited, :read, :banner, :named, :ended, :finish, :identity, :returned,
-                         :returned_said, :boot_deadline_said
+    private_class_method :expire, :count, :limited, :read, :banner, :named, :running_named, :typed_begun, :banner_read,
+                         :typed_step, :act, :ended, :finish, :identity, :returned, :returned_said, :boot_deadline_said
   end
 end

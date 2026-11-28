@@ -5,6 +5,7 @@
 require_relative 'bench_measurement'
 require_relative 'bench_record'
 require_relative 'board_files'
+require_relative 'console_lines'
 require_relative 'error'
 require_relative 'native_bench'
 
@@ -35,11 +36,18 @@ module Erx
     UNNAMED = 'no line of the log names its boot'
     CUT = 'the log ends before its boot did'
     UNSEEN = 'the end of its boot was not seen'
+    LEFT = 'the console line left the root session'
+    TIMED_OUT = 'the walk gave up on the run at a deadline'
+    NO_WALK = 'the walk has no outcome for it'
+    # The kinds of line that are no edge: a typed entry's banners and the console's close,
+    # which only a typed entry's judge reads.
+    MARKS = %i[session erlang close].freeze
 
-    # A line the reader keeps, an edge or a guest line, with the byte offset just past its
-    # line end. kind is :naming (name nil when broken), :banner, :end or :guest; form is a
-    # naming line's done or deadline, or how the machine ended; text is kept for a banner
-    # and a guest line.
+    # A line the reader keeps, an edge, a mark or a guest line, with the byte offset just
+    # past its line end. kind is :naming (name nil when broken), :banner, :end or :guest,
+    # or a mark (MARKS): :session, a session's command shell's banner, :erlang, the Erlang
+    # shell's, or :close, a line holding the console's close; form is a naming line's done
+    # or deadline, or how the machine ended; text is kept for a banner and a guest line.
     Kept = Data.define(:kind, :stop, :name, :form, :text)
     # What the log holds of one queued boot name: the indexes in the kept lines of its
     # naming lines, their end forms, its guest lines, and whether it booted twice.
@@ -66,6 +74,10 @@ module Erx
     # The log read: one Boot per bench entry in position order, and what the board
     # booted after the last (BoardFiles::Returned), the walk's when it has one.
     Read = Data.define(:boots, :returned)
+    # What a typed set's entries ask (docs/design-bench.md, "The program rows on the
+    # board", "The judge"): asked turns an entry's boot name into its Asked, whose
+    # arguments end with that name. A typed entry is judged only with the walk's outcome.
+    Typed = Data.define(:asked)
 
     module_function
 
@@ -133,12 +145,15 @@ module Erx
     # The Kept line of text, a log line without its end, whose bytes end at stop, or nil
     # for a line the reader does not keep; the walk reads the console's lines through it too.
     def classify(text, stop)
-      if NativeBench::NAMING_HEAD.match?(text)
+      if ConsoleLines::CLOSE.match?(text) then Kept.new(kind: :close, stop: stop, name: nil, form: nil, text: nil)
+      elsif NativeBench::NAMING_HEAD.match?(text)
         found = NativeBench::NAMING_LINE.match(text)
         Kept.new(kind: :naming, stop: stop, name: found&.[](:name), form: found&.[](:form), text: nil)
       elsif BANNER.match?(text) then Kept.new(kind: :banner, stop: stop, name: nil, form: nil, text: text)
       elsif (ending = NativeBench::MACHINE_END_LINE.match(text)) then Kept.new(kind: :end, stop: stop, name: nil, form: ending[:how], text: nil)
       elsif NativeBench::GUEST_LINE.match?(text) then Kept.new(kind: :guest, stop: stop, name: nil, form: nil, text: text)
+      elsif text == ConsoleLines::SESSION_BANNER then Kept.new(kind: :session, stop: stop, name: nil, form: nil, text: nil)
+      elsif ConsoleLines::ERLANG_BANNER.match?(text) then Kept.new(kind: :erlang, stop: stop, name: nil, form: nil, text: nil)
       end
     end
 
@@ -155,6 +170,7 @@ module Erx
       pending = []
       kept.each_with_index do |line, index|
         next pending << line.text if line.kind == :guest
+        next if MARKS.include?(line.kind)
 
         guest[open].concat(pending) if open && line.name == open
         pending = []
@@ -178,7 +194,7 @@ module Erx
       last = named.naming.last
       return 0 if last.nil?
 
-      ending = kept.drop(last + 1).take_while { |line| line.kind != :banner && !(line.kind == :naming && line.name) }
+      ending = kept.drop(last + 1).reject { |line| MARKS.include?(line.kind) }.take_while { |line| line.kind != :banner && !(line.kind == :naming && line.name) }
                    .find { |line| line.kind == :end }
       (ending || kept[last]).stop
     end
@@ -191,11 +207,48 @@ module Erx
                         cells: BenchMeasurement.rejected(asked, reason: TWICE), refused: [TWICE], own: nil)
       end
 
+      return typed(entry, slice, kept: kept, named: named, asked: asked.asked.call(entry.name), outcome: outcome, walk: walk) if
+        asked.is_a?(Typed)
+
       stopped = walk.ending if outcome == 'stopped'
       judged = BenchMeasurement.boot(named.guest, asked, timed_out: ended == 'deadline' || stopped == 'end_deadline',
                                                          not_run: not_run(kept, named, ended: ended, outcome: outcome, stopped: stopped))
       Boot.new(entry: entry, log: slice, ended: ended, outcome: outcome, clock: judged.fetch(:clock), cells: judged.fetch(:cells),
                refused: judged.fetch(:refused), own: nil)
+    end
+
+    # A typed entry's boot, judged only through what came back (docs/design-bench.md, "The
+    # program rows on the board", "The judge"): its lines reach the judge only when the
+    # walk saw its run end and the console line never left root's session between the
+    # boot's first session banner and the run's done form; a timed_out entry's cells are
+    # timed_out whatever lines came, and any other outcome leaves them not_run for the
+    # walk's reason.
+    def typed(entry, slice, kept:, named:, asked:, outcome:, walk:)
+      cells, refused = case outcome
+                       in 'ended' if left?(kept, named) then [BenchMeasurement.rejected(asked, reason: LEFT), [LEFT]]
+                       in 'ended'
+                         judged = BenchMeasurement.boot(named.guest, asked)
+                         return Boot.new(entry: entry, log: slice, ended: 'done', outcome: outcome, clock: judged.fetch(:clock),
+                                         cells: judged.fetch(:cells), refused: judged.fetch(:refused), own: nil)
+                       in 'timed_out' then [BenchMeasurement.rejected(asked, reason: TIMED_OUT, status: 'timed_out'), []]
+                       in nil then [BenchMeasurement.rejected(asked, reason: NO_WALK, status: 'not_run'), []]
+                       else
+                         reason = not_run(kept, named, ended: nil, outcome: outcome, stopped: (walk.ending if outcome == 'stopped'))
+                         [BenchMeasurement.rejected(asked, reason: reason, status: 'not_run'), []]
+                       end
+      ended = %w[deadline done].find { |form| named.forms.include?(form) }
+      Boot.new(entry: entry, log: slice, ended: ended, outcome: outcome, clock: nil, cells: cells, refused: refused, own: nil)
+    end
+
+    # Whether the console's close lies between the boot's first session banner, the first
+    # after the banner its first naming line follows, and the run's done form, or its last
+    # naming line when no done form came.
+    def left?(kept, named)
+      first = named.naming.first
+      start = (first.downto(0).find { |index| kept[index].kind == :banner } || -1) + 1
+      done = named.naming.zip(named.forms).find { |_, form| form == 'done' }&.first || named.naming.last
+      session = (start...done).find { |index| kept[index].kind == :session }
+      !session.nil? && (session...done).any? { |index| kept[index].kind == :close }
     end
 
     # The reason an unreported cell of the entry is not_run: no naming line, the walk's
@@ -205,7 +258,7 @@ module Erx
       return UNNAMED if named.naming.empty?
       return BenchMeasurement::NOT_RUN if ended
       return BoardFiles::STOPPED_BY[stopped] if BoardFiles::STOPPED_BY.key?(stopped)
-      return UNSEEN if outcome == 'ended_unseen' || kept.drop(named.naming.last + 1).any? { |line| line.kind != :guest }
+      return UNSEEN if outcome == 'ended_unseen' || kept.drop(named.naming.last + 1).any? { |line| line.kind != :guest && !MARKS.include?(line.kind) }
 
       CUT
     end
@@ -224,6 +277,6 @@ module Erx
       BoardFiles::Returned.new(status: 'unexpected', identity: identity)
     end
 
-    private_class_method :kept, :named, :own, :stop, :boot, :not_run, :returned
+    private_class_method :kept, :named, :own, :stop, :boot, :typed, :left?, :not_run, :returned
   end
 end

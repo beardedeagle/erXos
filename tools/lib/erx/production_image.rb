@@ -5,6 +5,7 @@
 require 'digest'
 require 'fileutils'
 require 'json'
+require_relative 'console_lines'
 require_relative 'abi'
 require_relative 'boot_file'
 require_relative 'boot_partition'
@@ -994,8 +995,8 @@ module Erx
       CTRL_G = "\a"
       ESC = "\e"
       CTRL_G_MENU = /\Aerx_console: Ctrl-G menu\r*\n\z/n
-      MENU_LEFT = /\e\\\e\[0m\r*\n\z/n
-      ERLANG_SHELL = { name: 'erlang-shell', pattern: /\AEshell V/n, seconds: 60 }.freeze
+      MENU_LEFT = /#{ConsoleLines::CLOSE.source}\r*\n\z/n
+      ERLANG_SHELL = { name: 'erlang-shell', pattern: ConsoleLines::ERLANG_BANNER, seconds: 60 }.freeze
       # The Erlang shell's prompt, `N> ` or `(node)N> `, at the start of a line if it
       # printed one there: what it prints first after a line typed ahead of its prompt
       # may follow the prompt on its line.

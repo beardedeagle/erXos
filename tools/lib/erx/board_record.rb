@@ -37,6 +37,8 @@ module Erx
   module BoardRecord
     # The board every walk runs on (docs/design-bench.md, "Running on the Raspberry Pi 4").
     CPUS = 4
+    # A typed walk's outcomes are its entries' only end (BoardLog.typed).
+    UNWALKED = 'a typed walk is imported only with its walk.json'
 
     # What a set's record holds of the set: its environment, its subject, what its boots
     # ask (BenchMeasurement::Asked), and the ARM clock its config.txt set (CardSettings),
@@ -140,10 +142,14 @@ module Erx
 
     # What a set's boots ask of benchmark, the one function the live walk's record and the
     # import share: a Linux set asks erx_peer_bench's counterparts, a benchmark SystemBench
-    # declares asks what its system set's plan runs, and every other erXos set asks the
-    # native bench image's cells with its calibration pair.
+    # declares asks what its system set's plan runs, a typed benchmark's erXos set asks
+    # of each entry its run's cells and words with the entry's name (BoardLog::Typed), and
+    # every other erXos set asks the native bench image's cells with its calibration pair.
     def asked(benchmark, linux:)
       return PeerBench.asked(benchmark, cpus: CPUS, clock: 'counter') if linux
+      if SystemBench.typed?(benchmark)
+        return BoardLog::Typed.new(asked: ->(name) { SystemBench.typed_asked(benchmark, cpus: CPUS, boot_name: name) })
+      end
       return SystemBench.asked(benchmark) if SystemBench.declared?(benchmark)
 
       NativeBench.asked(BenchSuite.benchmark(benchmark), cpus: CPUS)
@@ -154,6 +160,7 @@ module Erx
     # what each set's boots ask of the queue's benchmark at the landing profile.
     def recorded(log, queue:, walk:, readings:, started_by:)
       sets = queue.sets.map { |boot_set| set(boot_set, benchmark: queue.benchmark) }
+      raise Error, "board record: #{UNWALKED}" if walk.nil? && sets.any? { |set| set.asked.is_a?(BoardLog::Typed) }
       read = BoardLog.read(log, queue: queue, asked: sets.map(&:asked), walk: walk)
       yield read if block_given?
       records(read, sets: sets, run: run(queue: queue, walk: walk, read: read, readings: readings, started_by: started_by,

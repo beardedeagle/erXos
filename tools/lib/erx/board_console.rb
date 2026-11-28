@@ -20,8 +20,11 @@ module Erx
   # A line longer than that is cut there and never handed on; it and the rest of it, to
   # its newline, are handed on only as bytes, so the walk still holds them to the boot's
   # byte limit. At most one line's bytes are held between reads. A run types on the
-  # console only constant keys: reboot when ssh could not ask for it, and L4Re's run the
-  # kernel debugger's reboot (type).
+  # console only its own text: reboot when ssh could not ask for it, a typed entry's steps,
+  # and L4Re's run the kernel debugger's reboot (type), each in pieces of at most
+  # TYPE_PIECE bytes, TYPE_PAUSE_SECONDS apart, since the board's mini UART holds eight
+  # bytes and its line has no flow control (docs/design-bench.md, "The program rows on the
+  # board", "Pacing"). Prompts end no line, so they never reach the walk.
   #
   # Every byte is the board's and untrusted: the console only classifies lines (with
   # BoardLog.classify, or the run's own classifier) and counts them; it shows none.
@@ -29,6 +32,8 @@ module Erx
     BAUD = 115_200
     CHUNK = 4096
     CONNECT_SECONDS = 10
+    TYPE_PIECE = 8
+    TYPE_PAUSE_SECONDS = 0.02
     # HOST is a name, an IPv4 address, or an IPv6 address in brackets; either alternative
     # sets the one group host.
     TCP_ENDPOINT = /\Atcp:(?:\[(?<host>[^\[\]]+)\]|(?<host>[^\[\]:]+)):(?<port>[0-9]{1,5})\z/
@@ -93,9 +98,12 @@ module Erx
     end
 
     # classify turns a line into what the walk keeps of it (BoardLog.classify, or L4Re's
-    # run's L4ReBoard.classify), or nil for a line it does not keep.
-    def initialize(io, log:, clock:, line_bytes: BenchMeasurement::LINE_BYTES, classify: BoardLog.method(:classify))
+    # run's L4ReBoard.classify), or nil for a line it does not keep; pause sleeps between
+    # the pieces type writes.
+    def initialize(io, log:, clock:, line_bytes: BenchMeasurement::LINE_BYTES, classify: BoardLog.method(:classify),
+                   pause: Kernel.method(:sleep))
       @io = io
+      @pause = pause
       @classify = classify
       @log = log
       @clock = clock
@@ -107,10 +115,14 @@ module Erx
 
     # The events of the console's next read, waiting no later than until (the clock's
     # seconds): its whole lines and cut bytes, [Quiet] when nothing came by then, or
-    # [Stop] when the console closed.
-    def read(until_at)
+    # [Stop] when the console closed. wake, an outstanding ssh's output pipe, is waited on
+    # too: what it gives is dropped, and at its end it is closed, which tells the run ssh
+    # has exited however quiet the console is; that read gives no events.
+    def read(until_at, wake: nil)
       wait = until_at - @clock.call
-      return [BoardWalk::Quiet.new(at: @clock.call)] unless wait.positive? && @io.wait_readable(wait)
+      ready = wait.positive? ? IO.select([@io, *wake], nil, nil, wait)&.first : nil
+      return [BoardWalk::Quiet.new(at: @clock.call)] unless ready
+      return woken(wake) unless ready.include?(@io)
 
       chunk = @io.read_nonblock(CHUNK, exception: false)
       return [] if chunk == :wait_readable
@@ -123,9 +135,14 @@ module Erx
       [BoardWalk::Stop.new(ending: 'console_closed', at: @clock.call)]
     end
 
-    # Writes bytes, a few, to the board whole without waiting; whether it could.
+    # Writes bytes, a short line, to the board in pieces of at most TYPE_PIECE bytes,
+    # TYPE_PAUSE_SECONDS apart, stopping at the first piece that cannot be written whole;
+    # whether every piece was.
     def type(bytes)
-      @io.write_nonblock(bytes, exception: false) == bytes.bytesize
+      bytes.b.scan(/.{1,#{TYPE_PIECE}}/mn).each_with_index.all? do |piece, index|
+        @pause.call(TYPE_PAUSE_SECONDS) if index.positive?
+        @io.write_nonblock(piece, exception: false) == piece.bytesize
+      end
     rescue SystemCallError, IOError
       false
     end
@@ -136,6 +153,15 @@ module Erx
     end
 
     private
+
+    # Drops what wake gives, closing it at its end; no events.
+    def woken(wake)
+      wake.close if wake.read_nonblock(CHUNK, exception: false).nil?
+      []
+    rescue SystemCallError, IOError
+      wake.close
+      []
+    end
 
     # chunk's pieces, each ending at a newline but perhaps the last, as events.
     def events(chunk, at:)

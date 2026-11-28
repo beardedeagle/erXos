@@ -33,7 +33,7 @@ class BoardRunTest < Minitest::Test
       @count = 0
     end
 
-    def read(_until_at)
+    def read(_until_at, wake: nil)
       @count += 1
       raise Interrupt if @count == @interrupt_at
 
@@ -174,7 +174,7 @@ class BoardRunTest < Minitest::Test
     assert_equal [], @console.typed
     @shell = Shell.new([], true)
     assert_equal 'returned', walk_board.ending
-    assert_equal ["reboot\r"], @console.typed
+    assert_equal ["\x03reboot\r"], @console.typed
     assert_includes @out, 'bench: ssh could not ask the board to reboot; the walk typed reboot on its console; ' \
                           'if the board does not restart, reset it by hand within the boot deadline'
   end

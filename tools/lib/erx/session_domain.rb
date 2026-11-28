@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # frozen_string_literal: true
 
+require_relative 'console_lines'
 require_relative 'crash_frame'
 require_relative 'error'
 require_relative 'fiasco'
@@ -101,7 +102,7 @@ module Erx
     # with one CPU takes seconds to reach.
     SESSION_SECONDS = 120
     # The banner of a session's command shell (erx_shell:server/1), which names no erl.
-    SESSION_SHELL_BANNER = 'rc: the command shell; exit ends it'
+    SESSION_SHELL_BANNER = ConsoleLines::SESSION_BANNER
     # How many numbered lines the burst writes, each `NNNN ` and 58 x's: 64 bytes with its
     # newline, 64 KiB in all.
     BURST_LINES = 1024

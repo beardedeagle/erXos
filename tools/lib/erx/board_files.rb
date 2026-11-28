@@ -105,8 +105,9 @@ module Erx
 
     # How a walk ended (docs/design-bench.md, "The walk"), and what each entry was to it:
     # ended, its done or deadline line read; ended_unseen, the next entry began before its
-    # end line; stopped, running when the walk ended for the walk's ending; not_run, never
-    # begun.
+    # end line; timed_out, a typed entry whose wait passed its deadline, after which the
+    # walk asked for the reboot and went on; stopped, running when the walk ended for
+    # the walk's ending; not_run, never begun.
     ENDINGS = %w[returned booted_again halted end_deadline boot_deadline byte_limit console_closed interrupted].freeze
     # The endings that can stop an entry while it runs: the end deadline, whose entry's
     # unreported cells are timed_out, and these, whose entry's are not_run for the reason.
@@ -116,7 +117,7 @@ module Erx
                    'console_closed' => 'the walk ended: the console closed',
                    'interrupted' => 'the walk ended: the run was interrupted' }.freeze
     STOPPING = ['end_deadline', *STOPPED_BY.keys].freeze
-    OUTCOMES = %w[ended ended_unseen stopped not_run].freeze
+    OUTCOMES = %w[ended ended_unseen timed_out stopped not_run].freeze
 
     # A walk's outcomes: one per bench entry in position order, its ending, restored
     # (whether the link named the found target again, on the host), and returned.
