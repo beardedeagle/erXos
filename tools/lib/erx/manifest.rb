@@ -2105,16 +2105,21 @@ module Erx
       # service named ble.
       def ble_service?(service_row) = service_row.fetch('interface') == fetch_interface('ble')
 
-      # The quantities of a facet row the build derives for a service of interface: those
-      # its ABI file's quantity lines give (docs/design-abi.md, "Services, facets and their
-      # parameter schemas"), every one of them required, and queue, which resolves to
-      # system_queue as a source row's does when it states none.
+      # The quantities of a facet row the build derives for a service of interface: all
+      # its interface's (grant_quantities), and queue, which resolves to system_queue as a
+      # source row's does when it states none.
       def derived_quantities(interface, name)
-        declared = @codec.schema.services.find { |service| service.fetch(:number) == interface }&.fetch(:quantities) || {}
-        missing = ABI::Contracts::FACET_QUANTITIES - declared.keys
-        invalid("services names #{name}, whose interface declares no #{missing.join(', ')}", 'apps.services') unless
-          missing.empty?
-        declared.merge('queue' => number(@source.machine, 'system_queue'))
+        grant_quantities(interface) do |key|
+          invalid("services names #{name}, whose interface declares no #{key}", 'apps.services')
+        end.merge('queue' => number(@source.machine, 'system_queue'))
+      end
+
+      # A grant's quantities, the one rule for every facet row (docs/design-abi.md,
+      # "Services, facets and their parameter schemas"): each that stated gives, else its
+      # interface's quantity line; refuse is called with each key neither gives.
+      def grant_quantities(interface, stated = {}, &refuse)
+        declared = service_declaration(interface)&.fetch(:quantities) || {}
+        ABI::Contracts::FACET_QUANTITIES.to_h { |key| [key, stated.fetch(key) { declared.fetch(key) { refuse.call(key) } }] }
       end
 
       # The well-known services' derived rows (docs/design-packaging.md, "The apps row";
@@ -2591,7 +2596,8 @@ module Erx
       # (check_network_grants), and the files, inspect and code receivers' floors property
       # 16's (check_files_grants, check_inspect_grants, check_code_grants). Each facet's parameters are resolved
       # against its service's declarations (facet_parameters), and its operations against
-      # its interface's (facet_operations). Answers the sorted rows, each with its
+      # its interface's (facet_operations), and each quantity a row leaves out is its
+      # interface's (facet_quantities). Answers the sorted rows, each with its
       # operations and parameters spans, the facet_operations and facet_parameters tables
       # and each row's resolved parameter values, by key name, in the rows' order.
       def normalize_facets(services, tables, app_services)
@@ -2600,7 +2606,7 @@ module Erx
           token = one(record, 'service')
           index = services.index { |service| !token.quoted && "@service.#{service.name}" == token.value }
           invalid('facet names a service the manifest does not contain', 'facet.service') unless index
-          facet_row(record, index, tables.fetch('sessions'))
+          facet_row(record, index, service_rows.fetch(index).fetch('interface'), tables.fetch('sessions'))
         end
         known = well_known_facets(tables)
         asked = app_service_facets(tables, app_services)
@@ -3529,7 +3535,16 @@ module Erx
         principal && sessions.index { |row| row.fetch('principal') == principal }
       end
 
-      def facet_row(record, service, sessions)
+      # A source facet row's quantities (grant_quantities over those it states).
+      def facet_quantities(record, interface)
+        stated = ABI::Contracts::FACET_QUANTITIES.select { |key| record.properties.key?(key) }
+                                                  .to_h { |key| [key, number(record, key)] }
+        grant_quantities(interface, stated) do |key|
+          invalid("facet #{record.name} states no #{key} and its interface declares none", "facet.#{key}")
+        end
+      end
+
+      def facet_row(record, service, interface, sessions)
         name = record.properties.key?('name') ? text(record, 'name') : record.name.b
         invalid('facet name is not a system identifier', 'facet.name') unless name.match?(Frontend::IDENTIFIER)
         queue = record.properties.key?('queue') ? number(record, 'queue') : number(@source.machine, 'system_queue')
@@ -3537,7 +3552,7 @@ module Erx
         { 'name' => name, 'grantee_kind' => kind, 'grantee' => index,
           'service' => service,
           'operations' => { 'table' => 'facet_operations', 'first' => 0, 'count' => 0 },
-          'queue' => queue }.merge(ABI::Contracts::FACET_QUANTITIES.to_h { |key| [key, number(record, key)] })
+          'queue' => queue }.merge(facet_quantities(record, interface))
       end
 
       # What the check cannot honour on Fiasco, refused once properties 2, 10 and 11 hold

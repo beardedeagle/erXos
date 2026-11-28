@@ -10,8 +10,9 @@
 # address. ble_grant is its grant checker: the service of this interface is named ble and
 # served by a configured domain, no grant goes to the system domain, and every name is a
 # service abi/gatt declares. Its
-# quantities are those of the app template's row the build derives when the apps row
-# names ble (docs/design-packaging.md, "The apps row"): a request of at most 1,024
+# quantities are the default of every ble grant: the app template's row the build
+# derives when the apps row names ble (docs/design-packaging.md, "The apps row") and
+# each manifest row that leaves one out take them (docs/design-abi.md): a request of at most 1,024
 # octets, above the largest a handler makes, a set or notify of the largest value
 # abi/gatt declares, 244 octets, with its term's framing; 16 in flight, a handler's
 # notifies to its links and its answers to their writes; the reductions and period

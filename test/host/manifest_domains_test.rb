@@ -204,6 +204,28 @@ class ManifestDomainsTest < Minitest::Test
     assert_equal [1, 0], rows(view, 'boot_order').map { |row| row.fetch('domain') }
   end
 
+  # A facet row states a quantity only to override its interface's: each one it leaves
+  # out is its interface's declaration (docs/design-abi.md, "Services, facets and their
+  # parameter schemas"), so a ble grant's heap is abi/services/ble.txt's alone. Service
+  # b, of an interface that declares none, sorts first, so a row read from the wrong
+  # service is refused.
+  def test_a_facet_row_takes_each_quantity_it_leaves_out_from_its_interface
+    source = @source + service('b', '@domain.alpha') + "service ble\n  server @domain.beta\n  interface ble\n" \
+                       "facet ble\n  grantee @domain.alpha\n  service @service.ble\n  operations none\n" \
+                       "  max_request 512\n  parameter services \"nus\"\n"
+    view = @codec.open('manifest', admit(source).bytes)
+    declared = @codec.schema.services.find { |service| service.fetch(:name) == 'ble' }.fetch(:quantities)
+    assert_equal declared.merge('max_request' => 512),
+                 rows(view, 'facets').fetch(0).slice(*Erx::ABI::Contracts::FACET_QUANTITIES)
+  end
+
+  # An interface that declares no quantity leaves its facet rows to state it.
+  def test_a_quantity_neither_the_row_nor_its_interface_states_is_refused
+    source = @source + service('b', '@domain.beta') +
+             facet('ab', '@domain.alpha', '@service.b').sub("  max_heap_size 1\n", '')
+    refused(Erx::Manifest::Invalid, 'facet.max_heap_size', source, message: /interface declares none/)
+  end
+
   # The system domain takes no facet of its own service. That one grantee takes one
   # facet of a service name, since the registry installs a facet under its service's
   # name, is the boot view's to judge (test/host/dom_planner_test.rb).

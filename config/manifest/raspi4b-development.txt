@@ -290,8 +290,8 @@ start ntpd
 # one, with the start row, is what lets ble_grant grant ble to its template: one session,
 # and so one handler of nus, at a time. The template's release is bleuart's
 # (ReleaseFiles::RELEASE_SCRIPTS), whose -eval starts erx_bleuart, the handler of nus.
-# bleuart_ble grants the Bluetooth domain's service nus alone, with the Bumble echo's
-# limits (tools/lib/erx/bt_domain.rb); bleuart_login grants the login service's
+# bleuart_ble grants the Bluetooth domain's service nus alone, at the ble interface's
+# own limits (abi/services/ble.txt); bleuart_login grants the login service's
 # root_line alone, on root's session's tty_line, with room for one row in the login
 # service's table, at the login interface's own limits; the manifest check refuses root_line in a release manifest. The start row runs it at boot on a builder's own card
 # and packs it off on the published card (published_enable NO).
@@ -312,11 +312,6 @@ facet bleuart_ble
   grantee @session.bleuart
   service @service.ble
   operations none
-  max_request 1024
-  in_flight 16
-  reductions 100000
-  period_ns 1000000000
-  max_heap_size 262144
   parameter services "nus"
 facet bleuart_login
   name "login"

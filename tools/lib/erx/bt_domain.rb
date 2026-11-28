@@ -132,9 +132,9 @@ module Erx
     # handler (docs/design-bluetooth.md, "The bond check"): the grant names it so the
     # Bluetooth domain serves it, and the echo attaches nus alone. The domain service makes it by introducing the two
     # domains, so the echo's limits allow one connection (the Bluetooth domain's already
-    # allow one) and the machine's max_connections grows by ECHO_CONNECTIONS (manifest). The request
-    # bound, 1,024 octets, is above the largest request a handler makes, a notify of tx's
-    # 244 octets with its term's framing; 16 may be in flight.
+    # allow one) and the machine's max_connections grows by ECHO_CONNECTIONS (manifest). Its
+    # quantities are the ble interface's, which abi/services/ble.txt states and the row
+    # leaves out.
     # The connections the echo domain's one facet, ble for nus and bondcheck, adds to the machine's
     # max_connections (manifest).
     ECHO_CONNECTIONS = 1
@@ -170,11 +170,6 @@ module Erx
         grantee @domain.#{ECHO_DOMAIN}
         service @service.ble
         operations none
-        max_request 1024
-        in_flight 16
-        reductions 100000
-        period_ns 1000000000
-        max_heap_size 262144
         parameter services "nus"
         parameter services "bondcheck"
     ROWS

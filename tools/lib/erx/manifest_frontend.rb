@@ -80,7 +80,9 @@ module Erx
         'system_image' => %w[input]
       }.freeze
       OPTIONAL = { 'machine' => %w[system_args boot_timeout_s], 'domain' => %w[args env], 'session' => %w[args env], 'service' => %w[name],
-                   'facet' => %w[name queue], 'image' => %w[salt], 'window' => %w[partition drive],
+                   # A facet row's quantities default to its interface's (manifest.rb, facet_quantities).
+                   'facet' => %w[name queue max_request in_flight reductions period_ns max_heap_size],
+                   'image' => %w[salt], 'window' => %w[partition drive],
                    'start' => %w[enable published_enable display restarts restart_period_s],
                    'apps' => %w[services max gatt], 'package' => %w[enable], 'display' => %w[palette] }.freeze
       # The declarations that carry no source alias: the one machine, the one apps row

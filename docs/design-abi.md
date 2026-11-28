@@ -1915,16 +1915,16 @@ HELPER`.
   cannot extend its deadline.
 * A `quantity KEY VALUE` line gives one of a facet row's quantities
   (`max_request`, `in_flight`, `reductions`, `period_ns`,
-  `max_heap_size`), positive and at most once each, for the facet rows
-  the build derives rather than a source states: an app's rows, which
+  `max_heap_size`), positive and at most once each. It is the
+  default for every grant of the interface: an app's rows, which
   [design-packaging.md](design-packaging.md#the-apps-row) derives from
   the `apps` row, take each quantity from their service's declaration,
   and the manifest check refuses an `apps` row naming a service whose
-  interface leaves one out; and a session's line, whose grant no row
-  states, takes all five from its interface, which must declare them. A
-  source's own facet rows state every
-  quantity themselves; no declared quantity fills a field a source row
-  leaves out.
+  interface leaves one out; a session's line, whose grant no row
+  states, takes all five from its interface, which must declare them;
+  and a source's own facet row takes each quantity it leaves out from
+  its interface, stating one only to override it. A row that leaves out
+  a quantity its interface does not declare is refused.
 * `served_by session`, at most once, marks a message interface that a
   session serves as its line to a front end, which the domain service
   grants only on a request naming the grantee and no manifest row grants
@@ -2042,7 +2042,7 @@ image's format.
 | `unit NAME` | `placement` string naming a complete checked platform unit; `holder` domain reference or `system` |
 | `window NAME` | `holder` domain reference; `device` checked platform-device string; `role` declared role name; `partition` integer; `image` image reference or `none`; `drive` integer |
 | `service NAME` | `server` domain reference or `system`; `interface` qualified ABI service name |
-| `facet NAME` | `grantee`, `service` references; `operations` list; repeated `parameter KEY VALUE`; `max_request`, `in_flight`, `reductions`, `period_ns`, `max_heap_size`, `queue` integers |
+| `facet NAME` | `grantee`, `service` references; `operations` list; repeated `parameter KEY VALUE`; `max_request`, `in_flight`, `reductions`, `period_ns`, `max_heap_size`, `queue` integers, each quantity its interface's `quantity` line when absent |
 | `introduce FROM TO` | two domain references on the declaration line; no properties |
 | `liveness SERVICE` | one service reference on the declaration line; no properties |
 | `shell_principal PRINCIPAL` | one principal reference on the declaration line; no properties |
