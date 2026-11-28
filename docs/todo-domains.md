@@ -743,9 +743,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   role is `drive` ([design-drives.md](design-drives.md#manifest-rows)) before `erx_blk_drive` reads the field. The number itself is any value below `mf_none`,
   so nothing may index a table by it.
 * [Low] system manifest, `tools/lib/erx/manifest.rb` ([design-system.md](design-system.md#the-manifest)):
-  property 9's USB-domain clause, a release build's USB domain holding its controller's unit alone and running no
-  file system, is not checked, since the check refuses every release build; it lands with the release build's
-  confinement check, with its seed.
+  the check refuses every release build, so no release-only rule is checked; each lands with the release build's
+  confinement check, with its seed: property 9's USB-domain clause (a release build's USB domain holds its
+  controller's unit alone and runs no file system), no facet row lists `root_line`
+  ([design-login.md](design-login.md#who-holds-it)), and no development state service is served
+  ([design-system.md](design-system.md#state-slots)).
 * [Medium] erx_domain boot order (`erlang/apps/erx_domain/src/erx_domain_srv.erl`, `handle_continue/2`;
   [design-system.md](design-system.md#boot)): the domain service starts every configured domain at once
   in the manifest's boot order, so on one CPU the runtimes slow each other and the login waits for the slowest.

@@ -533,7 +533,7 @@ module Erx
       # * store, :development for a development state service, a development build's
       #   store on the data volume, which a release manifest does not serve, its stores being
       #   the vault's state slots, and which the data volume's server serves
-      #   (check_release_stores, check_state_servers); nil for every other.
+      #   (check_state_servers); nil for every other.
       #
       # A row with neither needs nor window is not checked to be of its interface.
       WellKnown = Data.define(:constant, :interface, :needs, :window, :derived, :source, :store) do
@@ -761,34 +761,8 @@ module Erx
                 'context.platform.msi_frame')
       end
 
-      # No release image hands anyone the console's root session (docs/design-login.md,
-      # "Who holds it"): a release manifest's facet row listing root_line, the login
-      # operation only a development build's console session answers, is refused, whatever
-      # the rest of the manifest says and ahead of the release build's other refusals.
-      def check_release_root_line
-        listed = records('facet').find do |record|
-          token = one(record, 'operations')
-          !token.quoted && token.value.split(',').include?('root_line')
-        end
-        invalid("facet #{listed.name} lists root_line, which a release manifest grants no one", 'facet.operations') if listed
-      end
-
-      # A release image keeps its stores in the vault's state slots
-      # (docs/design-system.md, "State slots"): a release manifest that serves a
-      # development state service (WellKnown's store) is refused, ahead of the release
-      # build's other refusals, so no release image keeps keys where the holders of the
-      # data volume read them.
-      def check_release_stores
-        names = WELL_KNOWN.select(&:store).map { |known| name_of(known) }
-        served = records('service').find { |record| names.include?(service_name(record)) }
-        invalid("service #{service_name(served)} is a development build's store, which a release manifest does not serve",
-                'service.name') if served
-      end
-
       def check_mode(development:, partial:)
         unless development
-          check_release_root_line
-          check_release_stores
           raise Unsupported.new('a release build needs the confinement check that M11 brings', field: 'machine.flags')
         end
         REFUSED.each { |kind, reason| unsupported(reason, kind) unless records(kind).empty? }

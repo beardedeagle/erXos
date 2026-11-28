@@ -1755,9 +1755,8 @@ class ManifestCheckTest < Minitest::Test
   # docs/design-ssh.md, "Host keys"): a manifest that serves bt_state holds the build's
   # one derived row of it, read-write to the domain that serves ble, whatever its name,
   # and none other; ssh_state's holder is the domain named ssh. Each is served by the
-  # data volume's server, and a release manifest serves neither. Seeded: a derived row
-  # to the system domain, source :any, a holder named bt, the server rule or the release
-  # rule removed fails these.
+  # data volume's server. Seeded: a derived row to the system domain, source :any, a
+  # holder named bt or the server rule removed fails these.
   def state_service(name, server: '@domain.storage') = "service #{name}\n  server #{server}\n  interface files\n"
 
   # The Pi's manifest, which serves bt_state, without it.
@@ -1817,17 +1816,6 @@ class ManifestCheckTest < Minitest::Test
     [moved, moved + "service netdata\n  name \"data\"\n  server @domain.network\n  interface files\n"].each do |source|
       refused(Erx::Manifest::Invalid, 'service.server', source, pi_context,
               message: /service bt_state is served by the holder of the data volume's windows, which its server is not/)
-    end
-  end
-
-  # A release image keeps its stores in the vault's state slots: a release manifest that
-  # serves a development state service is refused as such, ahead of the release build's
-  # refusal.
-  def test_a_release_manifest_serves_no_development_state_service
-    %w[bt_state ssh_state].each do |name|
-      source = @source.sub('flags development', 'flags none') + state_service(name)
-      refused(Erx::Manifest::Invalid, 'service.name', source, context(build_kind: 'release'),
-              message: /service #{name} is a development build's store, which a release manifest does not serve/)
     end
   end
 
@@ -2000,18 +1988,6 @@ class ManifestCheckTest < Minitest::Test
   def test_a_release_build_is_refused_naming_its_milestone
     source = @source.sub('flags development', 'flags none')
     refused(Erx::Manifest::Unsupported, 'machine.flags', source, context(build_kind: 'release'), message: /M11/)
-  end
-
-  # docs/design-login.md, "Who holds it": a release manifest's row listing root_line is
-  # refused as such, ahead of the release build's refusal, so no release image hands
-  # anyone the console's root session.
-  def test_a_release_manifest_grants_no_root_line
-    source = @source.sub('flags development', 'flags none') +
-             "facet lg\n  grantee @domain.alpha\n  service @service.login\n  operations root_line\n" \
-             "  max_request 131072\n  in_flight 8\n  reductions 100000\n  period_ns 1000000000\n  max_heap_size 65536\n" \
-             "  parameter line \"tty_line\"\n  parameter logins 1\n"
-    refused(Erx::Manifest::Invalid, 'facet.operations', source, context(build_kind: 'release'),
-            message: /facet lg lists root_line, which a release manifest grants no one/)
   end
 
   def test_a_build_kind_conflict_is_still_refused
