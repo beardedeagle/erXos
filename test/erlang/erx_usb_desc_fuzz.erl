@@ -110,9 +110,11 @@ claimed(Speed, DeviceBytes, Configuration, Bytes) ->
             sound(length(Addresses) =:= length(lists:usort(Addresses)) andalso length(Pipes) =< 7
                       andalso lists:all(fun(P) -> admissible(Speed, P) end, Pipes),
                   Bytes, {Speed, Functions});
+        {refused, Why} ->
+            lists:member(Why, [missing_companion, duplicate_endpoint, too_many_endpoints])
+                orelse fail(crash, Bytes, {Speed, Answer});
         {error, Why} ->
-            lists:member(Why, [missing_setting, missing_companion, duplicate_endpoint, too_many_endpoints,
-                               malformed_descriptor, endpoint_too_large, zero_interval_payload])
+            lists:member(Why, [missing_setting, malformed_descriptor, endpoint_too_large, zero_interval_payload])
                 orelse fail(crash, Bytes, {Speed, Answer});
         _ ->
             fail(crash, Bytes, {Speed, Answer})

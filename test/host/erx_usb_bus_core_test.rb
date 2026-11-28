@@ -58,12 +58,12 @@ class ErxUsbBusCoreTest < Minitest::Test
              catching: 'a_hub_detached_during_its_childs_enumeration_test'),
 
     Seed.new(fault: 'a port given up with its device still enabled, the turn handed on',
-             anchor: '{disabling, Reason, holds_turn_below(Old, State)}',
-             replacement: '{disabled, Reason}',
-             catching: [2, 0, 0]),
+             anchor: '{disabling, Reason, Verdict, holds_turn_below(Old, State)}',
+             replacement: '{disabled, Reason, final}',
+             catching: [2, 1, 0]),
     Seed.new(fault: 'a port given up after its address keeping the turn, so two ports hold it',
-             anchor: '{disabling, Reason, holds_turn_below(Old, State)}',
-             replacement: '{disabling, Reason, true}',
+             anchor: '{disabling, Reason, Verdict, holds_turn_below(Old, State)}',
+             replacement: '{disabling, Reason, Verdict, true}',
              catching: [2, 1, 0]),
     Seed.new(fault: "a port's new state dropping its occupant without detaching it",
              anchor: 'case occupant(Old) -- occupant(New) of',
@@ -115,17 +115,51 @@ class ErxUsbBusCoreTest < Minitest::Test
              replacement: "reset_next_or_start(Ref, Interface, [],\n",
              catching: [1, 0, 1]),
     Seed.new(fault: "a pipe's failed reset keeping the device",
-             anchor: '{error, Reason} -> fail_device(Ref, {function, Interface, {reset_pipe, Reason}}, State)',
+             anchor: '{error, Reason} -> fail_device(Ref, {function, Interface, {reset_pipe, Reason}}, retry, State)',
              replacement: '{error, _Reason} -> reset_next_or_start(Ref, Interface, Left, Current, State)',
              catching: [1, 1, 1]),
     Seed.new(fault: "the restart bound removed, so a function that keeps ending is restarted forever",
              anchor: 'admit(Ends, Now, ?ERX_USB_FUNCTION_RESTARTS_MAX, ?ERX_USB_FUNCTION_RESTART_WINDOW_MS)',
              replacement: 'admit(Ends, Now, 1 bsl 30, ?ERX_USB_FUNCTION_RESTART_WINDOW_MS)',
-             catching: 'a_function_restarts_at_most_three_times_a_minute_test'),
-    Seed.new(fault: 'an unusable end taken as a failure, so the function is restarted and its device given ' \
-                    'up past the bound',
-             anchor: "ended(Ref, Interface, {shutdown, {unusable, Why}}, Current, _Now, State) ->\n" \
-                     "    {[], put_run(Ref, Interface, Current\#{state := {unusable, Why}}, State)};\n",
+             catching: 'a_function_past_its_restarts_is_held_then_restarted_test'),
+    Seed.new(fault: 'an end past the bound detaching its device instead of holding the next restart',
+             anchor: "        {refused, Until} ->\n            \#{port := {Id, N}}",
+             replacement: "        {refused, Until} when Until > 0 ->\n" \
+                          "            fail_device(Ref, {function, Interface, End}, retry, State);\n" \
+                          "        {refused, Until} ->\n            \#{port := {Id, N}}",
+             catching: 'a_function_past_its_restarts_is_held_then_restarted_test'),
+    Seed.new(fault: 'a held restart not started when the oldest end leaves the window',
+             anchor: 'lists:foldl(fun(Ref, Acc) -> release(Ref, Now, Acc) end, Expired',
+             replacement: 'lists:foldl(fun(_Ref, Acc) -> Acc end, Expired',
+             catching: 'a_function_past_its_restarts_is_held_then_restarted_test'),
+    Seed.new(fault: 'every failure a final verdict, so a port given up is never tried again',
+             anchor: 'disabled(Reason, retry, Now) -> {disabled, Reason, {retry, Now + ?ERX_USB_POWER_UP_DELAY_MS}}.',
+             replacement: 'disabled(Reason, retry, _Now) -> {disabled, Reason, final}.',
+             catching: 'a_device_failing_every_attempt_is_tried_again_at_the_paced_rate_test'),
+    Seed.new(fault: 'a device none of whose functions is usable kept on its port',
+             anchor: '[] -> fail_device(Ref, no_usable_function, final, State);',
+             replacement: '[] -> {[], State};',
+             catching: 'a_device_with_no_usable_function_is_disabled_for_good_test'),
+    Seed.new(fault: 'a device none of whose functions is usable tried again, though no attempt changes it',
+             anchor: '[] -> fail_device(Ref, no_usable_function, final, State);',
+             replacement: '[] -> fail_device(Ref, no_usable_function, retry, State);',
+             catching: 'a_device_with_no_usable_function_is_disabled_for_good_test'),
+    Seed.new(fault: 'a configuration a rule of the design refuses tried again at every attempt',
+             anchor: 'claimed({refused, Reason}) -> refuse(Reason, final);',
+             replacement: 'claimed({refused, Reason}) -> refuse(Reason, retry);',
+             catching: 'a_device_the_design_refuses_is_disabled_for_good_test'),
+    Seed.new(fault: 'a hub at SuperSpeed tried again at every attempt',
+             anchor: 'refuse(superspeed_hub, final)',
+             replacement: 'refuse(superspeed_hub, retry)',
+             catching: 'a_device_the_design_refuses_is_disabled_for_good_test'),
+    Seed.new(fault: 'an unusable end taken as a failure, so the function is restarted and counted toward ' \
+                    'the bound',
+             anchor: "ended(Ref, Interface, {shutdown, {unusable, Why}}, Current, _Now, State0) ->\n" \
+                     "    State = put_run(Ref, Interface, Current\#{state := {unusable, Why}}, State0),\n" \
+                     "    case [I || I := \#{state := S} <- runs(Ref, State), not is_tuple(S) orelse element(1, S) =/= unusable] of\n" \
+                     "        [] -> fail_device(Ref, no_usable_function, final, State);\n" \
+                     "        [_ | _] -> {[], State}\n" \
+                     "    end;\n",
              replacement: '',
              catching: [1, 0, 1]),
     Seed.new(fault: "an end from a function's earlier instance taken, so a late end resets the running " \
@@ -149,12 +183,15 @@ class ErxUsbBusCoreTest < Minitest::Test
     Seed.new(fault: "a port's failure logged at every move into a failure state, not once per connection",
              anchor: '{none, {failed, Reason}} -> [{log, Id, N, {failed, Reason}}];',
              replacement: '{_, {failed, Reason}} -> [{log, Id, N, {failed, Reason}}];',
-             catching: 'a_function_restarts_at_most_three_times_a_minute_test'),
+             catching: 'a_device_with_no_usable_function_is_disabled_for_good_test'),
+    # A lost unplug is found by the read after the next attempt's reset, so only a lost
+    # plug shows: a device plugged, unplugged and plugged again before the clear, which
+    # leaves a quiet bus with an empty port and a device on it, three stimuli deep.
     Seed.new(fault: 'a read that saw changes taking its port off the queue, so a change latched before ' \
                     'their clear is lost',
              anchor: 'Hub#{pending := queued([Target], P -- [Target]),',
              replacement: 'Hub#{pending := P -- [Target],',
-             catching: [2, 0, 0]),
+             catching: [3, 0, 0]),
     Seed.new(fault: 'a request for a port reset answered by pipe resets alone, so a stick only a port reset ' \
                     'revives stays wedged',
              anchor: "restart_by({shutdown, {reset_port, _Rung, _Why}}, _Claimed) -> port;",
@@ -168,12 +205,12 @@ class ErxUsbBusCoreTest < Minitest::Test
              anchor: 'reset_port(Ref, Now, put_run(Ref, Interface, Current#{ends := Admitted}, State));',
              replacement: 'reset_port(Ref, Now, put_run(Ref, Interface, Current, State));',
              catching: 'a_port_reset_carries_the_runs_to_a_fresh_reference_test'),
-    Seed.new(fault: 'a request for a port reset past the restarts resetting the port again',
-             anchor: '{refused, _Until} ->' + "\n" + '            fail_device(Ref, {function, Interface, {restarts, end_name(End)}}, State)',
-             replacement: '{refused, _Until} when element(1, element(2, End)) =:= reset_port ->' + "\n" +
-                          '            reset_port(Ref, Now, State);' + "\n" + '        {refused, _Until} ->' + "\n" +
-                          '            fail_device(Ref, {function, Interface, {restarts, end_name(End)}}, State)',
-             catching: 'a_port_reset_past_the_restarts_gives_the_port_up_test'),
+    Seed.new(fault: 'a request for a port reset past the restarts resetting the port at once',
+             anchor: "        {refused, Until} ->\n            \#{port := {Id, N}}",
+             replacement: "        {refused, _Until} when element(1, element(2, End)) =:= reset_port ->\n" \
+                          "            reset_port(Ref, Now, State);\n" \
+                          "        {refused, Until} ->\n            \#{port := {Id, N}}",
+             catching: 'a_port_reset_past_the_restarts_is_held_test'),
     Seed.new(fault: 'a device that answers its port reset as another taking the runs the port kept',
              anchor: '#{identity := Identity, runs := KeptRuns} -> KeptRuns;',
              replacement: '#{runs := KeptRuns} -> KeptRuns;',
@@ -193,7 +230,7 @@ class ErxUsbBusCoreTest < Minitest::Test
              catching: 'a_replug_before_the_port_reset_forgets_the_kept_device_test'),
     Seed.new(fault: "a port's reset left waiting past its deadline",
              anchor: "expire_port(Id, N, {resetting, At, _Phase}, Now, State) when At =< Now ->\n" \
-                     '    give_up(Id, N, reset_timeout, State);',
+                     '    give_up(Id, N, reset_timeout, retry, State);',
              replacement: "expire_port(_Id, _N, {resetting, At, _Phase}, Now, State) when At =< Now ->\n" \
                           '    {[], State};',
              catching: 'a_port_reset_past_its_deadline_gives_the_port_up_test'),
@@ -209,20 +246,30 @@ class ErxUsbBusCoreTest < Minitest::Test
     assert status.success?, output
   end
 
+  # Every seed is run, and the test fails once with each seed its case missed, so one
+  # run names them all.
   def test_each_seeded_fault_fails_its_case
     source = File.binread(File.join(ErlangBuild::ROOT, CORE))
-    SEEDS.each do |seed|
-      assert_equal 1, source.scan(seed.anchor).size, "seed anchor for #{seed.fault} is not unique"
+    SEEDS.each { |seed| assert_equal 1, source.scan(seed.anchor).size, "seed anchor for #{seed.fault} is not unique" }
+    missed = SEEDS.filter_map do |seed|
       output, status = run_cases(replaced: { CORE => source.sub(seed.anchor) { seed.replacement } },
                                  cases: cases(seed.catching))
-      refute status.success?, "#{seed.fault}: #{seed.catching} passed"
-      assert_match(/Failed: 1\./, output, "#{seed.fault}:\n#{output[-2000..]}")
-      assert_match(/#{seed.catching}[^\n]*\*failed\*/, output, seed.fault) if seed.catching.is_a?(String)
-      refute_match(/no_such_function|undef/, output, seed.fault)
+      why = missed_because(seed, output, status)
+      "#{seed.fault}: #{seed.catching} #{why}" if why
     end
+    assert_empty missed, missed.join("\n")
   end
 
   private
+
+  # Why the case a seed names did not fail on it as it must, or nil when it did.
+  def missed_because(seed, output, status)
+    if status.success? then 'passed'
+    elsif !output.match?(/Failed: 1\./) then "did not fail exactly one case:\n#{output[-2000..]}"
+    elsif seed.catching.is_a?(String) && !output.match?(/#{seed.catching}[^\n]*\*failed\*/) then 'failed another case'
+    elsif output.match?(/no_such_function|undef/) then 'failed on an undefined function'
+    end
+  end
 
   # The eunit test a seed names: a case by its name, or the exploration at a depth of
   # connects or disconnects, failed answers and functions' ends.

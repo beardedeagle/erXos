@@ -36,7 +36,9 @@ does, at SuperSpeed, an endpoint descriptor of any setting without its
 companion (`missing_companion`), an endpoint address that appears twice
 among the claimed settings (`duplicate_endpoint`), so no two functions
 share a pipe, and more claimed pipes than `usb_endpoints_max` holds
-with EP0 (`too_many_endpoints`).
+with EP0 (`too_many_endpoints`). Those three are rules of the design,
+answered `{refused, Rule}`, a final verdict for the device; a malformed
+descriptor is answered `{error, Reason}`, which a later read may not repeat.
 
 An endpoint's parameters, by its type and the device's speed:
 
@@ -104,47 +106,57 @@ exponent of that interval in 125 us units.
                        pipes := [pipe()],
                        quirks := [erx_usb_quirks:kind()]}.
 
--type reason() :: missing_setting | missing_companion | duplicate_endpoint | too_many_endpoints
-                | malformed_descriptor | endpoint_too_large | zero_interval_payload.
+-doc "A descriptor the claim finds malformed, which a later read may not repeat.".
+-type reason() :: missing_setting | malformed_descriptor | endpoint_too_large | zero_interval_payload.
+
+-doc "A configuration a rule of the design refuses, which no later read changes: a final verdict.".
+-type refusal() :: missing_companion | duplicate_endpoint | too_many_endpoints.
 
 -type need() :: {bulk | interrupt, in | out}.
 
--doc "The functions the device runs, in interface order, or the reason its configuration is refused.".
+-doc "The functions the device runs, in interface order, or the rule or malformed descriptor that refuses its configuration.".
 -spec functions(speed(), erx_usb_desc:device(), erx_usb_desc:configuration()) ->
-          {ok, [function_()]} | {error, reason()}.
+          {ok, [function_()]} | {refused, refusal()} | {error, reason()}.
 functions(Speed, Device, #{settings := Settings}) ->
     claimed(fun() -> admitted(claim(Speed, Device, Settings), Speed, Settings) end).
 
 -doc "The parameters of one bulk or interrupt endpoint of a device at Speed, or the reason it is refused.".
--spec parameters(speed(), erx_usb_desc:endpoint()) -> {ok, pipe()} | {error, reason()}.
+-spec parameters(speed(), erx_usb_desc:endpoint()) -> {ok, pipe()} | {refused, refusal()} | {error, reason()}.
 parameters(Speed, Endpoint) ->
     claimed(fun() -> pipe(Speed, Endpoint) end).
 
--spec claimed(fun(() -> Value)) -> {ok, Value} | {error, reason()}.
+-spec claimed(fun(() -> Value)) -> {ok, Value} | {refused, refusal()} | {error, reason()}.
 claimed(Claim) ->
     try
         {ok, Claim()}
     catch
+        throw:{?MODULE, refused, Refusal} -> {refused, Refusal};
         throw:{?MODULE, Reason} -> {error, Reason}
     end.
 
 -spec refuse(reason()) -> no_return().
 refuse(Reason) -> throw({?MODULE, Reason}).
 
+-spec deny(refusal()) -> no_return().
+deny(Refusal) -> throw({?MODULE, refused, Refusal}).
+
 check(true, _Reason) -> ok;
 check(false, Reason) -> refuse(Reason).
+
+require(true, _Refusal) -> ok;
+require(false, Refusal) -> deny(Refusal).
 
 %% The configuration-wide rules over the functions claimed: companions at
 %% SuperSpeed, one claimant per endpoint address, and the endpoint bound.
 admitted(Functions, Speed, Settings) ->
-    check(Speed =/= super orelse
-              lists:all(fun(#{companion := C}) -> C =/= none end,
-                        [E || #{endpoints := Es} <- maps:values(Settings), E <- Es]),
-          missing_companion),
+    require(Speed =/= super orelse
+                lists:all(fun(#{companion := C}) -> C =/= none end,
+                          [E || #{endpoints := Es} <- maps:values(Settings), E <- Es]),
+            missing_companion),
     Addresses = [A || #{setting := #{endpoints := Es}} <- Functions, #{address := A} <- Es],
-    check(length(Addresses) =:= map_size(maps:from_keys(Addresses, [])), duplicate_endpoint),
+    require(length(Addresses) =:= map_size(maps:from_keys(Addresses, [])), duplicate_endpoint),
     Pipes = [P || #{pipes := Ps} <- Functions, P <- Ps],
-    check(length(Pipes) + 1 =< ?ERX_USB_ENDPOINTS_MAX, too_many_endpoints),
+    require(length(Pipes) + 1 =< ?ERX_USB_ENDPOINTS_MAX, too_many_endpoints),
     Functions.
 
 claim(Speed, Device = #{vendor := Vendor, product := Product, release := Release}, Settings) ->
@@ -250,7 +262,7 @@ full_speed_bulk(Candidate, Size) ->
     full_speed_bulk(Candidate div 2, Size).
 
 burst(_Type, super, _MaxPacket, none) ->
-    refuse(missing_companion);
+    deny(missing_companion);
 burst(_Type, super, _MaxPacket, #{max_burst := MaxBurst}) ->
     check(MaxBurst =< ?ERX_USB_BURST_MAX, malformed_descriptor),
     MaxBurst;

@@ -122,8 +122,8 @@ an_interface_without_the_endpoint_its_function_needs_runs_none_test() ->
 no_endpoint_belongs_to_two_functions_test() ->
     Twice = configuration([interface(0, 0, 3, 0, 0), endpoint(16#81, 3, 8, 1),
                            interface(1, 0, 3, 0, 0), endpoint(16#81, 3, 8, 1)]),
-    ?assertEqual({error, duplicate_endpoint}, claim(full, Twice)),
-    ?assertEqual({error, duplicate_endpoint},
+    ?assertEqual({refused, duplicate_endpoint}, claim(full, Twice)),
+    ?assertEqual({refused, duplicate_endpoint},
                  claim(full, configuration([interface(0, 0, 3, 0, 0), endpoint(16#81, 3, 8, 1),
                                             endpoint(16#81, 3, 8, 1)]))),
     ?assertMatch({ok, [_]}, claim(full, configuration([interface(0, 0, 3, 0, 0), endpoint(16#81, 3, 8, 1),
@@ -137,14 +137,14 @@ a_device_uses_at_most_8_endpoints_with_ep0_test() ->
     Hids = fun(N) -> configuration([[interface(I, 0, 3, 0, 0), endpoint(16#80 + I, 3, 8, 1)]
                                     || I <- lists:seq(1, N)]) end,
     ?assertMatch({ok, [_, _, _, _, _, _, _]}, claim(full, Hids(7))),
-    ?assertEqual({error, too_many_endpoints}, claim(full, Hids(8))).
+    ?assertEqual({refused, too_many_endpoints}, claim(full, Hids(8))).
 
 every_endpoint_has_its_companion_at_superspeed_test() ->
-    ?assertEqual({error, missing_companion},
+    ?assertEqual({refused, missing_companion},
                  claim(super, configuration([interface(0, 0, 3, 0, 0), endpoint(16#81, 3, 8, 1)]))),
-    ?assertEqual({error, missing_companion},
+    ?assertEqual({refused, missing_companion},
                  claim(super, configuration([interface(0, 0, 16#ff, 0, 0), endpoint(16#81, 3, 8, 1)]))),
-    ?assertEqual({error, missing_companion}, parameters(super, [endpoint(16#81, 3, 8, 1)])),
+    ?assertEqual({refused, missing_companion}, parameters(super, [endpoint(16#81, 3, 8, 1)])),
     ?assertMatch({ok, [_]}, claim(super, erx_usb_desc_tests:ss_interrupt(8))).
 
 %% The design's fixture: the payload is the companion's, not the product.

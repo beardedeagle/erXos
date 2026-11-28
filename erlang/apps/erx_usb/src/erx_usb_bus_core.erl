@@ -121,7 +121,9 @@ of the `{error, Reason}` its start answered. An end as `{shutdown, {unusable, Wh
 drive its interface, is final, as a FreeBSD probe that answers ENXIO: the
 run keeps Why for the device's inspection record, nothing is reset or
 started again, and the end counts toward no bound, so the device's other
-functions run on. An end as `{shutdown, {reset_port, Rung, Reason}}`, a BOT
+functions run on; once none of them is left usable, the device has met a
+final verdict, and is detached and its port disabled until its connection
+changes. An end as `{shutdown, {reset_port, Rung, Reason}}`, a BOT
 function's top rung, and every other end of a BOT function, whose device
 keeps the command an instance left, which no pipe reset ends (BOT 1.0,
 section 3.1), resets the device's port: the port keeps the device's
@@ -141,12 +143,16 @@ function again once every one has answered, so its new instance never
 meets a transfer, a halt or a toggle of the old one. A function starts
 again at most `usb_function_restarts_max` times in any
 `usb_function_restart_window_ms`, counted as a port's attempts are, by
-admit/4; an end past them, or a reset that fails, gives its device's port
-up.
+admit/4; an end past them holds its restart, the run waiting with the end
+until the oldest counted end leaves the window and then restarting as that
+end asks, for as long as the device stays (docs/design-recovery.md,
+"Restarts are paced"), logged once as `{held, {function, Interface,
+End}}`. A pipe reset that fails gives its device's port up.
 
-A function's run is in one of three states: `running`; ended, with the
-pipes it has still to reset, the first of them in flight; or
-`{unusable, Why}`. It keeps the number of the instance last started. Every
+A function's run is in one of four states: `running`; ended, with the
+pipes it has still to reset, the first of them in flight; held, with the
+time its restart is due and the end it answers; or `{unusable, Why}`. It
+keeps the number of the instance last started. Every
 start carries its instance's number and the bus process echoes it in that
 instance's end and, for a hub function, in its reports, `{changed, Ref,
 Set, Run, From}`. An end or a report is taken only while its function is
@@ -163,10 +169,22 @@ handling answered to no one, and its next instance's first report reads
 every port again, leaving each whose status agrees with its state as it
 is.
 
+**Given up, then tried again.** A port is given up with a verdict, which the
+site that gives it up states (give_up/4). A port given up to be tried again,
+`retry`, is `disabled` once its hub has disabled it, and leaves `disabled`
+usb_power_up_delay_ms after the disable as a settled port does, through
+attempt/4, so a device that fails at every attempt is enumerated again at
+most `usb_port_attempts_max` times in any `usb_port_attempt_window_ms` for as
+long as it stays. A `final` verdict, a device that can never work here, keeps
+the port `disabled` until its connection changes: a speed the controller
+cannot run, a SuperSpeed hub, a configuration the claim refuses by a rule of
+the design (`missing_companion`, `duplicate_endpoint`, `too_many_endpoints`),
+or a device none of whose functions is usable.
+
 **Diagnostics.** A port is logged as given up, `{log, Hub, Port, {failed,
 Reason}}`, when update_port/4 moves it into `disabling` or `disabled` from
-a state that is neither; only a connection change leaves those two, so a
-port's failure is logged once per connection.
+a state that is neither, so a port's failure is logged once per attempt,
+and its attempts are paced.
 
 Every status word comes from a device and is decoded by erx_usb_hub_core,
 which refuses a malformed one; a malformed status or answer, like a failed
@@ -204,15 +222,20 @@ resetting port's reset is `to_send` until its hub sends it, `sent` until the
 hub answers, then `{poll, At}` until its next status read is due and
 `read_queued` until that read is answered; its deadline runs from the send.
 `disabling` is a port given up whose hub has yet to answer its disable, with
-whether it holds the address-zero turn meanwhile.
+its verdict and whether it holds the address-zero turn meanwhile; `disabled`
+keeps the failure and `{retry, At}`, when the port settles to be tried again,
+or `final`.
 """.
 -type port_state() :: off | empty | {settling, ms()} | waiting
                     | {resetting, to_send} | {resetting, ms(), sent | {poll, ms()} | read_queued}
-                    | {disabling, term(), boolean()}
+                    | {disabling, term(), verdict(), boolean()}
                     | {recovering, ms(), speed()}
                     | {enumerating, ref(), step()}
                     | {running, ref()}
-                    | {disabled, term()}.
+                    | {disabled, term(), final | {retry, ms()}}.
+
+-doc "Whether a port given up is tried again at its paced attempts or stays disabled.".
+-type verdict() :: final | retry.
 
 -doc """
 What a port keeps across its states: the start times of its enumeration
@@ -290,7 +313,7 @@ hub's.
                 | {start, ref(), [{erx_usb_claim:function_(), run_no()}]}
                 | {reset_pipe, ref(), Interface :: byte(), Address :: byte()}
                 | {detach, ref()}
-                | {log, hub_id(), port_no(), over_current | {failed, term()}}
+                | {log, hub_id(), port_no(), over_current | {failed, term()} | {held, term()}}
                 | {deadline, ms()}.
 
 %% A hub; `ports` and `histories` have the same keys, every port of the hub, since
@@ -319,13 +342,16 @@ its functions' runs by interface.
 
 -doc """
 A claimed function's run: `running`; ended and with the addresses of its
-pipes still to reset, in order, the first of them in flight; or ended unusable
-for good, with the function's reason; the number of the instance last started;
+pipes still to reset, in order, the first of them in flight; ended past its
+restarts, held until its restart is due, with the end that restart answers;
+or ended unusable for good, with the function's reason; the number of the
+instance last started;
 and the times of its counted ends within the last
 `usb_function_restart_window_ms`, oldest first, at most
 `usb_function_restarts_max` of them.
 """.
--type run() :: #{state := running | {resetting, [byte(), ...]} | {unusable, term()}, number := run_no(),
+-type run() :: #{state := running | {resetting, [byte(), ...]} | {held, ms(), term()} | {unusable, term()},
+                 number := run_no(),
                  ends := [ms()]}.
 
 -doc "A function instance's number: 1 for the function's first start, one more for each start again.".
@@ -448,8 +474,9 @@ event({function_ended, Ref, Interface, Run, Reason}, Now, State) ->
     function_ended(Ref, Interface, Run, Reason, Now, State);
 event({pipe_reset, Ref, Interface, Address, Result}, _Now, State) ->
     pipe_reset(Ref, Interface, Address, Result, State);
-event(expired, Now, State = #{hubs := Hubs}) ->
-    lists:foldl(fun(Id, Acc) -> expire_hub(Id, Now, Acc) end, {[], State}, lists:sort(maps:keys(Hubs))).
+event(expired, Now, State = #{hubs := Hubs, devices := Devices}) ->
+    Expired = lists:foldl(fun(Id, Acc) -> expire_hub(Id, Now, Acc) end, {[], State}, lists:sort(maps:keys(Hubs))),
+    lists:foldl(fun(Ref, Acc) -> release(Ref, Now, Acc) end, Expired, lists:sort(maps:keys(Devices))).
 
 %% Enumeration.
 
@@ -457,7 +484,7 @@ event(expired, Now, State = #{hubs := Hubs}) ->
 %% port is at that step and the step awaits that kind: a reference and a step name
 %% one request, so an answer for a step left, of another kind or for a device gone
 %% is stale and ignored. A failed answer, or a descriptor or claim refused, gives
-%% the port up with the step and the reason.
+%% the port up with the step and the reason, and with the verdict its refusal states.
 device_answered(Ref, Step, Kind, Result, Now, State = #{devices := Devices}) ->
     case Devices of
         #{Ref := Device = #{port := {Id, N}}} ->
@@ -468,7 +495,8 @@ device_answered(Ref, Step, Kind, Result, Now, State = #{devices := Devices}) ->
                             try
                                 enumerated(Step, Ref, Device, Result, Now, State)
                             catch
-                                throw:{?MODULE, refused, Reason} -> fail_device(Ref, {Step, Reason}, State)
+                                throw:{?MODULE, refused, Reason, Verdict} ->
+                                    fail_device(Ref, {Step, Reason}, Verdict, State)
                             end;
                         _Other ->
                             {[], State}
@@ -526,7 +554,7 @@ enumerated(config_head, Ref, _Device, Result, _Now, State) ->
 enumerated(configuration, Ref, Device = #{speed := Speed, descriptor := Descriptor}, Result, _Now, State) ->
     Bytes = value(Result),
     Configuration = #{value := Value} = value(erx_usb_desc:configuration(Bytes)),
-    Functions = value(erx_usb_claim:functions(Speed, Descriptor, Configuration)),
+    Functions = claimed(erx_usb_claim:functions(Speed, Descriptor, Configuration)),
     request(Ref, set_configuration, control(?ERX_USB_REQUEST_TYPE_STANDARD, ?ERX_USB_RECIPIENT_DEVICE,
                                             ?ERX_USB_REQUEST_SET_CONFIGURATION, Value, 0),
             put_device(Ref, identified(configuration, Bytes, Device#{functions := Functions}), State));
@@ -551,14 +579,22 @@ enumerated(configuring_endpoints, Ref, Device, Result, _Now, State) ->
     ok = value(Result),
     configured(Ref, Device, State).
 
-%% The value of a step's answer or decoding; a failure leaves through refuse/1.
+%% The value of a step's answer or decoding; a failure leaves through refuse/2, to be
+%% tried again: a transfer or a decoding may not fail the same way at the next attempt.
 value({ok, Value}) -> Value;
 value(ok) -> ok;
-value({error, Reason}) -> refuse(Reason).
+value({error, Reason}) -> refuse(Reason, retry).
 
-%% The one throw device_answered/6 catches, for a step that refuses.
--spec refuse(term()) -> no_return().
-refuse(Reason) -> throw({?MODULE, refused, Reason}).
+%% The functions the claim runs; a configuration the claim refuses by a rule of the
+%% design is a final verdict, one it finds malformed is tried again.
+claimed({ok, Functions}) -> Functions;
+claimed({refused, Reason}) -> refuse(Reason, final);
+claimed({error, Reason}) -> refuse(Reason, retry).
+
+%% The one throw device_answered/6 catches, for a step that refuses, with the
+%% verdict the refusal states.
+-spec refuse(term(), verdict()) -> no_return().
+refuse(Reason, Verdict) -> throw({?MODULE, refused, Reason, Verdict}).
 
 %% Device with Part of its identity, Bytes, as it answered them, for configured/2 to
 %% compare whole with the identity its port's reset kept (docs/design-usb.md,
@@ -573,11 +609,11 @@ ep0_packet(Packet) when Packet >= ?ERX_USB_DEVICE_DESCRIPTOR_HEAD, Packet =< ?ER
                         Packet band (Packet - 1) =:= 0 ->
     Packet;
 ep0_packet(_Packet) ->
-    refuse(malformed_descriptor).
+    refuse(malformed_descriptor, retry).
 
 %% A hub at SuperSpeed is refused at its device descriptor (docs/design-usb.md,
-%% "Outside this design").
-no_superspeed_hub(#{class := ?ERX_USB_CLASS_HUB}, super) -> refuse(superspeed_hub);
+%% "Outside this design"), a final verdict.
+no_superspeed_hub(#{class := ?ERX_USB_CLASS_HUB}, super) -> refuse(superspeed_hub, final);
 no_superspeed_hub(_Descriptor, _Speed) -> ok.
 
 hub_function(Functions) ->
@@ -658,6 +694,7 @@ configured(Ref, Device = #{port := {Id, N}, speed := Speed, route := Route, func
 %% as its next instance, its counted ends kept.
 next_run(none) -> #{state => running, number => 1, ends => []};
 next_run(Run = #{state := {unusable, _Why}}) -> Run;
+next_run(Run = #{state := {held, _At, _End}}) -> Run;
 next_run(Run = #{number := Number}) -> Run#{state := running, number := Number + 1}.
 
 %% A function's end (docs/design-usb.md, "A function's end" and "Failure handling").
@@ -676,14 +713,21 @@ function_ended(Ref, Interface, Run, Reason, Now, State) ->
 %% A function that cannot drive its interface ends unusable, which is final: the
 %% run keeps the reason, nothing is reset or started, and the end counts toward no
 %% bound, as a FreeBSD probe that answers ENXIO leaves its interface unattached.
+%% Once no function of the device is left usable, the device can never work here,
+%% a final verdict: its port is given up for good.
 %% Any other end, a crash, a failed transfer or a BOT function's request for a port
 %% reset, starts the function again when fewer than usb_function_restarts_max of its
 %% ends fell in the last usb_function_restart_window_ms, by restart_by/2's way. Past
-%% them its device's port is given up, the
-%% failure naming the end that went past them by end_name/1, since a function that
-%% ends on a failed transfer leaves no crash report of its own.
-ended(Ref, Interface, {shutdown, {unusable, Why}}, Current, _Now, State) ->
-    {[], put_run(Ref, Interface, Current#{state := {unusable, Why}}, State)};
+%% them the restart is held until the oldest of them leaves the window, when
+%% release/3 takes the end again (docs/design-recovery.md, "Restarts are paced"); the
+%% hold is logged naming the end by end_name/1, since a function that ends on a
+%% failed transfer leaves no crash report of its own.
+ended(Ref, Interface, {shutdown, {unusable, Why}}, Current, _Now, State0) ->
+    State = put_run(Ref, Interface, Current#{state := {unusable, Why}}, State0),
+    case [I || I := #{state := S} <- runs(Ref, State), not is_tuple(S) orelse element(1, S) =/= unusable] of
+        [] -> fail_device(Ref, no_usable_function, final, State);
+        [_ | _] -> {[], State}
+    end;
 ended(Ref, Interface, End, Current = #{ends := Ends}, Now, State) ->
     case admit(Ends, Now, ?ERX_USB_FUNCTION_RESTARTS_MAX, ?ERX_USB_FUNCTION_RESTART_WINDOW_MS) of
         {admitted, Admitted} ->
@@ -695,8 +739,30 @@ ended(Ref, Interface, End, Current = #{ends := Ends}, Now, State) ->
                     reset_next_or_start(Ref, Interface, [Address || #{address := Address} <- Pipes],
                                         Current#{ends := Admitted}, State)
             end;
-        {refused, _Until} ->
-            fail_device(Ref, {function, Interface, {restarts, end_name(End)}}, State)
+        {refused, Until} ->
+            #{port := {Id, N}} = maps:get(Ref, maps:get(devices, State)),
+            {[{log, Id, N, {held, {function, Interface, end_name(End)}}}],
+             put_run(Ref, Interface, Current#{state := {held, Until, End}}, State)}
+    end.
+
+%% Every held restart of device Ref that is due at Now, taken as its end again,
+%% which the window now admits. A restart that resets the port detaches the
+%% device, so each run is looked up again in turn, and one of a device gone is
+%% not due.
+release(Ref, Now, {Actions, State}) ->
+    Due = lists:sort([Interface || Interface := #{state := {held, At, _End}} <- runs(Ref, State), At =< Now]),
+    lists:foldl(fun(Interface, {Acc, S}) ->
+                        case find_run(Ref, Interface, S) of
+                            Run = #{state := {held, _At, End}} -> then(Acc, ended(Ref, Interface, End, Run, Now, S));
+                            _Gone -> {Acc, S}
+                        end
+                end, {Actions, State}, Due).
+
+%% The runs of device Ref, none for a device the bus does not hold.
+runs(Ref, #{devices := Devices}) ->
+    case Devices of
+        #{Ref := #{runs := Runs}} -> Runs;
+        #{} -> #{}
     end.
 
 %% How an ended function starts again. A BOT function, every time, by its device's port's
@@ -755,7 +821,7 @@ pipe_reset(Ref, Interface, Address, Result, State) ->
         Current = #{state := {resetting, [Address | Left]}} ->
             case Result of
                 ok -> reset_next_or_start(Ref, Interface, Left, Current, State);
-                {error, Reason} -> fail_device(Ref, {function, Interface, {reset_pipe, Reason}}, State)
+                {error, Reason} -> fail_device(Ref, {function, Interface, {reset_pipe, Reason}}, retry, State)
             end;
         _NotInFlight ->
             {[], State}
@@ -859,8 +925,10 @@ answered(Id, N, reset, ok, Now, State) ->
     update_port(Id, N, fun({resetting, At, sent}) -> {resetting, At, {poll, Now + ?ERX_USB_RESET_POLL_MS}};
                           (Other) -> Other
                        end, State);
-answered(Id, N, disable, ok, _Now, State) ->
-    update_port(Id, N, fun({disabling, Reason, _Held}) -> {disabled, Reason}; (Other) -> Other end, State);
+answered(Id, N, disable, ok, Now, State) ->
+    update_port(Id, N, fun({disabling, Reason, Verdict, _Held}) -> disabled(Reason, Verdict, Now);
+                          (Other) -> Other
+                       end, State);
 answered(Id, Target, {clear, Change}, ok, _Now, State) ->
     {[], with_hub(Id, fun(Hub = #{clears := [{T, C} | Rest]}) when T =:= Target, C =:= Change ->
                               Hub#{clears := Rest}
@@ -952,8 +1020,8 @@ over_current(Id, N, #{changes := Changes}, State) ->
 %% (usb_request.c:832-844): still resetting, read again in usb_reset_poll_ms; done with the
 %% port disabled, given up; done at a speed the controller cannot run, disabled at
 %% the hub; otherwise its recovery, usb_reset_recovery_ms.
-follow(Id, N, {running, _Ref}, #{enabled := false}, _Now, State) ->
-    set_port(Id, N, {disabled, port_disabled}, State);
+follow(Id, N, {running, _Ref}, #{enabled := false}, Now, State) ->
+    set_port(Id, N, disabled(port_disabled, retry, Now), State);
 follow(Id, N, {resetting, At, Phase}, Status, Now, State) when Phase =/= sent ->
     case Status of
         #{reset := true, changes := Changes} ->
@@ -967,10 +1035,10 @@ follow(Id, N, {resetting, At, Phase}, Status, Now, State) when Phase =/= sent ->
 follow(_Id, _N, _Port, _Status, _Now, State) ->
     {[], State}.
 
-reset_done(Id, N, #{enabled := false}, _Now, State) ->
-    set_port(Id, N, {disabled, reset_disabled}, State);
+reset_done(Id, N, #{enabled := false}, Now, State) ->
+    set_port(Id, N, disabled(reset_disabled, retry, Now), State);
 reset_done(Id, N, #{speed := unsupported}, _Now, State) ->
-    give_up(Id, N, unsupported_speed, State);
+    give_up(Id, N, unsupported_speed, final, State);
 reset_done(Id, N, #{speed := Speed}, Now, State) ->
     set_port(Id, N, {recovering, Now + ?ERX_USB_RESET_RECOVERY_MS, Speed}, State).
 
@@ -995,7 +1063,7 @@ expire_port(Id, N, {settling, At}, Now, State = #{waiting := Waiting}) when At =
         {held, Until} -> set_port(Id, N, {settling, Until}, State)
     end;
 expire_port(Id, N, {resetting, At, _Phase}, Now, State) when At =< Now ->
-    give_up(Id, N, reset_timeout, State);
+    give_up(Id, N, reset_timeout, retry, State);
 expire_port(Id, N, {resetting, At, {poll, Poll}}, Now, State) when Poll =< Now ->
     Polled = with_hub(Id, fun(Hub = #{pending := P}) -> Hub#{pending := queued([N], P)} end, State),
     set_port(Id, N, {resetting, At, read_queued}, Polled);
@@ -1003,6 +1071,8 @@ expire_port(Id, N, {recovering, At, Speed}, Now, State) when At =< Now ->
     enumerate(Id, N, Speed, State);
 expire_port(_Id, _N, {enumerating, Ref, {address_settle, At}}, Now, State) when At =< Now ->
     first_read(Ref, State);
+expire_port(Id, N, {disabled, _Reason, {retry, At}}, Now, State) when At =< Now ->
+    expire_port(Id, N, {settling, At}, Now, State);
 expire_port(_Id, _N, _Port, _Now, State) ->
     {[], State}.
 
@@ -1078,11 +1148,18 @@ address_params(#{route := [RootPort | Tiers], speed := Speed, slot := Slot, tt :
 fail_hub(root, Target, Reason, _State) ->
     error({root_port_operation_failed, Target, Reason});
 fail_hub(Ref, _Target, Reason, State) ->
-    fail_device(Ref, {hub, Reason}, State).
+    fail_device(Ref, {hub, Reason}, retry, State).
 
-fail_device(Ref, Reason, State = #{devices := Devices}) ->
+fail_device(Ref, Reason, Verdict, State = #{devices := Devices}) ->
     #{port := {Id, N}} = maps:get(Ref, Devices),
-    give_up(Id, N, Reason, State).
+    give_up(Id, N, Reason, Verdict, State).
+
+%% A port its hub has disabled for Reason at Now: at a `retry` verdict tried again
+%% once it has settled, as a connected port is, through attempt/4's pace; at a `final`
+%% one, a device that can never work here (docs/design-usb.md, "Failure handling"),
+%% left disabled until its connection changes.
+disabled(Reason, final, _Now) -> {disabled, Reason, final};
+disabled(Reason, retry, Now) -> {disabled, Reason, {retry, Now + ?ERX_USB_POWER_UP_DELAY_MS}}.
 
 %% Port N of hub Id given up while a device on it may still be enabled: its
 %% occupant detached, and the port disabled at its hub before it is `disabled`,
@@ -1094,8 +1171,8 @@ fail_device(Ref, Reason, State = #{devices := Devices}) ->
 %% device stays reachable through the hub until the disable is answered. A
 %% configuring or running device with no holder below was addressed already, so
 %% at most one port holds the turn.
-give_up(Id, N, Reason, State) ->
-    update_port(Id, N, fun(Old) -> {disabling, Reason, holds_turn_below(Old, State)} end, State).
+give_up(Id, N, Reason, Verdict, State) ->
+    update_port(Id, N, fun(Old) -> {disabling, Reason, Verdict, holds_turn_below(Old, State)} end, State).
 
 holds_turn_below(Port, State = #{hubs := Hubs}) ->
     Below = [P || Ref <- occupant(Port), #{Ref := #{ports := Ports}} <- [Hubs], P <- maps:values(Ports)],
@@ -1148,7 +1225,7 @@ holds_turn({resetting, to_send}) -> true;
 holds_turn({resetting, _At, _Phase}) -> true;
 holds_turn({recovering, _At, _Speed}) -> true;
 holds_turn({enumerating, _Ref, Step}) -> Step =:= enabling_slot orelse Step =:= addressing;
-holds_turn({disabling, _Reason, Held}) -> Held;
+holds_turn({disabling, _Reason, _Verdict, Held}) -> Held;
 holds_turn(_Port) -> false.
 
 run_hubs(Now, State = #{hubs := Hubs}) ->
@@ -1186,7 +1263,7 @@ next_op(Id, Hub = #{power := powering, ports := Ports, power_good := PowerGood},
     end;
 next_op(Id, Hub = #{ports := Ports}, Now) ->
     Sorted = lists:sort(maps:to_list(Ports)),
-    case [N || {N, {disabling, _, _}} <- Sorted] of
+    case [N || {N, {disabling, _, _, _}} <- Sorted] of
         [N | _] -> issue(Id, N, disable, Hub);
         [] -> next_reset(Id, Hub, [N || {N, {resetting, to_send}} <- Sorted], Now)
     end.
@@ -1210,9 +1287,10 @@ queued(Targets, Pending) ->
 issue(Id, Target, Op, Hub) ->
     {[{port, Id, Target, Op}], Hub#{op := {Target, Op}}}.
 
-deadline(#{hubs := Hubs}) ->
-    case [At || #{ports := Ports, power := Power} <- maps:values(Hubs),
-                At <- [A || {good_at, A} <- [Power]] ++ lists:flatmap(fun port_deadlines/1, maps:values(Ports))] of
+deadline(#{hubs := Hubs, devices := Devices}) ->
+    Held = [At || #{runs := Runs} <- maps:values(Devices), #{state := {held, At, _End}} <- maps:values(Runs)],
+    case Held ++ [At || #{ports := Ports, power := Power} <- maps:values(Hubs),
+                        At <- [A || {good_at, A} <- [Power]] ++ lists:flatmap(fun port_deadlines/1, maps:values(Ports))] of
         [] -> [];
         Deadlines -> [{deadline, lists:min(Deadlines)}]
     end.
@@ -1222,6 +1300,7 @@ port_deadlines({resetting, At, {poll, Poll}}) -> [At, Poll];
 port_deadlines({resetting, At, _Phase}) -> [At];
 port_deadlines({recovering, At, _Speed}) -> [At];
 port_deadlines({enumerating, _Ref, {address_settle, At}}) -> [At];
+port_deadlines({disabled, _Reason, {retry, At}}) -> [At];
 port_deadlines(_Port) -> [].
 
 %% State access.
@@ -1261,17 +1340,16 @@ update_port(Id, N, Fun, State) ->
     end.
 
 %% A port's failure is logged as the port moves into `disabling` or `disabled` from
-%% a state that is neither. Only a connection change leaves those two, so a port's
-%% failure is logged once per connection (docs/design-usb.md, "What a device can
-%% make the domain spend").
+%% a state that is neither, so once per attempt, which attempt/4 paces
+%% (docs/design-usb.md, "What a device can make the domain spend").
 failure_log(Id, N, Old, New) ->
     case {failure(Old), failure(New)} of
         {none, {failed, Reason}} -> [{log, Id, N, {failed, Reason}}];
         {_Old, _New} -> []
     end.
 
-failure({disabling, Reason, _Held}) -> {failed, Reason};
-failure({disabled, Reason}) -> {failed, Reason};
+failure({disabling, Reason, _Verdict, _Held}) -> {failed, Reason};
+failure({disabled, Reason, _Next}) -> {failed, Reason};
 failure(_Port) -> none.
 
 %% The actions Actions, then those of a step's answer.
