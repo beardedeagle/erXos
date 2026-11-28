@@ -162,9 +162,16 @@ configured; and `NativeBench` builds native_task's program beside `NativeTask`'s
   (`~/erxos-history/bench-typed-tcg-2026-11-28/attempt5/`). The same program, typed the same way at root's
   session of the programs suite's image on QEMU `virt`, measures every one of those cells under HVF and under
   TCG at four CPUs (`~/erxos-history/pipe-cells-2026-11-28/`), so neither the session, the tty nor TCG is the
-  cause: what differs is the `raspi4b` platform's image. The program now names a failing call and its
-  `errno` (or a read, write or poll answer it cannot take) instead of "wrong result"; the next step is one
-  typed `raspi4b` boot under TCG to read that reason. Not yet run on the board.
+  cause: what differs is the `raspi4b` platform's image. Typed on `raspi4b` under TCG, the program names the
+  reason: `pipe failed with errno 12`, so root's session's pipe server refuses the pipe itself; every other
+  cell, thread creation and `mmap` included, measures (`~/erxos-history/pipe-cells-2026-11-28/raspi4b/`).
+  The server answers `enomem` for any failed make of a lock page, lane or doorbell
+  (`erx_pipe_srv.erl`, `run/3`; `erx_pipe_nif.c`) and drops the status beneath, so which object and which
+  budget or quota refused is not known. In that boot the `pcie`, `network` and `bt` domains, whose hardware
+  QEMU's `raspi4b` lacks, restart 18 times before the pipe cells, and root's session holds connections to two
+  of them (`net`, `bluetooth`); nothing restarts on `virt`. Next: have the server log the make's status, and
+  read root's session's budget under `/proc/budgets` before and after the restarts, to tell exhaustion of
+  its own budget from a leak per reconnect. Not yet run on the board.
 * [Low] benchmarks, the typed set's accelerator (`SystemBench::TypedSets`, `tools/erx`'s `board_deadline`,
   [design-bench.md](design-bench.md#the-program-rows-on-the-board)): `TypedSets#call` takes the accelerator that
   sets both the program's compiled run deadline and the laid set's, but a set handed to the walk with `--set DIR`
