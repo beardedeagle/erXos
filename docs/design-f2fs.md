@@ -702,8 +702,9 @@ slot, so a block never has two owners; only replaying a Linux chain
 meets that case ([R 57]). Writes, truncates, the cleaner's moves and
 replay all call it, so the invariants it keeps are kept everywhere.
 Node addresses change only through `set_node(State, Nid, Ino, Address)`,
-which keeps the NAT entry, bumps its version when a node is freed
-([F 33]), records a new node block's summary entry, its nid, in its
+which keeps the NAT entry, its `ino` included, as Linux's own frees
+leave it (the oracle guest's churn checks it), bumps its version when
+a node is freed ([F 33]), records a new node block's summary entry, its nid, in its
 segment's unpublished summary ([F 46]), and keeps every count a node
 block is in. A node that comes into being, an inode or a direct,
 indirect or xattr node, adds one to `valid_node_count`, one to
@@ -2681,7 +2682,8 @@ sections and logs, and its first check of the checkpoint writer, run
 before the operations are built on it, is the two-log placement: an
 erXos image with directory and indirect nodes in the warm node log
 passes `fsck.f2fs`, Linux mounts and churns it, writing all six logs,
-and `fsck.f2fs` still passes; once records exist, Linux replays the
+`fsck.f2fs` still passes, and erXos reads the churned tree as Linux
+lists it, contents included; once records exist, Linux replays the
 records erXos wrote there, since its walk starts at the warm node log
 and the record names no condition on the number of logs ([R 49]). A
 failure stops the checkpoint writer's package and reopens the

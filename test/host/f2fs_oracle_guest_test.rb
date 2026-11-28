@@ -7,6 +7,7 @@ require 'digest'
 require 'fileutils'
 require 'open3'
 require 'tmpdir'
+require 'zlib'
 require_relative '../fixtures/erlang_build'
 require_relative '../../tools/lib/erx/data_volume'
 require_relative '../../tools/lib/erx/f2fs_oracle_guest'
@@ -15,10 +16,11 @@ require_relative '../../tools/lib/erx/runner'
 
 # The F2FS oracle guest (docs/design-f2fs.md, "The Linux oracle guest"): how the host reads
 # and judges what the guest prints, and how it lays out a batch; then, with
-# ERX_F2FS_ORACLE=1 and the guest's pins fetched, two boots. The first checks erXos's
+# ERX_F2FS_ORACLE=1 and the guest's pins fetched, four boots. The first checks erXos's
 # fresh formats and Linux's own at the same sizes with fsck.f2fs and Linux's mount; the
 # second has Linux list every corpus image and compares each listing with erXos's; the
-# third checks and lists the images erXos's read-write volume wrote. Each boot's files
+# third checks and lists the images erXos's read-write volume wrote; the fourth has
+# Linux churn one of them read-write and checks it again. Each boot's files
 # stay in build/f2fs-oracle/ until the next run.
 class F2fsOracleGuestTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
@@ -90,6 +92,17 @@ class F2fsOracleGuestTest < Minitest::Test
     end
   end
 
+  # A printed image is gunzipped only to its expected size; the seeded fault is the
+  # first case, one byte more than expected.
+  def test_unpacked_image_is_bounded
+    image = ->(bytes) { GUEST::Result.new(outputs: { 'image' => bytes }, statuses: {}) }
+    gzipped = Zlib.gzip('x' * 4096)
+    assert_raises(Erx::Error) { GUEST.unpacked(image.call(gzipped), bytes: 4095) }
+    assert_raises(Erx::Error) { GUEST.unpacked(image.call(gzipped), bytes: 4097) }
+    assert_raises(Erx::Error) { GUEST.unpacked(image.call('not gzip'), bytes: 4096) }
+    assert_equal 'x' * 4096, GUEST.unpacked(image.call(gzipped), bytes: 4096)
+  end
+
   def test_serial_log_is_read_within_its_bound
     Dir.mktmpdir('erx-f2fs-oracle-test') do |directory|
       log = File.join(directory, 'serial.log')
@@ -140,9 +153,10 @@ class F2fsOracleGuestTest < Minitest::Test
       File.binwrite(image, ("\0" * (1 << 20)) + ('I' * 512))
       batch = File.join(directory, 'batch.img')
       GUEST.write_batch(batch, body: "body\n", tools: tools, images: [GUEST::Image.new(name: 'one', path: image)],
-                               probes: [GUEST::Probe.new(name: 'two', mib: 1024, arguments: %w[-s 2])])
+                               probes: [GUEST::Probe.new(name: 'two', mib: 1024, arguments: %w[-s 2])],
+                               churns: [GUEST::Churn.new(name: 'three', from: GUEST::Image.new(name: 'one', path: image))])
       text = File.binread(batch, 200)
-      assert_equal "body\nhashed=#{GUEST::HASHED_BYTES}\ntools 1048576 10\ncheck one 2097152 1049088\nprobe two 1024 -s 2\nfinish\n", text[0, text.index("\0")]
+      assert_equal "body\nhashed=#{GUEST::HASHED_BYTES}\ntools 1048576 10\ncheck one 2097152 1049088\nprobe two 1024 -s 2\nchurn three 2097152 1049088\nfinish\n", text[0, text.index("\0")]
       assert_equal 'T' * 10, File.binread(batch, 10, 1 << 20)
       assert_equal 'I' * 512, File.binread(batch, 512, (2 << 20) + (1 << 20))
       assert_equal (3 << 20) + 512, File.size(batch)
@@ -159,6 +173,9 @@ class F2fsOracleGuestTest < Minitest::Test
       error = assert_raises(Erx::Error) { GUEST.run(root: ROOT, runner: nil, images: images, directory: directory) }
       assert_match(/one origin/, error.message)
       assert_raises(Erx::Error) { GUEST::Probe.new(name: 'p', mib: 64, arguments: ['-s;reboot']) }
+      churn = GUEST::Churn.new(name: 'three', from: images.last)
+      error = assert_raises(Erx::Error) { GUEST.run(root: ROOT, runner: nil, images: images.take(1), churns: [churn], directory: directory) }
+      assert_match(/churn starts from an image of its batch/, error.message)
     end
   end
 
@@ -263,6 +280,59 @@ class F2fsOracleGuestTest < Minitest::Test
     assert_empty differences, differences.first(40).map { |line| Erx::LineEscape.escape(line.chomp) }.join("\n")
   end
 
+  # The two-log placement (docs/design-f2fs.md, "Unit and property tests"): an image whose
+  # warm node log holds a directory's inode and an indirect node erXos wrote
+  # (erx_f2fs_volume_tests:oracle_churn_seed/1) passes fsck.f2fs as Linux's own format of
+  # its size does; Linux mounts a copy read-write and churns it (oracle_guest.sh's
+  # workload), writing all six logs, and the churned image passes fsck.f2fs too; and
+  # erXos's read-only listing of each image, contents hashed, equals Linux's. Linux's
+  # churn frees node ids erXos wrote, and their NAT entries keep the inode number they
+  # held (oracle_churn_facts/1).
+  def test_linux_churns_what_erxos_wrote
+    runner, directory = guest('churn')
+    trees = File.join(directory, 'trees')
+    Dir.mkdir(trees)
+    Dir.mktmpdir('erx-f2fs-oracle-erlang') do |work|
+      ErlangBuild.compile(work, applications: %w[erx erx_files erx_blk erx_f2fs], tests: TESTS)
+      erxos(work, 'oracle_churn_seed', trees, seconds: 60)
+      seed = GUEST::Image.new(name: 'seed', path: File.join(trees, 'seed.img'))
+      churn = GUEST::Churn.new(name: 'churned', from: seed)
+      control = GUEST::Probe.new(name: 'linux-data', mib: File.size(seed.path) >> 20)
+      batch, = GUEST.run(root: ROOT, runner: runner, images: [seed], probes: [control], churns: [churn], directory: directory)
+      keep(directory, batch)
+      assert batch.done, 'the guest did not reach its end'
+      churned = batch.results.fetch(churn.name, NOTHING)
+      assert_equal 0, churned.statuses['churn'], "#{escaped(churned, 'churn')}#{escaped(churned, 'dmesg')}"
+      [seed.name, churn.name].each do |name|
+        result = batch.results.fetch(name, NOTHING)
+        verdict = GUEST.fsck_verdict(result, control: batch.results.fetch(control.name, NOTHING))
+        assert_equal :pass, verdict, "#{name}:\n#{escaped(result, 'fsck')}"
+        assert_equal 0, result.statuses['list'], "#{name}:\n#{escaped(result, 'mount')}#{escaped(result, 'dmesg')}"
+        File.binwrite(File.join(trees, "#{name}.linux"), result.outputs.fetch('list'))
+      end
+      File.binwrite(File.join(trees, "#{churn.name}.img"), GUEST.unpacked(churned, bytes: File.size(seed.path)))
+      erxos(work, 'oracle_compare', trees, GUEST::HASHED_BYTES.to_s, seconds: 60)
+      erxos(work, 'oracle_churn_facts', trees, seconds: 60)
+    end
+    assert_equal %W[churned\n seed\n], File.readlines(File.join(trees, 'compared.txt'))
+    assert_empty File.read(File.join(trees, 'uncompared.txt'))
+    differences = File.binread(File.join(trees, 'differences.txt')).lines
+    assert_empty differences, differences.first(40).map { |line| Erx::LineEscape.escape(line.chomp) }.join("\n")
+    logs, nats = facts(File.join(trees, 'facts.txt'))
+    assert_equal (0..5).to_a, logs.map(&:type)
+    unwritten = logs.select { |log| log.before == log.after }
+    assert_empty unwritten, "Linux's churn wrote no block to logs #{unwritten.map(&:type).join(', ')}"
+    # A freed entry keeps the ino it held, as erXos's set_node keeps it: the node's own id
+    # for an inode, its inode's for any other node, the direct node of gone among them;
+    # none is cleared to 0.
+    freed = nats.select { |nat| nat.address_before.positive? }
+    refute_empty freed.reject { |nat| nat.ino_before == nat.nid }, "Linux's churn freed no direct node erXos wrote"
+    changed = freed.reject { |nat| nat.ino_after == nat.ino_before }
+    assert_empty changed, "Linux changed the ino of freed NAT entries: #{changed.first(5).inspect}"
+    cleared = nats.select { |nat| nat.ino_after.zero? }
+    assert_empty cleared, "Linux cleared the ino of freed NAT entries: #{cleared.first(5).inspect}"
+  end
+
   private
 
   # The runner and the run's directory, build/f2fs-oracle/NAME, emptied; skips unless
@@ -290,6 +360,18 @@ class F2fsOracleGuestTest < Minitest::Test
   end
 
   def escaped(result, step) = Erx::LineEscape.escape(result.outputs.fetch(step, ''))
+
+  # One log's position, [segment, next block], before and after the churn.
+  Log = Data.define(:type, :before, :after)
+  # One NAT entry the churn left free: its entry before and its version and ino after.
+  FreedNat = Data.define(:nid, :version_before, :ino_before, :address_before, :version_after, :ino_after)
+
+  # The logs and freed NAT entries of oracle_churn_facts/1's facts.txt at path.
+  def facts(path)
+    rows = File.readlines(path).map { |line| line.split.then { |kind, *fields| [kind, fields.map { |field| Integer(field, 10) }] } }
+    [rows.filter_map { |kind, (type, *position)| Log.new(type, position.take(2), position.drop(2)) if kind == 'log' },
+     rows.filter_map { |kind, fields| FreedNat.new(*fields) if kind == 'nat' }]
+  end
 
   # A volume of sectors sectors formatted by erXos's plan as a file of its own.
   def format(directory, name, sectors:, runner:)

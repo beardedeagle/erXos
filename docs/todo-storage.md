@@ -945,16 +945,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   block's summary names its owner after each commit, with the "SSA blocks written only for the
   segments a log left" seed; the shared-section and hot-data-log seeds; an inode created and freed
   through set_node; the set_node volume made one fsck.f2fs accepts (its nodes linked from the root)
-  before the guest's placement check uses it ([design-f2fs.md](design-f2fs.md#unit-and-property-tests)).
-* [High] test, F2FS two-log placement in the oracle guest: the guest checks the images erXos's volume
-  writes after the namespace workloads (`test_linux_reads_what_erxos_wrote`: `fsck.f2fs` clean, Linux's
-  listing equal to erXos's), but no such image holds an indirect node, and Linux never writes to one.
-  Still to do: the guest takes an erXos image whose warm node log holds a directory's inode and an
-  indirect node, written by erx_f2fs_plan (the set_node case's volume), runs `fsck.f2fs`, mounts and
-  churns it in Linux writing all six logs, and runs `fsck.f2fs` again, a read-write step the guest's
-  script does not have yet; a failure stops the writer and reopens the placement
-  ([design-f2fs.md](design-f2fs.md#unit-and-property-tests)). The same run records what a NAT entry
-  freed by Linux holds in `ino`, which erXos keeps as it was (no facts record says).
+  and checked by the guest as the churn seed is ([design-f2fs.md](design-f2fs.md#unit-and-property-tests)).
 * [Medium] storage, F2FS replay's stale owner: set_slot refuses, as a bug that ends the volume, a real
   address another slot already holds; clearing that slot first, as only replaying a Linux chain needs,
   lands with replay ([design-f2fs.md](design-f2fs.md#allocation)).

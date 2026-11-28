@@ -16,7 +16,7 @@
 
 -module(erx_f2fs_volume_tests).
 
--export([oracle_images/1, oracle_written/1, oracle_compare/1]).
+-export([oracle_images/1, oracle_written/1, oracle_compare/1, oracle_churn_seed/1, oracle_churn_facts/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include("generated/erx_abi.hrl").
@@ -523,6 +523,90 @@ oracle_written([Directory]) ->
                         {"levels", Made(fun levels_workload/2)}, {"truncate", Made(fun truncate_workload/2)},
                         {"links", Made(fun(V, R) -> {Paths, _Links} = links_workload(V, R), Paths end)},
                         {"orphan", fun() -> {Mid, _A} = orphan_between_steps(), {Mid, paths_on(Mid)} end}]).
+
+%% oracle_churn_seed([Directory]) writes to Directory, as seed.img, the
+%% image erXos's read-write volume leaves after churn_seed_workload/2, for
+%% the F2FS oracle guest to check, churn in Linux and check again
+%% (docs/design-f2fs.md, "Unit and property tests"): its warm node log
+%% holds a directory's inode and a file's first indirect node, both
+%% written by erx_f2fs_plan's checkpoint.
+oracle_churn_seed([Directory]) ->
+    {{Partition, Blocks} = After, {Expected, Dir, Big}} = made_on(fresh(), fun churn_seed_workload/2),
+    Expected = paths_on(After),
+    Image = image(Partition, Blocks),
+    {ok, #{superblock := #{main_blkaddr := Main},
+           checkpoint := #{cur_node_segno := [_Hot, Warm | _]}} = Mounted} = mounted(Image),
+    %% An inode's third node id is its first indirect node ([F 53]).
+    {ok, #{i_nid := [_Direct, _Direct2, Indirect | _]}} =
+        direct(Image, fun(B) -> erx_f2fs_core:inode(Mounted, Big, B) end),
+    Nat = nat_on(Image, Mounted),
+    Segment = fun(Nid) -> (maps:get(block_addr, maps:get(Nid, Nat)) - Main) bsr ?ERX_F2FS_LOG_BLOCKS_PER_SEG end,
+    ?assertNotEqual(0, Indirect),
+    ?assertEqual([Warm, Warm], [Segment(Dir), Segment(Indirect)]),
+    ok = file:write_file(filename:join(Directory, "seed.img"), Image).
+
+%% A directory holding a file whose blocks reach past its inode's two
+%% direct nodes, so that its first indirect node is made, beside files
+%% Linux's churn appends to, overwrites and removes, one of them with a
+%% direct node, all committed by an fsync and the unmount: the paths, the
+%% directory's node id and the file's. The guest's workload
+%% (test/f2fs/oracle_guest.sh) names these files and their blocks.
+churn_seed_workload(Volume, Root) ->
+    D = directory(Volume, Root, <<"d">>),
+    {Big, BigHandle} = file(Volume, D, <<"big">>),
+    ok = marked(Volume, BigHandle, [{0, 1}, {1000, 2}, {3500, 3}]),
+    {_Small, Small} = file(Volume, D, <<"small">>),
+    ?assertEqual({ok, 5, 0}, erx_f2fs:write(Small, 0, <<"hello">>, Volume)),
+    {_Gone, Gone} = file(Volume, Root, <<"gone">>),
+    ok = marked(Volume, Gone, [{0, 4}, {1000, 5}]),
+    _E = directory(Volume, D, <<"e">>),
+    ?assertEqual(ok, erx_f2fs:fsync(BigHandle, Volume)),
+    {paths(Volume, Root), D, Big}.
+
+%% oracle_churn_facts([Directory]) writes to Directory, as facts.txt, what
+%% Linux's churn changed between seed.img and churned.img there: a line
+%% `log TYPE SEGMENT OFFSET SEGMENT OFFSET` per log in type order, hot,
+%% warm and cold data, then node, its current segment and next block
+%% before and after; and a line `nat NID VERSION INO ADDRESS VERSION INO`
+%% per node id the churned NAT holds free (block address 0) with a
+%% nonzero version or ino, its entry before and its version and ino
+%% after, so a node id erXos wrote and Linux freed is one whose address
+%% before is not 0.
+oracle_churn_facts([Directory]) ->
+    Read = fun(Name) ->
+                   {ok, Image} = file:read_file(filename:join(Directory, Name)),
+                   {ok, Mounted} = mounted(Image),
+                   {Mounted, nat_on(Image, Mounted)}
+           end,
+    {Seed, SeedNat} = Read("seed.img"),
+    {Churned, ChurnedNat} = Read("churned.img"),
+    Logs = fun(#{checkpoint := #{cur_data_segno := Ds, cur_data_blkoff := Do,
+                                  cur_node_segno := Ns, cur_node_blkoff := No}}) ->
+                   lists:zip(lists:sublist(Ds, 3) ++ lists:sublist(Ns, 3),
+                             lists:sublist(Do, 3) ++ lists:sublist(No, 3))
+           end,
+    LogLines = [io_lib:format("log ~b ~b ~b ~b ~b~n", [Type, S0, O0, S1, O1])
+                || {Type, {{S0, O0}, {S1, O1}}} <- lists:enumerate(0, lists:zip(Logs(Seed), Logs(Churned)))],
+    Freed = fun(#{block_addr := Address, version := Version, ino := Ino}) ->
+                    Address =:= 0 andalso (Version =/= 0 orelse Ino =/= 0)
+            end,
+    NatLines = [io_lib:format("nat ~b ~b ~b ~b ~b ~b~n", [Nid, V0, I0, A0, V1, I1])
+                || {Nid, #{version := V1, ino := I1} = After} <- lists:sort(maps:to_list(ChurnedNat)),
+                   Freed(After),
+                   #{version := V0, ino := I0, block_addr := A0} <- [maps:get(Nid, SeedNat)]],
+    ok = file:write_file(filename:join(Directory, "facts.txt"), [LogLines, NatLines]).
+
+%% Every NAT entry on Image as Mounted reads it, by node id: each NAT
+%% block's in the copy the checkpoint selects, decoded once, under the
+%% checkpoint's journal.
+nat_on(Image, #{superblock := Super, checkpoint := Header, nat := Journal}) ->
+    PerBlock = ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK,
+    Stored = [{Index * PerBlock + Slot, Entry}
+              || Index <- lists:seq(0, erx_f2fs_codec:nat_capacity(Super) div PerBlock - 1),
+                 Address <- [erx_f2fs_codec:current_block(nat, Super, Header, Index)],
+                 {ok, Entries} <- [erx_f2fs_codec:nat_block(binary:part(Image, Address * ?BLOCK, ?BLOCK))],
+                 {Slot, Entry} <- lists:enumerate(0, Entries)],
+    maps:merge(maps:from_list(Stored), Journal).
 
 %% oracle_compare([Directory, HashedBytes]) compares, for each image
 %% Directory holds as NAME.img that erx_f2fs_mount mounts, Linux's listing

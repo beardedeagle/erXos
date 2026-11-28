@@ -4,6 +4,8 @@
 
 require 'digest'
 require 'fileutils'
+require 'stringio'
+require 'zlib'
 require_relative 'error'
 require_relative 'line_escape'
 require_relative 'output_directory'
@@ -22,7 +24,9 @@ module Erx
   # answering no to every question, an `ro,norecovery` mount and a record of the
   # mounted tree, and prints each step's output, its size and SHA-256 and its status on
   # the serial console; per probe it first formats a blank image with Linux's own
-  # `mkfs.f2fs` and prints the image too. The reader and judge here decide what the
+  # `mkfs.f2fs` and prints the image too; per churn it copies one of the batch's images
+  # to a scratch tmpfs, mounts the copy read-write, churns it, checks it as above and
+  # prints it too. The reader and judge here decide what the
   # lines mean; erx_f2fs_listing reads a mounted tree's record (record_reader/1). A batch holds images of one origin, so a hostile image that ends the guest
   # never takes erXos's verdicts with it. Linux and f2fs-tools are GPL and run
   # only as black boxes in the guest. Its pins are its own lock, test/f2fs/deps.lock,
@@ -52,13 +56,15 @@ module Erx
     CPUS = 2
     # A batch's deadlines: the boot, then each image's and probe's checks. A boot takes
     # under a minute and a batch of 19 corpus images under one more. The guest test's
-    # file runs its formats batch of six names in 180 s at most, its corpus batch of 19
-    # images in 310 s, its batch of erXos's written images and a probe in 160 s, and its
-    # four runs of erXos's side in 60 s, 180 s, 60 s and 60 s, 1010 s in all, past the
-    # test runner's 900 s for one file (TEST_FILE_DEADLINE in tools/erx) only when every
-    # step reaches its deadline.
+    # file runs its formats batch of six names in 180 s at most, boot included, its corpus
+    # batch of 19 images in 310 s, its batch of erXos's five written images and a probe in
+    # 180 s, its churn batch of an image, a probe and a churn in 270 s, and its seven runs
+    # of erXos's side in 60 s each but one of 180 s, 1480 s in all, so the file passes the
+    # test runner's 900 s (TEST_FILE_DEADLINE in tools/erx) only when steps near their
+    # deadlines. A churn writes about 30 MiB and checks and prints a whole image.
     BOOT_SECONDS = 120
     IMAGE_SECONDS = 10
+    CHURN_SECONDS = 120
     # The serial log read, at most: a 1 GiB probe's gzipped image is about 1.5 MiB of lines.
     SERIAL_BYTES = 64 << 20
     # A regular file's SHA-256 in a listing covers its first HASHED_BYTES, so a sparse file
@@ -69,8 +75,8 @@ module Erx
     NAME = /\A[a-z0-9][a-z0-9_.-]{0,63}\z/
     RELEASE = /\A[0-9A-Za-z.+_~-]{1,64}\z/
     BASE64 = %r{\A[A-Za-z0-9+/]+=*\z}
-    STEPS = %w[mkfs image fsck mount dmesg list].freeze
-    STATUS_STEPS = %w[mkfs fsck mount list].freeze
+    STEPS = %w[mkfs churn image fsck mount dmesg list].freeze
+    STATUS_STEPS = %w[mkfs churn fsck mount list].freeze
     # Where a batch's images come from: erXos's own writes, or images made elsewhere,
     # hostile ones among them.
     ORIGINS = %i[erxos foreign].freeze
@@ -99,6 +105,17 @@ module Erx
         raise Error, 'f2fs oracle: probe arguments are plain options' unless arguments.all? { |argument| argument.match?(/\A-?[A-Za-z0-9]{1,16}\z/) }
 
         super(name: name, mib: mib, arguments: arguments.dup.freeze)
+      end
+    end
+
+    # One churn of a batch: Linux's read-write mount and churn of a copy of image from,
+    # which the batch must hold, its results and the churned image under name.
+    Churn = Data.define(:name, :from) do
+      def initialize(name:, from:)
+        raise Error, "f2fs oracle: churn name #{name.inspect} is not a short lowercase token" unless name.is_a?(String) && name.match?(NAME)
+        raise Error, 'f2fs oracle: a churn starts from an image' unless from.is_a?(Image)
+
+        super
       end
     end
 
@@ -134,15 +151,21 @@ module Erx
     end
 
     # The script with its calls: the bytes a listing hashes, tools' extent, a check of each
-    # image's, each probe and the end.
-    def script(body, tools:, images:, probes: [])
+    # image's, each probe, each churn of its image's extent and the end.
+    def script(body, tools:, images:, probes: [], churns: [])
+      extent = images.to_h
       calls = ["hashed=#{HASHED_BYTES}", "tools #{tools.first} #{tools.last}",
                *images.map { |image, (offset, size)| "check #{image.name} #{offset} #{size}" },
-               *probes.map { |probe| ['probe', probe.name, probe.mib, *probe.arguments].join(' ') }, 'finish']
+               *probes.map { |probe| ['probe', probe.name, probe.mib, *probe.arguments].join(' ') },
+               *churns.map { |churn| ['churn', churn.name, *churn_extent(extent, churn)].join(' ') }, 'finish']
       text = "#{body}#{calls.join("\n")}\n"
       raise Error, 'f2fs oracle: the batch script outgrows its extent' if text.bytesize > SCRIPT_BYTES
 
       text
+    end
+
+    def churn_extent(extents, churn)
+      extents.fetch(churn.from) { raise Error, 'f2fs oracle: a churn starts from an image of its batch' }
     end
 
     # The extents [offset, size] of files laid out one after another from offset first,
@@ -158,9 +181,9 @@ module Erx
 
     # Writes the batch disk at path: the script, f2fs-tools' package and images. An
     # all-zero MiB of an image is left a hole.
-    def write_batch(path, body:, tools:, images:, probes: [])
+    def write_batch(path, body:, tools:, images:, probes: [], churns: [])
       tools_extent, *image_extents = extents([tools, *images.map(&:path)].map { |file| File.size(file) }, first: SCRIPT_BYTES)
-      text = script(body, tools: tools_extent, images: images.zip(image_extents), probes: probes)
+      text = script(body, tools: tools_extent, images: images.zip(image_extents), probes: probes, churns: churns)
       File.open(path, 'wb') do |disk|
         disk.write(text)
         [[tools, tools_extent], *images.map(&:path).zip(image_extents)].each do |file, (offset, size)|
@@ -179,11 +202,11 @@ module Erx
       end
     end
 
-    # Boots one batch of images and probes, its files in directory, which the caller owns;
-    # answers the Batch read from the serial log and the QEMU report.
-    def run(root:, runner:, images:, directory:, probes: [], accel: 'hvf')
-      names = [*images, *probes].map(&:name)
-      raise Error, 'f2fs oracle: a batch names each image and probe once' unless names.uniq.size == names.size
+    # Boots one batch of images, probes and churns, its files in directory, which the
+    # caller owns; answers the Batch read from the serial log and the QEMU report.
+    def run(root:, runner:, images:, directory:, probes: [], churns: [], accel: 'hvf')
+      names = [*images, *probes, *churns].map(&:name)
+      raise Error, 'f2fs oracle: a batch names each image, probe and churn once' unless names.uniq.size == names.size
       raise Error, 'f2fs oracle: a batch holds images of one origin' unless images.map(&:origin).uniq.size <= 1
       refused = refusal(root: root, runner: runner)
       raise Error, refused if refused
@@ -191,11 +214,12 @@ module Erx
       dependencies = lock(root: root, runner: runner)
       batch = File.join(directory, 'batch.img')
       write_batch(batch, body: File.binread(File.join(root, SCRIPT)), tools: dependencies.fetched_file(TOOLS), images: images,
-                         probes: probes)
+                         probes: probes, churns: churns)
       disks = [QemuPlan::Disk.new(path: dependencies.fetched_file(ROOT_DISK), format: 'qcow2', access: :snapshot),
                QemuPlan::Disk.new(path: batch, access: :read, serial: BATCH_SERIAL)]
       checkpoints = [{ name: 'f2fs-oracle-kernel', pattern: /\Aerx-f2fs: kernel /n, seconds: BOOT_SECONDS },
-                     { name: 'f2fs-oracle-done', pattern: /\Aerx-f2fs: done/n, seconds: IMAGE_SECONDS * names.size }]
+                     { name: 'f2fs-oracle-done', pattern: /\Aerx-f2fs: done/n,
+                       seconds: (IMAGE_SECONDS * names.size) + (CHURN_SECONDS * churns.size) }]
       report = Qemu.new(root: root, runner: runner).run(
         platform: Platform.development(root), accel: accel, cpus: CPUS, memory_mib: MEMORY_MIB,
         image: dependencies.fetched_file(KERNEL), initrd: dependencies.fetched_file(INITRD),
@@ -303,5 +327,17 @@ module Erx
     end
 
     def failing_lines(result) = result.outputs.fetch('fsck', '').split("\n").grep(FSCK_FAILURE)
+
+    # The image a probe or churn printed, gunzipped: refused unless it is exactly bytes
+    # long, at most bytes and one more read, so a guest's gzip bomb never fills the
+    # host's memory.
+    def unpacked(result, bytes:)
+      image = Zlib::GzipReader.wrap(StringIO.new(result.outputs.fetch('image', ''))) { |gzip| gzip.read(bytes + 1) } || ''
+      raise Error, "f2fs oracle: the guest's image is not #{bytes} bytes" unless image.bytesize == bytes
+
+      image
+    rescue Zlib::Error
+      raise Error, "f2fs oracle: the guest's image is not gzip"
+    end
   end
 end

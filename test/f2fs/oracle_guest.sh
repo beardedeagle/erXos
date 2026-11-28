@@ -5,9 +5,10 @@
 # The F2FS oracle guest's batch (docs/design-f2fs.md, "The Linux oracle guest"): bash
 # runs it from the start of the batch disk, as the kernel command line's systemd.run
 # asks. tools/lib/erx/f2fs_oracle_guest.rb appends the `hashed` bytes, a `tools` line, a
-# `check` line per image, a `probe` line per format of Linux's own and `finish`; the bytes
-# after `finish` are never read. Each image is a read-only loop device over its extent of
-# the read-only batch disk, so nothing the guest runs writes it. Every result is a line
+# `check` line per image, a `probe` line per format of Linux's own, a `churn` line per
+# read-write churn of a copy of an image and `finish`; the bytes after `finish` are never
+# read. Each image is a read-only loop device over its extent of the read-only batch disk,
+# so nothing the guest runs writes it; a churn writes only its copy on a scratch tmpfs. Every result is a line
 # beginning `erx-f2fs: ` on the serial console, and the host alone judges them, so no
 # command's error messages may reach the console.
 
@@ -97,6 +98,60 @@ probe() {
 	shift 2
 	"$sbin/mkfs.f2fs" "$@" "$image" 2>&1 | out mkfs "$name"
 	status mkfs "$name" "${PIPESTATUS[0]}"
+	gzip -1 -c "$image" | out image "$name"
+	dev=$(losetup -r -f --show "$image") || exit 1
+	examine "$name" "$dev"
+	losetup -d "$dev"
+	umount /mnt/probe || exit 1
+}
+
+# workload DEVICE: Linux's churn of the read-write mount at /mnt/f2fs, in the image's
+# directory, over the files erx_f2fs_volume_tests:churn_seed_workload/2 made. It reads
+# d/big's first block and overwrites block 10 (in its inode), block 3500 (under the
+# direct node beneath the indirect node erXos wrote) and block 4600 (a new direct node
+# beneath it); appends to d/small; removes gone, and with it its direct node; makes, fills, renames and removes files and
+# directories, in all more than a segment of data and of file nodes; fsyncs; and writes
+# a file of a cold extension, which it adds to the volume's list through the device's
+# sysfs directory first, and a sparse file reaching an indirect node of its own. Each
+# command's output goes to the churn's step; the first failure ends it.
+workload() {
+	set -e
+	cd /mnt/f2fs
+	cmp -n 4096 d/big <(head -c 4096 /dev/zero | tr '\0' '\1')
+	printf ' and more' >>d/small
+	printf 'z%.0s' {1..4096} | dd of=d/big bs=4096 seek=10 conv=notrunc status=none
+	printf 'y%.0s' {1..4096} | dd of=d/big bs=4096 seek=3500 conv=notrunc status=none
+	printf 'x%.0s' {1..4096} | dd of=d/big bs=4096 seek=4600 conv=notrunc status=none
+	rm gone
+	mkdir many
+	for i in $(seq 1 1500); do printf 'file %s\n' "$i" >"many/f$i"; done
+	for i in $(seq 1 3); do head -c 8M /dev/zero | tr '\0' "$i" >"bulk$i"; done
+	sync bulk1
+	for i in $(seq 1 1200); do mkdir "dirs$i"; done
+	for i in $(seq 1 2 1200); do rmdir "dirs$i"; done
+	for i in $(seq 1 3 1500); do rm "many/f$i"; done
+	mv many/f2 d/renamed
+	mv dirs2 d/e/moved
+	mv bulk3 bulk1
+	printf '[c]cold' >"/sys/fs/f2fs/${1#/dev/}/extension_list"
+	head -c 4M /dev/zero | tr '\0' c >frozen.cold
+	printf 'w%.0s' {1..4096} | dd of=sparse bs=4096 seek=3600 status=none
+	sync sparse d/big
+}
+
+# churn NAME OFFSET SIZE: the image at its extent of the batch disk copied to a scratch
+# tmpfs, mounted read-write and churned by workload, its output and status as the
+# `churn` step; then, unmounted, printed, gzipped, and examined as erXos's are through a
+# read-only loop device, so the bytes examined are the bytes printed.
+churn() {
+	name=$1 image=/mnt/probe/$1.img
+	mount -t tmpfs -o size=$(($3 / 1048576 + 16))M tmpfs /mnt/probe || exit 1
+	dd if="$batch" of="$image" iflag=skip_bytes,count_bytes skip="$2" count="$3" bs=1M conv=sparse status=none || exit 1
+	dev=$(losetup -f --show "$image") || exit 1
+	(set -e; mount -t f2fs "$dev" /mnt/f2fs; (workload "$dev"); umount /mnt/f2fs) 2>&1 | out churn "$name"
+	status churn "$name" "${PIPESTATUS[0]}"
+	if mountpoint -q /mnt/f2fs; then umount /mnt/f2fs || exit 1; fi
+	losetup -d "$dev"
 	gzip -1 -c "$image" | out image "$name"
 	dev=$(losetup -r -f --show "$image") || exit 1
 	examine "$name" "$dev"
