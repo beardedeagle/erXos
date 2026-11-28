@@ -36,7 +36,9 @@ whatever happens to it, so the host sees how each ended.
 -export([cells/2]).
 
 -ifdef(TEST).
-%% The pure parts and one sample of each operation, for test/erlang/erx_blk_bench_tests.erl.
+%% For test/erlang/erx_blk_bench_tests.erl only: act/4 (one sample of an operation),
+%% timed/4 and start/0 (samples from the seeded start), cell/5 (a cell's summary) and
+%% reason/2 (a BENCH line's reason), each documented at its definition.
 -export([act/4, cell/5, reason/2, start/0, timed/4]).
 -endif.
 

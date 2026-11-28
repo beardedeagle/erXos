@@ -33,7 +33,7 @@ class ErxBlkBenchTest < Minitest::Test
     assert_includes source, WRITE_BACK
     output, status = eunit(replaced: { GUEST => source.sub(WRITE_BACK, ZEROS) })
     refute status.success?, output
-    assert_match(/every_write_puts_back_what_it_read\.\.\.\*failed\*/, output)
+    assert_match(/every_write_lands_in_the_region_and_puts_back_what_it_read\.\.\.\*failed\*/, output)
     assert_match(/Failed: 1\./, output)
   end
 

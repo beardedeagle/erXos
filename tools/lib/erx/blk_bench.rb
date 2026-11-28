@@ -185,18 +185,25 @@ module Erx
         accel = PLATFORMS.fetch(platform) { raise Error, "bench blk boots #{PLATFORMS.keys.join(' or ')}, not #{platform}" }
         beams = MODULES.to_h { |name| [name, @bench.compile_beam(name: name)] }
         steps = BlkBench.exchanges(beams.transform_values(&:bytes), BlkBench.asked)
-        build = BenchG3.new(root: @root, runner: @runner).build_record(nil)
+        build_record = BenchG3.new(root: @root, runner: @runner).build_record(nil)
         booted = boot(platform, steps, jobs: jobs)
         serial = File.binread(File.expand_path(booted.fetch(:serial), @root))
-        context = { 'host' => @bench.host_description, 'platform' => platform, 'accelerator' => accel, 'cpus' => booted.fetch(:cpus),
-                    'qemu' => booted[:qemu_version], 'image_sha256' => booted[:image_sha256],
-                    'compiler' => build.fetch('compiler'), 'erts_build_flags' => build.fetch('flags'),
-                    'workload' => beams.transform_values(&:sha256), 'baseline' => 'none', 'serial' => booted.fetch(:serial),
-                    'timed_out' => booted[:timed_out] }
+        context = context(platform: platform, accel: accel, beams: beams, build_record: build_record, booted: booted)
         write(BlkBench.report(serial, context: context, timed_out: !booted[:timed_out].nil?), platform)
       end
 
       private
+
+      # The run's conditions: the host and machine, what the boot reported (QEMU's version,
+      # the booted image's SHA-256, the serial log, the timeout that cut it), the build
+      # record read before it, the guest modules' hashes, and the baseline.
+      def context(platform:, accel:, beams:, build_record:, booted:)
+        { 'host' => @bench.host_description, 'platform' => platform, 'accelerator' => accel, 'cpus' => booted.fetch(:cpus),
+          'qemu' => booted[:qemu_version], 'image_sha256' => booted[:image_sha256],
+          'compiler' => build_record.fetch('compiler'), 'erts_build_flags' => build_record.fetch('flags'),
+          'workload' => beams.transform_values(&:sha256), 'baseline' => 'none',
+          'serial' => booted.fetch(:serial), 'timed_out' => booted[:timed_out] }
+      end
 
       def boot(platform, steps, jobs:)
         if platform == 'raspi4b'
