@@ -1758,9 +1758,17 @@ nothing above the callback module changes.
   low 32 bits and `i_generation` in the high 32
   ([design-storage.md](design-storage.md#read-write-storage)), unique
   while the domain lives by the generation rule of [Inodes](#inodes), and
-  the version is the file's `data_version`, drawn from the domain's
-  counter at every change
-  ([design-files.md](design-files.md#identity-and-version)).
+  the version is the low 32 bits of the file's `data_version`
+  ([design-files.md](design-files.md#identity-and-version)). The volume
+  draws one value from the domain's counter at its mount, before it meets
+  any file, and every file it has not changed since takes that value; a
+  step that changes a file's data or size, a write, a truncate or a
+  setattr of the size, or a directory's entries, a make, a link, an unlink
+  or a rename, draws a new value for that file when the step is adopted,
+  which the volume keeps by nid until the file's freeing ends, before
+  the nid is handed out again. A read, a rename of the file itself and a
+  setattr of its mode or times leave its version. A make with `O_TRUNC`
+  answers the qid the truncate leaves.
 * **Holds.** `walk` holds the node it answers for the calling grant, in
   the same step, and `forget` and a grant's end release it; an open holds
   its file. An inode that loses its last link becomes an orphan and stays

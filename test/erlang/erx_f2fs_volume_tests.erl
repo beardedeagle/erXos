@@ -69,6 +69,7 @@ device_loop(Image, MaxSectors, Failing, Served) ->
 %% A volume over Image through a window of MaxSectors a request: the
 %% volume's start answer and the device.
 start(Image, MaxSectors, Allowance) ->
+    ok = erx_fs_version:init(),
     Device = device(Image, MaxSectors),
     {ok, Window} = erx_blk_window:start_link({data, 0, byte_size(Image) div ?SECTOR}, Device,
                                              MaxSectors),
@@ -444,10 +445,11 @@ opened(View, Ino, Flags) ->
     Handle.
 
 %% Request through erx_f2fs_request's moves over the fixture {Volume,
-%% Blocks}, each step's needs answered from Blocks: the reply, or
-%% {failed, Nid, Failure}.
+%% Blocks}, each step's needs answered from Blocks, every file at version
+%% 1: the reply, or {failed, Nid, Failure}.
 requested({Volume, Blocks}, Request) ->
-    moved(erx_f2fs_request:start(Request, Volume), Volume, Blocks).
+    Versioned = Volume#{version => fun(_Nid) -> 1 end},
+    moved(erx_f2fs_request:start(Request, Versioned), Versioned, Blocks).
 
 moved({then, Step}, Volume, Blocks) ->
     moved(given(fun(Given) -> Step(Volume, Given) end, Blocks, #{}), Volume, Blocks);
@@ -725,6 +727,7 @@ recorder_loop(Medium, Journal, Failing) ->
 
 %% A volume over Medium in Mode, and its device.
 start_on(Medium, Mode) ->
+    ok = erx_fs_version:init(),
     Device = recorder(Medium),
     {ok, Volume} = erx_f2fs_volume:start_link(window_on(Medium, Device),
                                               #{allowance => ?ALLOWANCE, mode => Mode,
@@ -1253,6 +1256,55 @@ a_write_reads_zeros_past_the_size_and_is_cut_at_64_blocks_test_() ->
                           contents(Volume, Handle)),
              stop(Volume)
      end}.
+
+%% A file's version, getattr's data_version with its valid bit, is drawn
+%% from the domain's counter and changes with the file's data or size: a
+%% write, a truncate by a setattr or an open, and, for a directory, a
+%% change to its entries; a read, a setattr of the mode alone and a rename
+%% of the file leave it. Every qid answered for the file carries its low
+%% 32 bits, the qid of an open that truncates included, and a remount
+%% gives the volume's files versions no earlier mount answered.
+a_files_version_follows_its_data_and_size_test() ->
+    ok = erx_fs_version:init(),
+    {Volume, Device} = start_on(fresh(), read_write),
+    Root = root_of(Volume),
+    {F, FH} = file(Volume, Root, <<"f">>),
+    Version = fun(V, Node) ->
+                      {ok, #{valid := Valid, data_version := Drawn, qid := {_, Low, _}}} =
+                          erx_f2fs:getattr(Node, V),
+                      ?assertNotEqual(0, Valid band ?ERX_P9_GETATTR_MASK_DATA_VERSION),
+                      ?assertEqual(Drawn band 16#ffffffff, Low),
+                      Drawn
+              end,
+    Made = Version(Volume, F),
+    ?assert(Made > 0),
+    {ok, 3, 0} = erx_f2fs:write(FH, 0, <<"abc">>, Volume),
+    Written = Version(Volume, F),
+    ?assertNotEqual(Made, Written),
+    {ok, <<"abc">>} = erx_f2fs:read(FH, 0, 16, Volume),
+    ?assertEqual(Written, Version(Volume, F)),
+    ok = erx_f2fs:setattr({node, F}, #{mode => 8#600}, Volume),
+    ?assertEqual(Written, Version(Volume, F)),
+    ok = erx_f2fs:setattr({node, F}, #{size => 1}, Volume),
+    Truncated = Version(Volume, F),
+    ?assertNotEqual(Written, Truncated),
+    RootBefore = Version(Volume, Root),
+    ok = erx_f2fs:rename(Root, <<"f">>, Root, <<"g">>, Volume),
+    ?assertEqual(Truncated, Version(Volume, F)),
+    Renamed = Version(Volume, Root),
+    ?assertNotEqual(RootBefore, Renamed),
+    _ = directory(Volume, Root, <<"d">>),
+    ?assertNotEqual(Renamed, Version(Volume, Root)),
+    {ok, F, {_, OpenLow, _}, _Handle} =
+        erx_f2fs:make(Root, <<"g">>, {file, 8#644, ?ERX_P9_O_RDWR bor ?ERX_P9_O_TRUNC}, Volume),
+    Emptied = Version(Volume, F),
+    ?assertNotEqual(Truncated, Emptied),
+    ?assertEqual(Emptied band 16#ffffffff, OpenLow),
+    ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+    {After, _Journal} = gen_server:call(Device, journal),
+    {Again, _} = start_on(After, read_only),
+    ?assert(Version(Again, node(Again, [<<"g">>])) > Emptied),
+    stop(Again).
 
 %% A write the medium refuses, or a flush it fails, ends the volume with
 %% eio, and every later request answers eio.

@@ -69,6 +69,13 @@ eintegrity, when one fails ("Orphan cleanup"). A move of several moves,
 {and_then, First, Next}, runs First and, unless it answered an error,
 Next; {steps, Change, Next} makes Change while it answers more, each
 step stored, then runs Next.
+
+The volume keeps its files' versions ("Nodes and identity"): one value
+drawn from the domain's counter at the mount, which every file it has not
+changed takes, and a value drawn when a step that changes a file's data
+or size, or a directory's entries, is adopted, which the file keeps until
+its reap. A request reads them through its reader's version function. A
+counter that can draw no more fails the mount, or refuses the step, eio.
 """.
 -behaviour(gen_server).
 
@@ -139,9 +146,15 @@ init({Window, Allowance, Mode, Period}) ->
             Mount = fun(Blocks) -> erx_f2fs_mount:mount(Partition, Allowance, Blocks) end,
             case need_loop(Mount, #{}, [], Effects) of
                 {{ok, Volume}, Blocks, _Read} ->
-                    case mounted(Effects#{volume => Volume}, writable(Mode, Role, Volume), Blocks) of
-                        {ok, #{core := _} = Writable} -> {ok, ticked(Writable)};
-                        Mounted -> Mounted
+                    case drawn() of
+                        {ok, Stamp} ->
+                            case mounted(Effects#{volume => Volume, versions => {Stamp, #{}}},
+                                         writable(Mode, Role, Volume), Blocks) of
+                                {ok, #{core := _} = Writable} -> {ok, ticked(Writable)};
+                                Mounted -> Mounted
+                            end;
+                        {error, eio} ->
+                            {error, eio}
                     end;
                 {Failed, _Blocks, _Read} ->
                     {error, refused(Failed)}
@@ -263,9 +276,29 @@ held(_Holds, _Grant, State) ->
     State.
 
 %% What a request reads: a read-write volume's view of its state, else the
-%% mounted volume.
-reader(#{core := Core}) -> erx_f2fs_core:view(Core);
-reader(#{volume := Volume}) -> Volume.
+%% mounted volume, with the version of each file under key version.
+reader(#{core := Core} = State) -> versioned(erx_f2fs_core:view(Core), State);
+reader(#{volume := Volume} = State) -> versioned(Volume, State).
+
+%% The volume's file versions (docs/design-files.md, "Identity and
+%% version"), {Stamp, Changed}: a file the volume has not changed since its
+%% mount has version Stamp, drawn from the domain's counter at the mount,
+%% before the volume meets any file; one it changed has the value drawn
+%% when the step that changed it was adopted, kept in Changed by nid until
+%% the file is freed. A nid is handed out again only after its file's reap,
+%% which drops its entry, so no file takes another's version.
+versioned(Reader, #{versions := {Stamp, Changed}}) ->
+    Reader#{version => fun(Nid) -> maps:get(Nid, Changed, Stamp) end}.
+
+%% The domain's next file version; an exhausted counter is reported.
+drawn() ->
+    case erx_fs_version:draw() of
+        {ok, _} = Drawn ->
+            Drawn;
+        {error, eio} ->
+            logger:error("f2fs: the domain's file version counter is exhausted"),
+            {error, eio}
+    end.
 
 %% A grant's forget of a node and clunk of a handle's node release their
 %% holds; a stale node holds nothing here, so its release changes nothing.
@@ -316,8 +349,8 @@ ticked(#{period := Period} = State) ->
 reaped(#{core := Core} = State) ->
     lists:foldl(fun(Ino, {ok, #{stuck := Stuck} = S}) ->
                         case moved({steps, {reap, Ino}, {reply, ok}}, S) of
-                            {ok, S1} ->
-                                {ok, S1};
+                            {ok, #{versions := {Stamp, Changed}} = S1} ->
+                                {ok, S1#{versions := {Stamp, maps:remove(Ino, Changed)}}};
                             {{error, eio}, S1} ->
                                 logger:error("f2fs: orphan ~b stays one: its freeing failed", [Ino]),
                                 {ok, S1#{stuck := [Ino | Stuck]}};
@@ -387,9 +420,9 @@ committed(#{core := Core} = State) ->
 %% step is admitted.
 stored(Attempt, State, Try) ->
     case Attempt(State) of
-        {ok, Core, Writes, Reply, State1} ->
+        {ok, Core, Writes, Files, Reply, State1} ->
             case erx_f2fs_core:room(Core, step) of
-                true -> adopted(Core, Writes, Reply, State1);
+                true -> adopted(Core, Writes, Files, Reply, State1);
                 false -> made_room(Attempt, State1, Try)
             end;
         {no_room, State1} ->
@@ -422,7 +455,7 @@ tried({write, Ino, Placed, Size, Reply}, #{core := Core, cache := #{blocks := Ca
             {Answer, Read, Order} = need_loop(Set, Cached, [], State),
             State1 = State#{cache := trimmed(Cache#{blocks := Read}, Order)},
             case Answer of
-                {ok, Written} -> {ok, Written, lists:zip(Addresses, Bytes), Reply, State1};
+                {ok, Written} -> {ok, Written, lists:zip(Addresses, Bytes), [Ino], Reply, State1};
                 {error, {space, full}} -> {{error, enospc}, State1};
                 {error, {refused, Errno}} -> {{error, Errno}, State1};
                 {unread, _Runs} -> {{error, eio}, State1};
@@ -443,7 +476,7 @@ applied(Change, Answer, #{core := Core, cache := #{blocks := Cached} = Cache} = 
                                       Cached, [], State),
     State1 = State#{cache := trimmed(Cache#{blocks := Read}, Order)},
     case Result of
-        {ok, {Made, Changed}} -> {ok, Changed, [], Answer(Made), State1};
+        {ok, {Made, Changed}} -> {ok, Changed, [], changed_files(Change), Answer(Made), State1};
         {error, {refused, Errno}} -> {{error, Errno}, State1};
         {unread, _Runs} -> {{error, eio}, State1};
         {error, Failure} ->
@@ -451,12 +484,33 @@ applied(Change, Answer, #{core := Core, cache := #{blocks := Cached} = Cache} = 
             {{error, eio}, State1}
     end.
 
-%% A step's blocks written, then its state adopted and its answer given.
-adopted(Core, Writes, Reply, State) ->
+%% The files whose data or size Change alters: a directory whose entries it
+%% changes, a file whose size a setattr sets. A truncate's prune frees only
+%% what lies past a size already set, and a reap frees the file.
+changed_files({create, Dir, _Name, _Kind, _Mode}) -> [Dir];
+changed_files({link, Dir, _Name, _Ino}) -> [Dir];
+changed_files({unlink, Dir, _Name}) -> [Dir];
+changed_files({rename, Dir, _Name, NewDir, _NewName}) -> lists:usort([Dir, NewDir]);
+changed_files({setattr, Ino, #{size := _}}) -> [Ino];
+changed_files({setattr, _Ino, #{}}) -> [];
+changed_files({prune, _Ino, _From}) -> [];
+changed_files({reap, _Ino}) -> [].
+
+%% A step's blocks written, then its state adopted, with a new version for
+%% each of Files, and its answer given. A counter that can draw no version
+%% refuses the step eio before anything is written.
+adopted(Core, Writes, [], Reply, State) ->
     case written(Writes, State) of
         {ok, State1} -> {Reply, State1#{core := Core}};
+        {error, eio} -> {ended, {error, eio}, State}
+    end;
+adopted(Core, Writes, Files, Reply, #{versions := {Stamp, Changed}} = State) ->
+    case drawn() of
+        {ok, Version} ->
+            Versions = {Stamp, maps:merge(Changed, maps:from_keys(Files, Version))},
+            adopted(Core, Writes, [], Reply, State#{versions := Versions});
         {error, eio} ->
-            {ended, {error, eio}, State}
+            {{error, eio}, State}
     end.
 
 %%% Checkpoints and writes

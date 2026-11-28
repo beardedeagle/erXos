@@ -32,6 +32,10 @@ class ErxF2fsVolumeTest < Minitest::Test
   Seed = Data.define(:fault, :source, :anchor, :replacement, :caught_by)
 
   SEEDS = [
+    Seed.new(fault: 'a write adopted without drawing its file a version', source: VOLUME,
+             anchor: '{ok, Written} -> {ok, Written, lists:zip(Addresses, Bytes), [Ino], Reply, State1};',
+             replacement: '{ok, Written} -> {ok, Written, lists:zip(Addresses, Bytes), [], Reply, State1};',
+             caught_by: 'a_files_version_follows_its_data_and_size_test'),
     Seed.new(fault: 'the cache never evicting', source: VOLUME,
              anchor: 'when map_size(Blocks) > Limit ->',
              replacement: 'when map_size(Blocks) < 0 ->',

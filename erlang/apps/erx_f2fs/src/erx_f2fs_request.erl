@@ -24,8 +24,12 @@ A node is its inode's nid and i_generation (erx_f2fs_core:node_ref/0), and a
 request reaches the inode a node or a handle names only through
 erx_f2fs_core:presented/3, which answers a node whose file was freed and
 whose nid another inode took estale. A qid's path is the nid in its low
-32 bits and the inode's i_generation in its high 32; its version is 0,
-since nothing on a read-only volume changes. Every mutation answers erofs, an open for
+32 bits and the inode's i_generation in its high 32; its version is the
+low 32 bits of the file's data_version, which getattr answers whole: the
+volume passes each file's version in its reader as the function under
+key version, from nid to version (erx_f2fs_volume). The qid of a make
+with O_TRUNC is read after the truncate, so it carries the version the
+truncate drew. Every mutation of a read-only volume answers erofs, an open for
 writing or truncation among them, and a directory opened for writing
 eisdir; a symlink is never opened, as the server follows none (eloop),
 and a device, FIFO or socket answers enotsup.
@@ -149,14 +153,14 @@ freed answers estale, as its node does.
 -doc "Request's first move on Volume.".
 -spec start(request(), erx_f2fs_core:volume()) -> move().
 start(root, #{superblock := #{root_ino := Root}}) ->
-    {then, step(Root, fun(Inode, _, _) -> {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode)}} end)};
+    {then, step(Root, fun(Inode, Volume, _) -> {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode, Volume)}} end)};
 start({walk, Dir, Name}, _Volume) ->
     case name(Name) of
         ok -> {then, presented(Dir, fun(Inode, Volume, Blocks) -> walk(Inode, Name, Volume, Blocks) end)};
         Refused -> {reply, Refused}
     end;
 start({getattr, Node}, _Volume) ->
-    {then, presented(Node, fun(Inode, _, _) -> {reply, {ok, attr(Inode)}} end)};
+    {then, presented(Node, fun(Inode, Volume, _) -> {reply, {ok, attr(Inode, Volume)}} end)};
 start({open, Node, Flags}, Volume) ->
     Writable = writable(Volume),
     {then, presented(Node, fun(Inode, View, Blocks) -> open_moves(Inode, Flags, Writable, View, Blocks) end)};
@@ -292,7 +296,7 @@ walk(#{i_mode := Mode} = Dir, Name, Volume, Blocks) ->
         ok ?= of_kind(Dir, directory, enotdir),
         ok ?= searchable(Mode),
         {ok, #{ino := Child}} ?= erx_f2fs_core:lookup(Volume, Dir, Name, Blocks),
-        {then, step(Child, fun(Inode, _, _) -> {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode)}} end)}
+        {then, step(Child, fun(Inode, V, _) -> {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode, V)}} end)}
     else
         {ok, none} -> {reply, {error, enoent}};
         Other -> Other
@@ -559,7 +563,7 @@ make(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Made, Volume, Blocks)
             none ->
                 maybe
                     ok ?= changeable(Mode),
-                    created(Dir, Name, Made)
+                    created(Dir, Name, Made, Volume)
                 end;
             #{ino := Ino} ->
                 existing(Ino, Made)
@@ -571,22 +575,22 @@ make(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Made, Volume, Blocks)
 not_removed(#{i_links := 0}) -> {reply, {error, enoent}};
 not_removed(#{}) -> ok.
 
-created(Dir, Name, {file, Mode, Flags}) ->
+created(Dir, Name, {file, Mode, Flags}, Volume) ->
     %% A new file is empty, so O_TRUNC asks nothing of it.
     {change, {create, Dir, Name, regular, Mode},
-     fun({made, _Nid, Inode}) -> {ok, erx_f2fs_core:file_ref(Inode), qid(Inode), handle(Inode, Flags)} end};
-created(Dir, Name, {directory, Mode}) ->
+     fun({made, _Nid, Inode}) -> {ok, erx_f2fs_core:file_ref(Inode), qid(Inode, Volume), handle(Inode, Flags)} end};
+created(Dir, Name, {directory, Mode}, Volume) ->
     {change, {create, Dir, Name, directory, Mode},
-     fun({made, _Nid, Inode}) -> {ok, erx_f2fs_core:file_ref(Inode), qid(Inode)} end};
-created(Dir, Name, {symlink, Target}) ->
+     fun({made, _Nid, Inode}) -> {ok, erx_f2fs_core:file_ref(Inode), qid(Inode, Volume)} end};
+created(Dir, Name, {symlink, Target}, Volume) ->
     {change, {create, Dir, Name, {symlink, Target}, ?LINK_MODE},
-     fun({made, _Nid, Inode}) -> {ok, erx_f2fs_core:file_ref(Inode), qid(Inode)} end};
-created(Dir, Name, {link, Node}) ->
-    {then, presented(Node, fun(Inode, _Volume, _Blocks) ->
+     fun({made, _Nid, Inode}) -> {ok, erx_f2fs_core:file_ref(Inode), qid(Inode, Volume)} end};
+created(Dir, Name, {link, Node}, _Volume) ->
+    {then, presented(Node, fun(Inode, Volume, _Blocks) ->
                                    maybe
                                        ok ?= linkable(Inode),
                                        {change, {link, Dir, Name, erx_f2fs_core:ref_nid(Node)},
-                                        fun(ok) -> {ok, Node, qid(Inode)} end}
+                                        fun(ok) -> {ok, Node, qid(Inode, Volume)} end}
                                    end
                            end)}.
 
@@ -607,9 +611,13 @@ existing(Ino, {file, _Mode, Flags}) ->
                                  false ->
                                      {reply, {error, eisdir}};
                                  {ok, Handle} when Flags band ?ERX_P9_O_TRUNC =/= 0 ->
-                                     truncated(Inode, 0, {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode), Handle}}, Volume, Blocks);
+                                     %% The answer's qid is read once the truncate has drawn its version.
+                                     Answer = fun(Truncated, _) ->
+                                                      {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode, Truncated), Handle}}
+                                              end,
+                                     truncated(Inode, 0, {then, Answer}, Volume, Blocks);
                                  {ok, Handle} ->
-                                     {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode), Handle}};
+                                     {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode, Volume), Handle}};
                                  Refused ->
                                      {reply, Refused}
                              end
@@ -823,8 +831,8 @@ dirents(Dir, [#{name := Name, ino := Ino, file_type := Type, position := At} | E
               <<".">> -> Dir;
               _ -> Ino
           end,
-    {then, step(Nid, fun(Inode, _, _) ->
-                              Dirent = {qid(Inode), At + 1, dirent_type(Type), Name},
+    {then, step(Nid, fun(Inode, Volume, _) ->
+                              Dirent = {qid(Inode, Volume), At + 1, dirent_type(Type), Name},
                               dirents(Dir, Entries, [Dirent | Dirents])
                       end)}.
 
@@ -839,30 +847,33 @@ kind(#{i_mode := Mode}) ->
         _ -> other
     end.
 
-qid(#{footer := #{ino := Ino}, i_generation := Generation} = Inode) ->
+%% A file's qid on Volume, its version the low 32 bits of the file's
+%% data_version, which the reader's version function answers by nid.
+qid(#{footer := #{ino := Ino}, i_generation := Generation} = Inode, #{version := Version}) ->
     Type = case kind(Inode) of
                directory -> ?ERX_P9_QTDIR;
                symlink -> ?ERX_P9_QTSYMLINK;
                _ -> 0
            end,
-    {Type, 0, Generation bsl 32 bor Ino}.
+    {Type, Version(Ino) band 16#ffffffff, Generation bsl 32 bor Ino}.
 
 %% getattr's answer. A device's number is left out of valid: its encoding
 %% in the address array is Linux's and not yet read from a source (open
 %% question 7 of the F2FS facts record).
 attr(#{i_mode := Mode, i_uid := Uid, i_gid := Gid, i_links := Links, i_size := Size,
-       i_blocks := Blocks, i_generation := Generation} = Inode) ->
+       i_blocks := Blocks, i_generation := Generation, footer := #{ino := Ino}} = Inode,
+     #{version := Version} = Volume) ->
     Valid = case kind(Inode) of
                 device -> ?GETATTR_VALID;
                 _ -> ?GETATTR_VALID bor ?ERX_P9_GETATTR_MASK_RDEV
             end,
-    #{valid => Valid, qid => qid(Inode), mode => Mode, uid => Uid, gid => Gid, nlink => Links,
+    #{valid => Valid, qid => qid(Inode, Volume), mode => Mode, uid => Uid, gid => Gid, nlink => Links,
       rdev => 0, size => Size, blksize => ?BLOCK_SIZE,
       blocks => Blocks * (?BLOCK_SIZE div ?STAT_BLOCK),
       atime_sec => maps:get(i_atime, Inode), atime_nsec => maps:get(i_atime_nsec, Inode),
       mtime_sec => maps:get(i_mtime, Inode), mtime_nsec => maps:get(i_mtime_nsec, Inode),
       ctime_sec => maps:get(i_ctime, Inode), ctime_nsec => maps:get(i_ctime_nsec, Inode),
-      btime_sec => 0, btime_nsec => 0, gen => Generation, data_version => 0}.
+      btime_sec => 0, btime_nsec => 0, gen => Generation, data_version => Version(Ino)}.
 
 %% A dentry's file type ([F 59]) as a readdir entry's.
 dirent_type(?ERX_F2FS_FT_REG_FILE) -> ?ERX_P9_DT_REG;

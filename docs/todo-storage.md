@@ -1000,8 +1000,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   fail the mount with eio rather than mount read-only (design-f2fs.md, "Read-write mounts: the mount
   checkpoint"), though no volume reaches it yet: it writes into the logs only the nodes its orphans'
   freeing dirtied, which the room rule admits only at need + 2 free sections, and replay, which would
-  write more, is not built, so the read-only fallback belongs with replay; writes leave
-  the qid version and data_version 0; the room rule (erx_f2fs_core:room/2, erx_f2fs_plan:need/1) has
+  write more, is not built, so the read-only fallback belongs with replay; the room rule (erx_f2fs_core:room/2, erx_f2fs_plan:need/1) has
   no cleaner behind it, so a volume left with fewer than need + 2 free sections, as the checkpoint a
   refused step takes can leave it, refuses every step, an unlink and an orphan's or a truncate's
   freeing included, and never regains room by itself; its charge has no record's part, which fsync
