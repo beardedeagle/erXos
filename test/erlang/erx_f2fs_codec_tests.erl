@@ -1241,3 +1241,14 @@ generated_superblocks_and_packs_decode_to_their_values_test() ->
                       ?assertEqual(Checkpoint#{nat_ver_bitmap_bytesize := byte_size(Nat)},
                                    maps:remove(crc, Read))
               end).
+
+%% A long name's run has every slot's bit set ([F 60]); a run whose later
+%% bits are clear is refused, so no insertion can place a name inside it.
+a_long_name_run_with_a_clear_bit_is_refused_test() ->
+    Name = binary:copy(<<"r">>, 20),
+    Slots = erx_f2fs_codec:dentry_slots(4096),
+    Entry = #{slot => 2, hash_code => erx_f2fs_codec:dentry_hash(Name), ino => 9, file_type => 1, name => Name},
+    Whole = erx_f2fs_codec:encode_dentry_block(#{bitmap => <<0:2, 2#111:3, 0:(Slots - 5)>>, entries => [Entry]}),
+    ?assertMatch({ok, #{entries := [#{slot := 2, name := Name}]}}, erx_f2fs_codec:dentry_block(Whole)),
+    Holed = erx_f2fs_codec:encode_dentry_block(#{bitmap => <<0:2, 2#101:3, 0:(Slots - 5)>>, entries => [Entry]}),
+    ?assertMatch({error, _}, erx_f2fs_codec:dentry_block(Holed)).

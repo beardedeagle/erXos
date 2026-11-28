@@ -893,3 +893,222 @@ a_failed_write_or_flush_ends_the_volume_with_eio_test_() ->
               end || {Failing, Request} <- [{write, Write}, {flush, Fsync}]],
              ok
      end}.
+
+%%% The namespace
+
+%% A volume erxos formats on the data partition, as a medium, with the
+%% checkpoint version the format gives it.
+fresh() ->
+    #{sectors := Sectors} = Geometry = #{start => ?ERX_MEDIUM_DATA_START, sectors => ?ERX_MEDIUM_DATA_SECTORS_MIN},
+    {ok, Plan} = erx_f2fs_format:plan(Geometry, #{version => 16#2468ace1, uuid => binary:copy(<<16#5a>>, 16),
+                                                  time => 1700000000}),
+    {Sectors * ?SECTOR div ?BLOCK,
+     lists:foldl(fun({Address, Block}, Blocks) -> Blocks#{Address => Block} end, #{}, lists:append(Plan))}.
+
+root_of(Volume) ->
+    {ok, <<"data">>, Root, _} = erx_f2fs:root(Volume),
+    Root.
+
+file(Volume, Dir, Name) ->
+    {ok, Nid, _Qid, Handle} = erx_f2fs:make(Dir, Name, {file, 8#644, ?ERX_P9_O_RDWR}, Volume),
+    {Nid, Handle}.
+
+directory(Volume, Dir, Name) ->
+    {ok, Nid, _Qid} = erx_f2fs:make(Dir, Name, {directory, 8#755, self()}, Volume),
+    Nid.
+
+%% Every path below Node, each with a file's bytes or the atom directory,
+%% sorted.
+paths(Volume, Node) -> lists:sort(paths(Volume, Node, [])).
+
+paths(Volume, Node, Prefix) ->
+    {ok, Names} = listed(Volume, Node),
+    lists:append([begin
+                      {ok, Child, {Type, _, _}} = erx_f2fs:walk(Node, Name, Volume),
+                      Path = Prefix ++ [Name],
+                      case Type of
+                          ?ERX_P9_QTDIR -> [{Path, directory} | paths(Volume, Child, Path)];
+                          _ ->
+                              {ok, Handle} = erx_f2fs:open(Child, 0, Volume),
+                              [{Path, contents(Volume, Handle)}]
+                      end
+                  end || Name <- Names]).
+
+%% The paths on Medium, through a read-only volume.
+paths_on(Medium) ->
+    {Volume, _Device} = start_on(Medium, read_only),
+    Paths = paths(Volume, root_of(Volume)),
+    stop(Volume),
+    Paths.
+
+%% Files and directories made, written, renamed within and across
+%% directories, over a file and onto themselves, and removed read back
+%% before and after the fsync that commits them, and from the medium the
+%% unmount leaves; every crash state of what the volume wrote mounts at one
+%% of its checkpoints, with the empty root before the fsync's and the whole
+%% tree from it on.
+namespace_changes_survive_fsync_unmount_and_every_cut_test_() ->
+    {timeout, 900,
+     fun() ->
+             Medium = fresh(),
+             V0 = version(Medium),
+             {Volume, Device} = start_on(Medium, read_write),
+             Root = root_of(Volume),
+             {_A, Handle} = file(Volume, Root, <<"a">>),
+             ?assertEqual({ok, 5, 0}, erx_f2fs:write(Handle, 0, <<"hello">>, Volume)),
+             D = directory(Volume, Root, <<"d">>),
+             {_B, B} = file(Volume, D, <<"b">>),
+             ?assertEqual({ok, 3, 0}, erx_f2fs:write(B, 0, <<"bye">>, Volume)),
+             {_Gone, _} = file(Volume, D, <<"gone">>),
+             E = directory(Volume, D, <<"e">>),
+             _F = directory(Volume, E, <<"f">>),
+             ?assertEqual(ok, erx_f2fs:rename(Root, <<"a">>, D, <<"c">>, Volume)),
+             ?assertEqual(ok, erx_f2fs:rename(D, <<"b">>, D, <<"gone">>, Volume)),
+             ?assertEqual(ok, erx_f2fs:rename(D, <<"gone">>, D, <<"gone">>, Volume)),
+             ?assertEqual(ok, erx_f2fs:rename(D, <<"e">>, Root, <<"e2">>, Volume)),
+             directory(Volume, Root, <<"tmp">>),
+             ?assertEqual(ok, erx_f2fs:unlink(Root, <<"tmp">>, directory, Volume)),
+             Expected = [{[<<"d">>], directory}, {[<<"d">>, <<"c">>], <<"hello">>},
+                         {[<<"d">>, <<"gone">>], <<"bye">>}, {[<<"e2">>], directory},
+                         {[<<"e2">>, <<"f">>], directory}],
+             ?assertEqual(Expected, paths(Volume, Root)),
+             ?assertEqual(ok, erx_f2fs:fsync(Handle, Volume)),
+             ?assertEqual(Expected, paths(Volume, Root)),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {After, Journal} = gen_server:call(Device, journal),
+             ?assertEqual(V0 + 2, version(After)),
+             ?assertEqual(Expected, paths_on(After)),
+             cuts(Medium, Journal, fun(Crashed) ->
+                                           V = version(Crashed),
+                                           ?assert(V >= V0 andalso V =< V0 + 2),
+                                           Paths = case V of
+                                                       _ when V =:= V0 + 2 -> Expected;
+                                                       _ -> []
+                                                   end,
+                                           ?assertEqual({V, Paths}, {V, paths_on(Crashed)})
+                                   end)
+     end}.
+
+%% A name of every dentry slot length, 1 to 32 slots of 8 bytes, is found
+%% by its walk and listed by readdir, before the unmount and after it.
+names_of_every_slot_length_test_() ->
+    {timeout, 600,
+     fun() ->
+             Names = [binary:copy(<<"n">>, 1)] ++
+                 [<<(integer_to_binary(K))/binary, ":", (binary:copy(<<"x">>, 8 * K - 1 - byte_size(integer_to_binary(K))))/binary>>
+                  || K <- lists:seq(1, 31)] ++ [binary:copy(<<"y">>, 255)],
+             ?assertEqual(lists:seq(1, 32), lists:usort([(byte_size(N) + 7) div 8 || N <- Names])),
+             {Volume, Device} = start_on(fresh(), read_write),
+             Root = root_of(Volume),
+             [file(Volume, Root, Name) || Name <- Names],
+             Expected = lists:sort([{[Name], <<>>} || Name <- Names]),
+             ?assertEqual(Expected, paths(Volume, Root)),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {After, _Journal} = gen_server:call(Device, journal),
+             ?assertEqual(Expected, paths_on(After))
+     end}.
+
+%% A directory whose level 0 bucket fills opens level 1, and names whose
+%% hashes share a level 1 bucket fill it and open level 2: each name is
+%% found and listed, the directory's size covers the blocks in use, and
+%% the checkpoints the epoch's charge takes between the creates keep them.
+a_full_bucket_opens_the_next_level_test_() ->
+    {timeout, 900,
+     fun() ->
+             Level0 = [<<"a", (integer_to_binary(I))/binary>> || I <- lists:seq(1, 426)],
+             Even = lists:sublist([N || I <- lists:seq(1, 4000), N <- [<<"b", (integer_to_binary(I))/binary>>],
+                                        erx_f2fs_codec:dentry_hash(N) rem 2 =:= 0], 429),
+             {Volume, Device} = start_on(fresh(), read_write),
+             Root = root_of(Volume),
+             D = directory(Volume, Root, <<"d">>),
+             Size = fun() -> {ok, #{size := S}} = erx_f2fs:getattr(D, Volume), S div ?BLOCK end,
+             [file(Volume, D, Name) || Name <- Level0],
+             ?assertEqual(2, Size()),
+             [file(Volume, D, Name) || Name <- lists:sublist(Even, 428)],
+             ?assert(Size() > 2 andalso Size() =< 6),
+             file(Volume, D, lists:last(Even)),
+             ?assert(Size() > 6 andalso Size() =< 14),
+             Expected = lists:sort([{[<<"d">>, Name], <<>>} || Name <- Level0 ++ Even]),
+             ?assertEqual([{[<<"d">>], directory} | Expected], paths(Volume, Root)),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {After, _Journal} = gen_server:call(Device, journal),
+             ?assertEqual([{[<<"d">>], directory} | Expected], paths_on(After))
+     end}.
+
+%% What a make, an unlink and a rename refuse, each with the errno
+%% erx_ramfs_core answers.
+namespace_refusals_test() ->
+    {Volume, _Device} = start_on(fresh(), read_write),
+    Root = root_of(Volume),
+    D = directory(Volume, Root, <<"d">>),
+    {F, _} = file(Volume, D, <<"f">>),
+    Make = fun(Dir, Name, What) -> erx_f2fs:make(Dir, Name, What, Volume) end,
+    ?assertEqual({error, eexist}, Make(D, <<"f">>, {file, 8#644, ?ERX_P9_O_RDWR bor ?ERX_P9_O_EXCL})),
+    ?assertMatch({ok, F, _, {F, read_write}}, Make(D, <<"f">>, {file, 8#644, ?ERX_P9_O_RDWR})),
+    ?assertEqual({error, eexist}, Make(Root, <<"d">>, {directory, 8#755, self()})),
+    ?assertEqual({error, eisdir}, Make(Root, <<"d">>, {file, 8#644, 0})),
+    ?assertEqual({error, eperm}, Make(Root, <<"dev">>, {node, 8#644, 1, 2})),
+    ?assertEqual({error, enotsup}, Make(Root, <<"l">>, {symlink, <<"f">>})),
+    ?assertEqual({error, enametoolong}, Make(Root, binary:copy(<<"z">>, 256), {file, 8#644, 0})),
+    ?assertEqual({error, enotdir}, Make(F, <<"x">>, {file, 8#644, 0})),
+    ?assertEqual({error, enoent}, erx_f2fs:unlink(Root, <<"absent">>, file, Volume)),
+    ?assertEqual({error, eisdir}, erx_f2fs:unlink(Root, <<"d">>, file, Volume)),
+    ?assertEqual({error, enotdir}, erx_f2fs:unlink(D, <<"f">>, directory, Volume)),
+    ?assertEqual({error, enotempty}, erx_f2fs:unlink(Root, <<"d">>, directory, Volume)),
+    ?assertEqual({error, enoent}, erx_f2fs:unlink(D, <<"f">>, {node, D}, Volume)),
+    ?assertEqual({error, einval}, erx_f2fs:rename(Root, <<"d">>, D, <<"inside">>, Volume)),
+    ?assertEqual({error, enotempty}, erx_f2fs:rename(D, <<"f">>, Root, <<"d">>, Volume)),
+    O = directory(Volume, Root, <<"o">>),
+    ?assertEqual({error, eisdir}, erx_f2fs:rename(D, <<"f">>, Root, <<"o">>, Volume)),
+    directory(Volume, O, <<"inner">>),
+    directory(Volume, Root, <<"x">>),
+    ?assertEqual({error, enotempty}, erx_f2fs:rename(Root, <<"x">>, Root, <<"o">>, Volume)),
+    ?assertEqual(ok, erx_f2fs:unlink(O, <<"inner">>, directory, Volume)),
+    ?assertEqual(ok, erx_f2fs:rename(Root, <<"x">>, Root, <<"o">>, Volume)),
+    ?assertEqual(ok, erx_f2fs:unlink(Root, <<"o">>, directory, Volume)),
+    directory(Volume, Root, <<"y">>),
+    ?assertEqual({error, enotdir}, erx_f2fs:rename(Root, <<"y">>, D, <<"f">>, Volume)),
+    ?assertEqual(ok, erx_f2fs:unlink(Root, <<"y">>, directory, Volume)),
+    ?assertEqual({error, enoent}, erx_f2fs:rename(Root, <<"absent">>, D, <<"x">>, Volume)),
+    ?assertEqual(ok, erx_f2fs:unlink(D, <<"f">>, {node, F}, Volume)),
+    ?assertEqual({error, enoent}, erx_f2fs:walk(D, <<"f">>, Volume)),
+    ?assertEqual(ok, erx_f2fs:unlink(Root, <<"d">>, directory, Volume)),
+    ?assertEqual({ok, []}, listed(Volume, Root)),
+    stop(Volume).
+
+%% The counts a checkpoint commits follow the nodes and blocks the
+%% namespace holds, and a directory's links its subdirectories: a removed
+%% file and directory give back what their making took.
+counts_return_after_removal_test() ->
+    {Volume, _Device} = start_on(fresh(), read_write),
+    Root = root_of(Volume),
+    Counts = fun() -> #{counts := C} = erx_f2fs_core:view(maps:get(core, sys:get_state(Volume))), C end,
+    Links = fun(Node) -> {ok, #{nlink := N}} = erx_f2fs:getattr(Node, Volume), N end,
+    Before = Counts(),
+    ?assertEqual(2, Links(Root)),
+    D = directory(Volume, Root, <<"d">>),
+    ?assertEqual({3, 2}, {Links(Root), Links(D)}),
+    {_F, H} = file(Volume, D, <<"f">>),
+    ?assertEqual({ok, 4096, 0}, erx_f2fs:write(H, 0, binary:copy(<<1>>, 4096), Volume)),
+    #{valid_node_count := N, valid_inode_count := I, valid_block_count := B} = Counts(),
+    ?assertEqual(maps:get(valid_node_count, Before) + 2, N),
+    ?assertEqual(maps:get(valid_inode_count, Before) + 2, I),
+    ?assertEqual(maps:get(valid_block_count, Before) + 4, B),
+    ?assertEqual(ok, erx_f2fs:fsync(H, Volume)),
+    ?assertEqual(ok, erx_f2fs:unlink(D, <<"f">>, file, Volume)),
+    ?assertEqual(ok, erx_f2fs:unlink(Root, <<"d">>, directory, Volume)),
+    ?assertEqual(Before, Counts()),
+    ?assertEqual(2, Links(Root)),
+    stop(Volume).
+
+%% A nid whose inode was freed in the mount is not handed out again in it,
+%% so a node or handle that named the freed inode never names another.
+a_freed_nid_is_not_handed_out_again_test() ->
+    {Volume, _Device} = start_on(fresh(), read_write),
+    Root = root_of(Volume),
+    {F, Handle} = file(Volume, Root, <<"f">>),
+    ?assertEqual(ok, erx_f2fs:unlink(Root, <<"f">>, file, Volume)),
+    {G, _} = file(Volume, Root, <<"g">>),
+    ?assertNotEqual(F, G),
+    ?assertEqual({error, eio}, erx_f2fs:read(Handle, 0, 1, Volume)),
+    stop(Volume).

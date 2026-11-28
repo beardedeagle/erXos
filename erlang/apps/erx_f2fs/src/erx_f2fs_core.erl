@@ -59,12 +59,14 @@ here alone, by state/2 from what the mount answers, and changed only by
 allocate/3, which hands out a log's next blocks within whole sections,
 set_slot/5 and set_node/5, which keep the SIT's valid maps, the
 unpublished summaries and the counters, and put_node/3 and
-put_dentries/3, which make a block dirty, and write/6, which sets a
-file's written blocks in their slots. erx_f2fs_plan reads it through
+put_dentries/3, which make a block dirty, write/6, which sets a
+file's written blocks in their slots, and change/4, which makes a change
+of the namespace ("Directories", "Operations"). erx_f2fs_plan reads it through
 epoch/1 and hands back the state its checkpoint commits through
 committed/3, the one place sections join the free set. Reads of a
 read-write volume take view/1, the volume as the state holds it: a dirty
-node is read as the block the next checkpoint writes for it, and a data
+node or dentry block is read as the block the next checkpoint writes for
+it, and a data
 block's owner is judged against the state's summaries, so a read sees
 every change since the checkpoint and no summary a commit replaced.
 """.
@@ -1452,17 +1454,23 @@ created_node(State0, Ino, Parent, Kind, Offset, Blocks) ->
     {Linked, Nid}.
 
 %% State with node Nid of inode Ino, at node offset Offset, dirty, from the
-%% medium when it was clean.
-dirty_node(#state{nodes = Nodes} = State, _Kind, _Ino, Nid, _Offset, _Blocks) when is_map_key(Nid, Nodes) ->
-    State;
-dirty_node(State, Kind, Ino, Nid, Offset, Blocks) ->
+%% medium when it was clean. The node is read through the view either way,
+%% so a dirty one too is checked to be Ino's at Offset, of Kind: a crafted
+%% node id never makes another file's node, or a node of another place,
+%% hold the slot.
+dirty_node(#state{nodes = Nodes} = State, Kind, Ino, Nid, Offset, Blocks) ->
     View = view(State),
     {Words, _Decoded} = node(case Kind of
                                  direct -> direct_node;
                                  indirect -> indirect_node
                              end, View, Ino, Nid, Offset, Blocks, #{}),
-    Footer = ok(erx_f2fs_codec:node_footer(node_block(View, Nid, Ino, Blocks))),
-    put_node(State, Nid, {Kind, tuple_to_list(Words), Footer}).
+    case is_map_key(Nid, Nodes) of
+        true ->
+            State;
+        false ->
+            Footer = ok(erx_f2fs_codec:node_footer(node_block(View, Nid, Ino, Blocks))),
+            put_node(State, Nid, {Kind, tuple_to_list(Words), Footer})
+    end.
 
 %% The lowest nid at or past the scan's cursor whose NAT entry is empty and
 %% that no inode of this mount held, and State with the cursor past it; the
@@ -1507,9 +1515,16 @@ freed(State0, Ino, Blocks) ->
     State2 = lists:foldl(fun({Nid, direct, Addresses}, S) -> released(S, Nid, Addresses, Blocks);
                             ({_Nid, indirect, _Nids}, S) -> S
                          end, State1, Nodes),
+    require(Xattr =:= 0 orelse xattr_node(view(State0), Xattr, Ino, Blocks), {nat, owner}),
     State3 = lists:foldl(fun(Nid, S) -> ok(set_node(S, Nid, Ino, ?ERX_F2FS_NULL_ADDR, Blocks)) end, State2,
                          [Nid || {Nid, _Kind, _Body} <- Nodes] ++ [Xattr || Xattr =/= 0] ++ [Ino]),
     State3#state{freed = (State3#state.freed)#{Ino => Generation}}.
+
+%% Whether node Xattr is inode Ino's: its NAT entry is Ino's and its footer
+%% names Xattr and Ino, so freeing it never frees another file's node.
+xattr_node(View, Xattr, Ino, Blocks) ->
+    #{nid := Nid, ino := Owner} = ok(erx_f2fs_codec:node_footer(node_block(View, Xattr, Ino, Blocks))),
+    Nid =:= Xattr andalso Owner =:= Ino.
 
 %% State with the slots Addresses of node Owner given up: a NEW_ADDR slot's
 %% count, and a real block's valid bit and count when its summary names

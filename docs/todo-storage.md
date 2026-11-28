@@ -909,15 +909,36 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   FreeBSD does (`mmc.c:1876-1882`, `mmcreg.h:362-363` at `release/15.1.0`), and discards with TRIM only
   on a device with GB_CL_EN that matches no row of FreeBSD's TRIM exclusions (`mmc.c:115-130`), after its
   board probe shows sectors outside a discarded range unchanged ([design-storage.md](design-storage.md)).
-* [High] storage, F2FS's read-write volume beyond overwriting mapped blocks: erx_f2fs_volume mounts
-  read-write, writes the mount checkpoint, and runs a checkpoint at each fsync and at unmount; a write
-  reaches only blocks whose slot a node already holds, below the block that holds the size. Writes that
-  need a new node (nid allocation), a size raise past that block (the truncate that raises a size), inline
-  files, an open for truncation and the namespace operations answer `enotsup` until their packages land
-  ([design-f2fs.md](design-f2fs.md#operations)); statfs reports the committed checkpoint's counts, not the
-  state's; the room rule's charge is not kept, so the walk's 512-block bound is a constant in
-  erx_f2fs_mount rather than derived from it ([design-f2fs.md](design-f2fs.md#the-room-rule)). The walk
-  does not apply the inode-checksum rule, which only replay needs.
+* [High] storage, F2FS's read-write volume beyond its first operations: erx_f2fs_volume mounts
+  read-write, writes the mount checkpoint, checkpoints at each fsync and at unmount, writes into a
+  file's blocks below the block that holds its size, and creates regular files and directories,
+  unlinks, removes directories and renames, each change adopted through the room rule. A write past
+  the block that holds the size (the truncate that raises a size), inline files, an open for
+  truncation, symlinks, hard links and setattr answer `enotsup` until their packages land
+  ([design-f2fs.md](design-f2fs.md#operations)). Holds are not kept, so an unlinked file is freed at
+  once even while open and its handle then reads `eio`, and a nid freed in a mount is never handed
+  out again in it: the free nid pool's recycling and the freed generations wait for holds and
+  orphans ([design-f2fs.md](design-f2fs.md#the-interface)). A Linux inline directory is refused with
+  `enotsup`, not converted ([design-f2fs.md](design-f2fs.md#directories)), and an inode whose freeing
+  takes more than 64 nodes below it is refused with `enotsup` until the stepwise freeing with orphans
+  lands with truncate. The free nid scan reads the NAT one block per step from a cursor. The room
+  rule's charge is not kept, so the walk's 512-block bound is a constant in erx_f2fs_mount rather than
+  derived from it ([design-f2fs.md](design-f2fs.md#the-room-rule)). The walk does not apply the
+  inode-checksum rule, which only replay needs.
+* [Medium] storage, F2FS namespace operations' open review findings (erx_f2fs_core, erx_f2fs_request):
+  the free nid scan restarts its step for every NAT block it reads, quadratic on a crafted or full
+  NAT, until the design's free nid pool keeps each block's free nids; a rename takes the moved
+  inode's kind from its dentry's file type, not its `i_mode`, so a crafted entry can skip the ".."
+  rewrite; the hash-level geometry, the largest file block, a name's slot count and the walk that
+  dirties a slot's node each have two implementations (`buckets/6` and `bucket/3`, `dir_end/1` and
+  `file_blocks_max/1`, `name_slots/1` and the codec's run, `place_block/5` and `held_slot/4`); a
+  create with O_APPEND or O_TRUNC is accepted while an open with them answers `enotsup`; a crafted
+  inode with no links, or a directory with fewer than two, has its count driven below them; a new
+  inode takes its parent's uid and gid, which the design does not state. Regression tests still to
+  write: a crafted directory whose node id names its own inode or another file's node (the slot
+  walk's checks), a crafted `i_xattr_nid` naming another file's node, and a freed image inode above
+  the scan's cursor, which the freed set alone keeps from a new inode
+  ([design-f2fs.md](design-f2fs.md#directories)).
 * [Medium] test, F2FS checkpoint writer's remaining table rows and seeds: a property that every valid
   block's summary names its owner after each commit, with the "SSA blocks written only for the
   segments a log left" seed; the shared-section and hot-data-log seeds; an inode created and freed
