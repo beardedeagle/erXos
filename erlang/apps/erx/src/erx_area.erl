@@ -49,7 +49,9 @@ For the connection agent alone: maps the Bytes of the memory object in Slot,
 read-write for `write` and read-only for `read`. The caller is sent
 `{erx_area_unmapped, Tag}` once the area is unmapped, after the last
 reference to it is gone. `{error, einval}` for a length that is not whole
-pages or an object the kernel refuses to map so.
+pages, a mode that is neither, or an object the kernel refuses to map so. It
+takes the capability in Slot whatever it answers: the area's destructor
+closes it once the area is mapped, and a refusal closes it at once.
 """.
 -spec map(non_neg_integer(), pos_integer(), write | read, reference()) ->
           {ok, area()} | {error, einval | enomem}.

@@ -71,7 +71,10 @@ class ErxConnectionsTest < Minitest::Test
                  replacement: 'is_pid(Pid)', caught_by: 'installs'),
     'an agent that installs a pid with a tree under an interface served as messages' =>
       Mutant.new(file: FACETS, original: 'lists:member(Interface, ?ERX_TREE_SERVICES) andalso is_pid(Pid) andalso',
-                 replacement: 'is_pid(Pid) andalso', caught_by: 'installs')
+                 replacement: 'is_pid(Pid) andalso', caught_by: 'installs'),
+    'an agent that leaves the port it opened for a refused area' =>
+      Mutant.new(original: "    refuse(Port),\n    let_go(Env, Peer, none, Refused, Held);\n",
+                 replacement: "    _ = Port,\n    let_go(Env, Peer, none, Refused, Held);\n", caught_by: 'area_refused')
   }.freeze
 
   def test_seeded_faults_are_caught

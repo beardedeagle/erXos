@@ -175,8 +175,9 @@ erx_area_stand_in_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 #ifdef ERX_AREA_LOADABLE
 /*
  * map(Slot, Bytes, write | read, Tag) -> {ok, Area} | {error, einval | enomem},
- * as erx_area's: badarg for arguments of the wrong type, einval for a length
- * that is not whole host pages, enomem for memory the host refuses.
+ * as erx_area's: badarg for a Slot that is no slot, einval for a length
+ * that is not whole host pages or a mode that is neither, enomem for memory
+ * the host refuses. It holds no capability, so it closes none.
  */
 static ERL_NIF_TERM
 map_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
@@ -185,11 +186,11 @@ map_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	ERL_NIF_TERM term;
 
 	(void)argc;
-	if (!enif_get_uint64(env, argv[0], &slot) || !enif_get_uint64(env, argv[1], &bytes) ||
+	if (!enif_get_uint64(env, argv[0], &slot))
+		return enif_make_badarg(env);
+	if (!enif_get_uint64(env, argv[1], &bytes) || bytes == 0 || bytes % page() != 0 || bytes > SIZE_MAX / 2 ||
 	    !(enif_is_identical(argv[2], enif_make_atom(env, "write")) ||
 	      enif_is_identical(argv[2], enif_make_atom(env, "read"))))
-		return enif_make_badarg(env);
-	if (bytes == 0 || bytes % page() != 0 || bytes > SIZE_MAX / 2)
 		return enif_make_tuple2(env, enif_make_atom(env, "error"), enif_make_atom(env, "einval"));
 	if (!stand_in_map(env, argv[1], argv[2], &argv[3], &term))
 		return enif_make_tuple2(env, enif_make_atom(env, "error"), enif_make_atom(env, "enomem"));

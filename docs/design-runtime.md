@@ -1445,7 +1445,12 @@ It answers the domain pid, which the boot information page names and
 opens a port on
 the lane driver with those values; the driver's open maps the two sides,
 since Erlang cannot map memory, and registers the label as the
-connection's sink in the event table. The agent hands the port to
+connection's sink in the event table. Each capability the record names has one
+owner from then on, which closes it on every path: the port's open takes
+the three once their words parse, whatever it answers, and
+`erx_area:map/4` the pixel area's slot, whatever it answers. Each owner
+decides alone what it takes, so the agent does both whatever the other
+answers, and ends the port when the area is refused. The agent hands the port to
 `net_kernel` as an accepted connection. `erx_dist:accept_connection/5`
 runs no handshake: the peer's name, creation and flags are the
 introduction's, and no cookie is asked, since the lane itself names the

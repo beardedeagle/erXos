@@ -64,6 +64,13 @@ unmapped_area_closes_its_capability_test() ->
     ?assertEqual(ok, unmapped(Tag)),
     ?assert(lists:member(Slot, erx_area:closed())).
 
+%% map/4 takes the slot it is handed whatever it answers: a refusal, here of a length
+%% that is not whole pages, closes it at once, so a refused area leaves no entry in the
+%% handle table either.
+refused_map_closes_its_capability_test() ->
+    ?assertEqual({error, einval}, erx_area:map(78, ?PAGE + 1, read, make_ref())),
+    ?assert(lists:member(78, erx_area:closed())).
+
 lend_refusals_test() ->
     {Area, _} = area(write),
     {ReadOnly, _} = area(read),

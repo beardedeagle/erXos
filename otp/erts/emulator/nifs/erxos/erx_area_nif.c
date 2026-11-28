@@ -218,43 +218,49 @@ erx_area_view(ErlNifEnv *env, ERL_NIF_TERM term, erx_area_view_t *out)
  * map(Slot, Bytes, Mode, Tag) -> {ok, Area} | {error, einval | enomem}:
  * maps the Bytes of the memory object in Slot, read-write for write and
  * read-only for read; the caller is told {erx_area_unmapped, Tag} once
- * the mapping is gone. einval for a length that is not whole pages, or
- * for an object the kernel refuses to map so.
+ * the mapping is gone. einval for a length that is not whole pages, a
+ * mode that is neither, or an object the kernel refuses to map so; badarg
+ * only for a Slot that is not an integer from 0 to 2^64 - 1. map takes the capability
+ * in Slot whatever it answers: the area owns it once mapped, and its
+ * destructor closes it, and every refusal after Slot is read closes it
+ * at once, so no answer leaves it in the domain's handle table.
  */
 static ERL_NIF_TERM
 map_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {
 	ErlNifUInt64 slot, bytes;
-	ErlNifEnv *tag_env;
-	ERL_NIF_TERM term;
+	ErlNifEnv *tag_env = NULL;
+	ERL_NIF_TERM term, refusal;
 	area_t *area;
 	uint64_t addr;
 	bool writable;
 	int status;
 
 	(void)argc;
-	if (!enif_get_uint64(env, argv[0], &slot) || !enif_get_uint64(env, argv[1], &bytes) ||
-	    !(enif_is_identical(argv[2], atom_write) || enif_is_identical(argv[2], atom_read)))
+	if (!enif_get_uint64(env, argv[0], &slot))
 		return (enif_make_badarg(env));
+	refusal = enif_make_tuple2(env, atom_error, atom_einval);
+	if (!enif_get_uint64(env, argv[1], &bytes) || bytes == 0 || bytes % ERX_PAGE_SIZE != 0 || bytes > SIZE_MAX ||
+	    !(enif_is_identical(argv[2], atom_write) || enif_is_identical(argv[2], atom_read)))
+		goto refused;
 	writable = enif_is_identical(argv[2], atom_write);
-	if (bytes == 0 || bytes % ERX_PAGE_SIZE != 0 || bytes > SIZE_MAX)
-		return (enif_make_tuple2(env, atom_error, atom_einval));
 	status = erx_vm_reserve(ERX_CAP_SELF, 0, bytes, 0, &addr);
 	if (status == ERX_OK) {
 		status = erx_vm_map(ERX_CAP_SELF, addr, bytes, slot, 0, writable ? ERX_PROT_RW : ERX_PROT_R);
 		if (status != ERX_OK)
 			(void)erx_vm_release(ERX_CAP_SELF, addr, bytes);
 	}
-	if (status != ERX_OK)
-		return (enif_make_tuple2(env, atom_error, status == ERX_ENOMEM ? atom_enomem : atom_einval));
-	/* The area is mapped: from here every failure releases it before answering. */
+	if (status != ERX_OK) {
+		refusal = enif_make_tuple2(env, atom_error, status == ERX_ENOMEM ? atom_enomem : atom_einval);
+		goto refused;
+	}
+	/* The area is mapped: from here a failure releases it before refusing. */
 	tag_env = enif_alloc_env();
 	area = tag_env == NULL ? NULL : enif_alloc_resource(area_type, sizeof *area);
 	if (area == NULL) {
-		if (tag_env != NULL)
-			enif_free_env(tag_env);
 		(void)erx_vm_release(ERX_CAP_SELF, addr, bytes);
-		return (enif_make_tuple2(env, atom_error, atom_enomem));
+		refusal = enif_make_tuple2(env, atom_error, atom_enomem);
+		goto refused;
 	}
 	area->addr = addr;
 	area->bytes = bytes;
@@ -266,6 +272,11 @@ map_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	term = enif_make_resource(env, area);
 	enif_release_resource(area);
 	return (enif_make_tuple2(env, atom_ok, term));
+refused:
+	if (tag_env != NULL)
+		enif_free_env(tag_env);
+	(void)erx_cap_close((erx_cap_t){ .raw = slot });
+	return (refusal);
 }
 
 /*

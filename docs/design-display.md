@@ -846,8 +846,9 @@ monitor cannot be set because it has exited already: a lease made for a
 dead holder would stay held for ever and keep the area mapped.
 `Offset` and `Pages` are integers from 0 to 2^64 - 1, `Holder` a
 local pid and `Tag` a reference: anything else, or an `Area` that is no
-area, is `badarg`, as
-`map/4`'s arguments are (`erx_area_nif.c`). `erx_pixels`'s
+area, is `badarg` (`erx_area_nif.c`); `map/4` answers `badarg` only for a
+`Slot` that is not an integer from 0 to 2^64 - 1, and `{error, einval}`, its
+slot closed, for a length or mode it cannot map. `erx_pixels`'s
 `lend(Peer, Offset)` answers `{error, einval}` for an `Offset` that starts no
 range of the caller's in `Peer`'s area, and `lend(Peer, Offset, Owner)` for one
 that starts no range of `Owner`'s; a lend that may not wait (Lend, above)

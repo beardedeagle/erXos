@@ -636,13 +636,23 @@ area_collected() ->
     end.
 
 area_refused(Agent) ->
-    %% An area the NIF refuses, or one of the wrong shape, refuses the connection before
-    %% its port opens; one mapped before an open that fails waits for its unmap.
-    record(Agent, {erx_connection_up, ?PEER, ?PEER_NODE, 11, 12, 13, 9, 4096, 8192, ?BAD_AREA}),
+    %% An area the NIF refuses, or one whose slot is no slot, refuses the connection, but
+    %% the port opens all the same, so the driver takes the three lane capabilities as
+    %% map/4 took the area's, and is ended at once; net_kernel hears nothing. Words that
+    %% make no open command open nothing, and the refused area is answered alone; one
+    %% mapped before an open that fails waits for its unmap.
+    [begin
+         record(Agent, {erx_connection_up, ?PEER, ?PEER_NODE, 11, 12, 13, 9, 4096, 8192, Area}),
+         {Command, Port} = opened(),
+         ?assertEqual("erx_lane 11 12 13 9 4096 8192 7 peer@erxos", Command),
+         ?assertEqual({erx_connection_lost, ?PEER, {map, refused}}, answer()),
+         ?assertEqual(undefined, erlang:port_info(Port))
+     end || Area <- [?BAD_AREA, {x, 8192, write}]],
+    record(Agent, {erx_connection_up, ?PEER, ?PEER_NODE, x, 12, 13, 9, 4096, 8192, ?BAD_AREA}),
     ?assertEqual({erx_connection_lost, ?PEER, {map, refused}}, answer()),
-    record(Agent, {erx_connection_up, ?PEER, ?PEER_NODE, 11, 12, 13, 9, 4096, 8192, {21, 8192, rw}}),
-    ?assertEqual({erx_connection_lost, ?PEER, {map, refused}}, answer()),
-    ?assertEqual(timeout, opened()),
+    %% Nothing more: no answer, no open, and no accept for net_kernel.
+    ?assertEqual(none, silent()),
+    ?assertEqual(none, receive {opened, _, _} -> opened; {accept, _, _, _, _} -> accept after 0 -> none end),
     stop(Agent),
     Refusing = start(fun(_Command) -> error(badarg) end),
     try

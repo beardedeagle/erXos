@@ -833,6 +833,8 @@ open_word(const char **at, uint64_t max, uint64_t *value)
  * connection, whose table it writes for the domain pid of PidNumber and PidSerial; or
  * "erx_lane Side PeerSide PeerBell Label OutSize InSize PeerId PeerNode". The node name is
  * checked by copy_name's length and by every frame's sender rule, which compares it whole.
+ * open holds the three slots once their words are read, even when a later word refuses
+ * the command, so the introduced form's open takes exactly the capabilities it names.
  */
 static bool
 lane_open_parse(const char *command, lane_open_t *open)
@@ -865,12 +867,20 @@ lane_open_parse(const char *command, lane_open_t *open)
 	} else {
 		return (false);
 	}
-	for (size_t i = 0; i < count; i++)
+	for (size_t i = 0; i < count; i++) {
 		if (!open_word(&at, i < 3 ? UINT64_MAX : UINT32_MAX, &words[i]))
 			return (false);
-	*open = (lane_open_t){ .caps = { .side = words[0], .peer_side = words[1], .peer_bell = words[2] },
-		.label = (uint32_t)words[3], .out_size = (uint32_t)words[4], .in_size = (uint32_t)words[5],
-		.peer_id = (uint32_t)words[6], .peer_node = at, .peer_node_len = strlen(at), .table = table };
+		/* The three slots are open's once read, whatever follows (open_owns). */
+		if (i == 2)
+			*open = (lane_open_t){ .caps = { .side = words[0], .peer_side = words[1], .peer_bell = words[2] },
+				.table = table };
+	}
+	open->label = (uint32_t)words[3];
+	open->out_size = (uint32_t)words[4];
+	open->in_size = (uint32_t)words[5];
+	open->peer_id = (uint32_t)words[6];
+	open->peer_node = at;
+	open->peer_node_len = strlen(at);
 	if (table) {
 		open->pid_number = (uint32_t)words[7];
 		open->pid_serial = (uint32_t)words[8];
@@ -881,8 +891,9 @@ lane_open_parse(const char *command, lane_open_t *open)
 
 /*
  * Whether the open owns its capabilities: only the introduced form, whose three
- * connection_up passed into the domain for this connection alone. A command that does
- * not parse owns the words it read, or none, which caps_close skips.
+ * connection_up passed into the domain for this connection alone, from the moment
+ * lane_open_parse has read their words. A command whose three first words do not parse
+ * names none, and caps_close skips the null slots it leaves.
  */
 static bool
 open_owns(const lane_open_t *open)

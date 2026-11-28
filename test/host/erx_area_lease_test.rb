@@ -94,7 +94,10 @@ class ErxAreaLeaseTest < Minitest::Test
                  replacement: '{Idle =/= [], State}.'),
     "a destructor that leaves the area's capability in its slot" =>
       Mutant.new(file: NIF, catching_case: 'unmapped_area_closes_its_capability_test',
-                 anchor: "\t(void)erx_cap_close((erx_cap_t){ .raw = area->slot });\n", replacement: '')
+                 anchor: "\t(void)erx_cap_close((erx_cap_t){ .raw = area->slot });\n", replacement: ''),
+    "a refused map that leaves the area's capability in its slot" =>
+      Mutant.new(file: NIF, catching_case: 'refused_map_closes_its_capability_test',
+                 anchor: "\t(void)erx_cap_close((erx_cap_t){ .raw = slot });\n", replacement: '')
   }.freeze
 
   def test_seeded_faults_are_caught

@@ -33,6 +33,8 @@
 %% The lane driver's port_control command that finishes the port (erx_lane_drv.c).
 -define(CONTROL_FINISH, 2).
 -define(U64_MAX, 16#ffffffffffffffff).
+%% A capability's slot, as erx_area:map/4 decodes it.
+-define(IS_SLOT(Slot), (is_integer(Slot) andalso Slot >= 0 andalso Slot =< ?U64_MAX)).
 
 %% What erx_domain_lib:create/1 returned for a domain's system connection, with the
 %% domain's node: the slots of the two sides and of the domain's bell, the connection's
@@ -424,7 +426,8 @@ hand_over(Kernel, #{port := Port} = Connection) ->
 %% connection whose area is still mapped stays as {letting_go, Tag, Answer} until its
 %% area is unmapped (let_go/5). The system domain sends one record about a peer at a
 %% time, each once the last is answered, so a connection_up names a peer the agent holds
-%% nothing for; one that does not is dropped.
+%% nothing for; one that does not is the system domain's fault and is dropped, its
+%% capabilities left in their slots.
 %% Env is what the agent works with, as introduced/5 gives it, with, as app,
 %% {waiting, Askers} until the app's record comes and {record, App} from then on
 %% (app/0); the system domain sends the record once, so a second is dropped.
@@ -591,42 +594,48 @@ app_asked(From, #{app := {waiting, Askers}} = Env) ->
 %% and flags, as for the system connection, but with system := false, so the connection's
 %% end ends only it, and says so (inserted/4). The agent answers connection_mapped only
 %% then, so the system domain hears ok for an introduction once both entries are up
-%% (docs/design-runtime.md, "Connections in ERTS"). An open the driver refuses, or a port
-%% net_kernel does not take, is answered connection_lost with {map, refused} alone, the
-%% port gone by then. A connection with a pixel area has it mapped first (map_area/2), and
-%% an area the agent cannot map refuses the connection the same way.
-connection_up(#{kernel := Kernel, domain_pid := DomainPid} = Env, Peer, PeerNode, Values, AreaGrant, Held) ->
-    Refused = {erx_connection_lost, Peer, {map, refused}},
-    case map_area(Env, AreaGrant) of
-        {ok, Area} ->
-            case open_introduced(Env, Peer, PeerNode, Values) of
-                {ok, Port} ->
-                    Monitor = erlang:monitor(port, Port, [{tag, {connection_ended, Peer}}]),
-                    case accepted(Kernel, Port, #{port => Port, node => PeerNode, id => Peer, system => false}) of
-                        {ok, Port} ->
-                            Held#{Peer => {mapping, Port, Monitor, Area}};
-                        {error, _Refusal} ->
-                            erlang:demonitor(Monitor, [flush]),
-                            let_go(Env, Peer, Area, Refused, Held)
-                    end;
-                {error, _Refusal} ->
-                    let_go(Env, Peer, Area, Refused, Held)
-            end;
-        error ->
-            DomainPid ! Refused,
-            Held
-    end.
+%% (docs/design-runtime.md, "Connections in ERTS"). An open the driver refuses, a port
+%% net_kernel does not take, or an area map/4 refuses is answered connection_lost with
+%% {map, refused} alone, the port gone by then.
+%%
+%% Each capability the record names has one owner from here on, which closes it on every
+%% path: the port's open takes the three lane capabilities, whatever it answers, and
+%% map/4 the area's (map_area/2). Each owner decides alone what it takes, so the agent
+%% always does both, the open first, and neither depends on what the other answered: a
+%% refused area ends the opened port, and a refused open lets the mapped area go.
+connection_up(Env, Peer, PeerNode, Values, AreaGrant, Held) ->
+    Port = open_introduced(Env, Peer, PeerNode, Values),
+    Area = map_area(Env, AreaGrant),
+    introduce(Env, Peer, PeerNode, Area, Port, {erx_connection_lost, Peer, {map, refused}}, Held).
+
+%% The connection once its area and its port each answered: handed to net_kernel when
+%% both are in hand, else refused, the opened port ended and the mapped area let go.
+introduce(#{kernel := Kernel} = Env, Peer, PeerNode, {ok, Area}, {ok, Port}, Refused, Held) ->
+    Monitor = erlang:monitor(port, Port, [{tag, {connection_ended, Peer}}]),
+    case accepted(Kernel, Port, #{port => Port, node => PeerNode, id => Peer, system => false}) of
+        {ok, Port} ->
+            Held#{Peer => {mapping, Port, Monitor, Area}};
+        {error, _Refusal} ->
+            erlang:demonitor(Monitor, [flush]),
+            let_go(Env, Peer, Area, Refused, Held)
+    end;
+introduce(Env, Peer, _PeerNode, {ok, Area}, {error, _Refusal}, Refused, Held) ->
+    let_go(Env, Peer, Area, Refused, Held);
+introduce(Env, Peer, _PeerNode, error, {ok, Port}, Refused, Held) ->
+    refuse(Port),
+    let_go(Env, Peer, none, Refused, Held);
+introduce(Env, Peer, _PeerNode, error, {error, _Refusal}, Refused, Held) ->
+    let_go(Env, Peer, none, Refused, Held).
 
 %% The pixel area of connection_up (docs/design-display.md, "The pixel area"): none, or
 %% the area mapped as {Area, Bytes, Tag}, read-write for write and read-only for read,
 %% where Area is erx_area's resource for the mapping and Tag the agent's name for it,
-%% which the resource's destructor sends back once the area is unmapped. error for a
-%% grant of the wrong shape or one the NIF refuses.
+%% which the resource's destructor sends back once the area is unmapped. error for one
+%% the NIF refuses, which closed the area's capability before it answered, and for a
+%% grant whose slot is no slot, which names no capability to take.
 map_area(_Env, none) ->
     {ok, none};
-map_area(#{map_area := MapArea}, {Slot, Bytes, Mode})
-  when is_integer(Slot), Slot >= 0, Slot =< ?U64_MAX, is_integer(Bytes), Bytes > 0, Bytes =< ?U64_MAX,
-       (Mode =:= write orelse Mode =:= read) ->
+map_area(#{map_area := MapArea}, {Slot, Bytes, Mode}) when ?IS_SLOT(Slot) ->
     Tag = make_ref(),
     case MapArea(Slot, Bytes, Mode, Tag) of
         {ok, Area} -> {ok, {Area, Bytes, Tag}};
@@ -659,6 +668,11 @@ area_unmapped(#{domain_pid := DomainPid}, Tag, Held) ->
             Held
     end.
 
+%% The introduced port, opened from the record's words, which must be integers to make
+%% the command; the driver takes the three capabilities once their words parse
+%% (lane_open_parse), and closes them on its refusal. ERTS raises when it refuses the
+%% open, the driver's refusal among them; a refusal before the driver's open, of a full
+%% port table or a command ERTS cannot encode, leaves them (docs/todo-runtime.md).
 open_introduced(#{open := Open}, Peer, PeerNode, Values) ->
     case lists:all(fun is_integer/1, Values) of
         true ->
