@@ -708,10 +708,13 @@ Bumble's, and every difference must be listed with its reason in
 `test/bt/differences.txt`. The QEMU suite `bluetooth` boots the
 Bluetooth domain on QEMU `virt`, whose controller's line is a
 virtio-console port joined through a socket to one Bumble virtual
-controller, and checks that the bring-up reaches advertising. A Bumble
-peer on a second socket that scans, connects, reads and pairs, with
-a seeded fault in each test, such as advertising data built wrong,
-which must make the UUIDs vanish from the peer's scan, is Designed.
+controller, and checks that the bring-up reaches advertising. Bumble
+peers on a second socket scan, again after the controller's reset,
+discover the attribute table and read it, and write the serial service
+with requests, commands and long writes, with a seeded fault in each
+of those tests, such as
+advertising data built wrong, which must make the UUIDs vanish from the
+peer's scan; a peer that pairs is Designed.
 Its pairing tests read a test service, `bondcheck`, whose three
 constant values need an encrypted link, an authenticated one and a
 kept bond, so one peer shows what an unpaired, a Just Works and a

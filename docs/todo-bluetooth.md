@@ -174,6 +174,18 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   domain's restart; the suite manifest's `service bluetooth` row with a finite restart allowance; the restart typed
   from the system's Erlang shell, killing `erx_bt_fs` in `bt@erxos` (as `system_domain_regrant.rb` reaches the
   system shell); each peer's identity and key store in the cell's directory; and `Run.cells` naming them.
+* [Medium] bluetooth, the suite's peers copy one another (`test/bt/peer/{serial,bleuart,gatt}_peer.py`): `Failed`,
+  `advertiser` and `Stream` are copied, and `serial_peer.py` hard-codes nus's UUIDs that `gatt_peer.py` takes from
+  abi/gatt through the harness. `Bumble::Environment#argv` runs each peer with `-I`, so no shared module under
+  `test/bt/peer` can be imported. Fold the serial row into `gatt_peer.py` (exchange already writes and reads back),
+  or let the environment import one shared peer module. Also: the reset row (stage 1's scan after the controller
+  process is killed) has no seeded fault and shows only a new controller process's bring-up, not that the controller
+  itself was reset; a peer that waits for advertising to stop and start again would show it.
+* [Medium] bluetooth, the stage 2 GATT peer's indication (`test/bt/peer/gatt_peer.py` exchange, docs/design-bluetooth.md
+  "On QEMU against Bumble"): the row names an indication and its confirmation, but no declaration the echo cell serves
+  indicates (`nus` notifies `tx`, `bondcheck` only reads), and no test declaration with `indicate` is designed.
+  Name one in the design (a characteristic of a test service the echo indicates, as `advcheck` is named for the
+  payload row), then indicate it from `erx_gatt_echo_test` and have the peer confirm it, with the row's seeded fault.
 * [Medium] bluetooth, `bleuart`, root's shell over Nordic's UART service (docs/design-bluetooth.md, "The console";
   docs/design-login.md, build order 7): the `bleuart` release and `erx_bleuart` with its relay test, the login facet's
   `root_line`, `bleuart`'s holder row, the release-manifest refusal and `ble_grant`'s admission of a `start` row's
@@ -215,7 +227,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   tree of each grant when several grants name different UARTs; settle that and lift the limit); the root's names, which still
   say `line_uart` (`boot_manifest.c`) for what is now any line device's row; the driver's played-device cases (add cases over
   `test/erlang/stand_in/erx_device.erl` for input reaching the owner and the buffer posted again, a write answered only after
-  its last buffer is back, and a broken queue stopping the driver); and the stage 1 peer (scanner) cases of the design's table.
+  its last buffer is back, and a broken queue stopping the driver).
   The Bluetooth domain and its grant stay out of QEMU virt's development manifest (docs/plan.md); the Raspberry Pi 4's
   board part runs the domain on UART0, where it has brought the controller up and advertised to a phone's scan.
   On the board a Mac connects and reconnects, and its log shows an MTU of 185 and GAP and GATT; blew

@@ -3,12 +3,15 @@
 # Copyright (c) 2026, Stanislav Sedov <stas@deglitch.com>
 # SPDX-License-Identifier: BSD-2-Clause
 
+require 'json'
 require 'socket'
+require_relative 'abi'
 require_relative 'boot_record'
 require_relative 'bumble'
 require_relative 'display_domain'
 require_relative 'error'
 require_relative 'fiasco'
+require_relative 'gatt_decl'
 require_relative 'image_apps'
 require_relative 'manifest_edit'
 require_relative 'medium_boot'
@@ -36,6 +39,9 @@ module Erx
     DOMAIN = 'bt'
     NODE = "#{DOMAIN}@erxos".freeze
     LINE_UNIT = 'line'
+    # The GAP name the domain's arguments give it (ROWS), which a scanner on the board shows
+    # and stage 2's dump reads over GATT (GattRows).
+    NAME = 'erxos-bt'
 
     # The domain's memory, 32 MiB, a first figure above the PCIe domain's 25 MiB for an
     # interpreter domain of the same base with erx_bt and crypto loaded; it is not yet
@@ -103,7 +109,7 @@ module Erx
         release @artifact.#{DOMAIN}
         restarts 0
         restart_period_s 600
-        args "-- -root / -bindir /bin -progname erl -home / -nouser -nocookie -no_epmd -proto_dist erx -erx_bt name \\"erxos-bt\\" -eval ok=erx_bt_top:start_stack()"
+        args "-- -root / -bindir /bin -progname erl -home / -nouser -nocookie -no_epmd -proto_dist erx -erx_bt name \\"#{NAME}\\" -eval ok=erx_bt_top:start_stack()"
       service ble
         server @domain.#{DOMAIN}
         interface ble
@@ -139,6 +145,10 @@ module Erx
     # max_connections (manifest).
     ECHO_CONNECTIONS = 1
     ECHO_DOMAIN = 'echo'
+    # The services the echo domain's ble grant names (ECHO_ROWS), whose declarations stages 1
+    # and 2 check (GattRows), and the echo's serial service, its rx and its tx.
+    ECHO_SERVICES = %w[nus bondcheck].freeze
+    ECHO_SERIAL = { service: 'nus', rx: 'rx', tx: 'tx' }.freeze
     ECHO_NODE = "#{ECHO_DOMAIN}@erxos".freeze
     ECHO_BOOT = ReleaseFiles.domain_boot('gatt_echo', applications: [*MediumBoot::DOMAIN_BOOT.applications, 'erx_bt_client',
                                                                      'erx_gatt_echo_test'], test: true)
@@ -170,8 +180,7 @@ module Erx
         grantee @domain.#{ECHO_DOMAIN}
         service @service.ble
         operations none
-        parameter services "nus"
-        parameter services "bondcheck"
+      #{ECHO_SERVICES.map { |service| "  parameter services \"#{service}\"" }.join("\n")}
     ROWS
     # The line grant (docs/design-bluetooth.md, "The controller's line"): the device the
     # platform's line unit holds, a virtio console, which states no rate or flow, and a
@@ -339,9 +348,25 @@ module Erx
       "io:format(\"~0kp~n\",[{bt_echo,case BtEchoDom of timeout->{no_domain,PcFind(#{ECHO_NODE})};_->BtEcho(100) end}])"
     ].join(',').concat(".\r").freeze
 
+    # The line typed once stages 1 and 2 have run, in the same shell, whose BtReady it
+    # reuses: a reset of the controller (docs/design-bluetooth.md, "A reset"), made by
+    # killing the controller process, whose group's restart resets the line and brings
+    # the controller up again (erx_bt_host_sup); then BtAgain(K), which asks every 100 ms,
+    # at most K times, for the controller process until it is another than the one killed,
+    # and answers the new one's bring-up facts through BtReady, or timeout.
+    def self.reset_line = [
+      'BtHci=fun()->whereis(erx_bt_hci) end',
+      "BtOld=erpc:call(#{NODE},BtHci,1000)",
+      "true=erpc:call(#{NODE},fun()->exit(BtOld,kill) end,1000)",
+      "BtAgain=fun BtG(0)->timeout;BtG(BtK)->case catch erpc:call(#{NODE},BtHci,1000) of " \
+      'BtOld->timer:sleep(100),BtG(BtK-1);BtP when is_pid(BtP)->BtReady(none,600);_->timer:sleep(100),BtG(BtK-1) end end',
+      'io:format("~0kp~n",[{bt_reset,BtAgain(100)}])'
+    ].join(',').concat(".\r").freeze
+
     # The answers' lines, which the shell's prompt may precede.
     ANSWER = /\A#{PcieDomain::PROMPT}\{bt_ready,/n
     ECHO_ANSWER = /\A#{PcieDomain::PROMPT}\{bt_echo,/n
+    RESET_ANSWER = /\A#{PcieDomain::PROMPT}\{bt_reset,/n
     # How long the echo line may take: the domain's wait, 1,200 polls of 100 ms, and the
     # handler's 100 polls of at most 1.1 s, so the line answers within it, timeout included.
     ECHO_SECONDS = 240
@@ -360,6 +385,14 @@ module Erx
       raise Error, "the Bluetooth domain's bring-up answered #{line.inspect}, not its facts" unless READY_LINE.match?(line)
     end
 
+    # The reset case: the answer, its prompt removed, is {bt_reset, Facts}, the new
+    # controller process's bring-up facts, or Error naming what came.
+    RESET_LINE = /\A\{bt_reset,"#\{.*\}"\}\z/n
+    def check_reset(text)
+      line = text.b.sub(/\A#{PcieDomain::PROMPT}/n, '').strip
+      raise Error, "the bring-up after a reset answered #{line.inspect}, not its facts" unless RESET_LINE.match?(line)
+    end
+
     # The echo case: the answer, its prompt removed, is {bt_echo,attached}, or Error naming
     # what came.
     def check_echo(text)
@@ -369,19 +402,28 @@ module Erx
 
     # The production checkpoints to the command shell, then the Erlang shell, the line and
     # its answer, checked as the bring-up case, then the echo line and its answer, checked
-    # as the echo case, after which serial runs the serial row, for at most
-    # Serial::SECONDS. points must end at the command shell.
-    def checkpoints(points, serial:)
+    # as the echo case, after which serial runs the rows of stages 1 and 2 (gatt,
+    # GattRows.scripts) and then the serial row, each for at most Serial::SECONDS; then the reset line
+    # and its answer, checked as the reset case, after which the scan runs again. points
+    # must end at the command shell.
+    def checkpoints(points, serial:, gatt:)
       raise Error, 'the production checkpoints do not end at the shell' unless points.last.fetch(:name) == 'release-shell'
 
       [*points[0...-1], points.last.merge(type: ProductionImage::Run::ERL_LINE).freeze,
        ProductionImage::Run::ERLANG_SHELL.merge(type: BtDomain.line).freeze,
        { name: 'bt-ready', pattern: ANSWER, seconds: READY_SECONDS, verify: ->(text) { check_ready(text) },
          type: BtDomain.echo_line }.freeze,
-       { name: 'bt-serial', pattern: ECHO_ANSWER, seconds: ECHO_SECONDS, verify_seconds: Serial::BOUND_SECONDS,
+       { name: 'bt-serial', pattern: ECHO_ANSWER, seconds: ECHO_SECONDS, verify_seconds: 4 * Serial::BOUND_SECONDS,
          verify: lambda { |text|
            check_echo(text)
+           # Stage order, so stage 1's seeded fault fails the scan, not a later row's search for nus.
+           gatt.values_at(:scan, :dump, :exchange).each { |script| serial.call(script) }
            serial.call
+         }, type: BtDomain.reset_line }.freeze,
+       { name: 'bt-reset', pattern: RESET_ANSWER, seconds: READY_SECONDS, verify_seconds: Serial::BOUND_SECONDS,
+         verify: lambda { |text|
+           check_reset(text)
+           serial.call(gatt.fetch(:rescan))
          } }.freeze].freeze
     end
 
@@ -556,11 +598,58 @@ module Erx
       end
     end
 
+    # Stages 1 and 2 of the echo cell (docs/design-bluetooth.md, "On QEMU against Bumble"):
+    # test/bt/peer/gatt_peer.py's modes as Serial scripts, each given as words the facts it
+    # checks, derived from abi/gatt's declarations of the services the echo's grant names
+    # (ECHO_SERVICES): scan the advertised services' UUIDs, before the reset and after it
+    # (rescan); dump the table and the domain's NAME; exchange the table and the echo's
+    # serial service (ECHO_SERIAL).
+    module GattRows
+      PEER = 'test/bt/peer/gatt_peer.py'
+
+      module_function
+
+      def scripts(root)
+        services = served(root)
+        table = JSON.generate({ name: NAME, services: services.map { |service| service_term(service) } })
+        uuids = services.select(&:advertise).flat_map { |service| ['--uuid', uuid_text(service.uuid)] }
+        scan = script('scan', uuids)
+        { scan: scan, rescan: scan.with(stem: 'gatt-rescan'), dump: script('dump', ['--table', table]),
+          exchange: script('exchange', ['--table', table, *ECHO_SERIAL.flat_map { |key, name| ["--#{key}", name] }]) }.freeze
+      end
+
+      # The declarations of ECHO_SERVICES, in that order.
+      def served(root)
+        declared = GattDecl.services(root: root, schema: ABI::Model.validate(ABI::Sources.read(root: root)))
+        ECHO_SERVICES.map do |name|
+          declared.find { |service| service.name == name } || raise(Error, "abi/gatt declares no service #{name}")
+        end
+      end
+
+      def service_term(service)
+        { name: service.name, uuid: uuid_text(service.uuid), advertise: service.advertise,
+          characteristics: service.characteristics.map do |characteristic|
+            { name: characteristic.name, uuid: uuid_text(characteristic.uuid), max: characteristic.max,
+              access: characteristic.access, value: characteristic.value&.unpack1('H*') }
+          end }
+      end
+
+      # A UUID as Bumble's UUID() reads it: four hex digits, or the 8-4-4-4-12 form.
+      def uuid_text(uuid)
+        return format('%04X', uuid.value) if uuid.bits == 16
+
+        format('%032x', uuid.value).unpack('a8a4a4a4a12').join('-')
+      end
+
+      def script(mode, words) = Serial::Script.new(path: PEER, words: [mode, *words].freeze,
+                                                   passed: /\Agatt passed #{mode}\n\z/, stem: "gatt-#{mode}")
+    end
+
     # Boots the echo domain's image, then the app cell's medium, then the bleuart cell's,
     # each under HVF with one CPU against Bumble's controllers. Returns { "hvf-1cpu" =>
     # 'passed', "hvf-1cpu-app" => 'passed', "hvf-1cpu-bleuart" => 'passed' }; a boot that
-    # does not reach the bring-up's facts, the echo's start, the serial row's pass or
-    # bleuart's raises.
+    # does not reach the bring-up's facts, the echo's start, the serial row's pass, stages
+    # 1 and 2's passes (GattRows), the reset's bring-up or bleuart's raises.
     class Run
       CELL_CPUS = 1
 
@@ -611,7 +700,7 @@ module Erx
         points = ProductionImage::Run.checkpoints(built, root: @root, watchdog: MediumBoot::Run::WATCHDOG, cpus: CELL_CPUS,
                                                          manifest_source: @manifest, memory_mib: @machine.memory_mib,
                                                          test_image: true)
-        served(directory, ->(serial) { BtDomain.checkpoints(points, serial: serial) }) do |checkpoints, line|
+        served(directory, ->(serial) { BtDomain.checkpoints(points, serial: serial, gatt: GattRows.scripts(@root)) }) do |checkpoints, line|
           qemu.run(platform: @machine.platform, accel: QemuCells::LOCAL_ACCELERATOR, cpus: CELL_CPUS, image: built.single,
                    memory_mib: @machine.memory_mib, directory: directory, line: line, checkpoints: checkpoints)
         end

@@ -140,4 +140,50 @@ class BtDomainTest < Minitest::Test
       assert_raises(Erx::Error) { Erx::BtDomain::Serial.check(output, log: LOG, script: shell) }
     end
   end
+
+  # The reset case wants the new controller process's facts; a timeout or a missing domain
+  # is refused with what came.
+  def test_the_reset_case_wants_the_new_bring_up_s_facts
+    Erx::BtDomain.check_reset(%(6> {bt_reset,"\#{core => \#{free => 8},ready => \#{free => 8}}"}\r\n))
+    ['{bt_reset,timeout}', '{bt_reset,{timeout,none}}', '{bt_ready,ok}'].each do |answer|
+      error = assert_raises(Erx::Error) { Erx::BtDomain.check_reset(answer) }
+      assert_includes error.message, answer
+    end
+  end
+
+  # Stages 1 and 2 take their facts from abi/gatt's declarations of the echo's grant's
+  # services: the scan the advertised UUIDs (nus's, not bondcheck's, which does not say
+  # advertise), the dump and the exchange the table with each characteristic's access and
+  # initial value, and the domain's GAP name.
+  def test_the_gatt_rows_take_their_facts_from_the_declarations
+    scripts = Erx::BtDomain::GattRows.scripts(ROOT)
+    assert_equal %w[scan --uuid 6e400001-b5a3-f393-e0a9-e50e24dcca9e], scripts.fetch(:scan).words
+    assert_equal scripts.fetch(:scan).words, scripts.fetch(:rescan).words
+    refute_equal scripts.fetch(:scan).stem, scripts.fetch(:rescan).stem
+    table = JSON.parse(scripts.fetch(:dump).words.fetch(2))
+    assert_equal Erx::BtDomain::NAME, table.fetch('name')
+    assert_equal Erx::BtDomain::ECHO_SERVICES, table.fetch('services').map { |service| service.fetch('name') }
+    rx, tx = table.fetch('services').first.fetch('characteristics')
+    assert_equal({ 'write' => 'open', 'write_without_response' => 'open' }, rx.fetch('access'))
+    assert_equal [244, { 'notify' => 'open' }, nil], [rx.fetch('max'), tx.fetch('access'), tx.fetch('value')]
+    encrypted = table.fetch('services').last.fetch('characteristics').first
+    assert_equal ['encrypted', 'encrypted'.unpack1('H*')], [encrypted.fetch('access').fetch('read'), encrypted.fetch('value')]
+    assert_equal %w[--service nus --rx rx --tx tx], scripts.fetch(:exchange).words.last(6)
+  end
+
+  # The echo cell runs the scan, the dump, the exchange and the serial row after the echo's
+  # answer, then types the reset line, and scans again once the reset's answer came.
+  def test_the_echo_cell_scans_again_after_the_reset
+    shell = { name: 'release-shell', pattern: /x/, seconds: 1 }.freeze
+    ran = []
+    gatt = Erx::BtDomain::GattRows.scripts(ROOT)
+    points = Erx::BtDomain.checkpoints([shell], serial: ->(script = :serial) { ran << script }, gatt: gatt)
+    assert_equal %w[release-shell erlang-shell bt-ready bt-serial bt-reset], points.map { |point| point.fetch(:name) }
+    serial, reset = points.last(2)
+    assert_equal Erx::BtDomain.reset_line, serial.fetch(:type)
+    serial.fetch(:verify).call("5> {bt_echo,attached}\r\n")
+    assert_equal [*gatt.values_at(:scan, :dump, :exchange), :serial], ran
+    reset.fetch(:verify).call(%(6> {bt_reset,"\#{ready => 1}"}\r\n))
+    assert_equal gatt.fetch(:rescan), ran.last
+  end
 end

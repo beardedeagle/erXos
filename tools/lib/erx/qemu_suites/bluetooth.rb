@@ -8,7 +8,9 @@ require_relative '../qemu_gate'
 # The Bluetooth domain on QEMU virt under HVF against Bumble's controllers
 # (tools/lib/erx/bt_domain.rb): the suite's own manifest (BtDomain.manifest) boots with the
 # line's virtio console joined to a Bumble controller, and the Bluetooth domain's bring-up
-# answers its facts, the echo domain echoes the serial row, and the app cell's echo
+# answers its facts, the echo domain echoes the serial row, Bumble's GATT client finds the
+# echo cell's table as declared and writes it (stage 2), a scan finds its advertised UUIDs
+# before and after a reset of the controller (stage 1), and the app cell's echo
 # package, an installed app holding its own ble grant, echoes it too, and the bleuart
 # cell gives a peer root's shell over nus and takes nus out of the advertising data when
 # bleuart stops. One CPU: the
