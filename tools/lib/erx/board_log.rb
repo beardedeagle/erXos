@@ -202,13 +202,14 @@ module Erx
     def boot(entry, slice, kept:, named:, asked:, walk:)
       ended = %w[deadline done].find { |form| named.forms.include?(form) }
       outcome = walk&.outcome(entry.position)
+      typed = asked.is_a?(Typed)
+      asked = asked.asked.call(entry.name) if typed
       if named.twice
         return Boot.new(entry: entry, log: slice, ended: ended, outcome: outcome, clock: nil,
                         cells: BenchMeasurement.rejected(asked, reason: TWICE), refused: [TWICE], own: nil)
       end
 
-      return typed(entry, slice, kept: kept, named: named, asked: asked.asked.call(entry.name), outcome: outcome, walk: walk) if
-        asked.is_a?(Typed)
+      return typed(entry, slice, kept: kept, named: named, asked: asked, outcome: outcome, walk: walk) if typed
 
       stopped = walk.ending if outcome == 'stopped'
       judged = BenchMeasurement.boot(named.guest, asked, timed_out: ended == 'deadline' || stopped == 'end_deadline',

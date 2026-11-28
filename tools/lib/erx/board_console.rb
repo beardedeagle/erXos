@@ -120,7 +120,7 @@ module Erx
     # has exited however quiet the console is; that read gives no events.
     def read(until_at, wake: nil)
       wait = until_at - @clock.call
-      ready = wait.positive? ? IO.select([@io, *wake], nil, nil, wait)&.first : nil
+      ready = wait.positive? ? IO.select([@io, (wake unless wake&.closed?)].compact, nil, nil, wait)&.first : nil
       return [BoardWalk::Quiet.new(at: @clock.call)] unless ready
       return woken(wake) unless ready.include?(@io)
 

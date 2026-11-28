@@ -39,6 +39,8 @@ module Erx
     CPUS = 4
     # A typed walk's outcomes are its entries' only end (BoardLog.typed).
     UNWALKED = 'a typed walk is imported only with its walk.json'
+    # The environment of erXos on the board, whose sets of a typed benchmark are typed.
+    ERXOS = BenchRecord::Environment.new(kind: 'pi4', model: nil, cpus: CPUS, system: 'erxos', details: {}).name
 
     # What a set's record holds of the set: its environment, its subject, what its boots
     # ask (BenchMeasurement::Asked), and the ARM clock its config.txt set (CardSettings),
@@ -160,7 +162,6 @@ module Erx
     # what each set's boots ask of the queue's benchmark at the landing profile.
     def recorded(log, queue:, walk:, readings:, started_by:)
       sets = queue.sets.map { |boot_set| set(boot_set, benchmark: queue.benchmark) }
-      raise Error, "board record: #{UNWALKED}" if walk.nil? && sets.any? { |set| set.asked.is_a?(BoardLog::Typed) }
       read = BoardLog.read(log, queue: queue, asked: sets.map(&:asked), walk: walk)
       yield read if block_given?
       records(read, sets: sets, run: run(queue: queue, walk: walk, read: read, readings: readings, started_by: started_by,
@@ -178,7 +179,8 @@ module Erx
     # `tools/erx bench import NAME --queue FILE LOG` (docs/design-bench.md, "Importing a
     # log"): the records of the walk of NAME whose queue file is queue and whose console
     # log is log, with walk.json beside the queue when the walk wrote it, written under
-    # history. A log no line of which names a boot is refused, and so is a queue with a set
+    # history. A typed walk without walk.json is refused, since its entries end only where
+    # the walk says (BoardLog.typed). A log no line of which names a boot is refused, and so is a queue with a set
     # of an environment other than environment, the one the command line names.
     def import(name, environment:, queue:, log:, root:, history:)
       walked = BoardFiles.read_queue(queue)
@@ -186,6 +188,8 @@ module Erx
 
       walk_path = File.join(File.dirname(queue), BoardFiles::WALK)
       walk = File.file?(walk_path) ? BoardFiles.read_walk(walk_path) : nil
+      raise Error, "board record: #{UNWALKED}" if walk.nil? && environment == ERXOS && SystemBench.typed?(name)
+
       bytes = BoundedFile.read(log, maximum: BoardLog.max_bytes(walked))
       made = recorded(bytes, queue: walked, walk: walk, readings: { 'before' => nil, 'after' => nil },
                              started_by: 'manual') do |read|

@@ -1840,15 +1840,18 @@ nothing else, and whose run the walk types.
   (`SessionDomain.session_shell`, `tools/lib/erx/session_domain.rb:308-310`),
   and the boot ends at the program's `erx: bench: done` line
   (`PosixBench.checkpoints`, `posix_bench.rb:74-79`). The program takes
-  `posix CPUS [unpinned]` and nothing after it
-  (`bench/peer/erx_peer_bench.c:2641-2652`).
-* **The `CLOCK` line carries no arguments.** Its fields are the clock,
-  its frequency, increment, read cost, wait rounding, cycles per tick and
-  pairs (`BenchMeasurement::CLOCK_FIELDS`,
-  `tools/lib/erx/bench_measurement.rb:74`). A run's CPU count shows in it
-  only as the pair it calibrates, CPU 0 and the last
-  (`PeerBench.asked`, `peer_bench.rb:68-70`); a run on one CPU, or one
-  that pins nothing, calibrates none, and no other argument shows at all.
+  `posix CPUS [unpinned] [NAME]`, and a NAME of thirty-two lowercase
+  hexadecimal digits makes it bracket its lines with that name's naming
+  lines (`name_given`, `bench/peer/erx_peer_bench.c:2630`, `:2676-2690`).
+* **The `CLOCK` line carries the run's arguments.** Its fields are the
+  clock, its frequency, increment, read cost, wait rounding, cycles per
+  tick and pairs (`BenchMeasurement::CLOCK_FIELDS`,
+  `tools/lib/erx/bench_measurement.rb:76`), and `arguments`, the words the
+  program was given (`ARGUMENTS`, `:80`). `PeerBench.asked` carries the
+  words its line gave the run (`peer_bench.rb:68`), and a boot that asked
+  them is judged whole through `BenchMeasurement.arguments_refusal`
+  (`:241`): without one accepted `CLOCK` line reporting exactly them,
+  every cell is `rejected`, or `timed_out`.
 * **Root's console session needs no login in a development build, and
   is not the console's first shell.** The console logs root in at boot
   ([design-system.md, Boot](design-system.md#boot), step 4), but the

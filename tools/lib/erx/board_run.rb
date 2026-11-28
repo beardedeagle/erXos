@@ -46,7 +46,7 @@ module Erx
   # the output only through LineEscape; a boot name only selects an entry the host made.
   # The run reads no key: an ssh identity is only ever a path in ssh's argument vector.
   class BoardRun
-    ENVIRONMENT = BenchRecord::Environment.new(kind: 'pi4', model: nil, cpus: 4, system: 'erxos', details: {}).name
+    ENVIRONMENT = BoardRecord::ERXOS
     LOG = 'console.log'
     # What the walk types on the console when ssh cannot ask for the reboot: Ctrl-C, which
     # discards a damaged request and ends a program still running, then reboot.
@@ -182,8 +182,14 @@ module Erx
     # prepare makes the queue as Netboot.prepare does, given its keywords but runner and
     # fsimg; console opens the console with a log path (BoardConsole.open); clock gives
     # monotonic seconds; pause sleeps; out takes the run's lines; record is the record's
-    # seam, handed a Ran; codec is the ABI's (ABI::Codec), which reads a staged kernel8.img.
-    def initialize(root:, www:, shell:, prepare:, console:, clock:, out:, record:, codec:, pause: Kernel.method(:sleep))
+    # seam, handed a Ran; codec is the ABI's (ABI::Codec), which reads a staged kernel8.img;
+    # cpus is the board's CPU count, which a typed entry's steps carry; boot_seconds and
+    # session_seconds are the walk's boot and session deadlines.
+    def initialize(root:, www:, shell:, prepare:, console:, clock:, out:, record:, codec:, pause: Kernel.method(:sleep),
+                   cpus: BoardRecord::CPUS, boot_seconds: BOOT_SECONDS, session_seconds: SessionDomain::SESSION_SECONDS)
+      @cpus = cpus
+      @boot_seconds = boot_seconds
+      @session_seconds = session_seconds
       @root = File.expand_path(root)
       @codec = codec
       @link = File.expand_path(www)
@@ -395,13 +401,13 @@ module Erx
       # One end deadline for the walk: the longest guest deadline of its sets, so a paired
       # walk's shorter set waits as long as the longer.
       guest = entries.map(&:deadline_seconds).max
-      steps = (entries.zip(names).map { |entry, name| SystemBench.steps(benchmark, cpus: BoardRecord::CPUS, boot_name: name) } if
+      steps = (names.map { |name| SystemBench.steps(benchmark, cpus: @cpus, boot_name: name) } if
         entries.any?(&:typed))
       BoardWalk::Plan.new(names: names, identities: entries.map(&:identity), return_identity: returning,
-                          deadlines: BoardWalk::Deadlines.new(boot_seconds: BOOT_SECONDS,
+                          deadlines: BoardWalk::Deadlines.new(boot_seconds: @boot_seconds,
                                                               end_seconds: guest + NativeBench::DEADLINE_MARGIN_SECONDS,
-                                                              return_seconds: BOOT_SECONDS,
-                                                              session_seconds: SessionDomain::SESSION_SECONDS),
+                                                              return_seconds: @boot_seconds,
+                                                              session_seconds: @session_seconds),
                           byte_limit: BoardLog.boot_bytes(names.size), steps: steps)
     end
 
@@ -409,7 +415,7 @@ module Erx
 
     # The reading after the return, tried until ssh answers or a boot deadline passes.
     def reading_once_answered
-      give_up = @clock.call + BOOT_SECONDS
+      give_up = @clock.call + @boot_seconds
       loop do
         text = @shell.sensors
         return reading_of('after', text) if text || @clock.call >= give_up
