@@ -1112,3 +1112,143 @@ a_freed_nid_is_not_handed_out_again_test() ->
     ?assertNotEqual(F, G),
     ?assertEqual({error, eio}, erx_f2fs:read(Handle, 0, 1, Volume)),
     stop(Volume).
+
+%%% Crafted images
+
+%% Medium as Patch(Core, Read) leaves it: a read-write mount whose core
+%% state Patch rewrites, Read running a core read over the mounted medium's
+%% blocks, and the unmount that writes what Patch made dirty. The image so
+%% carries fields no request makes, written by erXos's own encoder.
+crafted(Medium, Patch) ->
+    {Volume, Device} = start_on(Medium, read_write),
+    {{_Partition, Blocks}, _Journal} = gen_server:call(Device, journal),
+    Read = fun(Call) -> {ok, Value} = given(Call, Blocks, #{}), Value end,
+    sys:replace_state(Volume, fun(#{core := Core} = State) -> State#{core := Patch(Core, Read)} end),
+    ok = erx_f2fs_volume:unmount(Volume),
+    {After, _Journal2} = gen_server:call(Device, journal),
+    After.
+
+%% A patch that rewrites inode Ino as Change makes it.
+inode_patch(Ino, Change) ->
+    fun(Core, Read) ->
+            Inode = Read(fun(Given) -> erx_f2fs_core:inode(erx_f2fs_core:view(Core), Ino, Given) end),
+            erx_f2fs_core:put_node(Core, Ino, {inode, Change(Inode)})
+    end.
+
+%% Medium after Make(Volume, Root) made its files on a read-write mount,
+%% and Make's answer.
+made_on(Medium, Make) ->
+    {Volume, Device} = start_on(Medium, read_write),
+    Made = Make(Volume, root_of(Volume)),
+    ok = erx_f2fs_volume:unmount(Volume),
+    {After, _Journal} = gen_server:call(Device, journal),
+    {After, Made}.
+
+%% A name whose bucket at level 0 of a directory at i_dir_level 10, 1024
+%% buckets of two blocks, starts at file block 1024 to 1800: past every
+%% inode's address array, within the span of its first direct node.
+far_name(Prefix) ->
+    hd([N || I <- lists:seq(1, 10000), N <- [<<Prefix/binary, (integer_to_binary(I))/binary>>],
+             erx_f2fs_codec:dentry_hash(N) rem 1024 >= 512, erx_f2fs_codec:dentry_hash(N) rem 1024 =< 900]).
+
+%% The direct node a far name's insertion makes in directory Dir: its
+%% first node id once the name is placed.
+far_node(Volume, Dir) ->
+    #{dirty := #{Dir := {inode, #{i_nid := [Nid | _]}}}} = erx_f2fs_core:view(maps:get(core, sys:get_state(Volume))),
+    Nid.
+
+%% A directory's slot walk takes no node but the directory's own at the
+%% place its path gives (review H1). On a crafted image whose directory d
+%% names its own inode as its first direct node, and whose directory e
+%% names the direct node a far name's insertion in directory f made in the
+%% same mount, a far name's make in d or in e fails with eio, the volume
+%% runs on, and f keeps its entry, before the unmount and after it.
+a_crafted_node_id_never_holds_another_nodes_slot_test_() ->
+    {timeout, 300,
+     fun() ->
+             Far = fun(Inode, Nid) -> Inode#{i_dir_level := 10, i_nid := [Nid, Nid, 0, 0, 0]} end,
+             {Base, {D, E, F}} = made_on(fresh(), fun(Volume, Root) ->
+                                                          {directory(Volume, Root, <<"d">>),
+                                                           directory(Volume, Root, <<"e">>),
+                                                           directory(Volume, Root, <<"f">>)}
+                                                  end),
+             %% The nid f's first direct node takes, found on a mount of the same image.
+             {Volume0, _Device0} = start_on(crafted(Base, inode_patch(F, fun(I) -> Far(I, 0) end)), read_write),
+             file(Volume0, F, far_name(<<"f">>)),
+             Node = far_node(Volume0, F),
+             stop(Volume0),
+             Medium = crafted(Base, fun(Core, Read) ->
+                                            lists:foldl(fun({Ino, Nid}, C) ->
+                                                                (inode_patch(Ino, fun(I) -> Far(I, Nid) end))(C, Read)
+                                                        end, Core, [{D, D}, {E, Node}, {F, 0}])
+                                    end),
+             {Volume, Device} = start_on(Medium, read_write),
+             {_, _} = file(Volume, F, far_name(<<"f">>)),
+             ?assertEqual(Node, far_node(Volume, F)),
+             Make = fun(Dir) -> erx_f2fs:make(Dir, far_name(<<"x">>), {file, 8#644, ?ERX_P9_O_RDWR}, Volume) end,
+             ?assertEqual({error, eio}, Make(E)),
+             ?assertEqual({error, eio}, Make(D)),
+             Expected = [{[<<"d">>], directory}, {[<<"e">>], directory}, {[<<"f">>], directory},
+                         {[<<"f">>, far_name(<<"f">>)], <<>>}],
+             ?assertEqual(Expected, paths(Volume, root_of(Volume))),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {After, _Journal} = gen_server:call(Device, journal),
+             ?assertEqual(Expected, paths_on(After))
+     end}.
+
+%% An inode's xattr node is freed only when it is the inode's (review H2):
+%% on a crafted image whose file f names file g's inode as its xattr node,
+%% f's unlink fails with eio and g keeps its bytes, before the unmount and
+%% after it.
+a_crafted_xattr_nid_never_frees_another_files_node_test() ->
+    {Base, {F, G}} = made_on(fresh(), fun(Volume, Root) ->
+                                              {Nf, _} = file(Volume, Root, <<"f">>),
+                                              {Ng, H} = file(Volume, Root, <<"g">>),
+                                              {ok, 3, 0} = erx_f2fs:write(H, 0, <<"ggg">>, Volume),
+                                              {Nf, Ng}
+                                      end),
+    {Volume, Device} = start_on(crafted(Base, inode_patch(F, fun(I) -> I#{i_xattr_nid := G} end)), read_write),
+    Root = root_of(Volume),
+    ?assertEqual({error, eio}, erx_f2fs:unlink(Root, <<"f">>, file, Volume)),
+    Expected = [{[<<"f">>], <<>>}, {[<<"g">>], <<"ggg">>}],
+    ?assertEqual(Expected, paths(Volume, Root)),
+    ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+    {After, _Journal} = gen_server:call(Device, journal),
+    ?assertEqual(Expected, paths_on(After)).
+
+%% A rename takes the moved inode's kind from its i_mode, not from its
+%% entry's file type (review M3): on a crafted image whose root names
+%% directory e with a regular file's type, moving e into directory o
+%% rewrites e's "..", so o is then below e and cannot move into it, and
+%% moves a link from the root to o; the moved entry is a directory's.
+a_rename_takes_the_kind_from_the_inode_test() ->
+    {Base, {Root, E, O}} = made_on(fresh(), fun(Volume, Root) ->
+                                                    {Root, directory(Volume, Root, <<"e">>),
+                                                     directory(Volume, Root, <<"o">>)}
+                                            end),
+    Retyped = fun(Core0, Read) ->
+                      Core = (inode_patch(Root, fun(I) -> I end))(Core0, Read),
+                      View = erx_f2fs_core:view(Core),
+                      RootInode = Read(fun(Given) -> erx_f2fs_core:inode(View, Root, Given) end),
+                      {Root, 0, Address} = Read(fun(Given) -> erx_f2fs_core:slot(View, RootInode, 0, Given) end),
+                      #{entries := Entries} = Area =
+                          Read(fun(#{Address := Block}) -> erx_f2fs_codec:dentry_block(Block);
+                                  (#{}) -> {need, [Address]}
+                               end),
+                      Typed = [case Entry of
+                                     #{ino := E} -> Entry#{file_type := ?ERX_F2FS_FT_REG_FILE};
+                                     #{} -> Entry
+                                 end || Entry <- Entries],
+                      erx_f2fs_core:put_dentries(Core, {Root, 0}, Area#{entries := Typed})
+              end,
+    {Volume, _Device} = start_on(crafted(Base, Retyped), read_write),
+    Links = fun(Node) -> {ok, #{nlink := N}} = erx_f2fs:getattr(Node, Volume), N end,
+    ?assertEqual({4, 2}, {Links(Root), Links(O)}),
+    ?assertEqual(ok, erx_f2fs:rename(Root, <<"e">>, O, <<"e">>, Volume)),
+    ?assertEqual({3, 3}, {Links(Root), Links(O)}),
+    ?assertEqual({error, einval}, erx_f2fs:rename(Root, <<"o">>, E, <<"o">>, Volume)),
+    ?assertMatch({ok, E, {?ERX_P9_QTDIR, _, _}}, erx_f2fs:walk(O, <<"e">>, Volume)),
+    {ok, Handle} = erx_f2fs:open(O, 0, Volume),
+    {ok, Dirents} = erx_f2fs:readdir(Handle, 0, 64, Volume),
+    ?assertMatch([{_, _, ?ERX_P9_DT_DIR, <<"e">>}], [Dirent || {_, _, _, <<"e">>} = Dirent <- Dirents]),
+    stop(Volume).
