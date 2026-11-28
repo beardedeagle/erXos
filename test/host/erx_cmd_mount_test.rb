@@ -16,11 +16,14 @@ require_relative '../fixtures/erlang_build'
 class ErxCmdMountTest < Minitest::Test
   # The applications the command and the servers run in, compiled whole (ErlangBuild).
   APPLICATIONS = %w[erx erx_shell erx_files erx_storage].freeze
-  TESTS = %w[test/erlang/erx_cmd_mount_tests.erl].freeze
+  TESTS = %w[test/erlang/erx_cmd_mount_tests.erl test/erlang/erx_ns_prim_stub.erl
+             test/erlang/erx_fs_test_tree.erl].freeze
 
   def test_mount_cases_pass_under_eunit
     Dir.mktmpdir('erx-cmd-mount-test') do |work|
-      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS)
+      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS,
+                                replaced: { ErlangBuild::FILE_REMOTE => ErlangBuild.stand_in_fid },
+                                includes: %w[otp/lib/kernel/include])
 
       output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
                                                  '-eval', ErlangBuild.eunit_eval('erx_cmd_mount_tests'),

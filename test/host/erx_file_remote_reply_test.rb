@@ -36,10 +36,6 @@ class ErxFileRemoteReplyTest < Minitest::Test
               to: '-define(ENVELOPED(Alias, Reply), {erx_origin, _, {erx_9p, _, Reply}}).',
               caught_by: 'only_a_reply_at_the_alias_in_one_envelope_is_taken_test')
   ].freeze
-  # Stock's prim_file has no erx_fid/0, so the client compiles with a stand-in that
-  # hands out fresh fids.
-  FID = "fid() ->\n    prim_file:erx_fid().\n"
-  STAND_IN_FID = "fid() ->\n    erlang:unique_integer([positive]).\n"
   # Seeded faults of a native program's open, of the seek rule and of the frame bound:
   # the text replaced, its replacement and the case that must fail.
   TextFault = Data.define(:name, :from, :to, :caught_by)
@@ -104,9 +100,7 @@ class ErxFileRemoteReplyTest < Minitest::Test
   def eunit(client_text)
     Dir.mktmpdir('erx-file-remote-reply') do |work|
       client = File.join(work, File.basename(CLIENT))
-      raise 'the client has no fid/0 to stand in for' unless client_text.include?(FID)
-
-      File.write(client, client_text.sub(FID) { STAND_IN_FID })
+      File.write(client, ErlangBuild.stand_in_fid(client_text))
       sources = [client, *SOURCES.drop(1).map { |path| File.join(ROOT, path) }]
       output, status = Open3.capture2e(ENV.fetch('ERX_ERLC'), '-Werror', *INCLUDES, '-o', work, *sources, stdin_data: '')
       return [output, status] unless status.success?

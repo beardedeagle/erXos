@@ -47,6 +47,20 @@ module ErlangBuild
 
   class Error < Erx::Error; end
 
+  # The 9P client, erx_file_remote. Its fids come from prim_file:erx_fid/0, which
+  # stock's prim_file lacks, so a case on stock's emulator compiles it, through
+  # stand_in_fid, with a fid draw that hands out fresh integers.
+  FILE_REMOTE = 'otp/erts/preloaded/src/erx_file_remote.erl'
+  FID = "fid() ->\n    prim_file:erx_fid().\n"
+  STAND_IN_FID = "fid() ->\n    erlang:unique_integer([positive]).\n"
+
+  # The client's text, the tree's or a seeded copy, with the stand-in fid draw.
+  def self.stand_in_fid(text = File.read(File.join(ROOT, FILE_REMOTE)))
+    raise Error, 'the client has no fid/0 to stand in for' unless text.include?(FID)
+
+    text.sub(FID) { STAND_IN_FID }
+  end
+
   @cache = {}
   @lock = Mutex.new
 

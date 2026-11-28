@@ -82,8 +82,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      `max_connections` for each pair of media and serving domain, however many drives it carries;
      with the host tests and QEMU cases those sections' tables name;
      the release check that `erx_media` lies only in the media domain's release, which names
-     no `erx_storage` or `erx_blk`, and in a release build no `erx_lfs`; the shell's `mount` and `umount` forms ([todo-shell.md](todo-shell.md)). The media
-     QEMU virt's and the Raspberry Pi 4's development manifests
+     no `erx_storage` or `erx_blk`, and in a release build no `erx_lfs`. QEMU virt's and the
+     Raspberry Pi 4's development manifests
      each name a media domain, the service `media`, root's session's `media` facet (rights `rw`)
      and the drive `disk0` on the xhci row, so their USB domains serve a stick as `disk0`. The quotas count no system connection
      (`life_connections` in `liberx/system/dom_life.c`), so at rest the media domain's

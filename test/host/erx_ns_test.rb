@@ -50,11 +50,6 @@ class ErxNsTest < Minitest::Test
     app_held() -> persistent_term:get(erx_connections_app, {error, enoent}).
   ERLANG
   CONNECTIONS = 'erlang/apps/erx/src/erx_connections.erl'
-  # Stock's prim_file has no erx_fid/0, so the 9P client compiles with a stand-in that
-  # hands out fresh fids, as test/host/erx_file_remote_reply_test.rb does.
-  FILE_REMOTE = 'otp/erts/preloaded/src/erx_file_remote.erl'
-  FID = "fid() ->\n    prim_file:erx_fid().\n"
-  STAND_IN_FID = "fid() ->\n    erlang:unique_integer([positive]).\n"
   # Seeded faults of the 9P client (design-files.md, Erlang clients): the text replaced,
   # its replacement and the case that must fail. An attach sent again ahead of every
   # exchange's requests, its reply dropped so each operation still answers; and the
@@ -176,9 +171,9 @@ class ErxNsTest < Minitest::Test
   # One test per client fault, named by its place in CLIENT_FAULTS.
   CLIENT_FAULTS.each_with_index do |fault, index|
     define_method(:"test_client_fault_#{index}_is_caught") do
-      text = file_remote
+      text = ErlangBuild.stand_in_fid
       assert_equal 1, text.scan(fault.from).size, "#{fault.name}: the text to seed not found once"
-      output, status = eunit(FILE_REMOTE => text.sub(fault.from) { fault.to })
+      output, status = eunit(ErlangBuild::FILE_REMOTE => text.sub(fault.from) { fault.to })
       refute status.success?, "#{fault.name}: the tests passed\n#{output}"
       assert_match(/#{Regexp.escape(fault.caught_by)}\.\.\.\*failed\*/, output, fault.name)
     end
@@ -190,21 +185,13 @@ class ErxNsTest < Minitest::Test
     Dir.mktmpdir('erx-ns-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS,
                                 replaced: { LOG => LOG_STUB, CONNECTIONS => CONNECTIONS_STUB,
-                                            FILE_REMOTE => file_remote, **seeded }, includes: INCLUDES)
+                                            ErlangBuild::FILE_REMOTE => ErlangBuild.stand_in_fid, **seeded }, includes: INCLUDES)
       write_package(work)
       ErlangBuild.capture_eunit({ 'ERX_EROFS_FIXTURES' => FIXTURES, 'ERX_VERITY_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
                                 '-noshell', '-pa', work,
                                 '-eval', ErlangBuild.eunit_eval('erx_ns_tests'),
                                 chdir: work, stdin_data: '')
     end
-  end
-
-  # The 9P client with its fid draw replaced by the stand-in.
-  def file_remote
-    text = File.read(File.join(ROOT, FILE_REMOTE))
-    raise 'the client has no fid/0 to stand in for' unless text.include?(FID)
-
-    text.sub(FID) { STAND_IN_FID }
   end
 
   # package.img, a package's shape: a header block of 0xEE, the compact image and its

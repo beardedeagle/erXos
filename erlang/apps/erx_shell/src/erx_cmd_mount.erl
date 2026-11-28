@@ -3,9 +3,11 @@
 
 -module(erx_cmd_mount).
 -moduledoc """
-`mount`: one line for each entry of the domain's namespace table
-(docs/design-files.md, "Building, binding and mounting"), in FreeBSD's
-layout (sbin/mount/mount.c, prmount): `SOURCE on POINT (TYPE, OPTIONS)`.
+`mount`: with no argument, one line for each entry of the domain's
+namespace table (docs/design-files.md, "Building, binding and
+mounting"), in FreeBSD's layout (sbin/mount/mount.c, prmount):
+`SOURCE on POINT (TYPE, OPTIONS)`; with `[-r] SOURCE DIR`, the tree
+SOURCE reaches placed at DIR too.
 
 * **Source.** What provides the entry: `release` or `erofs` for a local
   provider, `PID:/TREE` for a grant, the server's pid and the tree it
@@ -31,13 +33,23 @@ Each name goes through the field escape, so a line holds no control
 character, and the type is a name of type_name/1's or a number of at most
 ten characters, never text a server chose. The table is erXos's, so a
 runtime without one, such as stock OTP on the host, answers `enotsup`.
-Changing the table (`mount` with arguments, `bind`, `unmount`) is
-erx_ns's and has no command yet.
+
+`mount [-r] SOURCE DIR` is `erx_ns:bind/2`, and with `-r` its `bind/3`
+with `[ro]` (docs/design-drives.md, "Placing a volume"): the entry at DIR
+is the one SOURCE lies on, rooted at SOURCE's place, so it reaches
+whatever that place holds at each lookup, and `-r` makes it a read-only
+view, under which writes answer `erofs` while other entries may still
+write the tree. It is the session's act alone and sends the server
+nothing. The name is FreeBSD's and promises less: a session holds no
+device and a server names its own formats, so a SOURCE under `/dev` and a
+`-t` option are refused with a message naming the form that works,
+`mount [-r] /media/diskN/sN DIR`, and the table is left as it was.
+`umount` is erx_cmd_umount.
 """.
 
 -behaviour(erx_cmd).
 -erx_command(mount).
--erx_usage("mount").
+-erx_usage("mount | mount [-r] SOURCE DIR").
 
 -export([run/2]).
 -export([line/2, type_name/1]).
@@ -48,16 +60,81 @@ erx_ns's and has no command yet.
 %% grant's server answered statfs with, or unknown when there is none.
 -type fs_type() :: release | erofs | {magic, 0..16#ffffffff} | unknown.
 
-run([], Ctx) ->
+%% What a command line asks: the listing, a bind of one absolute path at another, a
+%% refusal naming the operand that asks for a device or a type, or a usage error.
+-type request() :: list | {bind, From :: binary(), To :: binary(), [] | [ro]}
+                 | {refused, Subject :: binary()} | usage.
+
+run(Args, Ctx) ->
+    case request(Args, erx_cmd:cwd(Ctx)) of
+        list -> list(Ctx);
+        {bind, From, To, Options} -> bind(From, To, Options, Ctx);
+        {refused, Subject} -> refuse(Subject, Ctx);
+        usage -> {error, usage}
+    end.
+
+%% What mount's arguments ask, against the working directory Cwd: no argument lists,
+%% [-r] SOURCE DIR binds, read-only with -r, and any -t, or a SOURCE that lies under
+%% /dev once resolved, is refused naming it.
+-spec request([binary()], binary()) -> request().
+request([], _Cwd) ->
+    list;
+request(Args, Cwd) ->
+    case erx_cmd:getopt(Args, "rt:") of
+        {ok, Flags, Operands} -> placing(Flags, Operands, Cwd);
+        {error, usage} -> usage
+    end.
+
+placing(Flags, Operands, Cwd) ->
+    case {lists:keymember($t, 1, Flags), Operands} of
+        {true, _} ->
+            {refused, <<"-t">>};
+        {false, [Source, Dir]} ->
+            From = erx_cmd:path(Cwd, Source),
+            case under_dev(From) of
+                true -> {refused, From};
+                false -> {bind, From, erx_cmd:path(Cwd, Dir), options(Flags)}
+            end;
+        {false, _} ->
+            usage
+    end.
+
+%% A resolved path, so /media/../dev is /dev and lies under it.
+under_dev(<<"/dev">>) -> true;
+under_dev(<<"/dev/", _/binary>>) -> true;
+under_dev(_Path) -> false.
+
+options(Flags) ->
+    case lists:member($r, Flags) of
+        true -> [ro];
+        false -> []
+    end.
+
+list(Ctx) ->
     case erlang:function_exported(prim_file, erx_table, 0) of
         true ->
             lists:foreach(fun(Entry) -> erx_cmd:write(Ctx, line(Entry, fs_type(Entry))) end,
                           prim_file:erx_table());
         false ->
             {error, enotsup}
-    end;
-run(_Args, _Ctx) ->
-    {error, usage}.
+    end.
+
+%% The one change: erx_ns checks the place and the point and answers why it refuses,
+%% which may be either operand's fault, so the report names both.
+bind(From, To, Options, Ctx) ->
+    case erx_ns:bind(From, To, Options) of
+        ok ->
+            ok;
+        {error, Reason} ->
+            erx_cmd:report(Ctx, [escape(From), <<" on ">>, escape(To)], Reason),
+            {error, {reported, Reason}}
+    end.
+
+refuse(Subject, Ctx) ->
+    erx_cmd:say(Ctx, [<<"mount: ">>, escape(Subject),
+                      <<": a session mounts a tree, not a device or a type: "
+                        "mount [-r] /media/diskN/sN DIR\n">>]),
+    {error, {reported, einval}}.
 
 %% The one effect: a grant's statfs, sent through erx_file_remote as every request on a
 %% grant is, at the entry's root. The server's reply is untrusted; the grammar holds its

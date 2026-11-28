@@ -5,6 +5,7 @@
 require 'minitest/autorun'
 require 'open3'
 require 'tmpdir'
+require_relative '../fixtures/erlang_build'
 require_relative '../../tools/lib/erx/generated'
 
 # erx_file_remote is preloaded and calls only BIFs and preloaded modules (T6 of
@@ -35,7 +36,6 @@ class ErxFileRemoteTest < Minitest::Test
   PRELOAD_MAKEFILE = File.join(ROOT, 'otp/erts/preloaded/src/Makefile')
   BIF_TAB = File.join(ROOT, 'otp/erts/emulator/beam/bif.tab')
   INCLUDES = %w[otp/lib/kernel/include build/gen/erlang/apps/erx/include].map { |dir| File.join(ROOT, dir) }.freeze
-  FID = "fid() ->\n    prim_file:erx_fid().\n"
   SEEDED_FID = "fid() ->\n    _ = lists:usort([]),\n    prim_file:erx_fid().\n"
   # Prints each call to another module as `Module Function Arity Builtin`.
   XREF = <<~ERLANG.tr("\n", ' ')
@@ -80,8 +80,8 @@ class ErxFileRemoteTest < Minitest::Test
 
   def test_seeded_call_to_a_module_not_preloaded_is_caught
     source = File.read(SOURCES.fetch('erx_file_remote'))
-    assert_equal 1, source.scan(FID).size
-    calls = external_calls('erx_file_remote', source.sub(FID, SEEDED_FID))
+    assert_equal 1, source.scan(ErlangBuild::FID).size
+    calls = external_calls('erx_file_remote', source.sub(ErlangBuild::FID, SEEDED_FID))
     assert_includes forbidden(calls).map { |call| call.first(3).join(':') }, 'lists:usort:1'
   end
 

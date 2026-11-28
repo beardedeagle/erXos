@@ -605,7 +605,7 @@ text(_Name) ->
     throw(einval).
 
 %% The place a bind's source reaches, as prim_file places a path until erx_path does
-%% (TODO.md, "paths resolve logically"): a relative path starts at the working
+%% (docs/todo-shell.md, "paths resolve logically"): a relative path starts at the working
 %% directory, empty names and . are dropped, and .. drops the name before it, or nothing
 %% at /, and an empty path reaches nothing (enoent), as for any call. The process checks
 %% the place whatever its sender did here.

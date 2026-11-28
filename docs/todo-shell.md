@@ -613,11 +613,22 @@ to the corpus and follow rc
 * [Low] shell, the runner's pieces not done yet: `<{...}` and `>{...}` are refused, since the
   namespace has no path that names a pipe; a background block's redirected files close when the
   redirection's request ends, so `{cmd &} > f` loses what `cmd` writes after that; a substitution's
-  output is bounded by the evaluator's heap alone; the first Erlang commands lack `i`,
-  `umount` and `mount` with arguments, which change the namespace through `erx_ns`
-  (`erlang/apps/erx_shell/src/erx_shell_runner.erl`): `erx_cmd_mount.erl` only lists, and
-  `mount [-r] SOURCE DIR`, `mount FILE DIR` and `umount DIR` with their refusals of a `/dev` source,
-  `-t` and a path that is no entry are [design-shell.md](design-shell.md#interfaces)'s.
+  output is bounded by the evaluator's heap alone; the first Erlang commands lack `i`
+  (`erlang/apps/erx_shell/src/erx_shell_runner.erl`), and `mount` lacks `mount FILE DIR`, a
+  package file of `/apps` mounted as its EROFS image
+  ([design-shell.md](design-shell.md#interfaces)): `erx_cmd_mount.erl` binds any SOURCE that is
+  not under `/dev`, a file included, so a package file is bound as the file, not mounted.
+* [Medium] shell, `mount [-r] SOURCE DIR` binds a place, not a directory (`erlang/apps/erx_shell/src/erx_cmd_mount.erl`,
+  `erlang/apps/erx/src/erx_ns.erl` `holder/2`): erx_ns roots the entry at any place an entry holds, so a SOURCE that
+  does not exist or is a file binds and answers `ok`, and `/mnt` answers `enoent` or `enotdir` at each use, where
+  design-shell.md says SOURCE is "a directory the session already reaches" and FreeBSD refuses. Whether a bind of a
+  place that is not there yet is allowed, as `/media/disk0/s1` before a stick arrives, is open: design-drives.md's
+  "Placing a volume" has the entry reach whatever `s1` is at each lookup.
+* [Low] files and shell, paths resolve logically for a bind (`erlang/apps/erx/src/erx_ns.erl` `reached/1`): a bind's
+  source is placed by its names, `..` dropping the name before it, where design-files.md has a link on the way followed
+  and the entry rooted at its target. When erx_path resolves bind sources, `mount`'s `/dev` refusal, which tests the
+  spelling of SOURCE once resolved (`erx_cmd_mount.erl` `under_dev/1`), lets a link to `/dev` pass: refuse where the
+  reached place is known instead (erx_ns, or a bind that answers the place it reached).
 * [Medium] shell, the Erlang file utilities (`erlang/apps/erx_shell/src/erx_cmd_*.erl`): `echo`, `cat`, `ls`,
   `pwd`, `mkdir`, `rm`, `mv` and `cp` are erXos's own and replace toybox's applets of those names, but each takes
   only a few of FreeBSD's flags (`ls -l`, `mkdir -p`, `rm -rf`; no `ls -a`, `cp -R`, `mv -i` and the like). Grow each toward

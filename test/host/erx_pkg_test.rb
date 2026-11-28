@@ -41,9 +41,6 @@ class ErxPkgTest < Minitest::Test
                       test/erlang/erx_fs_test_tree.erl test/erlang/stand_in/erx_dist.erl],
                   *%w[erx_domain erx_principal erx_starter].map { |stub| "test/erlang/erx_pkg_stubs/#{stub}.erl" },
                   'test/erlang/erx_pkg_system_tests.erl'].freeze
-  FILE_REMOTE = 'otp/erts/preloaded/src/erx_file_remote.erl'
-  FID = "fid() ->\n    prim_file:erx_fid().\n"
-  STAND_IN_FID = "fid() ->\n    erlang:unique_integer([positive]).\n"
 
   Seeds = Erx::PackageSeeds
 
@@ -55,7 +52,7 @@ class ErxPkgTest < Minitest::Test
   def test_image_packages_read_through_the_system_grant_once_the_namespace_settles
     Dir.mktmpdir('erx-pkg-system-test') do |work|
       ErlangBuild.compile(work, applications: SYSTEM_APPLICATIONS, tests: SYSTEM_TESTS,
-                                replaced: { FILE_REMOTE => file_remote }, includes: %w[otp/lib/kernel/include])
+                                replaced: { ErlangBuild::FILE_REMOTE => ErlangBuild.stand_in_fid }, includes: %w[otp/lib/kernel/include])
       write_packages(work)
       output, status = ErlangBuild.capture_eunit({ 'ERX_PKG_FILES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
                                                  '-noshell', '-pa', work,
@@ -66,13 +63,6 @@ class ErxPkgTest < Minitest::Test
   end
 
   private
-
-  def file_remote
-    text = File.read(File.join(ROOT, FILE_REMOTE))
-    raise 'the client has no fid/0 to stand in for' unless text.include?(FID)
-
-    text.sub(FID) { STAND_IN_FID }
-  end
 
   # key.bin and the five packages, each sealed by a fresh Ed25519 key, each declaring the
   # GATT services beside its name.

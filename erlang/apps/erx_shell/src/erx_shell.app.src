@@ -58,6 +58,7 @@
              erx_cmd_sort,
              erx_cmd_top,
              erx_cmd_true,
+             erx_cmd_umount,
              erx_cmd_uname,
              erx_cmd_wc,
              erx_grep_re,
