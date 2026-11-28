@@ -360,9 +360,12 @@ clock_choose(void)
  * The probe (docs/design-bench.md, "What a program sees: `posix` and `erl`"), which a
  * cell's untimed first run reads to tell a call the system does not offer from a wrong
  * answer: the call that last failed and either its error or, where invalid is set, the
- * answer it gave that POSIX does not allow. Every failure sets call, error and invalid.
+ * answer it gave that POSIX does not allow or the cell cannot take. Every failure sets
+ * call, error and invalid; batch_run clears it, so a failure it reports is its own. Each
+ * thread keeps its own, so a peer thread's reads and writes never race with the main
+ * thread's record, the one a cell reads.
  */
-static struct {
+static _Thread_local struct {
 	const char *call;
 	int error;
 	bool invalid;
@@ -393,7 +396,7 @@ pthread_ok(const char *call, int error)
 	return (false);
 }
 
-/* Records call's answer, one POSIX does not allow, for the probe; always false. */
+/* Records call's answer, one POSIX does not allow or the cell cannot take, for the probe; always false. */
 static bool
 answer_invalid(const char *call, long answer)
 {
@@ -630,6 +633,7 @@ batch_run(const peer_op_t *op, uint64_t n, uint64_t *ticks)
 	uint64_t start;
 	bool right = true;
 
+	refusal.call = NULL;
 	for (uint64_t at = 0; at < n && right; at++)
 		right = op->prepare(at);
 	start = clock_read();
@@ -642,9 +646,28 @@ batch_run(const peer_op_t *op, uint64_t n, uint64_t *ticks)
 }
 
 /*
+ * Why a run failed: the call the main thread last kept and its answer, either one the
+ * cell cannot take or a failure with its errno; with no call kept, every call
+ * succeeded and the result was wrong.
+ */
+static const char *
+failed_reason(void)
+{
+	static char reason[112];
+
+	if (refusal.call == NULL)
+		return (WRONG_RESULT);
+	if (refusal.invalid)
+		snprintf(reason, sizeof(reason), "%s answered %ld", refusal.call, refusal.answer);
+	else
+		snprintf(reason, sizeof(reason), "%s failed with errno %d (%s)", refusal.call, refusal.error,
+		    strerror(refusal.error));
+	return (reason);
+}
+
+/*
  * A run its probe ended: unsupported where the last refusal was ENOSYS or ENOTSUP, naming
- * the call; failed, naming the call and its answer, where that answer is one POSIX does
- * not allow; else failed with a wrong result.
+ * the call; else failed, for failed_reason's reason.
  */
 static peer_run_t
 probe_refused(void)
@@ -653,12 +676,8 @@ probe_refused(void)
 	const bool lacking = refusal.call != NULL && !refusal.invalid &&
 	    (refusal.error == ENOSYS || refusal.error == ENOTSUP);
 
-	if (refusal.call != NULL && refusal.invalid) {
-		snprintf(reason, sizeof(reason), "%s answered %ld", refusal.call, refusal.answer);
-		return ((peer_run_t){ .batch = 1, .taken = 0, .status = "failed", .reason = reason });
-	}
 	if (!lacking)
-		return ((peer_run_t){ .batch = 1, .taken = 0, .status = "failed", .reason = WRONG_RESULT });
+		return ((peer_run_t){ .batch = 1, .taken = 0, .status = "failed", .reason = failed_reason() });
 	snprintf(reason, sizeof(reason), "%s answered %s", refusal.call, refusal.error == ENOSYS ? "ENOSYS" : "ENOTSUP");
 	return ((peer_run_t){ .batch = 1, .taken = 0, .status = "unsupported", .reason = reason });
 }
@@ -666,7 +685,6 @@ probe_refused(void)
 static peer_run_t
 probe(const peer_op_t *op)
 {
-	refusal.call = NULL;
 #if !defined(ERX_PEER_SEED_NO_PROBE)
 	{
 		uint64_t ticks;
@@ -685,7 +703,7 @@ static peer_run_t
 run_wrong(peer_run_t run)
 {
 	run.status = "failed";
-	run.reason = WRONG_RESULT;
+	run.reason = failed_reason();
 	return (run);
 }
 
@@ -761,7 +779,7 @@ read_full(int fd, void *buf, size_t size)
 		if (got < 0 && errno == EINTR)
 			continue;
 		if (got <= 0)
-			return (false);
+			return (got == 0 ? answer_invalid("read", 0) : posix_ok("read", got));
 		at += got;
 		size -= (size_t)got;
 	}
@@ -779,7 +797,7 @@ write_full(int fd, const void *buf, size_t size)
 		if (put < 0 && errno == EINTR)
 			continue;
 		if (put <= 0)
-			return (false);
+			return (put == 0 ? answer_invalid("write", 0) : posix_ok("write", put));
 		at += put;
 		size -= (size_t)put;
 	}
@@ -798,14 +816,21 @@ static uint8_t trip_request[TRIP_BYTES_MAX];
 static uint8_t trip_reply[TRIP_BYTES_MAX];
 static uint8_t echo_message[TRIP_BYTES_MAX];
 
-/* poll for POLLIN on fd: poll's answer, -1 with its errno, or 0 when it reported anything but POLLIN. */
+/*
+ * poll for POLLIN on fd: poll's answer, -1 with its errno, or 0 when it reported anything
+ * but POLLIN, whose revents are kept for the probe.
+ */
 static int
 poll_in(int fd)
 {
 	struct pollfd ready = { .fd = fd, .events = POLLIN, .revents = 0 };
 	const int answer = poll(&ready, 1, -1);
 
-	return (answer == 1 && (ready.revents & POLLIN) == 0 ? 0 : answer);
+	if (answer == 1 && (ready.revents & POLLIN) == 0) {
+		(void)answer_invalid("poll's revents", ready.revents);
+		return (0);
+	}
+	return (answer);
 }
 
 /* Echoes messages of size bytes from in to out until in ends. */

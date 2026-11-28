@@ -3232,7 +3232,16 @@ named as the reason (`unsupported: stat answered ENOSYS`), the
 status the record already has for an operation the environment lacks.
 A `getpid` that answers a value which is not a process ID, a positive
 integer, makes the cell `failed` with the answer named
-(`failed: getpid answered 0`).
+(`failed: getpid answered 0`), and so does a `read` or `write` that
+answers 0 where bytes were due (`failed: read answered 0`). A call that
+fails with any other `errno`, in the probe or in the timed loop, makes
+the cell `failed` with the call, the number and its `strerror` text
+named (`failed: pipe failed with errno 24 (No file descriptors
+available)`), and a `poll` that reports anything but `POLLIN` names
+its `revents` (`failed: poll's revents answered 16`). A cell says
+`wrong result` where every call its main thread made succeeded and the
+result was wrong, or where its peer thread saw a turn out of order or
+failed a call of its own, which only the main thread's record names.
 The rows that wait on an unbuilt part therefore report so from the
 system itself, a row measures once its part exists, and no list of
 which rows run is kept anywhere to fall out of date. The statuses below
