@@ -932,7 +932,11 @@ no other request meanwhile
 ([Processes and ownership](#processes-and-ownership)). A checkpoint
 between its steps commits nodes past the size still mapped, which no
 read reaches and `fsck.f2fs` does not check ([T 61]), and a cut there
-leaves them mapped.
+leaves them mapped. A `setattr` that lowers the size sets its mode and
+times in that first step too, the one step that changes the size, mode
+or times, so a checkpoint between the steps commits the tree before the
+`setattr` or the tree after it, never the new size with the old
+attributes.
 
 So erXos relies on nothing past a size, whoever left it there, a cut
 truncate of its own or Linux: **a step that raises a file's size over

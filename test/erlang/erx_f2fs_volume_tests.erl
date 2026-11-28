@@ -1037,6 +1037,50 @@ an_overdue_tick_is_taken_between_a_long_requests_steps_test_() ->
              ?assertEqual(Written, file_on(During, [<<"g">>]))
      end}.
 
+%% A setattr that lowers the size and sets the mode and mtime publishes
+%% them in the move that sets the size, so a checkpoint taken between its
+%% steps holds the new size with the new mode and mtime, the tree after
+%% it, never the new size with the old ones ("The crash rule"): to 0, a
+%% setattr change of the size, and into a block a slot holds, the rewrite
+%% of that block.
+a_checkpoint_between_a_setattrs_steps_holds_all_its_attributes_test_() ->
+    [{timeout, 300, fun() -> setattr_checkpointed_between_steps(Size) end} || Size <- [0, 1000 * ?BLOCK + 10]].
+
+setattr_checkpointed_between_steps(Size) ->
+    {Medium, F} =
+        made_on(fresh(), fun(Volume, Root) ->
+                                 {F, H} = file(Volume, Root, <<"f">>),
+                                 ok = marked(Volume, H, [{B, 16#77} || B <- sparse_blocks(200)]),
+                                 F
+                         end),
+    {Volume, Device} = start_timed(Medium, 4 * ?TEST_PERIOD),
+    {Mounted, _Journal} = gen_server:call(Device, journal),
+    #{valid_node_count := Whole} = counts_on(Mounted),
+    #{i_mode := OldMode} = inode_on(Mounted, F),
+    Mode = 8#600,
+    ?assertNotEqual(Mode, OldMode band 8#7777),
+    Mtime = 1234567890123456789,
+    ok = gen_server:call(Device, {failing, {slow, 10}}),
+    Test = self(),
+    _ = spawn_link(fun() ->
+                           Test ! {set, erx_f2fs:setattr({node, F}, #{size => Size, mode => Mode, mtime => Mtime},
+                                                         Volume)}
+                   end),
+    During = checkpoint_after(Device, version(Mounted)),
+    ?assertEqual(ok, receive {set, Answer} -> Answer end),
+    ok = gen_server:call(Device, {failing, none}),
+    ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+    {Set, _} = gen_server:call(Device, journal),
+    %% The checkpoint fell between the setattr's steps, and holds every
+    %% attribute it sets.
+    #{valid_node_count := Freed} = counts_on(Set),
+    ?assertMatch(#{valid_node_count := Held} when Held > Freed andalso Held < Whole, counts_on(During)),
+    Attributes = fun(#{i_size := S, i_mode := M, i_mtime := Seconds, i_mtime_nsec := Nanos}) ->
+                         {S, M band 8#7777, Seconds * 1000000000 + Nanos}
+                 end,
+    ?assertEqual({Size, Mode, Mtime}, Attributes(inode_on(During, F))),
+    ?assertEqual({Size, Mode, Mtime}, Attributes(inode_on(Set, F))).
+
 %% The medium once Device's checkpoint version passes Version, polled once
 %% a timer period for at most 200 periods.
 checkpoint_after(Device, Version) -> checkpoint_after(Device, Version, 200).

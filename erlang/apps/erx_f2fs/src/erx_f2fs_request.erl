@@ -40,8 +40,9 @@ volume map with the state's dirty nodes, and on it a regular file opens
 for writing, a write is the first step of "Operations", answering the move
 {write, Ino, Blocks, Size, Reply}: at most ?WRITE_BLOCKS whole blocks in file
 order, each {Block, Bytes} merged over the old block's bytes below the
-file's size and zeros at and past it, the size once they are set and the
-write's answer, naming the bytes they take, so a write may be short. The
+file's size and zeros at and past it, the size once they are set (or, for
+a truncate's rewrite, {setattr, Changes}, the setattr's changes, the size
+among them) and the write's answer, naming the bytes they take, so a write may be short. The
 volume claims the blocks, sets them in their slots and writes them
 (erx_f2fs_volume). An fsync answers the move checkpoint. A make of a
 regular file, a directory, a symlink or a hard link, an unlink, a rename
@@ -53,11 +54,13 @@ so an answer that reads the volume reads it as the change left it.
 
 A truncate, by an open or a make with O_TRUNC or by a setattr of the size,
 is the moves of "Operations": {and_then, First, Next}, First a write move
-that rewrites the block holding the new size with zeros past it and sets
-the size exactly, or a setattr change of the size when no slot holds that
-block, and Next {steps, Change, Then}, which the volume makes again while
+that rewrites the block holding the new size with zeros past it and makes
+the setattr's changes, the size among them, or a setattr change of them
+when no slot holds that block, and Next {steps, Change, Then}, which the volume makes again while
 it answers more, here the prune of the slots and nodes past the size, then
-goes on with move Then. A step that raises a size over bytes it does not
+goes on with move Then. A setattr that lowers the size sets its mode and
+times in First too, so a checkpoint between the moves holds the tree
+after it whole, never the new size with the old attributes. A step that raises a size over bytes it does not
 write, a setattr of a larger size or a write that starts past the block
 holding the size, first truncates the file to its old size, so an
 extension reads zeros whatever lay past the old size. A write past the
@@ -153,7 +156,7 @@ only by reader/2 and read only by volume/1 and version/2.
 -type move() :: {reply, term()} | {then, step()} | {failed, non_neg_integer(), failure()} |
                 checkpoint | {change, erx_f2fs_core:change(), fun((term()) -> move())} |
                 {write, non_neg_integer(), [{non_neg_integer(), binary()}],
-                 non_neg_integer() | {exactly, non_neg_integer()}, term()} |
+                 non_neg_integer() | {setattr, erx_f2fs_core:setattr_changes()}, term()} |
                 {and_then, move(), move()} | {steps, erx_f2fs_core:change(), move()}.
 -doc "One step of a request, over the volume and the blocks read so far.".
 -type step() :: fun((reader(), #{non_neg_integer() => binary()}) ->
@@ -331,7 +334,7 @@ walk(#{i_mode := Mode} = Dir, Name, Reader, Blocks) ->
 open_moves(Inode, Flags, Writable, Reader, Blocks) ->
     case opened(Inode, Flags, Writable) of
         {ok, _Handle} = Opened when Flags band ?ERX_P9_O_TRUNC =/= 0 ->
-            truncated(Inode, 0, {reply, Opened}, Reader, Blocks);
+            truncated(Inode, #{size => 0}, {reply, Opened}, Reader, Blocks);
         Answer ->
             {reply, Answer}
     end.
@@ -412,7 +415,7 @@ write(#{i_size := Size, footer := #{ino := Ino}} = Inode, Offset, Bytes0, Raised
         ok ?= readable(kind(Inode)),
         ok ?= fits(End, Inode),
         false ?= not Raised andalso First > Size div ?BLOCK_SIZE andalso
-                     truncated(Inode, Size, {then, write_step(erx_f2fs_core:file_ref(Inode), Offset, Bytes0, true)},
+                     truncated(Inode, #{size => Size}, {then, write_step(erx_f2fs_core:file_ref(Inode), Offset, Bytes0, true)},
                                Reader, Blocks),
         ok ?= mapped(Reader, Inode, lists:seq(First, Last), Blocks),
         {ok, Head} ?= old_block(Reader, Inode, First, Blocks),
@@ -448,30 +451,33 @@ mapped(Reader, Inode, [Block | Range], Blocks) ->
 
 %%% truncate and setattr
 
-%% The moves of a truncate of regular file Inode to Size, then Next
-%% (docs/design-f2fs.md, "Operations"): its first sets the size and, when
-%% Size falls inside a block a slot holds, rewrites that block with zeros
-%% from Size on, as a write does; the steps after it free the slots and
-%% nodes past the size, at most 64 nodes a step.
-truncated(#{footer := #{ino := Ino}} = Inode, Size, Next, Reader, Blocks) ->
+%% The moves of a truncate of regular file Inode by setattr Changes, which
+%% hold the size, then Next (docs/design-f2fs.md, "Operations"): its first
+%% sets the size and Changes' other attributes and, when the size falls
+%% inside a block a slot holds, rewrites that block with zeros from the
+%% size on, as a write does; the steps after it free the slots and nodes
+%% past the size, at most 64 nodes a step. The first move is the one that
+%% changes the size, mode or times, so whatever checkpoint falls between
+%% the moves holds every attribute Changes sets or none of them.
+truncated(#{footer := #{ino := Ino}} = Inode, #{size := Size} = Changes, Next, Reader, Blocks) ->
     maybe
-        {ok, First} ?= sized(Inode, Size, Reader, Blocks),
+        {ok, First} ?= sized(Inode, Changes, Reader, Blocks),
         {and_then, First, {steps, {prune, Ino, (Size + ?BLOCK_SIZE - 1) div ?BLOCK_SIZE}, Next}}
     end.
 
-%% A truncate's first move: the block holding Size rewritten with its bytes
-%% below Size and zeros past it, the size set exactly, when rewrites/5 says
-%% so; else a setattr of the size alone.
-sized(#{footer := #{ino := Ino}} = Inode, Size, Reader, Blocks) ->
+%% A truncate's first move: the block holding the size rewritten with its
+%% bytes below the size and zeros past it, Changes made with it, when
+%% rewrites/5 says so; else a setattr of Changes alone.
+sized(#{footer := #{ino := Ino}} = Inode, #{size := Size} = Changes, Reader, Blocks) ->
     Block = Size div ?BLOCK_SIZE,
     Kept = Size rem ?BLOCK_SIZE,
     maybe
         true ?= rewrites(Inode, Block, Kept, Reader, Blocks),
         {ok, Old} ?= old_block(Reader, Inode, Block, Blocks),
         Zeroed = <<(binary:part(Old, 0, Kept))/binary, 0:((?BLOCK_SIZE - Kept) * 8)>>,
-        {ok, {write, Ino, [{Block, Zeroed}], {exactly, Size}, ok}}
+        {ok, {write, Ino, [{Block, Zeroed}], {setattr, Changes}, ok}}
     else
-        false -> {ok, {change, {setattr, Ino, #{size => Size}}, fun(ok) -> {reply, ok} end}};
+        false -> {ok, {change, {setattr, Ino, Changes}, fun(ok) -> {reply, ok} end}};
         Other -> Other
     end.
 
@@ -494,9 +500,12 @@ rewrites(Inode, Block, _Kept, Reader, Blocks) ->
 
 %% A setattr of Changes on Inode, reached through Via, checked by the rule
 %% erx_ramfs_core's setattrs follow too (erx_fs:setattr_permitted/5), then
-%% the times F2FS can hold; a size below the old one truncates the file, and
-%% one above it truncates the file to its old size and then raises it, so
-%% the bytes it adds read as zeros.
+%% the times F2FS can hold; a size below the old one truncates the file,
+%% whose first move sets the other attributes with the size, and one above
+%% it truncates the file to its old size and then raises it with the other
+%% attributes, so the bytes it adds read as zeros; either way the move that
+%% sets the new size sets the mode and times given. The raise's truncate to
+%% the old size stamps mtime and ctime in its own first move.
 setattr(#{i_mode := Mode, i_size := Old, footer := #{ino := Ino}} = Inode, Changes, Via, Reader, Blocks) ->
     maybe
         ok ?= refused(erx_fs:setattr_permitted(Changes, setattr_kind(kind(Inode)), Mode, Via,
@@ -505,8 +514,8 @@ setattr(#{i_mode := Mode, i_size := Old, footer := #{ino := Ino}} = Inode, Chang
         Rest = maps:with([mode, atime, mtime], Changes),
         Done = fun(More) -> {change, {setattr, Ino, maps:merge(Rest, More)}, fun(ok) -> {reply, ok} end} end,
         case Changes of
-            #{size := Size} when Size < Old -> truncated(Inode, Size, Done(#{}), Reader, Blocks);
-            #{size := Size} when Size > Old -> truncated(Inode, Old, Done(#{size => Size}), Reader, Blocks);
+            #{size := Size} when Size < Old -> truncated(Inode, Rest#{size => Size}, {reply, ok}, Reader, Blocks);
+            #{size := Size} when Size > Old -> truncated(Inode, #{size => Old}, Done(#{size => Size}), Reader, Blocks);
             #{size := Size} -> Done(#{size => Size});
             #{} -> Done(#{})
         end
@@ -645,7 +654,7 @@ existing(Ino, {file, _Mode, Flags}) ->
                                      Answer = read_after(fun(Truncated) ->
                                                                  {ok, erx_f2fs_core:file_ref(Inode), qid(Inode, Truncated), Handle}
                                                          end),
-                                     truncated(Inode, 0, Answer, Reader, Blocks);
+                                     truncated(Inode, #{size => 0}, Answer, Reader, Blocks);
                                  {ok, Handle} ->
                                      {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode, Reader), Handle}};
                                  Refused ->

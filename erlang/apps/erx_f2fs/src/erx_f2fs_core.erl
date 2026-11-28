@@ -76,7 +76,7 @@ every change since the checkpoint and no summary a commit replaced.
          free_sections/1, charge/1, charge_bound/0, room/2, cut_free/3, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
          change/4, max_size/1, hold/4, release/4, release_grant/2, unheld_orphans/1]).
 -export_type([nat/0, node_ref/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, state/0, node_value/0,
-              epoch/0, change/0]).
+              epoch/0, change/0, setattr_changes/0]).
 
 -include("generated/erx_abi.hrl").
 
@@ -1186,9 +1186,11 @@ State with file blocks Placed of regular file Ino, each {Block, Address}
 a block written at Address of the warm data log, set in its slot
 (docs/design-f2fs.md, "Operations"): the node holding the slot made
 dirty, from the medium when it was clean, then set_slot/5; and the
-inode's size raised to at least Size, or set to S for {exactly, S}, as a
-truncate's rewrite of the block holding its new size sets it, its mtime
-and ctime Time, in nanoseconds. A slot no node holds gets the nodes on
+inode's size raised to at least Size and its mtime and ctime Time, in
+nanoseconds; or, for {setattr, Changes}, the inode given Changes at Time as
+change/4's setattr gives them, as a truncate's rewrite of the block
+holding its new size sets that size with the setattr's other attributes,
+so the move that publishes the size publishes them too. A slot no node holds gets the nodes on
 its path made; a block past the largest a file addresses fails {file,
 unmapped}, which the step that claimed the blocks refused first. A
 write that would take valid_block_count past the space the volume offers
@@ -1199,7 +1201,7 @@ fails {file, inline}. It answers {Altered, State1}, Altered the files whose
 data or size it changed: Ino, unless it placed no block and left the size.
 """.
 -spec write(state(), non_neg_integer(), [{non_neg_integer(), non_neg_integer()}],
-            non_neg_integer() | {exactly, non_neg_integer()}, non_neg_integer(), blocks()) ->
+            non_neg_integer() | {setattr, setattr_changes()}, non_neg_integer(), blocks()) ->
           result({[non_neg_integer()], state()}).
 write(State, Ino, Placed, Size, Time, Blocks) ->
     run(fun() ->
@@ -1221,15 +1223,12 @@ written(State0, Ino, Placed, Size, Time, Blocks) ->
     State = lists:foldl(fun({Block, Address}, S) -> place_block(S, Ino, Block, Address, Blocks) end,
                         Addressed, Placed),
     {inode, #{i_size := Old} = Inode} = maps:get(Ino, State#state.nodes),
-    Seconds = Time div 1000000000,
-    Nanos = Time rem 1000000000,
-    New = case Size of
-              {exactly, Exact} -> Exact;
-              _ -> max(Old, Size)
-          end,
-    within_space(State0, put_node(State, Ino, {inode, Inode#{i_size := New,
-                                                             i_mtime := Seconds, i_mtime_nsec := Nanos,
-                                                             i_ctime := Seconds, i_ctime_nsec := Nanos}})).
+    Stamp = {Time div 1000000000, Time rem 1000000000},
+    Written = case Size of
+                  {setattr, Changes} -> attributed(Inode, Changes, Stamp);
+                  _ -> stamped(Inode#{i_size := max(Old, Size)}, [mtime, ctime], Stamp)
+              end,
+    within_space(State0, put_node(State, Ino, {inode, Written})).
 
 %% State, unless it raises valid_block_count from Before's past the space
 %% the volume offers; a volume already past it may still rewrite its blocks.
@@ -1304,10 +1303,11 @@ on, and the freeing of orphan Ino.
                   {link, non_neg_integer(), binary(), non_neg_integer()} |
                   {unlink, non_neg_integer(), binary()} |
                   {rename, non_neg_integer(), binary(), non_neg_integer(), binary()} |
-                  {setattr, non_neg_integer(), #{size => non_neg_integer(), mode => non_neg_integer(),
-                                                 atime => now | non_neg_integer(),
-                                                 mtime => now | non_neg_integer()}} |
+                  {setattr, non_neg_integer(), setattr_changes()} |
                   {prune, non_neg_integer(), non_neg_integer()} | {reap, non_neg_integer()}.
+-doc "What a setattr sets: the size, the permission bits, and atime and mtime, now or nanoseconds.".
+-type setattr_changes() :: #{size => non_neg_integer(), mode => non_neg_integer(),
+                             atime => now | non_neg_integer(), mtime => now | non_neg_integer()}.
 
 -doc """
 State with Change made at Time, in nanoseconds (docs/design-f2fs.md,
