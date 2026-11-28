@@ -52,6 +52,12 @@ attach_asks_again_until_the_previous_handler_has_gone_test() ->
     with_scripted_facet([{error, attached}, {error, attached}, {ok, #{}}],
                         fun() -> ?assertEqual({ok, #{}}, erx_gatt:attach(nus)) end).
 
+%% The registry starts after the Bluetooth domain's ready report, so the facet answers
+%% unavailable for a moment after it is installed (docs/design-bluetooth.md, "The client").
+attach_asks_again_until_the_registry_is_up_test() ->
+    with_scripted_facet([{error, unavailable}, {error, unavailable}, {ok, #{}}],
+                        fun() -> ?assertEqual({ok, #{}}, erx_gatt:attach(nus)) end).
+
 attach_answers_attached_at_the_deadline_test_() ->
     {timeout, 30,
      fun() ->
@@ -96,6 +102,9 @@ serial_test_() ->
       fun(_) -> {"a run of dropped writes is one serial_lost", fun dropped_writes_are_one_loss/0} end,
       fun(_) -> {"the owner hears a link's subscription", fun subscription_reaches_the_owner/0} end,
       fun(_) -> {"a handler started before its domain holds ble attaches once it does", fun start_waits_for_the_facet/0}
+      end,
+      fun(_) -> {"the echo attaches once the registry is up, and its supervisor never ends",
+                 fun echo_waits_for_the_registry/0}
       end,
       fun(_) -> {"no report of a handler that held a write shows its bytes", fun reports_show_no_bytes/0} end,
       fun(_) -> {"the echo app answers each link on its own link", fun echo_answers_each_link_alone/0} end]}.
@@ -308,6 +317,31 @@ start_waits_for_the_facet() ->
     echoed(Link, 9, <<"late">>),
     [kill(P) || P <- [Starter, Agent]].
 
+%% The facet the domain service installs answers unavailable until the registry, which
+%% starts after the Bluetooth domain's ready report, has registered: the echo's handler
+%% asks again, paced, so the echo app's supervisor, which restarts the echo at most five
+%% times in ten seconds, never spends its intensity on the wait (docs/design-recovery.md,
+%% "Every reset is paced, never counted to a give-up").
+echo_waits_for_the_registry() ->
+    Registry = whereis(erx_gatt_srv),
+    true = unregister(erx_gatt_srv),
+    {ok, Sup} = erx_echo:start(normal, []),
+    unlink(Sup),
+    Monitor = monitor(process, Sup),
+    try
+        receive {'DOWN', Monitor, process, Sup, Ended} -> error({supervisor_ended, Ended})
+        after 300 -> ok
+        end,
+        true = register(erx_gatt_srv, Registry),
+        _ = sys:get_state(erx_gatt_serial),
+        {Link, _Conn} = joined_link(),
+        echoed(Link, 9, <<"up">>),
+        receive {'DOWN', Monitor, process, Sup, Late} -> error({supervisor_ended, Late}) after 0 -> ok end
+    after
+        _ = whereis(erx_gatt_srv) =:= undefined andalso register(erx_gatt_srv, Registry),
+        [kill(P) || P <- [whereis(erx_echo), Sup], is_pid(P)]
+    end.
+
 %% The connection agent's answer to changed/1: ok once the registry's generation has
 %% passed the one the waiter read.
 connection_agent() ->
@@ -358,16 +392,23 @@ kill(Pid) ->
     receive {'DOWN', Monitor, process, Pid, _} -> ok end.
 
 %% The stand-in facet: each caller's operation goes to the registry with the caller's
-%% relay as the handler.
+%% relay as the handler, refused unavailable while no registry is registered, as
+%% erx_ble_facet refuses it.
 relaying_facet(Relays) ->
     receive
         {'$gen_call', {Caller, _} = From, Op} ->
-            Relay = case Relays of
-                        #{Caller := Known} -> Known;
-                        #{} -> spawn(fun() -> link(Caller), relay(Caller) end)
-                    end,
-            gen_server:reply(From, erx_gatt_srv:facet(Relay, Op, ?WAIT_MS)),
-            relaying_facet(Relays#{Caller => Relay})
+            case whereis(erx_gatt_srv) of
+                undefined ->
+                    gen_server:reply(From, {error, unavailable}),
+                    relaying_facet(Relays);
+                _Registry ->
+                    Relay = case Relays of
+                                #{Caller := Known} -> Known;
+                                #{} -> spawn(fun() -> link(Caller), relay(Caller) end)
+                            end,
+                    gen_server:reply(From, erx_gatt_srv:facet(Relay, Op, ?WAIT_MS)),
+                    relaying_facet(Relays#{Caller => Relay})
+            end
     end.
 
 relay(Handler) ->

@@ -2430,15 +2430,23 @@ own session, whose public functions the SDK lists
 
 * **`erx_gatt`**, the client, the one module that takes the events'
   envelope off. `erx_gatt:attach(Service)` asks the facet; an answer
-  `{error, attached}` it does not pass on at once but asks again every
-  `bt_attach_retry_ms`, 50 ms, until `bt_attach_wait_ms`, 5 s, has
-  passed since its first ask, and only then answers `{error, attached}`;
-  every other answer it passes on as it comes. Nothing tells a
-  would-be handler that a previous one's end has reached the registry,
-  which happens inside the Bluetooth domain, so the one that wants the
-  service asks again, and the deadline is the bound on how long that
-  end may take. The previous handler may be the same app's previous
-  session's, after a restart or an update, or another app's, after a
+  `{error, attached}` or `{error, unavailable}` it does not pass on at
+  once but asks again every `bt_attach_retry_ms`, 50 ms, until
+  `bt_attach_wait_ms`, 5 s, has passed since its first ask, and only
+  then answers the last refusal; every other answer it passes on as it
+  comes. Both refusals end inside the Bluetooth domain, and nothing
+  there tells a would-be handler when: `unavailable` while the registry
+  has not yet registered, which it does from the row's `-eval` after
+  the domain's ready report, so after the domain service has installed
+  the facet in the app's session ([The `ble` facet](#the-ble-facet)),
+  and `attached` while a previous handler's end has not yet reached the
+  registry. So the one that wants the service asks again, paced, and
+  the deadline bounds each wait: a handler whose attach fails stops at
+  most once per `bt_attach_wait_ms`, so its supervisor's restarts are
+  paced rather than spent in a burst (design-recovery.md, "Every reset
+  is paced, never counted to a give-up"). The
+  previous handler may be the same app's previous session's, after a
+  restart or an update, or another app's, after a
   removal freed its services and this app was installed; both are ended
   sessions, so the end arrives. A second process of the same session
   that attaches a service its sibling holds meets no end and gets
@@ -2458,7 +2466,8 @@ own session, whose public functions the SDK lists
   `Module:init(Args)`, which answers `{ok, Values, State}`, and sets
   each characteristic of `Values`, a map from characteristic to value,
   before it takes any event; an attach that fails ends it with the
-  answer, `{error, attached}` past the deadline among them, so the
+  answer, `{error, attached}` or `{error, unavailable}` past the
+  deadline among them, so the
   app's supervisor restarts it within its intensity. A write is
   `Module:handle_write(Conn, Char, Value, State)`, whose `{Answer,
   State}` is the write's reply, `ok` or `{error, Code}`; every other
@@ -4105,7 +4114,7 @@ and stops in the reverse order, the controller process first.
 | | `{error, attached}` | the service already has a handler: one whose end has not yet reached the registry, the same app's previous session's or, after a removal, the previous owner app's, which `erx_gatt:attach/1` waits out for up to `bt_attach_wait_ms` before it answers this; or another process of the same session that holds the service, which it answers at that deadline |
 | | `{error, not_attached}` | a `set`, `notify` or `indicate` whose caller is not the service's handler: another process of the grantee, or a handler whose end has detached it; `erx_gatt` exits the caller with `{not_attached, Service}` |
 | | `{error, badarg}` | an operation of another shape, or a `reply` whose answer is not `ok`, `{error, value_not_allowed}`, `{error, not_authorized}` or `{error, Code}` with `Code` in `16#80..16#9F`, refused by the facet |
-| | `{error, unavailable}` | no registry is registered: before the row's `-eval` has started it, or while it restarts |
+| | `{error, unavailable}` | no registry is registered: before the row's `-eval` has started it, or while the domain stops; `erx_gatt:attach/1` waits it out for up to `bt_attach_wait_ms` before it answers this, and every other operation answers it at once |
 | | `{error, no_such_characteristic}`, `{error, not_allowed}` | an unknown name; an access the declaration does not allow, an `advertise` for a service whose declaration reserves no payload among them |
 | | `{error, too_long}` | a value over the characteristic's maximum, a notification over the bearer's `Mtu - 3`, or a payload over its declared maximum |
 | | `{error, busy}` | the link's notification queue holds `bt_notify_queue` |
@@ -4189,7 +4198,7 @@ Each core's test is paired with the seeded faults it must catch.
 | the registry's core, an attach while a phone stays connected | with a link joined, its MTU 247 and `nus`'s `tx` configured `notify`, an attach of `nus` hears `connected`, then `{mtu, Conn, 247}` and `{subscribed, Conn, tx, notify}`, in that order; after the link's end an attach hears none of them | the replay dropped (the handler hears `connected` alone, so `erx_bleuart` holds its prompt for good); the kept configuration not dropped at the link's end (the later attach hears a dead link's `subscribed`) |
 | `erx_bt_top`'s tree, with a stub controller line | killing `erx_gatt_srv`, and killing `erx_bt_store`, ends `erx_bt_top` and so the application | the registry made permanent (`erx_bt_sup` restarts it and every facet lives on, with no handler attached) |
 | `erx_gatt_service` against a stub facet registry | `start_link` answers `{ok, Pid}` with no `ble` grant installed; once the stub installs it the handler attaches and sets its values; an attach answered `{error, not_granted}` ends the handler with it | the attach made before the answer (the start fails `not_granted` before the session can report ready) |
-| `erx_gatt:attach/1` against a stub facet, on a clock the test moves | a stub that answers `{error, attached}` twice and then `{ok, ...}` gives `{ok, ...}` after two waits of `bt_attach_retry_ms`; one that answers `{error, attached}` throughout gives `{error, attached}` once `bt_attach_wait_ms` has passed, and not before; `{error, not_granted}` and `{error, unavailable}` come back at the first ask; `set/3` answered `{error, not_attached}` exits the caller with `{not_attached, nus}` | the retry removed (the first case answers `{error, attached}`); the deadline removed (the second case asks without end, past the test's own deadline); `not_attached` returned rather than exiting (the caller lives on, detached) |
+| `erx_gatt:attach/1` against a stub facet | a stub that answers `{error, attached}` twice and then `{ok, ...}` gives `{ok, ...}` after two waits of `bt_attach_retry_ms`; one that answers `{error, attached}` throughout gives `{error, attached}` once `bt_attach_wait_ms` has passed, and not before; one that answers `{error, unavailable}` twice and then `{ok, ...}` gives `{ok, ...}`, and the echo app, started while no registry is registered, attaches once one is, its supervisor never ending; `{error, not_granted}` comes back at the first ask; `set/3` answered `{error, not_attached}` exits the caller with `{not_attached, nus}` | the retry removed (the first case answers `{error, attached}`); the retry of `unavailable` removed (the echo's supervisor ends at its intensity); the deadline removed (the second case asks without end, past the test's own deadline); `not_attached` returned rather than exiting (the caller lives on, detached) |
 | a bond's id, in `erx_bt_state` and the store over a fake backend | a kept bond has an id of 32 hexadecimal digits, which the store's outcome to the window, `resolve/1` and the `kept` answer all give alike; two pairings from one address, the second after a `forget`, get different ids, and after `forget all` over a blob that does not decode the next bond's id is none the lost state held; with the random source replaced by one that repeats a kept bond's id once, the store draws again and keeps the new bond under a fresh id; a state round-trips its ids, and one in which two bonds share an id is refused | the id taken from the count of bonds kept (the bond after the loss gets the first bond's id); the id computed from the address (the second pairing gets the first id); the redraw dropped (two kept bonds share an id, which the next encode refuses); the decoder's check for a shared id dropped |
 | the registry's `connected`, over a core with one joined link | at the join the event's map holds `level` and `bond := none` and no other key; after the link's `{security, #{bond := B}}` it holds `B`; for a link whose address resolved and which has not encrypted it holds `none` | the join's address copied into the event (the map has an `address` key) |
 | the payload, in `erx_bt_adv:data/1` and the registry's core | the octets a handler gave are in the advertising data under its service's UUID or company, payloads in the order of their services' names; they leave at an empty `advertise` and at the handler's end; one past its maximum is `{error, too_long}`, one for a service that reserves none `{error, not_allowed}`, another caller's `{error, not_attached}`; for each row of the budget table in [Advertising](#advertising), the data built with a full payload equal Bumble's encoding of the same structures and take the octets the table gives; for every pair of declared maxima the manifest check admits, the data built with full payloads are at most 31 octets, and a 128-bit service that says `advertise` and reserves `data` is refused | the payload kept at the handler's end (a removed app's octets stay in the air); the manifest check fitting payloads at no length (a manifest whose maxima overflow packs, and the built data pass 31 octets); Service Data counted without its UUID (the listed-and-data row packs) |

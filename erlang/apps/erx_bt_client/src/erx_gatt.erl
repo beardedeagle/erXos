@@ -11,8 +11,10 @@ and the one reader of the events the Bluetooth domain's registry sends a handler
 operation's shape (answer/2) since the facet is another domain's: an answer of another
 shape is `{error, badarg}`. A domain that holds no `ble` facet is answered
 `{error, not_granted}`, as a grant that names no service is. attach/1 does not pass on
-`{error, attached}` at once: a previous handler's end, in an ended session, may not yet
-have reached the registry, so it asks again every `bt_attach_retry_ms` until
+`{error, attached}` or `{error, unavailable}` at once: a previous handler's end, in an
+ended session, may not yet have reached the registry, and the registry starts after the
+Bluetooth domain's ready report, so the facet the domain service installs may answer
+`unavailable` for a moment; it asks again every `bt_attach_retry_ms` until
 `bt_attach_wait_ms` has passed since its first ask. set/3, notify/4 and indicate/4 exit
 the caller with `{not_attached, Service}` at `{error, not_attached}`: the caller is no
 longer the service's handler, and only a new attach, which
@@ -65,7 +67,8 @@ attach(Service) ->
 
 attach(Service, Deadline) ->
     case call({attach, Service}) of
-        {error, attached} = Refusal ->
+        %% The two refusals that end on their own inside the Bluetooth domain.
+        {error, Reason} = Refusal when Reason =:= attached; Reason =:= unavailable ->
             case erlang:monotonic_time(millisecond) + ?ERX_BT_ATTACH_RETRY_MS =< Deadline of
                 true ->
                     timer:sleep(?ERX_BT_ATTACH_RETRY_MS),

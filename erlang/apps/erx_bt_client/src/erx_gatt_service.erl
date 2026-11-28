@@ -14,8 +14,9 @@ erx_facets:await(ble, none, infinity), attaches, and calls `Module:init(Args, Ta
 `Table` the service's characteristics as the attach answered them. It answers `{ok,
 Values, State}`, and the server sets each characteristic of `Values`, a map from
 characteristic to value, before it takes any event; or `{error, Reason}`, which stops the
-server with `Reason`. An attach that fails stops it with its refusal, `attached` past the
-deadline among them, so the app's supervisor restarts it within its intensity. The
+server with `Reason`. An attach that fails stops it with its refusal, `attached` or
+`unavailable` past the deadline among them, so the app's supervisor restarts it within its
+intensity. The
 registry sends the events it replays to a new handler straight to it, so they may arrive
 before the attach's answer; gen_server reads none of them until the start has finished.
 

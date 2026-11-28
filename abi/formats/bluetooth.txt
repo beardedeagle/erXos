@@ -366,7 +366,8 @@ limit bt_write_queue u8 16
 limit bt_handler_timeout_ms u32 5000
 limit att_transaction_timeout_ms u32 30000
 # How often erx_gatt asks again for a service whose previous handler's end has not yet
-# reached the registry, and how long it asks before it answers `attached`
+# reached the registry, or while no registry is registered, and how long it asks before it
+# answers `attached` or `unavailable`
 # (docs/design-bluetooth.md, "The client").
 limit bt_attach_retry_ms u32 50
 limit bt_attach_wait_ms u32 5000

@@ -13,6 +13,17 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   that text and moves with it.
 * [Low] fuzz drivers (`tools/fuzz/*.rb`): about ten drivers each declare their own `Fault` record;
   one shared definition would do.
+* [Medium] bluetooth, the registry registers behind the store's read (`erlang/apps/erx_bt/src/erx_bt_sup.erl`,
+  `erx_bt_store`): `erx_bt_sup` starts `erx_bt_store`, whose `init/1` reads storage for up to `bt_store_timeout_ms`
+  (5 s), before `erx_gatt_srv`, so the facet can answer `unavailable` for longer than `bt_attach_wait_ms` (also 5 s)
+  and each waiting handler stops once and costs one restart. Starting the registry before the store's read (or
+  moving the read into a `handle_continue`) would leave `unavailable` only for the `-eval`'s own steps.
+* [Medium] bluetooth, a facet that ends during the attach wait skips the successor wait
+  (`erlang/apps/erx_bt_client/src/erx_gatt_service.erl`, `handle_continue`): the attach runs before the facet
+  monitor's `DOWN` can be read, so a facet that ends while attach asks again exits the handler with the call's
+  exit, not through `erx_facets:await(ble, Facet, infinity)`; if `await` then answers the dead facet, restarts can
+  spin to the supervisor's intensity (inferred from the code, not run). Fix: on the call's exit, take the
+  monitor's `DOWN` and wait for the successor as `handle_info` does, with a host case whose facet ends mid-wait.
 * [Medium] Bluetooth, `erx_bt_line_tx` and `erx_bt_host_sup` (`erlang/apps/erx_bt/src/`): the line's
   writer ends at its first failed write of `data` or `ctl` within milliseconds of its start, and nothing
   holds it, so a controller that never answers, as on QEMU's `raspi4b` model, which has no Bluetooth chip
