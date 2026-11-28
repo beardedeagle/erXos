@@ -4250,7 +4250,12 @@ principal's memory, which admits the session, and the machine's
 `root_memory`, which holds the principal's
 (`config/manifest/qemu-virt-development.txt:268`, `:303`); QEMU's RAM
 grows by as much (`PosixBench.machine`, 832 MiB on QEMU `virt`, whose
-own is 704 MiB, `config/platforms/qemu-virt.json:7`). No cell's private
+own is 704 MiB, `config/platforms/qemu-virt.json:7`). A board's RAM is
+its hardware's: on the Raspberry Pi 4 it ends where the firmware's
+framebuffer window starts (`config/platforms/raspi4b.json`, `ram_bytes`
+and the `framebuffer` unit's `base`), which the manifest's check keeps
+apart from RAM, so the typed set keeps the platform's RAM and the grown
+`root_memory` comes out of the room that RAM already has. No cell's private
 memory comes near the pool's 82 MiB: a rate copy is one more instance
 of the program, and the largest mapping is `map-file`'s 1,000 pages,
 4 MiB; the one row that would hold much, LEBench's 12,000-page `fork`,

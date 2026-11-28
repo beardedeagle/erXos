@@ -33,6 +33,18 @@ class PosixBenchTest < Minitest::Test
     assert_equal @platform.memory_mib + 48, Erx::PosixBench.machine(@platform).memory_mib
   end
 
+  # A board's RAM is its hardware's: the typed set built for the Raspberry Pi 4 boots on
+  # the platform's own RAM, which ends where the firmware's framebuffer window starts, so
+  # the session's larger /tmp comes out of the room that RAM has, and the manifest's check
+  # that no framebuffer window meets RAM holds.
+  def test_a_board_machine_keeps_the_platform_ram
+    board = Erx::Platform.load(root: ROOT, name: 'raspi4b')
+    machine = Erx::PosixBench.machine(board)
+    assert_equal board.memory_mib, machine.memory_mib
+    framebuffer = board.record.fetch('units').flat_map { |unit| unit.fetch('devices') }.find { |device| device.fetch('role') == 'framebuffer' }
+    assert_operator board.record.fetch('ram_first') + (machine.memory_mib * MIB), :<=, framebuffer.fetch('base')
+  end
+
   # The command names the program, its benchmark and the boot's CPU count, and ends in
   # the carriage return a terminal's Enter sends; the session's shell types it.
   def test_session_shell_types_the_program_with_the_boot_cpu_count
