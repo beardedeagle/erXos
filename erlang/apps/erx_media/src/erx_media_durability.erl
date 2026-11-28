@@ -11,8 +11,8 @@ freezes the media service (docs/design-system.md, "Shutting down", step 2).
 * **The mint.** start_link/1 names its process the mint of `durability`
   (erx_facet:provide/2), which init's ready report carries. It takes a mint request
   only in the system domain's envelope and only for the system domain itself as the
-  grantee, so no other domain can hold the facet and freeze the media; any other
-  request it ignores.
+  grantee, so no other domain can hold the facet and freeze the media; a request for
+  another grantee it refuses eperm, and any other message it ignores.
 * **The facet.** The one request is `{checkpoint, #{freeze => true}}`, the freezing
   checkpoint: the facet calls the freeze it was started with, erx_media_sup:freeze/0
   in the domain, which finishes every mounted volume of every drive, each writing its
@@ -58,6 +58,7 @@ mint(System, Freeze) ->
         Message ->
             _ = case mint_request(System, Message) of
                     {grant, Tag, Grant} -> erx_facet:minted(Tag, facet(Grant#{freeze => Freeze}));
+                    {refuse, Tag} -> erx_facet:minted(Tag, {error, eperm});
                     unknown -> ok
                 end,
             mint(System, Freeze)
@@ -74,13 +75,18 @@ facet(#{grantee := Grantee} = Grant) ->
 -doc """
 The mint's decision on Message, given the system domain's number System: a grant of
 `durability` to the system domain itself, in the system domain's envelope, is
-`{grant, Tag, Limits}` with the grantee added; any other message, a grant to another
-grantee among them, is `unknown`, which the mint does not answer.
+`{grant, Tag, Limits}` with the grantee added; one in that envelope for any other
+grantee is `{refuse, Tag}`, which the mint answers `{error, eperm}`
+(abi/services/durability.txt); any other message is `unknown`, which the mint does not
+answer, since only the system domain asks for a mint.
 """.
--spec mint_request(pos_integer(), term()) -> {grant, pos_integer(), map()} | unknown.
+-spec mint_request(pos_integer(), term()) -> {grant, pos_integer(), map()} | {refuse, pos_integer()} | unknown.
 mint_request(System, {erx_origin, System, {erx_facet_mint, Tag, durability, System, Principal, Limits}})
   when is_integer(Tag), Tag > 0, is_binary(Principal), is_map(Limits) ->
     {grant, Tag, Limits#{grantee => System}};
+mint_request(System, {erx_origin, System, {erx_facet_mint, Tag, durability, Other, _Principal, _Limits}})
+  when is_integer(Tag), Tag > 0, Other =/= System ->
+    {refuse, Tag};
 mint_request(_System, _Message) ->
     unknown.
 

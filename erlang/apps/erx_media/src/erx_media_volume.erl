@@ -106,7 +106,7 @@ number answers `enfile`.
 
 -behaviour(gen_server).
 
--export([start_link/2, outcome/1, reading/2, writable/4, ro_reason/1, new_mounts/0, freeze_mounts/0]).
+-export([start_link/2, outcome/1, reading/2, writable/4, ro_reason/1, new_mounts/0, freeze_mounts/0, frozen/0]).
 -export([root/1, root_path/1, walk/3, attr/2, list/2, finish/1]).
 -export([create/3, create/4, mkdir/3, write/4, append/3, truncate/3, setattr/3, remove/3, rmdir/3, unlink_node/4, rename/5, fsync/1,
          forget/2]).
@@ -119,9 +119,13 @@ number answers `enfile`.
 
 -define(MOUNT_BITS, 24).
 -define(NODE_BITS, 40).
-%% Where the media domain's mount counter lies (new_mounts/0): its next number in slot 1,
-%% and in slot 2 whether the media service has frozen (freeze_mounts/0).
+%% Where the media domain's mount counter lies (new_mounts/0), and its two slots: the
+%% last number drawn, and whether the media service has frozen (freeze_mounts/0), 1 once
+%% it has.
 -define(MOUNTS, {?MODULE, mounts}).
+-define(LAST_MOUNT, 1).
+-define(FROZEN, 2).
+-define(MOUNT_SLOTS, 2).
 %% The most nodes the table holds (docs/design-storage.md, "File identity and version"):
 %% an eighth of the volume's memory bound over the words one node costs at most, its
 %% entry, FAT node and key and its slots in both maps, measured flat (shares counted
@@ -176,19 +180,28 @@ incarnation, before any volume starts.
 """.
 -spec new_mounts() -> ok.
 new_mounts() ->
-    persistent_term:put(?MOUNTS, atomics:new(2, [{signed, false}])).
+    persistent_term:put(?MOUNTS, atomics:new(?MOUNT_SLOTS, [{signed, false}])).
 
 -doc """
 Closes the media domain's mount counter for the rest of its incarnation, the first
 step of the media service's freeze (erx_media_drive:freeze/1): every volume that starts
 afterwards, under whichever drive process, draws no mount number and serves no files,
-its outcome `{none, {failed, erofs}}`, so a medium put in after the freeze takes no
-write the machine's end would lose. A volume that drew its number before belongs to a
-drive process that already ran, which the freeze then finishes.
+its outcome `{none, {failed, erofs}}`, and no raw process starts (frozen/0), so a
+medium put in after the freeze takes no write the machine's end would lose. A volume
+that drew its number before belongs to a drive process that already ran, which the
+freeze then finishes.
 """.
 -spec freeze_mounts() -> ok.
 freeze_mounts() ->
-    atomics:put(persistent_term:get(?MOUNTS), 2, 1).
+    atomics:put(persistent_term:get(?MOUNTS), ?FROZEN, 1).
+
+-doc """
+Whether the media service has frozen (freeze_mounts/0): a drive process asks it before
+it starts a raw process, and refuses raw access once it has (erx_media_drive).
+""".
+-spec frozen() -> boolean().
+frozen() ->
+    atomics:get(persistent_term:get(?MOUNTS), ?FROZEN) =:= 1.
 
 -doc "The root directory of the volume Pid's files.".
 -spec root(pid()) -> named() | {error, errno()}.
@@ -752,9 +765,9 @@ now_s() -> erlang:system_time(second).
 %% is closed (freeze_mounts/0) or past its last number.
 new_mount() ->
     Mounts = persistent_term:get(?MOUNTS),
-    case atomics:get(Mounts, 2) of
+    case atomics:get(Mounts, ?FROZEN) of
         1 -> {none, erofs};
-        0 -> numbered(atomics:add_get(Mounts, 1, 1))
+        0 -> numbered(atomics:add_get(Mounts, ?LAST_MOUNT, 1))
     end.
 
 numbered(Mount) when Mount < 1 bsl ?MOUNT_BITS -> {ok, Mount};

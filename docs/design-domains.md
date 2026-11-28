@@ -3047,6 +3047,7 @@ from a control slot, and the agent acts only on the system domain's.
 -spec erx:exports(name()) -> [{Peer :: pos_integer(), [right()]}].
 -spec erx:cap(Name :: atom()) -> pid() | undefined.
 -spec erx:caps() -> #{atom() => pid()}.
+-spec erx:caps(Interface :: pos_integer()) -> #{atom() => pid()}.
 -spec erx:owner(pid() | reference() | port()) -> pos_integer().
 %% The limits the calling domain's runtime enforces, as it installed them
 %% at its start (design-runtime.md, "Data model").
@@ -3103,7 +3104,16 @@ from a control slot, and the agent acts only on the system domain's.
   facets before `-eval`, `-s` and `-run`. `erx:caps/0` returns all of
   them by name, for a caller that hands on what the domain holds as a
   whole, as the command shell builds its session's facets
-  ([design-shell.md](design-shell.md#interfaces)).
+  ([design-shell.md](design-shell.md#interfaces)). `erx:caps/1` returns
+  those of one interface, by its number in `abi/services`, from the
+  interface numbers the registry keeps (`erx_facets:pids/1`): how the
+  system domain, which has no ready answer and so no `erx:granted/1`,
+  finds every facet of an interface it holds. Its one consumer is the
+  ordered end, which finds each durability facet so
+  ([design-system.md](design-system.md#shutting-down)) and asks the
+  domain service, through `erx_domain:system_granted/1`, for the names
+  of those the manifest grants it, so that one the registry does not
+  hold is reported too.
 * `erx_domain:grant/4` mints a facet for a running domain, in front of a
   live facet the caller holds, within that facet's scope and `Limits`
   ([Facets](#facets)); `{ok, FacetPid}` means the facet runs and its pid has

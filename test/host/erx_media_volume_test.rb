@@ -167,11 +167,14 @@ class ErxMediaVolumeTest < Minitest::Test
               to: "        freeze ->\n            Answer = element(1, {ok, Freeze}),",
               caught_by: 'the_freezing_checkpoint_leaves_an_unsynced_change_on_the_medium_test'),
     Fault.new(name: "the ordered end's step 2 skipped", path: MACHINE,
-              from: 'try freeze(Durability()) after', to: 'try ok after',
+              from: 'try freeze(Durability) after', to: 'try ok after',
               caught_by: 'the_ordered_end_freezes_the_media_before_the_stop_test'),
     Fault.new(name: 'the freeze leaves the mount counter open', path: DRIVE,
               from: "    ok = erx_media_volume:freeze_mounts(),\n", to: '',
-              caught_by: 'nothing_mounts_after_the_freeze_test')
+              caught_by: 'nothing_mounts_after_the_freeze_test'),
+    Fault.new(name: 'a raw process started after the freeze', path: DRIVE,
+              from: '        true -> {error, erofs};', to: '        true -> new_raw(Held);',
+              caught_by: 'no_raw_access_starts_after_the_freeze_test')
   ].freeze
 
   def self.images

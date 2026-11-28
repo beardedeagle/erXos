@@ -843,7 +843,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   system service. The domain pid (`erx_domain_pid:send_or_stop/5`) sends with `nosuspend`,
   so a busy connection refuses its message instead, and `erx_code` does the same from
   package 2 of todo-domains.md's "start loads to supervised domains" (design-live.md, "The
-  effect layer"); the other system processes that send to domains have not been checked.
+  effect layer"), and the ordered end (erx_machine) sends each freezing checkpoint from a
+  short-lived process of its own, so a suspended send holds only that process; the other
+  system processes that send to domains have not been checked.
   The edit needs no change in those two: a system domain that suspends no sender refuses
   no `nosuspend` send.
 * [Medium] Runtime, export table, `erl_process.c` `erl_create_process` and

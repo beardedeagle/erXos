@@ -415,7 +415,7 @@ the_ordered_end_freezes_the_media_before_the_stop_test() ->
     Durability = durability_facet(fun() -> erx_media_drive:freeze(fun() -> [Drive] end) end),
     Self = self(),
     {ok, Machine} = erx_machine:start_link(#{stop => fun(End) -> Self ! {stopped, End}, ok end,
-                                             durability => fun() -> #{durability => Durability} end}),
+                                             held => fun() -> #{durability => Durability} end}),
     unlink(Machine),
     try
         {ok, #{table := {none, [{_, Volume}], 0}}} = gen_server:call(Drive, medium, 5000),
@@ -466,6 +466,25 @@ nothing_mounts_after_the_freeze_test() ->
         [exit(P, kill) || P <- [Empty, F1, W1, W2]]
     end.
 
+%% No raw process starts after the freeze: a drive that held no medium at the freeze
+%% holds one put in later, and its raw access is refused erofs, so no raw write is taken
+%% that the ended machine would lose, and the medium is unchanged.
+no_raw_access_starts_after_the_freeze_test() ->
+    ok = erx_media_volume:new_mounts(),
+    Image = image("fat32.img"),
+    Window = erx_ram_window:ram(Image, infinity),
+    unlink(Window),
+    {Drive, Facet} = drive(Window),
+    try
+        ?assertEqual(ok, erx_media_drive:freeze(fun() -> [Drive] end)),
+        {ok, #{table := {none, [_], 0}}} = gen_server:call(Drive, medium, 5000),
+        ?assertEqual({error, erofs}, gen_server:call(Drive, raw, 5000)),
+        {Medium, _Writes, _Log} = erx_ram_window:ram_final(Window),
+        ?assertEqual(Image, Medium)
+    after
+        [exit(P, kill) || P <- [Drive, Facet, Window]]
+    end.
+
 %% A mint lives as long as its domain (erx_facet:provide/2): the end of any of the
 %% supervisor's three mints ends the supervisor, and with it the domain, instead of
 %% starting a mint again, whose provide init's ready report has closed.
@@ -495,15 +514,15 @@ durability_loop(State) ->
     end.
 
 %% Only the system domain holds the durability facet: the mint grants a request in the
-%% system domain's envelope for the system domain itself, and ignores one for any other
-%% grantee or outside that envelope.
+%% system domain's envelope for the system domain itself, refuses one there for any
+%% other grantee, and ignores one outside that envelope.
 the_durability_mint_grants_only_the_system_domain_test() ->
     Mint = fun(Origin, Grantee) ->
                    erx_media_durability:mint_request(4, {erx_origin, Origin,
                        {erx_facet_mint, 7, durability, Grantee, <<"root">>, #{in_flight => 1}}})
            end,
     ?assertEqual({grant, 7, #{in_flight => 1, grantee => 4}}, Mint(4, 4)),
-    ?assertEqual(unknown, Mint(4, 9)),
+    ?assertEqual({refuse, 7}, Mint(4, 9)),
     ?assertEqual(unknown, Mint(9, 4)),
     ?assertEqual(unknown, erx_media_durability:mint_request(4, {erx_facet_mint, 7, durability, 4, <<"root">>, #{}})).
 

@@ -82,12 +82,15 @@ send alone, so only processes of the facet's own domain can send one.
 A grant's operations, the names its manifest row lists (erx_domain_lib:configured/0),
 are checked through the callback's operation/1, which maps a request or a message of
 the grantee's to the interface operation it invokes (docs/design-time.md, "On Fiasco").
-For a callback with operation/1 the facet admits only the operations the grant lists,
-none when it lists none: a request of any other is refused with {error, eperm}, one
-that names no operation of the interface with {error, badarg}, and such a message is
-dropped, each counted, before the callback's admit/3 or message/2 sees it. A callback
-without operation/1 admits what its admit/3 admits, and start/3 refuses a grant that
-lists operations to it, since nothing would check them.
+For a callback with operation/1 the facet admits only the operations the grant lists:
+a request of any other is refused with {error, eperm}, one that names no operation of
+the interface with {error, badarg}, and such a message is dropped, each counted, before
+the callback's admit/3 or message/2 sees it. A callback without operation/1 admits
+what its admit/3 admits. start/3 refuses a grant whose operations do not fit its
+callback, so a mismatch fails at the start rather than at every request: one that
+lists operations to a callback without operation/1, since nothing would check them,
+and one that lists none, as `operations none` rows do, to a callback with it, which
+would refuse every request.
 
 Residuals of the behaviour, each in TODO.md: the
 generated admission path from the service's operation schema; admission by
@@ -241,7 +244,8 @@ crossing_reply(_Refusal) -> refused.
 -doc """
 Starts a facet of Callback for Grant. Opts may name exports, the export table's
 module (erx_dist), for a host test's stand-in. {error, unchecked_operations} for a
-grant that lists operations to a callback without operation/1, {error, badarg} for
+grant that lists operations to a callback without operation/1, {error, no_operations}
+for one that lists none to a callback with operation/1, {error, badarg} for
 operations that are no list or an ends_with that names anything but processes and
 ports of this node, {error, timeout} when the facet has not started within five
 seconds, by then killed and ended, and {error, Reason} when the callback's init fails,
@@ -319,13 +323,17 @@ info(Facet) ->
     {ok, Info} = gen:call(Facet, '$erx_facet', info),
     Info.
 
-%% The operations a facet of Callback admits for a grant that lists Listed: Listed for a
-%% callback with operation/1, and all for one without it, whose grant must list none.
+%% The operations a facet of Callback admits for a grant that lists Listed: Listed, at
+%% least one, for a callback with operation/1, and all for one without it, whose grant
+%% must list none.
 operations(Callback, Listed) when is_list(Listed) ->
-    case code:ensure_loaded(Callback) =:= {module, Callback} andalso erlang:function_exported(Callback, operation, 1) of
-        true -> {ok, Listed};
-        false when Listed =:= [] -> {ok, all};
-        false -> {error, unchecked_operations}
+    Checks = code:ensure_loaded(Callback) =:= {module, Callback} andalso
+             erlang:function_exported(Callback, operation, 1),
+    case {Checks, Listed} of
+        {true, [_ | _]} -> {ok, Listed};
+        {true, []} -> {error, no_operations};
+        {false, []} -> {ok, all};
+        {false, [_ | _]} -> {error, unchecked_operations}
     end;
 operations(_Callback, _Listed) ->
     {error, badarg}.

@@ -252,8 +252,7 @@ provide_is_refused_after_the_report_test() ->
 %% A grant's operations are its callback's to check: a request of an operation the
 %% grant lists is forwarded, one of another refused with {error, eperm} and one that
 %% invokes none with {error, badarg}, before the callback's admit/3 sees either; a
-%% message of another operation is dropped before message/2. A grant that lists none,
-%% or names no operations, admits nothing.
+%% message of another operation is dropped before message/2.
 admits_only_its_grants_operations_test() ->
     Facet = operations_facet(echo(), #{operations => [read]}),
     ?assertEqual({echo, {read, 1}}, call(Facet, {read, 1})),
@@ -264,16 +263,20 @@ admits_only_its_grants_operations_test() ->
     Behind ! {erx_origin, ?GRANTEE, {write, 2}},
     Behind ! {erx_origin, ?GRANTEE, {read, 2}},
     ?assertEqual({read, 2}, receive {'$erx_facet_message', _, ?GRANTEE, M} -> M after 1000 -> none end),
-    ?assertMatch(#{dropped := 1}, erx_facet:info(Behind)),
-    [?assertEqual({error, eperm}, call(operations_facet(echo(), Grant), {read, 1})) || Grant <- [#{operations => []}, #{}]].
+    ?assertMatch(#{dropped := 1}, erx_facet:info(Behind)).
 
-%% A grant that lists operations to a callback with no operation/1 to check them starts
-%% no facet; one that lists none starts one that admits what the callback admits.
+%% A grant whose operations do not fit its callback starts no facet: one that lists
+%% operations to a callback with no operation/1 to check them, and one that lists none,
+%% or names no operations, to a callback with operation/1, which would refuse every
+%% request eperm. One that lists none to a callback without operation/1 starts one that
+%% admits what the callback admits.
 a_grant_s_operations_need_a_checking_callback_test() ->
     Grant = #{grantee => ?GRANTEE, ends_with => [domain_pid()], behind => echo()},
     ?assertEqual({error, unchecked_operations},
                  erx_facet:start(erx_domain_facet, Grant#{operations => [read]}, #{exports => ?MODULE})),
     ?assertEqual({error, badarg}, erx_facet:start(?MODULE, Grant#{operations => read}, #{exports => ?MODULE})),
+    [?assertEqual({error, no_operations}, erx_facet:start(?MODULE, maps:merge(Grant, Operations), #{exports => ?MODULE}))
+     || Operations <- [#{operations => []}, #{}]],
     Facet = facet(echo(), domain_pid(), #{operations => []}),
     ?assertEqual({echo, {write, 1}}, call(Facet, {write, 1})).
 
@@ -286,7 +289,7 @@ a_grant_s_operations_need_a_checking_callback_test() ->
 a_timed_out_start_has_ended_before_it_answers_test_() ->
     {timeout, 30, fun() ->
         Watcher = spawn(fun watcher/0),
-        Grant = #{grantee => ?GRANTEE, ends_with => [domain_pid()], hang => Watcher},
+        Grant = #{grantee => ?GRANTEE, ends_with => [domain_pid()], hang => Watcher, operations => [read]},
         ?assertEqual({error, timeout}, erx_facet:start(?MODULE, Grant, #{exports => ?MODULE})),
         Watcher ! {seen, self()},
         ?assertEqual({down, killed}, receive {Watcher, Seen} -> Seen after 1000 -> none end),

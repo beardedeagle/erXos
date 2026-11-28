@@ -2098,8 +2098,17 @@ does not answer cannot prevent the end, but its failure prevents a trial:
    a completed checkpoint holds every write the service acknowledged and
    then answers every later write `{error, erofs}`, as a trial's mount
    does, waiting at most 5 s for them all
-   ([design-storage.md](design-storage.md#interfaces)). An error, timeout
-   or service death is an unsuccessful freeze, never an acknowledgement;
+   ([design-storage.md](design-storage.md#interfaces)). The services are
+   those whose durability facet the system domain's registry holds
+   (`erx:caps/1`), each asked on it, and those the manifest grants the
+   system domain such a facet of, as the domain service reads them from
+   its rows (`erx_domain:system_granted/1`), a query that only reports
+   and is asked after every held facet was; each
+   checkpoint is sent by a short-lived process of its own, so a send that
+   a busy connection holds back holds only that process and the deadline
+   stands. An error, timeout, service death or a granted facet the
+   registry does not hold is an unsuccessful freeze, never an
+   acknowledgement;
    the coordinator records each service's outcome.
 3. **The coordinator selects the end from the outcomes.** `trial` is
    selected only when the vault and every storage service acknowledged

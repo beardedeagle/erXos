@@ -103,9 +103,11 @@ start_link(N, Find) when is_integer(N), N >= 0, is_function(Find, 0) ->
 -doc """
 The raw process of drive N's medium (erx_media_raw), started under the medium's
 supervisor at the first ask: `{ok, Raw}`, or `{error, enoent}` while the drive holds no
-medium whose sectors are served (none, ejected, or ended `idle failed`).
+medium whose sectors are served (none, ejected, or ended `idle failed`), and
+`{error, erofs}` for a first ask after the media service's freeze, so no raw write is
+taken that the machine's end would lose (erx_media_volume:frozen/0).
 """.
--spec raw(non_neg_integer()) -> {ok, pid()} | {error, enoent | eio}.
+-spec raw(non_neg_integer()) -> {ok, pid()} | {error, enoent | eio | erofs}.
 raw(N) when is_integer(N), N >= 0 ->
     case erx:cap({drive, N}) of
         undefined -> {error, enoent};
@@ -209,11 +211,19 @@ volumes(#{table := {_Scheme, Volumes, _Unserved}}) ->
 volumes(#{}) ->
     [].
 
-%% The raw process, started now if none runs. The volumes it serves are every volume the
+%% The raw process, started now if none runs and the media service has not frozen. One
+%% that ran at the freeze was finished with erofs by it, since this process takes the
+%% freeze only after the ask that started it. The volumes it serves are every volume the
 %% table lists but an extended entry.
 started_raw(#{raw := {Raw, _}} = Held) ->
     {ok, Raw, Held};
-started_raw(#{sup := Sup, proxy := Proxy, table := Table} = Held) ->
+started_raw(#{} = Held) ->
+    case erx_media_volume:frozen() of
+        true -> {error, erofs};
+        false -> new_raw(Held)
+    end.
+
+new_raw(#{sup := Sup, proxy := Proxy, table := Table} = Held) ->
     Volumes = case Table of
                   {_Scheme, Listed, _Unserved} -> [V || {V, P} <- Listed, P =/= extended];
                   _Refused -> []

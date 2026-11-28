@@ -227,7 +227,14 @@ class ErxDomainTest < Minitest::Test
     # A grant listing operations to a callback that cannot check them would admit them all.
     Fault.new(name: 'a facet started for operations no callback checks',
               file: 'erlang/apps/erx/src/erx_facet.erl',
-              from: 'false -> {error, unchecked_operations}', to: 'false -> {ok, all}',
+              from: '{false, [_ | _]} -> {error, unchecked_operations}', to: '{false, [_ | _]} -> {ok, all}',
+              caught_by: 'a_grant_s_operations_need_a_checking_callback_test'),
+    # A grant of no operations to a callback that checks them would start a facet that
+    # refuses every request eperm, as an `operations none` row did to a callback with
+    # operation/1.
+    Fault.new(name: 'a facet started with no operations for a checking callback',
+              file: 'erlang/apps/erx/src/erx_facet.erl',
+              from: '{true, []} -> {error, no_operations};', to: '{true, []} -> {ok, []};',
               caught_by: 'a_grant_s_operations_need_a_checking_callback_test'),
     # A system-served grant that loses its row's operations reaches the facet granting none
     # it can check, so a callback without operation/1 starts and admits every operation.

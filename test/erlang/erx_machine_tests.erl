@@ -7,6 +7,8 @@
 -module(erx_machine_tests).
 
 -include_lib("eunit/include/eunit.hrl").
+
+-export([log/2]).
 -include("generated/erx_abi.hrl").
 
 ctl_parse_test() ->
@@ -63,7 +65,8 @@ decide_test() ->
 %% The coordinator stops the machine once, for the first request, whoever asks later.
 coordinator_test() ->
     Self = self(),
-    {ok, Pid} = erx_machine:start_link(#{stop => fun(End) -> Self ! {stopped, End}, ok end}),
+    {ok, Pid} = erx_machine:start_link(#{stop => fun(End) -> Self ! {stopped, End}, ok end, held => fun() -> #{} end,
+                                         granted => fun(_Deadline) -> [] end}),
     try
         ?assertEqual(ok, erx_machine:request(reset, <<"clock">>)),
         ?assertEqual({stopped, reset}, next()),
@@ -86,20 +89,22 @@ outcome_test() ->
     ?assertEqual({error, <<"durability did not freeze: an answer no checkpoint gives">>}, Line({reply, yes})),
     ?assertEqual({error, <<"durability did not freeze within 5000 ms">>}, Line(timeout)),
     ?assertEqual({error, <<"durability ended before it froze: noproc">>}, Line({error, {noproc, self()}})),
-    ?assertEqual({error, <<"durability ended before it froze">>}, Line({error, {{shutdown, "\e]0;x\a"}, self()}})).
+    ?assertEqual({error, <<"durability ended before it froze">>}, Line({error, {{shutdown, "\e]0;x\a"}, self()}})),
+    ?assertEqual({error, <<"durability did not freeze: not installed">>}, Line(not_installed)).
 
 %% A facet that never answers and one that has ended prevent no end: the stop comes once
 %% the freeze's deadline passes, after each facet was asked, and the one that answers is
-%% asked for a freezing checkpoint alone.
+%% asked for a freezing checkpoint alone. The grants query runs for real, with no domain
+%% service to answer it, and prevents nothing either.
 freeze_prevents_no_end_test_() ->
     {timeout, 30, fun() ->
         Self = self(),
         Silent = spawn(fun() -> receive {'$gen_call', _From, Request} -> Self ! {silent, Request}, receive after infinity -> ok end end end),
         Dead = spawn(fun() -> ok end),
-        Answers = spawn(fun() -> receive {'$gen_call', From, Request} -> Self ! {answers, Request}, gen_server:reply(From, ok) end end),
+        Answers = answers(),
         Facets = #{a_silent => Silent, b_dead => Dead, c_answers => Answers},
         {ok, Pid} = erx_machine:start_link(#{stop => fun(End) -> Self ! {stopped, End}, ok end,
-                                             durability => fun() -> Facets end}),
+                                             held => fun() -> Facets end}),
         try
             Started = erlang:monotonic_time(millisecond),
             ?assertEqual(ok, erx_machine:request(off, <<"root">>)),
@@ -113,6 +118,50 @@ freeze_prevents_no_end_test_() ->
             [exit(P, kill) || P <- [Pid, Silent, Answers]]
         end
     end}.
+
+%% Every expected outcome is reported (docs/design-system.md, "Shutting down"): a durability
+%% facet the manifest grants that is not installed is logged as an unsuccessful freeze,
+%% beside the one that froze. And the coordinator sends no checkpoint itself: each goes
+%% from a process of its own, so a send that a busy connection to a domain suspends
+%% (docs/todo-runtime.md, the system domain's queue to a domain) suspends only that
+%% process, and the freeze's deadline holds.
+freeze_reports_every_granted_facet_and_sends_from_its_own_processes_test_() ->
+    {timeout, 30, fun() ->
+        Self = self(),
+        Answers = answers(),
+        ok = logger:add_handler(?MODULE, ?MODULE, #{config => Self}),
+        {ok, Pid} = erx_machine:start_link(#{stop => fun(End) -> Self ! {stopped, End}, ok end,
+                                             held => fun() -> #{a_answers => Answers} end,
+                                             granted => fun(_Deadline) -> [a_answers, b_absent] end}),
+        try
+            1 = erlang:trace(Pid, true, [send]),
+            ?assertEqual(ok, erx_machine:request(off, <<"root">>)),
+            ?assertEqual({stopped, off}, receive {stopped, _} = E -> E after 10000 -> none end),
+            Queue = drained(),
+            ?assertEqual([{notice, <<"a_answers froze">>}, {error, <<"b_absent did not freeze: not installed">>}],
+                         [{Level, Line} || {logged, Level, Line} <- Queue, Level =/= critical]),
+            ?assertEqual([], [Message || {trace, Sender, send, Message, To} <- Queue, Sender =:= Pid, To =:= Answers])
+        after
+            _ = logger:remove_handler(?MODULE),
+            unlink(Pid),
+            [exit(P, kill) || P <- [Pid, Answers]]
+        end
+    end}.
+
+%% A logger handler that sends each event's line to the test process.
+log(#{level := Level, msg := {Format, Args}}, #{config := Test}) ->
+    Test ! {logged, Level, iolist_to_binary(io_lib:format(Format, Args))};
+log(_Event, _Config) ->
+    ok.
+
+%% A facet that answers its one freezing checkpoint ok and tells the test it was asked.
+answers() ->
+    Self = self(),
+    spawn(fun() -> receive {'$gen_call', From, Request} -> Self ! {answers, Request}, gen_server:reply(From, ok) end end).
+
+%% Every message in the test's queue, taken in order.
+drained() ->
+    receive Message -> [Message | drained()] after 0 -> [] end.
 
 next() ->
     receive Message -> Message after 100 -> none end.

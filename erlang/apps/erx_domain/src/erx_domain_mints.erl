@@ -161,7 +161,7 @@ of the operation is kept after it. Grants and line operations take their tags
 from one counter, so a tag names one of them at most.
 """.
 
--export([new/1, step/2, grants/1, granted/3, granted_names/2, granted_services/2, in_place/3, settled/3,
+-export([new/1, step/2, grants/1, granted/3, granted_names/2, granted_services/2, granted_of/3, in_place/3, settled/3,
          pair_area/3]).
 -export_type([state/0, config/0, event/0, action/0, grant/0, key/0, pair/0, query/0]).
 
@@ -340,6 +340,17 @@ none of them: its grantee learns it from its registry.
 granted_services(Grantee, #{grants := Grants}) ->
     lists:usort([{Name, Server} || {Holder, Name} := #{server := Server, service := Service} <- Grants,
                                    Holder =:= Grantee, Name =:= Service]).
+
+-doc """
+The names of the services granted_services/2 finds for Grantee whose interface, the
+manifest's number for their service row, is Interface, sorted: the system domain's
+grants of the durability interface, which the ordered end expects to freeze
+(erx_domain:system_granted/1).
+""".
+-spec granted_of(row() | system, pos_integer(), state()) -> [name()].
+granted_of(Grantee, Interface, #{interfaces := Interfaces} = State) ->
+    [Name || {Name, Server} <- granted_services(Grantee, State),
+             maps:get({Server, Name}, Interfaces) =:= Interface].
 
 -doc """
 Whether Grantee's namespace is in place: each of its grants of a files

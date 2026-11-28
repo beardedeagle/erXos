@@ -47,7 +47,7 @@ or stopped.
 -export([create/1, start_session/2, start_session_request/2, start_app/2, info/1, introduce/2, line/4,
          line_request/4, stop/2, id/1, node/1, pid/1]).
 -export([system_principal/0, system_principal_request/0, system_namespace/0, server_settled/1,
-         await_grant/2, release_held/0]).
+         await_grant/2, system_granted/1, release_held/0]).
 -export([inspect_view/1]).
 -export_type([domain/0, spec/0, start/0]).
 
@@ -257,6 +257,17 @@ answers a PCIe domain's report, Id the domain its envelope names, only on it
 -spec await_grant(atom(), pos_integer()) -> gen_server:request_id().
 await_grant(Name, Id) when is_atom(Name), is_integer(Id), Id > 0 ->
     gen_server:send_request(erx_domain_srv, {settled, {grant, Name, Id}}).
+
+-doc """
+The names of the services of configured domains the manifest grants the system domain
+whose interface is Interface, numbered in abi/services, answered by the domain service
+as a list: what the ordered end expects to freeze for the durability interface,
+beside the facets the registry holds (erx_machine). The request is sent, not waited on,
+as await_grant/2 is, so the caller takes the answer by its own deadline.
+""".
+-spec system_granted(pos_integer()) -> gen_server:request_id().
+system_granted(Interface) when is_integer(Interface), Interface > 0 ->
+    gen_server:send_request(erx_domain_srv, {system_granted, Interface}).
 
 -doc """
 Releases the configured rows the device service holds at boot, which the

@@ -499,6 +499,9 @@ handle_call({line, Name, Session, Peer, Opening}, From, State) ->
 handle_call({inspect_view, Scope}, _From, #{core := Core} = State)
   when Scope =:= all; is_tuple(Scope), tuple_size(Scope) =:= 2, element(1, Scope) =:= principal ->
     {reply, erx_domain_core:inspect_view(Scope, Core), State};
+%% The system domain's grants of one interface, as the manifest states them (erx_domain:system_granted/1).
+handle_call({system_granted, Interface}, _From, #{mints := Mints} = State) ->
+    {reply, erx_domain_mints:granted_of(system, Interface, Mints), State};
 handle_call(mints, _From, #{mints := Mints, mint_counts := Counts} = State) ->
     %% Each grant's state, configured and per session, and how many of each refusal and drop were counted.
     {reply, #{grants => erx_domain_mints:grants(Mints), counts => Counts}, State};

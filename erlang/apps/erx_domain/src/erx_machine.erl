@@ -21,15 +21,20 @@ erx_dom_end_begin keeps one (TODO.md, the ordered end).
 **The freeze** is step 2 of "Shutting down": the coordinator asks every
 durability facet the system domain holds (erx:caps/1), each a service that
 keeps written bytes, for a freezing checkpoint, `{checkpoint, #{freeze =>
-true}}`, all at once, and waits at most 5 s for them all. It logs each
-outcome: `notice` for `ok`, `error` for any other answer, for no answer by
-the deadline and for a facet that ended first. No outcome selects anything:
+true}}`, all at once, each sent by a short-lived process of its own so that
+no send can hold the coordinator past the deadline, and waits at most 5 s
+for them all. It logs each outcome: `notice` for `ok`, `error` for any other
+answer, for no answer by the deadline, for a facet that ended first and for
+one the manifest grants the system domain (erx_domain:system_granted/1) that
+the registry does not hold. That query only reports: it is asked after every
+held facet was, against the same deadline, and a domain service that does not
+answer leaves one line saying the grants are unknown. No outcome selects anything:
 the end goes on whatever each service answered, as a service that does not
 answer cannot prevent it.
 
 The decisions are pure, decide/3 and outcome/2; the log lines, the answer,
 the checkpoints and init's stop are the effects, and a test hands
-start_link/1 a stand-in for the stop and for the facets the freeze asks.
+start_link/1 stand-ins for the stop, the facets the freeze asks and the grants.
 """.
 -behaviour(gen_server).
 
@@ -52,9 +57,10 @@ start_link/1 a stand-in for the stop and for the facets the freeze asks.
 -type ending() :: none | {'end'(), binary()}.
 -doc """
 What a freezing checkpoint came to, as gen_server:receive_response/2 gives it: an
-answer, no answer by the deadline, or the facet's end first.
+answer, no answer by the deadline, or the facet's end first; or not_installed for a
+facet the manifest grants that the registry does not hold, which is never asked.
 """.
--type response() :: {reply, term()} | timeout | {error, {term(), term()}}.
+-type response() :: {reply, term()} | timeout | {error, {term(), term()}} | not_installed.
 
 -doc "Starts the coordinator, registered as erx_machine, linked to the caller.".
 -spec start_link() -> {ok, pid()}.
@@ -63,10 +69,14 @@ start_link() ->
 
 -doc """
 As start_link/0, with a test's stand-ins: for init's stop under `stop`, a fun
-of the accepted end, and for the facets the freeze asks under `durability`,
-a fun answering them by name, as erx:caps/1 does.
+of the accepted end; for the facets the freeze asks under `held`, a fun
+answering them by name, as erx:caps/1 does; and for the names the manifest
+grants under `granted`, a fun of the freeze's deadline answering them, or
+`unknown` for no answer, as erx_domain:system_granted/1 does.
 """.
--spec start_link(#{stop => fun(('end'()) -> ok), durability => fun(() -> #{atom() => pid()})}) -> {ok, pid()}.
+-spec start_link(#{stop => fun(('end'()) -> ok), held => fun(() -> #{atom() => pid()}),
+                   granted => fun((integer()) -> [atom()] | unknown)}) ->
+          {ok, pid()}.
 start_link(Args) when is_map(Args) ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, Args, []).
 
@@ -112,19 +122,23 @@ outcome(Name, timeout) ->
 outcome(Name, {error, {Reason, _Facet}}) when is_atom(Reason) ->
     {error, io_lib:format("~ts ended before it froze: ~ts", [Name, Reason])};
 outcome(Name, {error, _Ended}) ->
-    {error, io_lib:format("~ts ended before it froze", [Name])}.
+    {error, io_lib:format("~ts ended before it froze", [Name])};
+outcome(Name, not_installed) ->
+    {error, io_lib:format("~ts did not freeze: not installed", [Name])}.
 
 -doc false.
 init(Args) ->
     {ok, #{ending => none, stop => maps:get(stop, Args, fun stop/1),
-           durability => maps:get(durability, Args, fun durability/0)}}.
+           durability => #{held => maps:get(held, Args, fun held/0),
+                           granted => maps:get(granted, Args, fun granted/1)}}}.
 
 %% The answer goes before the freeze and init's stop, which returns at once while init
 %% shuts the node down, so the requester hears ok even as the machine starts to end. The
 %% log line is written by the system domain whoever asked; a principal name came from the
 %% domain service's own records, so no text a session wrote reaches the log.
 -doc false.
-handle_call({request, End, Principal}, From, #{ending := Ending, stop := Stop, durability := Durability} = State) ->
+handle_call({request, End, Principal}, From,
+            #{ending := Ending, stop := Stop, durability := Durability} = State) ->
     case decide(Ending, End, Principal) of
         busy ->
             {reply, busy, State};
@@ -132,7 +146,7 @@ handle_call({request, End, Principal}, From, #{ending := Ending, stop := Stop, d
             logger:critical("~ts", [Line]),
             gen_server:reply(From, ok),
             %% The stop runs whatever the freeze came to, an exception included.
-            try freeze(Durability()) after ok = Stop(End) end,
+            try freeze(Durability) after ok = Stop(End) end,
             {noreply, State#{ending := Accepted}}
     end.
 
@@ -145,17 +159,64 @@ handle_cast(_Message, State) ->
 handle_info(_Message, State) ->
     {noreply, State}.
 
-%% Step 2: every facet's freezing checkpoint sent at once, then each answer taken by the
-%% one deadline, in the facets' name order, and logged.
-freeze(Facets) ->
+%% Step 2: every held facet's freezing checkpoint asked at once, each by a process of its
+%% own; then the facets the manifest grants read against the same deadline, a query that
+%% only reports and so never holds back an ask; then each answer taken by the deadline, in
+%% the facets' name order, and logged, and each granted facet the registry does not hold.
+freeze(#{held := Held, granted := Granted}) ->
     Deadline = erlang:monotonic_time(millisecond) + ?FREEZE_TIMEOUT,
-    Sent = lists:sort([{Name, gen_server:send_request(Facet, {checkpoint, #{freeze => true}})} || Name := Facet <- Facets]),
-    lists:foreach(fun({Name, Request}) -> log(outcome(Name, gen_server:receive_response(Request, {abs, Deadline}))) end, Sent).
+    Facets = Held(),
+    Askers = lists:sort([{Name, ask(Facet, Deadline)} || Name := Facet <- Facets]),
+    Missing = missing(Granted(Deadline), Facets),
+    lists:foreach(fun({Name, Asker}) -> log(outcome(Name, answer(Asker, Deadline))) end, Askers),
+    lists:foreach(fun log/1, Missing).
+
+%% The asker of one facet's freezing checkpoint: a process that sends it and ends with the
+%% response, so a send that a busy connection to the facet's domain suspends suspends only
+%% the asker (docs/todo-runtime.md, the system domain's queue to a domain), never the
+%% coordinator, and the deadline holds whatever the facet's domain does.
+ask(Facet, Deadline) ->
+    spawn_monitor(fun() ->
+                          Request = gen_server:send_request(Facet, {checkpoint, #{freeze => true}}),
+                          exit({answered, gen_server:receive_response(Request, {abs, Deadline})})
+                  end).
+
+%% The asker's response; its end first, an asker that ended without one; or timeout once
+%% the deadline passes, the asker then killed.
+answer({Asker, Monitor}, Deadline) ->
+    receive
+        {'DOWN', Monitor, process, Asker, {answered, Response}} -> Response;
+        {'DOWN', Monitor, process, Asker, Reason} -> {error, {asker_ended(Reason), Asker}}
+    after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
+            exit(Asker, kill),
+            demonitor(Monitor, [flush]),
+            timeout
+    end.
+
+asker_ended(Reason) when is_atom(Reason) -> Reason;
+asker_ended(_Reason) -> asker_failed.
+
+%% The log lines of the granted facets the registry does not hold, or the one line that
+%% says the grants are unknown when the domain service did not answer by the deadline.
+missing(unknown, _Facets) ->
+    [{error, <<"the durability facets the manifest grants are unknown: ",
+               "the domain service did not answer">>}];
+missing(Granted, Facets) ->
+    [outcome(Name, not_installed) || Name <- Granted, not is_map_key(Name, Facets)].
 
 log({notice, Line}) -> logger:notice("~ts", [Line]);
 log({error, Line}) -> logger:error("~ts", [Line]).
 
-durability() -> erx:caps(?ERX_SERVICE_DURABILITY).
+%% The facets the system domain's registry holds of the durability interface.
+held() -> erx:caps(?ERX_SERVICE_DURABILITY).
+
+%% The durability services the manifest grants the system domain, as the domain service
+%% answers by Deadline (erx_domain:system_granted/1), or unknown.
+granted(Deadline) ->
+    case gen_server:receive_response(erx_domain:system_granted(?ERX_SERVICE_DURABILITY), {abs, Deadline}) of
+        {reply, Names} when is_list(Names) -> Names;
+        _NoAnswer -> unknown
+    end.
 
 stop(reset) -> init:reboot();
 stop(off) -> init:stop().
