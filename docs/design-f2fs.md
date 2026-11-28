@@ -42,10 +42,11 @@ where it links:
   refuses are erXos's own rules, each with its consumer
   ([Scope](#scope-features-and-forms)).
 * **One representation per kind.** erXos writes files and directories
-  as blocks, never inline, and none of Linux's optional forms; it reads
-  every form Linux writes by default
-  ([Scope](#scope-features-and-forms)) and converts an inline file or
-  directory to blocks in the step that first changes it
+  as blocks and symlinks inline, and none of Linux's optional forms; it
+  reads every form Linux writes by default
+  ([Scope](#scope-features-and-forms)), writes an inline inode it
+  changes back with its inline bytes, and converts an inline file or
+  directory to blocks in the step that first changes its contents
   ([Directories](#directories)).
 * **Sections are the logs' unit.** erXos formats every volume with
   one-segment sections, 2 MiB, as `mkfs.f2fs` does by default, and sizes nothing to the card; every log takes whole
@@ -267,7 +268,7 @@ What erXos writes, among the forms Linux allows:
 
 | Choice | erXos writes | erXos reads | Why |
 | --- | --- | --- | --- |
-| file and directory contents | blocks only | inline data and inline dentries too ([F 48]) | Linux writes inline forms by default, so reading needs them; a writer that also produced them would need the growth path from inline to blocks anyway, so writing blocks only is strictly less |
+| file and directory contents | blocks only; a symlink's target inline; an inline inode's other fields changed, its inline bytes written back | inline data and inline dentries too ([F 48]) | Linux writes inline forms by default, so reading needs them; a writer that also produced them would need the growth path from inline to blocks anyway, so writing blocks only is strictly less. A symlink's target never changes, so it has no growth path: inline, the symlink is one node made in one step, with no data block and no write between its create and its target |
 | extended attributes | none; existing ones are carried unchanged | steps over the inline area and the xattr node ([F 62]) | nothing in erXos uses them and littlefs serves none; an inode erXos rewrites keeps its inline xattr bytes and `i_xattr_nid`, and an inode erXos frees frees its xattr node |
 | `i_ext`, the largest-extent hint | `len` 0 on every inode written | ignored | Linux seeds its extent cache from `i_ext` without checking it ([F 44]); zero is the one value that is always consistent |
 | NAT and SIT journals | empty | read, and their entries written to blocks at the next checkpoint | one rule for where an entry lives |
@@ -862,8 +863,13 @@ block 0: every entry sits in the bucket its hash requires, as
 `fsck.f2fs` checks ([T 65]), and keeps its slot, so a `readdir` offset
 stays valid across the conversion. An inline directory has no dentry
 block, so the level it carried constrains nothing it holds. An inline
-regular file or symlink converts the same way: its bytes below `i_size`
-become block 0, and the rest of the block is zeros. A readdir offset is
+regular file converts the same way: its bytes below `i_size` become
+block 0, and the rest of the block is zeros. A symlink never converts,
+since nothing changes its target. A change that leaves an inline
+inode's contents alone, a rename, a link count, a mode or a time, keeps
+it inline: the encoder writes its inline area back, the reserved word 0,
+an inline file's bytes below `i_size` and zeros after them, and an
+inline directory's area as read. A readdir offset is
 the slot's position, block index times 214 plus the slot, so entries
 never move.
 
@@ -929,6 +935,57 @@ extends a file is unverified; the oracle guest checks both
 the grant's call returns the bytes. The read's addresses come from the
 state at its step, and the window answers the read before any write the
 volume sends after it.
+
+**An append.** An open or a file make with `O_APPEND` answers a handle
+that appends, and every write through it lands at the file's end: its
+first step takes the offset from the inode's `i_size` as the step reads
+it, never from the request, and the write answers the offset it wrote
+at, as erx_ramfs's appending handle does. The volume runs one request
+at a time, the write's two steps and its I/O included
+([Processes and ownership](#processes-and-ownership)), so no other
+write moves the end between the step that reads the size and the
+install that grows it: a write through any handle that appends lands
+whole, after every write answered before it. A write the volume answers
+short, past 64 blocks, is one such write; the client's next
+write for the rest is another, at the end as it then is, as POSIX
+allows a short write. The offset starts in the block holding the size,
+so an append never takes the truncate a write past that block takes.
+
+**A symlink** is made in one step, as a create is: a new inode of mode
+`S_IFLNK | 0777` and one link, `i_size` the target's length in bytes,
+and the target inline, `INLINE_DATA` and `DATA_EXIST` set ([F 48]),
+named in its directory with the symlink file type ([F 59]). The target
+leaves at least one zero byte after it in the inline area, so the
+longest is `MAX_INLINE_DATA` - 1 bytes of the new inode's layout: 3675
+with E = 3 and X = 0. Linux stores a
+target that does not fit inline in a data block ([F 48]); erXos makes
+none, and answers such a target `enametoolong`, below erx_ramfs's 4095.
+An empty target answers `enoent` and one holding a zero byte `einval`,
+as erx_ramfs's do. Whether Linux counts a terminating zero byte in a
+symlink's `i_size` is open in the facts record (part 1, open question
+4); erXos reads `i_size` bytes, which is what it reads from the
+symlinks of the Linux-made corpus, and the zero byte after the target
+serves either reading. The oracle guest checks that Linux reads the
+target erXos wrote ([The Linux oracle guest](#the-linux-oracle-guest)).
+The volume never follows a symlink: a walk to one answers its own qid,
+`getattr` its own attributes, `readlink` its target and `open` `eloop`;
+following one is the namespace's job, as for every tree
+([design-files.md](design-files.md)).
+
+**A hard link** adds a name to an inode that has one, in one step. The
+request refuses a directory with `eperm`, an inode with no link left
+with `enoent`, as erx_ramfs and Linux's `link` do, and an inode at the
+largest count with `emlink`, then checks the directory as a make does.
+The step inserts the name with the file type of the inode's `i_mode`,
+never an entry's, raises `i_links` by one and sets the inode's ctime;
+`i_pino` and `i_name` keep naming the name they named, since only an
+inode of one link names its parent ([F 40]), and `fsck.f2fs` checks a
+file's links against the names that reach it, not its parent
+([T 61], [T 62]). An unlink or a rename over one name drops one link
+and keeps the inode's other names; the last name's removal makes it an
+orphan, as for any file. A rename of one name of an inode with several
+links moves that name alone and leaves `i_pino` as it is; a rename of an
+inode left with one link names its parent again.
 
 ### Segment summaries
 
