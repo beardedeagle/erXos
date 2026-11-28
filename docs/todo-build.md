@@ -158,11 +158,13 @@ configured; and `NativeBench` builds native_task's program beside `NativeTask`'s
   design's "system counter read twice" seed run on QEMU, where it would give exactly 1.000.
 * [Medium] benchmarks, the typed `posix` set's pipe cells ([design-bench.md](design-bench.md#the-program-rows-on-the-board)):
   typed at root's session on QEMU's `raspi4b` under TCG, the program reports all four `pipe-rtt` cells, both
-  `poll-rtt` and both `pipe-stream` `failed`, "wrong result", in every entry of two walks, while the same cells
-  are `measured` in a boot-set run on QEMU `virt` (record
-  `~/erxos-history/bench-typed-tcg-2026-11-28/attempt5/`). The cause is not in the log: the program says
-  "wrong result" also for a set-up call failing with an unexpected errno (the `posix` program's checks item
-  below), so naming the call and errno there comes first. Not yet run on the board.
+  `poll-rtt` and both `pipe-stream` `failed`, "wrong result", in every entry of two walks
+  (`~/erxos-history/bench-typed-tcg-2026-11-28/attempt5/`). The same program, typed the same way at root's
+  session of the programs suite's image on QEMU `virt`, measures every one of those cells under HVF and under
+  TCG at four CPUs (`~/erxos-history/pipe-cells-2026-11-28/`), so neither the session, the tty nor TCG is the
+  cause: what differs is the `raspi4b` platform's image. The program now names a failing call and its
+  `errno` (or a read, write or poll answer it cannot take) instead of "wrong result"; the next step is one
+  typed `raspi4b` boot under TCG to read that reason. Not yet run on the board.
 * [Low] benchmarks, the typed set's accelerator (`SystemBench::TypedSets`, `tools/erx`'s `board_deadline`,
   [design-bench.md](design-bench.md#the-program-rows-on-the-board)): `TypedSets#call` takes the accelerator that
   sets both the program's compiled run deadline and the laid set's, but a set handed to the walk with `--set DIR`
