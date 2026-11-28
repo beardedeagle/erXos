@@ -48,6 +48,9 @@ module Erx
   # The run reads no key: an ssh identity is only ever a path in ssh's argument vector.
   class BoardRun
     ENVIRONMENT = BoardRecord::ERXOS
+    # The accelerator a board's run counts as (a key of PeerBench::DEADLINE_FACTORS): the
+    # board runs the guest natively.
+    ACCEL = 'native'
     LOG = 'console.log'
     # What the walk types on the console when ssh cannot ask for the reboot: Ctrl-C, which
     # discards a damaged request and ends a program still running, then reboot.

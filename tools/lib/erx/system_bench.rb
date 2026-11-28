@@ -236,13 +236,13 @@ module Erx
     class TypedSets < Sets
       def initialize(**options) = super(**options, start_words: SystemBench.start_words(TYPED_START_WORDS))
 
-      def call(name, accel:, jobs: 4)
+      def call(name, accel:)
         raise Error, "bench: #{name} is not a typed benchmark" unless SystemBench.typed?(name)
 
         build = File.join(@root, 'build', "typed-bench-#{@platform.name}")
         code = OutputDirectory.prepare(root: @root, path: ProductionImage.clear_directory(root: @root, path: File.join(build, 'code')))
         built = PosixBench.build(root: @root, runner: @runner, compiler: @compiler, linker: @linker, platform: @platform,
-                                 accel: accel, added: starter(code))
+                                 accel: accel, added: added_entries(code))
         directory = OutputDirectory.fresh(root: @root, path: File.join(@root, NativeBench::BoardSets::DIRECTORY, 'typed'))
         set = BootPartition.lay_out_set(root: @root, runner: @runner, platform: @platform, build_kind: BuildKind::DEVELOPMENT,
                                         bootable: built.fetch(:built).single, directory: directory, compiler: @compiler,
@@ -254,7 +254,7 @@ module Erx
       private
 
       # The image's added entry: STARTER compiled into code.
-      def starter(code)
+      def added_entries(code)
         entries(code, [File.join(@root, 'bench', "#{STARTER}.erl")], ABI::Codec.new(ABI::Generator.plan(root: @root).schema))
       end
     end

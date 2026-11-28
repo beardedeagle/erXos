@@ -156,6 +156,13 @@ configured; and `NativeBench` builds native_task's program beside `NativeTask`'s
   disposable task's gate, start, stop and join are written twice (`cycles.c`, `vm.c`'s `protect_faults`) and
   want one helper in `guest.c`; the fault branch has no seed (a trapping read in `MODE_CYCLES`), nor does the
   design's "system counter read twice" seed run on QEMU, where it would give exactly 1.000.
+* [Low] benchmarks, the typed set's accelerator (`SystemBench::TypedSets`, `tools/erx`'s `board_deadline`,
+  [design-bench.md](design-bench.md#the-program-rows-on-the-board)): `TypedSets#call` takes the accelerator that
+  sets both the program's compiled run deadline and the laid set's, but a set handed to the walk with `--set DIR`
+  records neither, so `board_deadline` gives every typed set `BoardRun::ACCEL`'s deadline; a set laid for TCG and
+  walked that way is held to 300 s while its program waits 900 s. The laid set should carry its deadline for
+  `--set` to read. The design's "the typed set under QEMU" row has no driver in the tree: it is walked by hand
+  with a scratch driver over a serial bridge, so nothing runs it on demand or at the milestone gate.
 * [Low] benchmarks, a paired board walk's comparison ([design-bench.md](design-bench.md#the-record-of-a-board-run)):
   a walk writes one record per set (`BoardRecord`), but not the comparison the design puts beside a paired walk's
   records, and no command compares two run directories by hand.

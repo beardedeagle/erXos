@@ -1649,7 +1649,7 @@ module Erx
     # The guest's deadline of a set of benchmark name handed to the walk with --set: a
     # system set's plan's, or the native bench root's landing form's.
     def self.board_deadline(name)
-      return PeerBench.run_deadline('native') if SystemBench.typed?(name)
+      return PeerBench.run_deadline(BoardRun::ACCEL) if SystemBench.typed?(name)
 
       SystemBench.declared?(name) ? SystemBench.deadline_seconds(name) : NativeBench::LANDING_DEADLINE_SECONDS
     end
@@ -1664,7 +1664,7 @@ module Erx
       platform = Platform.load(root: ROOT, name: Netboot::PLATFORM)
       if env == BoardRun::ENVIRONMENT && SystemBench.typed?(name)
         sets = SystemBench::TypedSets.new(root: ROOT, platform: platform, runner: runner, kernel_words: kernel_words)
-        return BoardRun.laid_subject(sets.call(name, accel: 'native'), typed: true)
+        return BoardRun.laid_subject(sets.call(name, accel: BoardRun::ACCEL), typed: true)
       end
       if env == BoardRun::ENVIRONMENT && SystemBench.declared?(name)
         sets = SystemBench::Sets.new(root: ROOT, platform: platform, runner: runner, kernel_words: kernel_words)

@@ -196,7 +196,7 @@ class SystemBenchTest < Minitest::Test
     flags = {}
     build = lambda do |accel:, added:, **|
       flags[accel] = Erx::PosixBench.flags(accel: accel) if added == :added
-      { built: Struct.new(:single).new('bootable'), flags: flags.fetch(accel) }
+      { built: Struct.new(:single).new('bootable') }
     end
     laid = replaced(Erx::PosixBench, :build, build) do
       replaced(Erx::BootPartition, :lay_out_set, ->(**) { :set }) do
@@ -207,10 +207,10 @@ class SystemBenchTest < Minitest::Test
     laid.each { |accel, set| assert_includes flags.fetch(accel), "-DERX_PEER_RUN_DEADLINE_S=#{set.deadline_seconds}u" }
   end
 
-  # TypedSets under the scratch root whose starter is a stand-in beam, so no compiler runs.
+  # TypedSets under the scratch root whose added entry is a stand-in beam, so no compiler runs.
   def typed_set(platform)
     Erx::SystemBench::TypedSets.new(root: @scratch, platform: platform).tap do |sets|
-      sets.define_singleton_method(:starter) do |code|
+      sets.define_singleton_method(:added_entries) do |code|
         File.write(File.join(code, "#{Erx::SystemBench::STARTER}.beam"), 'beam')
         :added
       end
