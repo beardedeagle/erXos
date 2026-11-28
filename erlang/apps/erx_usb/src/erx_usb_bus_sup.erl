@@ -16,11 +16,15 @@ an ended function starts again, after resetting its pipes, within its
 restarts (erx_usb_bus_core). An instance is killed when stopped: what it
 held lives in the controller and the places, which see it end.
 
-The group restarts at most `usb_bus_restarts_max` times in any
-`usb_bus_restart_window_ms`; past that it ends with `shutdown`, which
-erx_usb does not restart, so a controller that fails at every reset,
-a host controller error that comes back after each, is given up rather
-than reset forever.
+The controller process is the group's driver and lives at least its hold,
+`usb_controller_hold_ms` (erx_xhci), so a controller that fails at every
+reset, a host controller error that comes back after each, restarts the
+group at most once per hold, for as long as the domain runs. The group's
+intensity is the most such starts that fit in `usb_bus_restart_window_ms`
+(erx_driver_hold:starts_within/2), so holds alone never exhaust it; a group
+that ends anyway has met a defect rather than a device, and, permanent
+under erx_usb, ends the domain, whose restart is the fresh try
+(docs/design-recovery.md, "Restarts are paced").
 """.
 -behaviour(supervisor).
 
@@ -46,8 +50,10 @@ start_function(Driver, Args) ->
 
 -doc false.
 init({group, Places, Controller}) ->
-    Flags = #{strategy => one_for_all, intensity => ?ERX_USB_BUS_RESTARTS_MAX,
-              period => ?ERX_USB_BUS_RESTART_WINDOW_MS div 1000},
+    Period = ?ERX_USB_BUS_RESTART_WINDOW_MS div 1000,
+    Flags = #{strategy => one_for_all,
+              intensity => erx_driver_hold:starts_within(Period, ?ERX_USB_CONTROLLER_HOLD_MS),
+              period => Period},
     {ok, {Flags, [#{id => controller, start => Controller},
                   #{id => bus, start => {erx_usb_bus, start_link, [self(), Places]}},
                   #{id => functions, start => {supervisor, start_link, [?MODULE, functions]},

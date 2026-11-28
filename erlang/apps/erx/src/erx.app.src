@@ -61,6 +61,7 @@
              erx_console_sup,
              erx_device,
              erx_device_record,
+             erx_driver_hold,
              erx_dist,
              erx_domain_lib,
              erx_driver_ctl,

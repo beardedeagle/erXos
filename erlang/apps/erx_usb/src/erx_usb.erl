@@ -26,9 +26,9 @@ end, or the mint's, ends this supervisor and with it the permanent
 application and the domain; the domain service's restart, which gives the
 domain its units again and mints the tree's grants anew, is the recovery
 (docs/design-usb.md, "Failure handling"). A bus group restarts within
-itself and is `transient` here: one that ends past its own bound ends with
-`shutdown`, which is not restarted, so the controller is given up while the
-places stay.
+itself, paced by its controller's hold, and is permanent here: one that
+ends past its own intensity has met a defect rather than a device, and ends
+the domain with the places.
 """.
 -behaviour(application).
 -behaviour(supervisor).
@@ -79,7 +79,7 @@ start_controllers(Controllers) ->
                           {ok, _} = supervisor:start_child(?MODULE, #{id => {controller, N},
                                                                       start => {erx_usb_bus_sup, start_link,
                                                                                 [Places, Controller]},
-                                                                      restart => transient,
+                                                                      restart => permanent,
                                                                       type => supervisor})
                   end, lists:enumerate(0, Controllers)).
 

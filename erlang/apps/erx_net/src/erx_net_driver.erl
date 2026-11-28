@@ -120,7 +120,7 @@ room to transmit again, or a frame it dropped, by reason (`too_long`, `stranger`
                 t :: term(),
                 info :: link_info(),
                 tx :: erx_net_credit:credit(),
-                started :: integer(),    % erlang:monotonic_time() at init, in native units
+                started :: erx_driver_hold:started(),    % when init returned
                 ending = none :: none | {shutdown, term()},  % the end a stop waits to make
                 iface = none :: none | {pid(), reference(), erx_net_credit:credit()},
                 backlog = queue:new() :: queue:queue(erx_net_frame:frame()),
@@ -152,15 +152,12 @@ attach(Driver, RxCredit) ->
 
 -doc """
 The most starts of one link that a supervisor counting restarts over `Period` seconds
-can see from its drivers' ends, as an intensity that such starts never exceed. OTP's
-supervisor keeps a restart while its whole second is within `Period` of the latest
-one's, so the restarts it counts at once span less than `Period + 1` seconds; two starts
-of a link are a hold apart at the least, so at most `ceil((Period + 1) s / hold)` of
-them fit, and the supervisor gives up only at one more than its intensity.
+can see from its drivers' ends, as an intensity that such starts never exceed
+(erx_driver_hold:starts_within/2).
 """.
 -spec starts_within(pos_integer()) -> pos_integer().
 starts_within(Period) ->
-    ((Period + 1) * 1000 + ?HOLD_MS - 1) div ?HOLD_MS.
+    erx_driver_hold:starts_within(Period, ?HOLD_MS).
 
 -doc "The driver's drop counters, by reason.".
 -spec counters(pid()) -> #{atom() => pos_integer()}.
@@ -176,7 +173,7 @@ transport_state(Driver) ->
 
 -doc false.
 init({Name, Transport, Config}) ->
-    Started = erlang:monotonic_time(),
+    Started = erx_driver_hold:started(),
     process_flag(trap_exit, true),
     case Transport:init(Config) of
         {ok, #{state := Link, tx_limit := Limit} = Info, T} ->
@@ -213,14 +210,14 @@ handle_info(Msg, S0) ->
         S -> {noreply, tell_link(S)}
     end.
 
-%% A crash before the driver has lived its hold waits out the rest here; the supervisor's
-%% stop ends it at once. The hold is on the host's clock, not erx_net_clock's, since what
-%% it paces is the supervisor's, which counts the host's seconds.
+%% A crash before the driver has lived its hold waits out the rest here, by
+%% erx_driver_hold:wait/2, on the host's clock rather than erx_net_clock's; the
+%% supervisor's stop ends it at once.
 -doc false.
 terminate(shutdown, _S) ->
     ok;
-terminate(_Reason, S) ->
-    receive after max(held_in(S), 0) -> ok end.
+terminate(_Reason, #state{started = Started}) ->
+    erx_driver_hold:wait(Started, ?HOLD_MS).
 
 %% Ends the driver with End once it has lived its hold. Sooner, it keeps answering with its
 %% link down until the hold is over: an interface starting beside it still attaches, so its
@@ -236,11 +233,9 @@ end_after_hold(End, S) ->
             {stop, End, S}
     end.
 
-%% Milliseconds until the driver has lived its hold, rounded up so that a wait of that
-%% long never ends short of it; zero or less once it has.
+%% Milliseconds until the driver has lived its hold (erx_driver_hold:left/2).
 held_in(#state{started = Started}) ->
-    Lived = erlang:convert_time_unit(erlang:monotonic_time() - Started, native, microsecond),
-    (?HOLD_MS * 1000 - Lived + 999) div 1000.
+    erx_driver_hold:left(Started, ?HOLD_MS).
 
 %% A crash report names the frames the driver held by their count, never their bytes, which
 %% are senders' data and the network's. The report's copy of the state holds the count in

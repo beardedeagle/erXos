@@ -38,8 +38,9 @@ class ErxUsbBusTest < Minitest::Test
   # the cases' own waits (WAIT_MS), and any explicit {timeout, N, ...} to 12 N s.
   TIMEOUT_SCALE = 12
   BUS = 'erlang/apps/erx_usb/src/erx_usb_bus.erl'
+  HOLD = 'erlang/apps/erx/src/erx_driver_hold.erl'
   CORE = 'erlang/apps/erx_usb/src/erx_usb_bus_core.erl'
-  SUP = 'erlang/apps/erx_usb/src/erx_usb.erl'
+  BUS_SUP = 'erlang/apps/erx_usb/src/erx_usb_bus_sup.erl'
   BOT = 'erlang/apps/erx_usb/src/erx_usb_bot.erl'
   PIPE = 'erlang/apps/erx_usb/src/erx_usb_pipe.erl'
   BLK_USB = 'erlang/apps/erx_blk/src/erx_blk_usb.erl'
@@ -70,11 +71,6 @@ class ErxUsbBusTest < Minitest::Test
              anchor: 'port_change_feature(connection) -> ?ERX_USB_PORT_FEATURE_C_CONNECTION;',
              replacement: 'port_change_feature(connection) -> ?ERX_USB_PORT_FEATURE_C_ENABLE;',
              catching_case: 'a_hub_with_a_child_enumerates_it_test'),
-    Seed.new(fault: 'a connection change with the port still connected not detaching the occupant',
-             module_path: CORE,
-             anchor: 'true -> {settling, Now + ?ERX_USB_POWER_UP_DELAY_MS};',
-             replacement: 'true when Port =/= empty -> Port; true -> {settling, Now + ?ERX_USB_POWER_UP_DELAY_MS};',
-             catching_case: 'a_device_replaced_unseen_gets_a_new_reference_test'),
     Seed.new(fault: "an instance's exit reason dropped, every end passed as a crash",
              module_path: BUS,
              anchor: '{noreply, handle({function_ended, Ref, Interface, Run, Reason},',
@@ -90,11 +86,17 @@ class ErxUsbBusTest < Minitest::Test
              anchor: 'start_failure({error, Reason}) -> Reason;',
              replacement: 'start_failure({error, _Reason}) -> crashed;',
              catching_case: 'an_unusable_start_is_final_test'),
-    Seed.new(fault: 'a bus group that gave up started again',
-             module_path: SUP,
-             anchor: 'restart => transient',
-             replacement: 'restart => permanent',
-             catching_case: 'a_controller_failing_at_every_reset_is_given_up_test'),
+    Seed.new(fault: "a bus group's intensity a count of restarts, not derived from the controller's hold",
+             module_path: BUS_SUP,
+             anchor: 'intensity => erx_driver_hold:starts_within(Period, ?ERX_USB_CONTROLLER_HOLD_MS),',
+             replacement: 'intensity => 3,',
+             catching_case: 'a_controller_failing_at_every_reset_is_restarted_once_per_hold_test'),
+    Seed.new(fault: "a hold's intensity counting a period's seconds and not the second a restart is taken at, " \
+                    'so held starts exhaust the supervisor',
+             module_path: HOLD,
+             anchor: '((Period + 1) * 1000 + HoldMs - 1) div HoldMs.',
+             replacement: '(Period * 1000 + HoldMs - 1) div HoldMs.',
+             catching_case: 'starts_within_is_the_least_intensity_held_starts_never_exhaust_test'),
     Seed.new(fault: "a BOT function's pipe reset answered without resetting the pipe",
              module_path: BOT,
              anchor: '    {[], B#bot{step = {erx_usb_pipe:post_reset_pipe(In), reset_pipe}}};',

@@ -37,11 +37,11 @@ limit usb_port_attempt_window_ms u32 60000
 # leaves the window (design-usb.md, "Failure handling").
 limit usb_function_restarts_max u32 3
 limit usb_function_restart_window_ms u32 60000
-# The restarts a controller's bus group, erx_usb_bus_sup, makes in
-# any usb_bus_restart_window_ms; past them the bus group ends and is not started again,
-# so a controller that fails at every reset stops being reset (design-usb.md, "The
-# process tree").
-limit usb_bus_restarts_max u32 3
+# The least a controller process lives once its start has returned, whatever ends it,
+# so a controller that fails at every reset restarts its bus group at most once per
+# hold; the period over which erx_usb_bus_sup counts restarts, its intensity the most
+# starts a hold apart that fit in it (design-usb.md, "The process tree").
+limit usb_controller_hold_ms u32 1000
 limit usb_bus_restart_window_ms u32 60000
 
 # A setup packet's bmRequestType: the direction in bit 7, the kind in bits 6:5 and the

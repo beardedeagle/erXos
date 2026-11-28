@@ -33,6 +33,9 @@ module ErxNetEunit
   CLIENT = File.join(ROOT, 'erlang/apps/erx_net_client/src')
   # The client's erXos module, whose one call into erXos, `erx`, a test stands in for.
   CLIENT_ERXOS = File.join(ROOT, 'erlang/apps/erx_net_client/erxos')
+  # The one module of erx the driver calls, its hold (design-recovery.md, "A driver lives
+  # at least its hold").
+  DRIVER_HOLD = File.join(ROOT, 'erlang/apps/erx/src/erx_driver_hold.erl')
   INCLUDE = File.join(ROOT, 'erlang/apps/erx_net/include')
   TESTS = File.join(ROOT, 'test/erlang')
   DEADLINE = 300
@@ -85,7 +88,8 @@ module ErxNetEunit
         includes += ['-I', File.join(tree, 'include')]
         erlc(ebin, Dir[File.join(tree, 'src', '*.erl')].sort, includes: includes)
       end
-      stack = [APPLICATION, PORTABLE, CLIENT, CLIENT_ERXOS].flat_map { |dir| Dir[File.join(dir, '**', '*.erl')].sort }
+      stack = [APPLICATION, PORTABLE, CLIENT, CLIENT_ERXOS].flat_map { |dir| Dir[File.join(dir, '**', '*.erl')].sort } +
+              [DRIVER_HOLD]
       application = [*stack, *sources.map { |path| File.join(ROOT, path) }]
                     .map { |source| faulty_copy(work, source, fault) }
       compiled = [*application, *(extra + modules).map { |name| File.join(TESTS, "#{name}.erl") }]

@@ -44,8 +44,8 @@ the calls below.
 %% start returns, so the test reaches each start by it as soon as the start is done, and
 %% tells each start to the process registered as erx_usb_bus_tests. A World of
 %% `fails_at_start` is a controller that fails as soon as its bus attaches, as one whose
-%% host controller error returns after every reset. init/3 is exported only for
-%% proc_lib to run it.
+%% host controller error returns after every reset, once it has lived its hold, as the
+%% controller process does (erx_xhci). init/3 is exported only for proc_lib to run it.
 -doc "Starts the fake, registered as Name, with RootPorts root ports and the world World.".
 start_link({Name, RootPorts, World}) ->
     proc_lib:start_link(?MODULE, init, [Name, RootPorts, World]).
@@ -84,7 +84,8 @@ init(Name, RootPorts, World) ->
         undefined -> ok;
         Tests -> Tests ! {fake_started, self()}
     end,
-    loop(#{bus => none, root_ports => RootPorts, world => World, ports => #{}, refs => #{}, posted => #{},
+    loop(#{started => erx_driver_hold:started(),
+           bus => none, root_ports => RootPorts, world => World, ports => #{}, refs => #{}, posted => #{},
            failing => [], sticks => #{}, held => [], swaps => #{}, log => []}).
 
 loop(S) ->
@@ -144,7 +145,8 @@ event(Event, #{bus := Bus}) ->
     erx_usb_bus_link:answer(Bus, Event).
 
 %% The bus process's requests.
-request(attach, #{world := fails_at_start}) ->
+request(attach, #{world := fails_at_start, started := Started}) ->
+    ok = erx_driver_hold:wait(Started, ?ERX_USB_CONTROLLER_HOLD_MS),
     exit(host_controller_error);
 request(attach, S = #{root_ports := RootPorts}) ->
     event({root_ports, RootPorts}, S),

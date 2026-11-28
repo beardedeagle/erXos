@@ -61,7 +61,7 @@ an_unusable_interface_leaves_the_others_running_test() ->
 
 %% A function's end while its device stays resets its pipes and starts it again with
 %% the next run number, at most usb_function_restarts_max times in the window; the end
-%% past them disables the port and detaches the device.
+%% past them holds the next restart, the device kept and its port enabled.
 a_function_ends_and_restarts_within_its_bounds_test() ->
     with_bus(#{[1] => keyboard}, fun() ->
         Ref = configured([1]),
@@ -71,22 +71,23 @@ a_function_ends_and_restarts_within_its_bounds_test() ->
                     Run
                 end || _ <- lists:seq(0, ?ERX_USB_FUNCTION_RESTARTS_MAX)],
         ?assertEqual(lists:seq(1, ?ERX_USB_FUNCTION_RESTARTS_MAX + 1), Runs),
-        wait(fun() -> lists:member({detach, Ref}, log()) end),
+        ?assertEqual(none, next_hid(200)),
         ?assertEqual(?ERX_USB_FUNCTION_RESTARTS_MAX, count({reset_pipe, Ref, 0, 16#81})),
-        ?assert(lists:member({port, root, 1, disable}, log())),
-        ?assertEqual(none, next_hid(200))
+        ?assertNot(lists:member({detach, Ref}, log())),
+        ?assertNot(lists:member({port, root, 1, disable}, log()))
     end).
 
 %% A start that fails is an end too, so the function is retried within the same
-%% bounds and then given up, rather than left counted as running with nothing behind.
+%% bounds and then held, rather than left counted as running with nothing behind.
 a_function_whose_start_fails_ends_test() ->
     persistent_term:put(erx_usb_hid_stand_in, fail),
     try
         with_bus(#{[1] => keyboard}, fun() ->
             Ref = configured([1]),
-            wait(fun() -> lists:member({detach, Ref}, log()) end),
+            wait(fun() -> count({reset_pipe, Ref, 0, 16#81}) =:= ?ERX_USB_FUNCTION_RESTARTS_MAX end),
+            timer:sleep(200),
             ?assertEqual(?ERX_USB_FUNCTION_RESTARTS_MAX, count({reset_pipe, Ref, 0, 16#81})),
-            ?assert(lists:member({port, root, 1, disable}, log()))
+            ?assertNot(lists:member({detach, Ref}, log()))
         end)
     after
         persistent_term:erase(erx_usb_hid_stand_in)
@@ -485,20 +486,23 @@ a_report_from_an_ended_hub_instance_is_dropped_test() ->
         ?assertEqual(Reads, count_hub_op(Hub, {port, 1, get_status}))
     end).
 
-%% A controller that fails at every start is restarted with its bus group at most
-%% usb_bus_restarts_max times, then given up, while the places keep running.
-a_controller_failing_at_every_reset_is_given_up_test() ->
+%% A controller that fails at every start, once it has lived its hold, is restarted
+%% with its bus group once per hold for as long as the domain runs, never given up:
+%% through six holds it starts again past any bound of three or four restarts, the
+%% group and the places running throughout.
+a_controller_failing_at_every_reset_is_restarted_once_per_hold_test() ->
     register(erx_usb_bus_tests, self()),
     process_flag(trap_exit, true),
     {ok, Sup} = erx_usb:start_link(),
     try
         ok = erx_usb:start_controllers([{erx_usb_fake_xhci, start_link, [{?FAKE, 1, fails_at_start}]}]),
         {places, Places, _, _} = lists:keyfind(places, 1, supervisor:which_children(Sup)),
-        wait(fun() -> element(2, lists:keyfind({controller, 0}, 1, supervisor:which_children(Sup))) =:=
-                          undefined end),
+        Holds = 6,
+        timer:sleep(Holds * ?ERX_USB_CONTROLLER_HOLD_MS + ?ERX_USB_CONTROLLER_HOLD_MS div 2),
         Starts = fake_starts(0),
-        ?assertEqual(?ERX_USB_BUS_RESTARTS_MAX + 1, Starts),
-        ?assertMatch({{controller, 0}, undefined, _, _}, lists:keyfind({controller, 0}, 1, supervisor:which_children(Sup))),
+        ?assert(Starts >= Holds - 1 andalso Starts =< Holds + 1),
+        ?assert(is_process_alive(Sup)),
+        ?assertMatch({{controller, 0}, _, supervisor, _}, lists:keyfind({controller, 0}, 1, supervisor:which_children(Sup))),
         ?assertMatch({places, Places, _, _}, lists:keyfind(places, 1, supervisor:which_children(Sup))),
         ?assert(is_process_alive(Places))
     after
@@ -730,3 +734,36 @@ wait_until(Condition, Deadline) ->
 a_domain_given_no_xhci_function_says_it_starts_no_controller_test() ->
     ?assertEqual({ok, ["usb: no xhci function record; no controller started"]},
                  erx_pcie_log_capture:logged(fun() -> erx_usb:start_controllers([]) end)).
+
+%% The intensity erx_driver_hold:starts_within/2 derives never lets a supervisor give up
+%% on starts a hold apart, and is the least that does not: OTP's supervisor, as
+%% add_restart/1 and can_restart/5 count (otp/lib/stdlib/src/supervisor.erl:2273-2290),
+%% takes each restart at its whole second and gives up when intensity + 1 of them lie
+%% within Period seconds. Restarts a hold apart, from every phase of the second, over
+%% periods and holds on either side of the second.
+starts_within_is_the_least_intensity_held_starts_never_exhaust_test() ->
+    [begin
+         Intensity = erx_driver_hold:starts_within(Period, Hold),
+         ?assertEqual(lists:duplicate(1000 div 50, ok),
+                      [supervised(Intensity, Period, [Phase + K * Hold || K <- lists:seq(0, Intensity + 2)])
+                       || Phase <- lists:seq(0, 999, 50)], {Period, Hold}),
+         [?assertEqual(gave_up, supervised(Intensity - 1, Period, [K * Hold || K <- lists:seq(0, Intensity + 2)]),
+                       {Period, Hold})
+          || Intensity > 1]
+     end || Period <- [1, 5, 60], Hold <- [400, 999, 1000, 1001, 1500, 30000, 61000]].
+
+%% Restarts at the millisecond times Times, counted as OTP's supervisor counts them.
+supervised(Intensity, Period, Times) ->
+    Counted = lists:foldl(fun(_T, gave_up) -> gave_up;
+                             (T, Kept) ->
+                                  Now = T div 1000,
+                                  Recent = [R || R <- Kept, R >= Now - Period],
+                                  case length(Recent) >= Intensity of
+                                      true -> gave_up;
+                                      false -> [Now | Recent]
+                                  end
+                          end, [], Times),
+    case Counted of
+        gave_up -> gave_up;
+        _Kept -> ok
+    end.

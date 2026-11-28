@@ -30,6 +30,16 @@ as it requires, and no interrupt or request between a call and its answer. `{fai
 alone, ends the process with Reason; its supervisor's restart resets the
 controller, and the exit unbinds the interrupt line, which masks it.
 
+**The hold** (docs/design-usb.md, "The process tree"). Once its start has
+returned, the process lives at least `usb_controller_hold_ms`, whatever ends it
+but its supervisor's stop: an end sooner, a `{fail, Reason}` or a crash, waits
+out the rest in `terminate/2` (erx_driver_hold). Its start only notes the time:
+the PCI function's and the device's open and the interrupt's attach run in
+`handle_continue/2`, so one that fails is an end like any other, held and
+restarted, never a failed start that would end the domain. A controller that
+fails again after every reset or open therefore restarts its bus group at most
+once per hold, and erx_usb_bus_sup derives its intensity from the hold.
+
 **The device NIF.** Every call this process makes on the device is in the
 section "The device NIF's TRB ring form" below, so a change of the NIF's
 shapes is an edit there alone. The core names registers abstractly; that
@@ -40,8 +50,10 @@ I-th supported-protocol capability's REVISION `{revision, I - 1}`.
 """.
 -behaviour(gen_server).
 
+-include("generated/erx_abi.hrl").
+
 -export([start_link/1]).
--export([init/1, handle_continue/2, handle_call/3, handle_cast/2, handle_info/2]).
+-export([init/1, handle_continue/2, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(IRQ_LINE, 0).
 
@@ -49,11 +61,12 @@ I-th supported-protocol capability's REVISION `{revision, I - 1}`.
 -define(PCI_TIMEOUT_MS, 5000).
 
 -record(controller, {place :: none | {non_neg_integer(), byte(), 0..31, 0..7},
-                     dev :: erx_device:device(),
-                     irq :: erx_irq_line:handle(),
+                     dev = none :: none | erx_device:device(),
+                     irq = none :: none | erx_irq_line:handle(),
                      bus = none :: none | pid(),
-                     core :: erx_xhci_core:state(),
-                     timer = none :: none | {reference(), At :: integer()}}).
+                     core = erx_xhci_core:new() :: erx_xhci_core:state(),
+                     timer = none :: none | {reference(), At :: integer()},
+                     started :: erx_driver_hold:started()}).
 
 -doc "Starts the controller process of the device record Spec, linked to the caller.".
 -spec start_link(erx_device:spec()) -> {ok, pid()} | {error, term()}.
@@ -62,18 +75,27 @@ start_link(Spec) ->
 
 -doc false.
 init(Spec) ->
+    {ok, #controller{place = place(Spec), started = erx_driver_hold:started()}, {continue, {open, Spec}}}.
+
+%% An end before the process has lived its hold waits out the rest here; the
+%% supervisor's stop ends it at once.
+-doc false.
+terminate(shutdown, _C) ->
+    ok;
+terminate(_Reason, #controller{started = Started}) ->
+    erx_driver_hold:wait(Started, ?ERX_USB_CONTROLLER_HOLD_MS).
+
+-doc false.
+handle_continue({open, Spec}, C) ->
     maybe
         ok ?= erx_step:step(pci_open, pci(Spec, open)),
         {ok, Dev} ?= erx_step:step(open, erx_device:open(Spec)),
         {ok, Irq} ?= erx_step:step(attach, erx_irq_line:attach(Dev, ?IRQ_LINE)),
-        {ok, #controller{place = place(Spec), dev = Dev, irq = Irq, core = erx_xhci_core:new()}, {continue, start}}
+        Opened = C#controller{dev = Dev, irq = Irq},
+        {noreply, run([{start, bound(Opened)}], Opened)}
     else
-        {error, Reason} -> {stop, Reason}
+        {error, Reason} -> {stop, Reason, C}
     end.
-
--doc false.
-handle_continue(start, C) ->
-    {noreply, run([{start, bound(C)}], C)}.
 
 -doc false.
 handle_call(_Request, _From, C) ->
