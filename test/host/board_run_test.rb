@@ -218,18 +218,13 @@ class BoardRunTest < Minitest::Test
     assert_raises(Erx::Error) { walk_board(runs: 0) }
   end
 
-  # The board command takes --profile landing, the form its sets are built in, on to the
-  # signing key it reads once the history destination is accepted, and refuses full by
-  # name before either, even with no history root.
-  def test_the_board_command_takes_the_landing_profile_and_refuses_full_by_name
+  # The board command goes on to the signing key it reads once the history destination
+  # is accepted.
+  def test_the_board_command_reads_the_key_once_the_history_is_accepted
     Dir.mktmpdir('erx-board-command-') do |scratch|
-      landing, landing_status = board_command(scratch, profile: 'landing', history: separate_history(scratch))
-      full, full_status = board_command(scratch, profile: 'full', history: File.join(scratch, 'absent'))
-      assert_match(/cannot open the signing key/, landing)
-      refute_match(/--profile/, landing)
-      assert_match(/--profile full: the board sets are built only in the landing form/, full)
-      refute_match(/signing key|history/, full)
-      refute(landing_status.success? || full_status.success?)
+      output, status = board_command(scratch, history: separate_history(scratch))
+      assert_match(/cannot open the signing key/, output)
+      refute status.success?
     end
   end
 
@@ -237,7 +232,7 @@ class BoardRunTest < Minitest::Test
   # signing key is read (docs/design-bench.md, "The record").
   def test_the_board_command_refuses_an_absent_history_before_it_reads_the_key
     Dir.mktmpdir('erx-board-command-') do |scratch|
-      output, status = board_command(scratch, profile: 'landing', history: File.join(scratch, 'absent'))
+      output, status = board_command(scratch, history: File.join(scratch, 'absent'))
       assert_match(/history root does not exist/, output)
       refute_match(/signing key/, output)
       refute status.success?
@@ -247,11 +242,11 @@ class BoardRunTest < Minitest::Test
   # The bench command on the board with history as ERX_BENCH_HISTORY and a signing key
   # that does not exist, and none of the caller's GIT_ variables, so the real history
   # repository is never touched: its output and status.
-  def board_command(scratch, profile:, history:)
+  def board_command(scratch, history:)
     Open3.capture2e(Erx::GitEnvironment.isolated.merge('ERX_BENCH_HISTORY' => history),
                     'ruby', File.join(ROOT, 'tools/erx'), 'bench', 'nullcall', '--env', 'pi4-4gb-erxos',
                     '--console', '/dev/null', '--ssh', 'board', '--key', File.join(scratch, 'absent-key'),
-                    '--profile', profile, stdin_data: '')
+                    stdin_data: '')
   end
 
   # A new, empty git repository under scratch, the separate repository a history is.

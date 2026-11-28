@@ -113,8 +113,7 @@ class XdomainBenchTest < Minitest::Test
       guest = Bench::Guest.new(run: run)
       assert_equal %w[erxos xdomain], [guest.system, guest.boot]
       assert_equal [1, 4], guest.forms(4)
-      assert_nil guest.refusal('landing')
-      assert_match(/landing profiles only/, guest.refusal('full'))
+      assert_nil guest.refusal
       booted = guest.call(xdomain, cells: xdomain.landing.fetch('xdomain'), cpus: 1, accel: 'hvf')
       assert_equal [[['xdomain'], 'hvf', 1]], run.calls
       assert_empty booted.refused

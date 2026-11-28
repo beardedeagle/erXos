@@ -79,15 +79,14 @@ class LinuxGuestTest < Minitest::Test
     refute File.exist?(File.join(@root, 'build/third_party')), "Linux's pins stay out of erXos's own"
   end
 
-  # A session is refused before any boot, in the guest's words, at a profile its program
-  # is not built for and while its lock is not fetched; once fetched, it is not.
-  def test_the_guest_refuses_the_full_profile_and_an_unfetched_lock
+  # A session is refused before any boot, in the guest's words, while its lock is not
+  # fetched; once fetched, it is not.
+  def test_the_guest_refuses_an_unfetched_lock
     write_lock
-    assert_match(/landing profiles only/, guest.refusal('full'))
     assert_equal "linux's guest needs alpine-kernel-config, alpine-musl-dev, alpine-vmlinuz-virt: " \
-                 'run `ruby tools/erx fetch --linux`', guest.refusal('landing')
+                 'run `ruby tools/erx fetch --linux`', guest.refusal
     Erx::LinuxGuest.fetch(root: @root, runner: @runner, cache: @cache)
-    assert_nil guest.refusal('landing')
+    assert_nil guest.refusal
   end
 
   # The checked-in lock is Linux's own: no default fetch reads it.

@@ -143,7 +143,7 @@ module Erx
     # erXos's posix guest for a comparison session (BenchSystem): one boot of the image,
     # whose program prints a BENCH line for every cell of the posix boot and one CLOCK
     # line. It boots in one CPU and in the landing boot's count, is built with the landing
-    # profiles only, as Linux's guest it is set beside, and is built once per session, at
+    # profiles, as Linux's guest it is set beside, and is built once per session, at
     # its first boot.
     class Guest
       def initialize(root:, runner:, compiler: ENV.fetch('ERX_CLANG', ''), linker: ENV.fetch('ERX_LLD', ''),
@@ -160,7 +160,7 @@ module Erx
       def boot = 'posix'
       def accelerators = %w[hvf tcg]
       def forms(cpus) = [1, cpus].uniq
-      def refusal(profile) = ("erxos's posix image is built with the landing profiles only" unless profile == 'landing')
+      def refusal = nil
 
       def call(benchmark, cells:, cpus:, accel:)
         # A session boots every guest under one accelerator (BenchSession), so the image

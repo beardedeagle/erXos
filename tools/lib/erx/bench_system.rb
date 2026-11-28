@@ -21,9 +21,8 @@ module Erx
   #   boot            the landing boot whose cells it runs (BenchSuite::BOOTS)
   #   accelerators    the accelerators it boots under, of BenchSession::ACCELERATORS
   #   forms(cpus)     the CPU counts it boots in, given the landing boot's
-  #   refusal(profile)
-  #                   why it cannot boot at that profile form (landing, full) on this
-  #                   host, such as a pin the fetch step has not fetched; nil when it can
+  #   refusal         why it cannot boot on this host, such as a pin the fetch step
+  #                   has not fetched; nil when it can
   #   call(benchmark, cells:, cpus:, accel:)
   #                   one boot of those cells at cpus CPUs, as a Booted; a guest whose
   #                   program reports every cell of the boot (LinuxGuest::Guest) answers

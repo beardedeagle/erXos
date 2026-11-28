@@ -165,7 +165,7 @@ module Erx
     # initramfs, whose erx_peer_bench prints a BENCH line for every cell of the boot, a
     # counterpart's timing or unsupported with its reason, and one CLOCK line, judged by
     # BenchMeasurement.boot as erXos's are (PeerBench.asked). It boots in one CPU and in
-    # the landing boot's count, and is built with the landing profiles only, as erXos's
+    # the landing boot's count, and is built with the landing profiles, as erXos's
     # guest it is set beside; it is built once per session, at its first boot. Since the
     # program reports every cell of the boot, the cells a session asks only decide that it
     # boots, and the record keeps each line the guest printed.
@@ -185,9 +185,7 @@ module Erx
       def accelerators = %w[hvf]
       def forms(cpus) = [1, cpus].uniq
 
-      def refusal(profile)
-        return "linux's guest is built with the landing profiles only" unless profile == 'landing'
-
+      def refusal
         dependencies = LinuxGuest.lock(root: @root, runner: @runner)
         missing = dependencies.sources.map { |source| source.fetch('id') }.reject { |id| dependencies.fetched?(id) }
         "linux's guest needs #{missing.join(', ')}: run `#{SideLock.fetch_command(LABEL)}`" unless missing.empty?

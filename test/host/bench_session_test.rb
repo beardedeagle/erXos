@@ -20,15 +20,15 @@ class BenchSessionTest < Minitest::Test
 
     attr_reader :accelerators
 
-    def initialize(system, boot: 'native', one_cpu: false, profiles: %w[landing full], fail: false, accelerators: %w[hvf tcg],
+    def initialize(system, boot: 'native', one_cpu: false, refused: nil, fail: false, accelerators: %w[hvf tcg],
                    fixed: nil, pinned: true)
-      @system, @boot, @one_cpu, @profiles, @fail, @accelerators, @fixed = system, boot, one_cpu, profiles, fail, accelerators, fixed
+      @system, @boot, @one_cpu, @refused, @fail, @accelerators, @fixed = system, boot, one_cpu, refused, fail, accelerators, fixed
       @pinned = pinned
       @calls = []
     end
 
     def forms(cpus) = @fixed || (@one_cpu ? [1] : [1, cpus])
-    def refusal(profile) = ("#{system} offers no #{profile} profile" unless @profiles.include?(profile))
+    def refusal = @refused
 
     def call(benchmark, cells:, cpus:, accel:)
       @calls << [cells.map(&:operation), cpus, accel]
@@ -59,18 +59,18 @@ class BenchSessionTest < Minitest::Test
     posix = Erx::BenchSuite.benchmark('posix')
     genode = Guest.new('genode-hw', boot: 'posix', accelerators: %w[tcg], fixed: [4], pinned: false)
     erxos = Guest.new('erxos', boot: 'posix')
-    plan = Session.plan(posix, systems: %w[erxos genode-hw], profile: 'landing', guests: [erxos, genode])
+    plan = Session.plan(posix, systems: %w[erxos genode-hw], guests: [erxos, genode])
     assert_equal ['tcg', [%w[erxos 4], %w[genode-hw 4]]], [plan.accel, plan.steps.map { |step| [step.system, step.cpus.to_s] }]
-    alone = Session.plan(posix, systems: %w[erxos], profile: 'landing', guests: [erxos, genode])
+    alone = Session.plan(posix, systems: %w[erxos], guests: [erxos, genode])
     assert_equal ['hvf', [1, 4]], [alone.accel, alone.steps.map(&:cpus)]
     linux = Guest.new('linux', boot: 'posix', accelerators: %w[hvf])
     error = assert_raises(Erx::Error) do
-      Session.plan(posix, systems: %w[linux genode-hw], profile: 'landing', guests: [linux, genode])
+      Session.plan(posix, systems: %w[linux genode-hw], guests: [linux, genode])
     end
     assert_match(/no accelerator boots every listed system: linux hvf; genode-hw tcg/, error.message)
     written = []
     result = Session::Run.new(guests: [erxos, genode], host: host, write: ->(record, _) { written << record.environment.name },
-                              load: -> {}).call(posix, systems: %w[erxos genode-hw], profile: 'landing')
+                              load: -> {}).call(posix, systems: %w[erxos genode-hw])
     assert_equal %w[qemu-tcg-Mac16,10-4cpu-erxos qemu-tcg-Mac16,10-4cpu-genode-hw], written
     assert_equal [[4, 'tcg']], genode.calls.map { |_, cpus, accel| [cpus, accel] }
     assert_empty result.fetch(:failed)
@@ -100,24 +100,24 @@ class BenchSessionTest < Minitest::Test
   def test_each_round_turns_the_order_by_one_system
     systems = %w[erxos l4re linux]
     assert_equal [systems], Session.order(systems, rounds: 1)
-    full = Session.order(systems, rounds: Session::ROUNDS.fetch('full'))
-    assert_equal [systems, %w[l4re linux erxos], %w[linux erxos l4re]], full
-    # In the full form each system boots once in each position.
-    assert(full.transpose.all? { |position| position.sort == systems.sort })
+    three = Session.order(systems, rounds: 3)
+    assert_equal [systems, %w[l4re linux erxos], %w[linux erxos l4re]], three
+    # Over as many rounds as systems each system boots once in each position.
+    assert(three.transpose.all? { |position| position.sort == systems.sort })
   end
 
   # erXos boots every cell of its boot; Linux only those it has a counterpart for. A boot
   # with cells and no guest of the system is left out, and said so.
   def test_the_plan_boots_each_system_for_its_counterparts_in_both_forms
     guests = [Guest.new('erxos'), Guest.new('linux')]
-    plan = Session.plan(wake, systems: %w[erxos linux], profile: 'landing', guests: guests)
+    plan = Session.plan(wake, systems: %w[erxos linux], guests: guests)
     steps = plan.steps.map { |step| [step.round, step.system, step.boot, step.cpus, step.cells.map(&:operation)] }
     erxos = %w[wake-same-cpu wake-cross-cpu trigger-take park-deadline]
     linux = %w[wake-same-cpu wake-cross-cpu park-deadline]
     assert_equal [[0, 'erxos', 'native', 1, erxos], [0, 'erxos', 'native', 4, erxos],
                   [0, 'linux', 'native', 1, linux], [0, 'linux', 'native', 4, linux]], steps
     assert_equal [%w[erxos xdomain]], plan.missing
-    one_cpu = Session.plan(wake, systems: %w[linux], profile: 'landing', guests: [Guest.new('linux', one_cpu: true)])
+    one_cpu = Session.plan(wake, systems: %w[linux], guests: [Guest.new('linux', one_cpu: true)])
     assert_equal [1], one_cpu.steps.map(&:cpus)
   end
 
@@ -127,7 +127,7 @@ class BenchSessionTest < Minitest::Test
   def test_genode_boots_every_posix_cell
     posix = Erx::BenchSuite.benchmark('posix')
     guests = [Guest.new('erxos', boot: 'posix'), Guest.new('genode-hw', boot: 'posix')]
-    plan = Session.plan(posix, systems: %w[erxos genode-hw], profile: 'landing', guests: guests)
+    plan = Session.plan(posix, systems: %w[erxos genode-hw], guests: guests)
     cells = plan.steps.group_by(&:system).transform_values { |steps| steps.map { |step| step.cells.map(&:operation) } }
     refute_empty cells.fetch('genode-hw')
     assert_equal cells.fetch('erxos'), cells.fetch('genode-hw')
@@ -135,29 +135,28 @@ class BenchSessionTest < Minitest::Test
 
   def test_systems_are_refused_before_any_boot
     guests = [Guest.new('erxos')]
-    refusal = ->(systems, profile: 'landing') { assert_raises(Erx::Error) { Session.plan(wake, systems: systems, profile: profile, guests: guests) }.message }
+    refusal = ->(systems) { assert_raises(Erx::Error) { Session.plan(wake, systems: systems, guests: guests) }.message }
     assert_match(/plan9 is not a system/, refusal.call(%w[plan9]))
     assert_match(/linux has no guest/, refusal.call(%w[erxos linux]))
     assert_match(/twice/, refusal.call(%w[erxos erxos]))
     assert_match(/no system/, refusal.call([]))
-    assert_match(/profile/, refusal.call(%w[erxos], profile: 'quick'))
-    landing_only = [Guest.new('erxos', profiles: %w[landing])]
-    error = assert_raises(Erx::Error) { Session.plan(wake, systems: %w[erxos], profile: 'full', guests: landing_only) }
-    assert_equal 'bench: erxos offers no full profile', error.message
+    unbuilt = [Guest.new('erxos', refused: 'erxos has no image')]
+    error = assert_raises(Erx::Error) { Session.plan(wake, systems: %w[erxos], guests: unbuilt) }
+    assert_equal 'bench: erxos has no image', error.message
   end
 
   # Only the guests of the boots the plan makes are asked whether they refuse: a guest of
   # a boot the benchmark does not have, which would refuse, never stops the session.
   def test_only_the_guests_the_plan_boots_are_asked_to_refuse
     nullcall = Erx::BenchSuite.benchmark('nullcall')
-    guests = [Guest.new('erxos'), Guest.new('linux'), Guest.new('linux', boot: 'xdomain', profiles: [])]
-    plan = Session.plan(nullcall, systems: %w[erxos linux], profile: 'landing', guests: guests)
+    guests = [Guest.new('erxos'), Guest.new('linux'), Guest.new('linux', boot: 'xdomain', refused: 'linux has no xdomain image')]
+    plan = Session.plan(nullcall, systems: %w[erxos linux], guests: guests)
     assert_equal [%w[erxos native], %w[linux native]], plan.steps.map { |step| [step.system, step.boot] }.uniq
     error = assert_raises(Erx::Error) do
-      Session.plan(Erx::BenchSuite.benchmark('xdomain'), systems: %w[erxos linux], profile: 'landing',
+      Session.plan(Erx::BenchSuite.benchmark('xdomain'), systems: %w[erxos linux],
                                                          guests: guests + [Guest.new('erxos', boot: 'xdomain')])
     end
-    assert_equal 'bench: linux offers no landing profile', error.message
+    assert_equal 'bench: linux has no xdomain image', error.message
   end
 
   # Each boot is written as it ends, so a guest that fails leaves the runs before it and
@@ -168,7 +167,7 @@ class BenchSessionTest < Minitest::Test
     write = ->(record, logs) { written << [record.environment.name, logs] && "run-#{written.size}" }
     loads = [0.5, 0.75].cycle
     result = Session::Run.new(guests: [linux, erxos], host: host, write: write, load: -> { loads.next })
-                         .call(wake, systems: %w[linux erxos], profile: 'landing')
+                         .call(wake, systems: %w[linux erxos])
     assert_equal [['qemu-hvf-Mac16,10-1cpu-erxos', []], ['qemu-hvf-Mac16,10-4cpu-erxos', []]], written
     assert_equal [[1, 'hvf'], [4, 'hvf']], erxos.calls.map { |_, cpus, accel| [cpus, accel] }
     assert_equal 2, linux.calls.size

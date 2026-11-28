@@ -88,13 +88,12 @@ class PosixBenchTest < Minitest::Test
     assert_equal Erx::PeerBench.flags(accel: 'tcg'), flags[1...-1]
   end
 
-  def test_guest_boots_one_cpu_and_the_boot_count_at_the_landing_profiles_only
+  def test_guest_boots_one_cpu_and_the_boot_count
     guest = Erx::PosixBench::Guest.new(root: ROOT, runner: nil)
     assert_equal %w[erxos posix], [guest.system, guest.boot]
     assert_equal [1, 4], guest.forms(Erx::BenchSuite::BOOTS.fetch('posix').cpus)
     assert_equal [1], guest.forms(1)
-    assert_nil guest.refusal('landing')
-    assert_match(/landing profiles only/, guest.refusal('full'))
+    assert_nil guest.refusal
   end
 
   # Runs the block with PosixBench's functions named in replacements replaced, restoring them after.

@@ -867,7 +867,7 @@ module Erx
     end
 
     def self.help(_arguments)
-      Terminal.puts('usage: tools/erx boot [--accel tcg|hvf] [--cpus N] [--jobs N] [--hostlink] [--without-web] [--medium PATH [--print]] | build fiasco | build release-kernel | build runtime | build rc-oracle | build glyphs | build fsimg | build herd7 | build lvgl | build web | build l4re --docker-context NAME [--jobs N] | qemu | oracle build|run|probe|install | oracle hosted [--suites LIST] | oracle qemu [--suites LIST] | bench WORKLOAD | bench NAME --systems LIST [--profile landing|full] [--kernel-words LIST] | bench g3 --accel tcg|hvf | bench g5 --accel tcg|hvf | bench boot --accel tcg|hvf [--runs N] [--image PATH] | bench bytes --accel hvf [--image PATH] | bench web --accel hvf | bench NAME --env pi4-4gb-erxos --console DEVICE|tcp:HOST:PORT --ssh DEST [--ssh-identity FILE] --key FILE [--http DIR] [--runs N] [--profile landing|full] [--set DIR... | --kernel-words LIST] | bench import NAME --env pi4-4gb-erxos --queue FILE [--profile landing] LOG | bench NAME --env pi4-4gb-l4re --console DEVICE|tcp:HOST:PORT --ssh DEST --key FILE [--http DIR] | bench import NAME --env pi4-4gb-l4re --subject FILE LOG | bench net-freebsd --host H [--runs N] [--only LIST] [--require-fast-path] | conformance | check-boot-image | check-debug-log | check-qemu [--suite NAME] [--fresh] [--one-at-a-time] [--remote DEST] [--busy-load LOAD] | fetch | generate | check | check-reproducible [--platform NAME] | check-runtime-seam | check-fuzz | check-sanitizers | check-stack-proof | check-oracle | check-libc-test ACCEL CPUS | check-tla | check-cbmc [--filter TEXT] | probe-faults [--directory DIR] | probe-faults --fetch [--cache DIR] | check-litmus | sysreg refresh [--verify] [--root PATH] | gates | pack [--medium | --published] [--platform NAME] [--app DIR|FILE]... [--enable NAME]... [--signer FILE]... | pack --probe header --platform raspi4b | sdk export DIR | load (--socket PATH [--build HEX] | --ssh DEST) (--system | --domain D) FILE... | watch (--socket PATH [--build HEX] | --ssh DEST) (--system | --domain D) [--interval S] DIR | files --socket PATH --listen SOCK [--build HEX] [--once] | netboot [--tftp DIR] [--platform NAME] | web --socket PATH [--build HEX] [--port N] | status | setup [--bootstrap] [--jobs N] | ssh [--port N] [COMMAND ...]')
+      Terminal.puts('usage: tools/erx boot [--accel tcg|hvf] [--cpus N] [--jobs N] [--hostlink] [--without-web] [--medium PATH [--print]] | build fiasco | build release-kernel | build runtime | build rc-oracle | build glyphs | build fsimg | build herd7 | build lvgl | build web | build l4re --docker-context NAME [--jobs N] | qemu | oracle build|run|probe|install | oracle hosted [--suites LIST] | oracle qemu [--suites LIST] | bench WORKLOAD | bench NAME --systems LIST [--kernel-words LIST] | bench g3 --accel tcg|hvf | bench g5 --accel tcg|hvf | bench boot --accel tcg|hvf [--runs N] [--image PATH] | bench bytes --accel hvf [--image PATH] | bench web --accel hvf | bench NAME --env pi4-4gb-erxos --console DEVICE|tcp:HOST:PORT --ssh DEST [--ssh-identity FILE] --key FILE [--http DIR] [--runs N] [--set DIR... | --kernel-words LIST] | bench import NAME --env pi4-4gb-erxos --queue FILE LOG | bench NAME --env pi4-4gb-l4re --console DEVICE|tcp:HOST:PORT --ssh DEST --key FILE [--http DIR] | bench import NAME --env pi4-4gb-l4re --subject FILE LOG | bench net-freebsd --host H [--runs N] [--only LIST] [--require-fast-path] | conformance | check-boot-image | check-debug-log | check-qemu [--suite NAME] [--fresh] [--one-at-a-time] [--remote DEST] [--busy-load LOAD] | fetch | generate | check | check-reproducible [--platform NAME] | check-runtime-seam | check-fuzz | check-sanitizers | check-stack-proof | check-oracle | check-libc-test ACCEL CPUS | check-tla | check-cbmc [--filter TEXT] | probe-faults [--directory DIR] | probe-faults --fetch [--cache DIR] | check-litmus | sysreg refresh [--verify] [--root PATH] | gates | pack [--medium | --published] [--platform NAME] [--app DIR|FILE]... [--enable NAME]... [--signer FILE]... | pack --probe header --platform raspi4b | sdk export DIR | load (--socket PATH [--build HEX] | --ssh DEST) (--system | --domain D) FILE... | watch (--socket PATH [--build HEX] | --ssh DEST) (--system | --domain D) [--interval S] DIR | files --socket PATH --listen SOCK [--build HEX] [--once] | netboot [--tftp DIR] [--platform NAME] | web --socket PATH [--build HEX] [--port N] | status | setup [--bootstrap] [--jobs N] | ssh [--port N] [COMMAND ...]')
       0
     end
 
@@ -1542,7 +1542,6 @@ module Erx
         flags.on('--runs N', Integer, 'boot only: the number of boots') { |value| options[:runs] = value }
         flags.on('--accel NAME', %w[tcg hvf], 'boot, g3, g5, bytes and web only: the guest accelerator') { |value| options[:accel] = value }
         flags.on('--systems LIST', Array, 'a declared benchmark only: the systems booted side by side under HVF') { |value| options[:systems] = value }
-        flags.on('--profile NAME', 'with --systems only: landing, one round, or full, three') { |value| options[:profile] = value }
         flags.on('--kernel-words LIST', Array, "with --systems or --env only: words for erXos's boots' kernel command line, " \
                                                'in place of the default of the same option (erx.trace=0)') do |value|
           options[:kernel_words] = value
@@ -1550,7 +1549,6 @@ module Erx
       end.parse!(arguments)
       raise OptionParser::InvalidArgument, 'unexpected arguments' unless arguments.empty?
       return bench_session(name, options) if options.key?(:systems)
-      raise OptionParser::InvalidArgument, '--profile applies only with --systems' if options.key?(:profile)
       raise OptionParser::InvalidArgument, '--kernel-words applies only with --systems or --env' if options.key?(:kernel_words)
 
       inapplicable = { 'boot' => %i[iterations samples flavour], 'g3' => %i[iterations samples runs],
@@ -1575,7 +1573,7 @@ module Erx
     end
 
     # tools/erx bench NAME --env pi4-4gb-erxos|pi4-4gb-linux --console DEVICE|tcp:HOST:PORT --ssh DEST [--ssh-identity FILE]
-    # --key FILE [--http DIR] [--runs N] [--profile landing|full] [--set DIR ...] [--kernel-words LIST]
+    # --key FILE [--http DIR] [--runs N] [--set DIR ...] [--kernel-words LIST]
     # (docs/design-bench.md, "The walk"): every refusal before anything is built, then the
     # default set built (or each --set read) and the walk (BoardRun). The environment is
     # erXos's on the board for a benchmark with a native bench guest, whose set BoardSets
@@ -1599,7 +1597,6 @@ module Erx
         flags.on('--key FILE') { |value| options[:key] = value }
         flags.on('--http DIR') { |value| options[:http] = value }
         flags.on('--runs N', Integer) { |value| options[:runs] = value }
-        flags.on('--profile NAME', %w[landing full]) { |value| options[:profile] = value }
         flags.on('--set DIR') { |value| options[:sets] << File.expand_path(value) }
         flags.on('--kernel-words LIST', Array) { |value| options[:kernel_words] = value }
       end.parse!(arguments)
@@ -1614,7 +1611,6 @@ module Erx
       missing = %i[console ssh key].reject { |option| options[option] }
       raise Error, "bench --env #{options[:env]} needs #{missing.map { |option| "--#{option}" }.join(', ')}" unless missing.empty?
       raise Error, 'bench: --runs is below 1' unless options[:runs].positive?
-      raise Error, 'bench: --profile full: the board sets are built only in the landing form' if options[:profile] == 'full'
       unless options[:kernel_words].empty? || (options[:env] == BoardRun::ENVIRONMENT && options[:sets].empty?)
         raise Error, "bench: --kernel-words applies only to erXos's sets this run builds, not with --set or --env #{LinuxBoard::ENVIRONMENT}"
       end
@@ -1749,7 +1745,7 @@ module Erx
       L4ReBoard.table(benchmark, record, history: history).each { |line| Terminal.puts(LineEscape.escape(line)) }
     end
 
-    # tools/erx bench import NAME --env pi4-4gb-erxos --queue FILE [--profile landing] LOG
+    # tools/erx bench import NAME --env pi4-4gb-erxos --queue FILE LOG
     # (docs/design-bench.md, "Importing a log"): the records of a board walk made from its
     # console log, its queue file and the walk.json beside it when there is one.
     def self.bench_import(arguments)
@@ -1762,15 +1758,13 @@ module Erx
         flags.on('--env NAME') { |value| options[:env] = value }
         flags.on('--queue FILE') { |value| options[:queue] = value }
         flags.on('--subject FILE') { |value| options[:subject] = value }
-        flags.on('--profile NAME', %w[landing full]) { |value| options[:profile] = value }
       end.parse!(arguments)
       return bench_import_l4re(arguments, options) if options[:env] == L4ReBoard::ENVIRONMENT
-      raise OptionParser::InvalidArgument, 'usage: tools/erx bench import NAME --env ENV --queue FILE [--profile landing] LOG' unless
+      raise OptionParser::InvalidArgument, 'usage: tools/erx bench import NAME --env ENV --queue FILE LOG' unless
         arguments.size == 2 && options[:queue]
       boards = [BoardRun::ENVIRONMENT, LinuxBoard::ENVIRONMENT]
       raise Error, "bench import: --env #{options[:env]} is not #{boards.join(' or ')}, the environments a board log is imported into" unless
         boards.include?(options[:env])
-      raise Error, 'bench import: --profile full: the board sets are built only in the landing form' if options[:profile] == 'full'
 
       name, log = arguments
       BenchSuite.benchmark(name)
@@ -1784,7 +1778,7 @@ module Erx
     # record at FILE, set beside erXos's newest board record of NAME.
     def self.bench_import_l4re(arguments, options)
       raise OptionParser::InvalidArgument, "usage: tools/erx bench import NAME --env #{L4ReBoard::ENVIRONMENT} --subject FILE LOG" unless
-        arguments.size == 2 && options[:subject] && !options[:queue] && !options[:profile]
+        arguments.size == 2 && options[:subject] && !options[:queue]
 
       name, log = arguments
       revision = SourceRevision.read(root: ROOT, runner: Runner.new(owner_root: ROOT, log_dir: File.join(ROOT, 'build/logs'))) ||
@@ -1798,7 +1792,7 @@ module Erx
     # the side-by-side tables of the runs. The history root is checked before any boot.
     # The exit status is nonzero if any boot failed.
     def self.bench_session(name, options)
-      refused = options.keys - %i[systems profile kernel_words]
+      refused = options.keys - %i[systems kernel_words]
       unless refused.empty?
         raise OptionParser::InvalidArgument, "#{refused.map { |option| "--#{option}" }.join(', ')} do not apply to bench #{name} --systems"
       end
@@ -1823,7 +1817,7 @@ module Erx
       write = ->(record, logs) { BenchRecord.write(record, history: history, erxos_root: ROOT, logs: logs) }
       session = BenchSession::Run.new(guests: guests, host: ->(kind) { BenchSystem.host(kind: kind, root: ROOT, runner: runner) },
                                       write: write, load: -> { QemuGate.one_minute_load })
-      result = session.call(benchmark, systems: systems, profile: options.fetch(:profile, 'landing'))
+      result = session.call(benchmark, systems: systems)
       result.fetch(:written).each { |run| Terminal.puts("bench: recorded #{run}") }
       result.fetch(:notes).each { |note| Terminal.puts(note) }
       BenchSideBySide.render(BenchSideBySide.session_tables(benchmark, result.fetch(:runs), systems: systems,

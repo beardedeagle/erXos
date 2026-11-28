@@ -383,7 +383,7 @@ module Erx
     # erXos's guest for the native boot (BenchSystem): the native bench image, which
     # times every native cell and prints their BENCH lines and one CLOCK line, judged by
     # BenchMeasurement.boot against the cells asked. It boots in one CPU and in the
-    # landing boot's count, and its root is built with the landing profiles only.
+    # landing boot's count, and its root is built with the landing profiles.
     class Guest
       def initialize(run:)
         @run = run
@@ -393,7 +393,7 @@ module Erx
       def boot = 'native'
       def accelerators = %w[hvf]
       def forms(cpus) = [1, cpus].uniq
-      def refusal(profile) = ("erxos's native bench image is built with the landing profiles only" unless profile == 'landing')
+      def refusal = nil
 
       def call(benchmark, cells:, cpus:, accel:)
         measured = @run.call(benchmark.name, accel: accel, cpus: cpus)

@@ -72,7 +72,7 @@ module Erx
 
     # Genode's guest for the posix boot (BenchSystem): one boot of the image built for its
     # machine's CPUs, with no command line and no host link; the program's arguments are in
-    # the image's init configuration. It is built with the landing profiles only
+    # the image's init configuration. It is built with the landing profiles
     # (PeerBench.flags). Its Booted answers its machine's pinned, so a run of an unpinned
     # machine says so in its record and each of its rows shows it.
     class Guest
@@ -87,9 +87,7 @@ module Erx
       def accelerators = GenodeBuild::MACHINE.accelerators
       def forms(_cpus) = [GenodeBuild::MACHINE.cpus]
 
-      def refusal(profile)
-        "genode's guest is built with the landing profiles only" unless profile == 'landing'
-      end
+      def refusal = nil
 
       def call(benchmark, cells:, cpus:, accel:)
         machine = GenodeBuild::MACHINE

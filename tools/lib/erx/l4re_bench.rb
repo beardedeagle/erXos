@@ -77,7 +77,7 @@ module Erx
       def accelerators = %w[hvf]
       def forms(_cpus) = [1]
 
-      def refusal(_profile)
+      def refusal
         return nil if @build.built?
 
         "l4re's guest needs #{@build.bootstrap} and its build record, which L4Re's container build exports"

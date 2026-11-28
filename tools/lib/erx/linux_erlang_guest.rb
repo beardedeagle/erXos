@@ -354,10 +354,8 @@ module Erx
       def accelerators = %w[hvf]
       def forms(cpus) = [1, cpus].uniq
 
-      def refusal(profile)
-        return "linux's Erlang guest is built with the landing profiles only" unless profile == 'landing'
-
-        LinuxGuest::Guest.new(root: @root, runner: @runner).refusal(profile) ||
+      def refusal
+        LinuxGuest::Guest.new(root: @root, runner: @runner).refusal ||
           (export ? nil : "linux's Erlang guest needs the oracle's install export: " \
                                                               "run `#{INSTALL_COMMAND}`")
       end
@@ -421,7 +419,7 @@ module Erx
       # The record, the run directory written (nil for a replayed boot), the refused lines'
       # reasons and the seeds missed; or { not_run: } with the reason it did not boot.
       def call(benchmark, boot:, history:)
-        refusal = @guest.refusal('landing')
+        refusal = @guest.refusal
         return { not_run: refusal } if refusal
 
         host = BenchSystem.host(kind: boot.kind, root: @root, runner: @runner)

@@ -72,7 +72,7 @@ class L4ReBenchTest < Minitest::Test
   def test_the_guest_boots_bootstrap_on_one_cpu_with_no_command_line_or_host_link
     with_guest do |guest, qemu, build|
       assert_equal [1], guest.forms(4)
-      assert_nil guest.refusal('full')
+      assert_nil guest.refusal
       guest.call(nullcall, cells: nullcall.landing.fetch('native').first(3), cpus: 1, accel: 'hvf')
       asked = qemu.asked
       assert_equal [build.bootstrap, 1, 'hvf', Erx::QemuPlan::NO_HOSTLINK, L4Re::MEMORY_MIB],
@@ -113,18 +113,18 @@ class L4ReBenchTest < Minitest::Test
 
 def test_a_guest_not_built_is_refused_before_any_boot
     with_guest(built: false) do |guest, _qemu, build|
-      assert_match(/#{Regexp.escape(build.bootstrap)}/, guest.refusal('landing'))
+      assert_match(/#{Regexp.escape(build.bootstrap)}/, guest.refusal)
       error = assert_raises(Erx::Error) do
-        Erx::BenchSession.plan(nullcall, systems: %w[l4re], profile: 'landing', guests: [guest])
+        Erx::BenchSession.plan(nullcall, systems: %w[l4re], guests: [guest])
       end
       assert_match(/bootstrap\.elf/, error.message)
     end
   end
 
-  def test_a_session_boots_l4re_once_per_round_for_its_counterpart_cells_only
+  def test_a_session_boots_l4re_once_for_its_counterpart_cells_only
     with_guest do |guest, _qemu, _build|
-      plan = Erx::BenchSession.plan(nullcall, systems: %w[l4re], profile: 'full', guests: [guest])
-      assert_equal [[0, 1], [1, 1], [2, 1]], plan.steps.map { |step| [step.round, step.cpus] }
+      plan = Erx::BenchSession.plan(nullcall, systems: %w[l4re], guests: [guest])
+      assert_equal [[0, 1]], plan.steps.map { |step| [step.round, step.cpus] }
       assert_equal %w[kernel root-same-space root-cross-space], plan.steps.first.cells.map(&:operation)
       assert_raises(Erx::Error) { guest.call(nullcall, cells: plan.steps.first.cells, cpus: 4, accel: 'hvf') }
     end

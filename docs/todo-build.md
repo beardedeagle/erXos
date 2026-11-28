@@ -186,7 +186,7 @@ configured; and `NativeBench` builds native_task's program beside `NativeTask`'s
   [design-bench.md](design-bench.md#the-walk)): the walk, the console, the ssh calls and `tools/erx bench NAME
   --env pi4-4gb-erxos` walk the desk's board end to end with the console as a serial device. The walk also reads the Glasgow UART
   applet's TCP port directly (`--console tcp:HOST:PORT`); that form has not been walked on the board. What remains
-  is (1) `--profile full`, refused because `NativeBench::BoardSets` builds only the landing form; (2) the ssh calls do not check the board's host key, since its development host key is new on every boot
+  is (1) the full form (`--profile full`) is not built: `NativeBench::BoardSets` builds only the landing form, and the command takes no `--profile`; (2) the ssh calls do not check the board's host key, since its development host key is new on every boot
   (a security residual in `TODO.md`; the fix is a per-boot known-hosts entry from the image's key, as `DevKey` keeps
   for QEMU guests); a reboot ssh ran but reports as failed (exit
   255 as the board drops the connection, or the 30 s deadline) is typed again on the console, so the walk then types
@@ -241,14 +241,13 @@ design does not have, to be deleted so no side-by-side table can show it under s
   CPU nodes (`cpu-map`, a PMU's `interrupt-affinity`, `__symbols__`); `bench NAME` picks L4Re's run by scanning argv
   for `--env pi4-4gb-l4re`, so an abbreviated `--en` takes erXos's path and is refused there.
 * [Low] benchmarks, the comparison session's gaps (`tools/lib/erx/bench_session.rb`,
-  [design-bench.md](design-bench.md#a-comparison-session)): erXos's native guest and Linux's offer only the
-  landing profiles, so `--profile full` is refused before any boot until the bench root is built with the full profiles'
-  sizes; and a boot whose guest raises (a QEMU or transcript timeout) is a note and no record, where the design's
+  [design-bench.md](design-bench.md#a-comparison-session)): the full form is not built: every guest is built
+  with the landing profiles only and a session boots one round, so `--profile full` (three rounds at the full
+  profiles' sizes) waits for guests built with those sizes; and a boot whose guest raises (a QEMU or transcript timeout) is a note and no record, where the design's
   `timed_out` status would record its unreported cells, which needs `BenchMeasurement.boot` to mark them
   `timed_out` from a partial serial log. A session checks every guest's refusal of a listed system, not only
   the guests its plan boots, so `bench xdomain --systems erxos,linux` is refused when Linux's C pins are not
-  fetched though only the Erlang guest would boot, and `--profile full` names the native image's refusal for an
-  xdomain session.
+  fetched though only the Erlang guest would boot.
 * [Medium] benchmarks, Linux's guest under HVF ([design-bench.md](design-bench.md#linuxs-guest)),
   `tools/lib/erx/linux_guest.rb`, `bench/peer/erx_peer_bench.c`: the guest boots in a session; what remains is
   that no seeded hang shows `/init`'s deadline killing the program and powering off, and nothing in `make check`

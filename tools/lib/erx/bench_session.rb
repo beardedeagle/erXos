@@ -12,8 +12,7 @@ module Erx
   # A comparison session in QEMU (docs/design-bench.md, "A comparison session"):
   # `tools/erx bench NAME --systems LIST` boots, on one host, each listed
   # system's guest for the cells of NAME it has a counterpart for, one boot at a time,
-  # in rounds: one in the landing form, three in the full, the order given in the first
-  # round and turned by one system in each round after it. The session runs under HVF
+  # in one round, the landing form's. The session runs under HVF
   # unless a listed system's guest boots only under TCG (Genode's), and then wholly under
   # TCG, so its rows are set beside each other and never beside an HVF run. Each system
   # boots in a one-CPU form and in the landing boot's count, as its guest allows, and in
@@ -23,7 +22,8 @@ module Erx
   module BenchSession
     # The systems that boot in QEMU.
     SYSTEMS = %w[erxos l4re linux genode-hw].freeze
-    ROUNDS = { 'landing' => 1, 'full' => 3 }.freeze
+    # The rounds a session boots: one, the landing form's.
+    ROUNDS = 1
     # The accelerators a session may run under, the first that boots every system chosen.
     ACCELERATORS = %w[hvf tcg].freeze
 
@@ -51,23 +51,22 @@ module Erx
       landing.select { |cell| benchmark.operations.fetch(cell.operation).counterparts.key?(system) }
     end
 
-    # The session's plan for benchmark over systems at profile with guests, refused
+    # The session's plan for benchmark over systems with guests, refused
     # whole, before any boot, when a system is not one, has no guest in QEMU, no
     # accelerator boots every guest the plan boots, the guests of a boot share no CPU
-    # count, or a guest the plan boots refuses the profile, in the guest's own words. A
+    # count, or a guest the plan boots refuses, in the guest's own words. A
     # guest of a boot the benchmark does not ask is never asked.
-    def plan(benchmark, systems:, profile:, guests:)
-      rounds = ROUNDS.fetch(profile) { raise Error, "bench: profile #{profile} is not landing or full" }
+    def plan(benchmark, systems:, guests:)
       check_systems(systems, guests)
       guest = ->(system, boot) { guests.find { |candidate| candidate.system == system && candidate.boot == boot } }
       wanted = systems.product(benchmark.landing.keys).reject { |system, boot| cells(benchmark, boot, system).empty? }
       booted, missing = wanted.partition { |system, boot| guest.call(system, boot) }
-      refusal = booted.lazy.filter_map { |system, boot| guest.call(system, boot).refusal(profile) }.first
+      refusal = booted.lazy.filter_map { |system, boot| guest.call(system, boot).refusal }.first
       raise Error, "bench: #{refusal}" if refusal
 
       chosen = booted.map { |system, boot| guest.call(system, boot) }
       counts = forms(chosen)
-      steps = order(systems, rounds: rounds).each_with_index.flat_map do |turned, round|
+      steps = order(systems, rounds: ROUNDS).each_with_index.flat_map do |turned, round|
         turned.flat_map { |system| booted.select { |entry| entry.first == system } }.flat_map do |system, boot|
           picked = guest.call(system, boot)
           counts.fetch(picked).map do |cpus|
@@ -135,8 +134,8 @@ module Erx
       # The runs booted (BenchSideBySide::Run), each booted boot's count its same-CPU cells
       # are read at (Plan#same_cpu), the run directories written, the boots that failed,
       # and the notes, each escaped for the terminal.
-      def call(benchmark, systems:, profile:)
-        plan = BenchSession.plan(benchmark, systems: systems, profile: profile, guests: @guests)
+      def call(benchmark, systems:)
+        plan = BenchSession.plan(benchmark, systems: systems, guests: @guests)
         result = { runs: [], same_cpu: plan.same_cpu, written: [], failed: [], notes: plan.missing.map do |system, boot|
           "#{system}: no guest runs the #{boot} boot's cells, so they are not booted"
         end }

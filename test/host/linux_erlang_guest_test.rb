@@ -161,7 +161,7 @@ class LinuxErlangGuestTest < Minitest::Test
   # that makes the export, and boots nothing.
   def test_the_landing_without_an_export_is_not_run
     refusing = Struct.new(:refused) do
-      def refusal(_profile) = refused
+      def refusal = refused
       def call(*) = raise('booted without an export')
     end.new("linux's Erlang guest needs the oracle's install export: run `x`")
     landing = Erx::LinuxErlangGuest::Landing.new(root: '/nonexistent', runner: nil, guest: refusing)
