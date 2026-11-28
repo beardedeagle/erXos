@@ -20,7 +20,7 @@ class ErxCmdNewfsMsdosTest < Minitest::Test
   FORMAT = 'erlang/apps/erx_fat/src/erx_fat_format.erl'
   RUNNER = 'erlang/apps/erx_shell/src/erx_shell_runner.erl'
   APPLICATIONS = %w[erx erx_files erx_fat erx_media erx_shell].freeze
-  TESTS = %w[erx_cmd_newfs_msdos_tests erx_media_volume_write_tests erx_media_volume_tests erx_fat_alloc_tests]
+  TESTS = %w[erx_cmd_newfs_msdos_tests erx_ram_window erx_media_volume_write_tests erx_media_volume_tests erx_fat_alloc_tests]
           .map { |name| "test/erlang/#{name}.erl" }.freeze
   IMAGES = %w[fat16-empty fat16-filled fat32-empty fat32-filled].freeze
   FSCK_MSDOS = '/sbin/fsck_msdos'

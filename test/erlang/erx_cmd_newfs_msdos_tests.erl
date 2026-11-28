@@ -211,7 +211,7 @@ format_then_mount(Name, Size, Options, Type, Label) ->
     {ok, Out, <<>>} = command(args(Options, Path)),
     ?assertMatch({_, _}, binary:match(Out, iolist_to_binary(io_lib:format("FAT~b clusters", [Type])))),
     {ok, Empty} = file:read_file(Path),
-    Proxy = erx_media_volume_write_tests:ram(Empty, infinity),
+    Proxy = erx_ram_window:ram(Empty, infinity),
     Pid = volume(Proxy, Size div ?SECTOR),
     ?assertMatch(#{format := fat, fat := Type, mount := rw, label := Label}, erx_media_volume:outcome(Pid)),
     {ok, dir, Root} = erx_media_volume:root(Pid),
@@ -219,9 +219,9 @@ format_then_mount(Name, Size, Options, Type, Label) ->
     {ok, file, Notes} = erx_media_volume:create(Pid, Docs, <<"notes for the stick.txt">>),
     {ok, 6} = erx_media_volume:write(Pid, Notes, 0, <<"hello\n">>),
     finish(Pid),
-    {Filled, _Writes, _Log} = erx_media_volume_write_tests:ram_final(Proxy),
+    {Filled, _Writes, _Log} = erx_ram_window:ram_final(Proxy),
     ok = file:write_file(filename:join(out(), Name ++ "-filled.img"), Filled),
-    Again = volume(erx_media_volume_write_tests:ram(Filled, infinity), Size div ?SECTOR),
+    Again = volume(erx_ram_window:ram(Filled, infinity), Size div ?SECTOR),
     ?assertMatch(#{format := fat, fat := Type, mount := rw}, erx_media_volume:outcome(Again)),
     finish(Again).
 
