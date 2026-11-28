@@ -20,17 +20,26 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the step trace before it. Ruled out: cache maintenance of the bulk-out buffer; the bulk
   endpoint context's Max ESIT Payload (0, as FreeBSD writes it, xhci.c:2525-2537, fails the
   same way); a race with the CBW's handshake (the data TD posted 20 ms after the CBW's
-  completion fails the same way). A toggle not advanced after the CBW is not the whole
-  story: with a second TD queued right behind the data TD, or with the data TD queued right
-  behind the CBW, the data TD completes STALL within a millisecond instead, which a dropped
-  block 0 does not explain; the first case fits the stick taking all eight blocks and then
-  refusing the extra one. Next: what differs when a TD starts from an idle bulk-OUT ring
-  (TRB prefetch of the slot erXos writes with the other cycle bit, then flips; the CBW and
-  the data TD reusing the same pool buffer; the Normal TRB's ISP on an OUT TRB, which
-  FreeBSD sets only on IN, xhci.c:1960-1966); a host test of the TRB form can pin the
-  cause once found. Board logs: `~/erxos-history/pi-stick-2026-11-27`,
-  `~/erxos-history/pi-stick-write-2026-11-27`, `~/erxos-history/pi-stick-toggle-2026-11-27`
-  and `~/erxos-history/pi-stick-fix-2026-11-27`.
+  completion fails the same way); the data TRB and its buffer (a dump right before the
+  doorbell shows the TRB naming the filled buffer with the right length, and block 0 at its
+  start); the Normal TRB's ISP on an OUT TRB, which FreeBSD sets only on IN
+  (xhci.c:1960-1966; cleared, the write fails the same way); the order of the TRB's writes
+  (written whole with the live cycle bit, instead of with the other bit and then flipped,
+  fails the same way); and the bulk endpoint context's Average TRB Length (3072, the
+  initial value xHCI 1.2, 4.14.1.1, suggests for bulk, fails the same way). Only the first
+  write of a boot shows this; after the stick's port reset and re-attach every write's data
+  TD STALLs within a few milliseconds whatever is varied, and the stick is gone after one or
+  two of them, so the STALLs seen with TDs queued together were that state, not effects of
+  the queueing. The one good write: the same 4096-byte write posted as a 4608-byte TD that
+  sends block 0 twice, first, completes with a good CSW in 18 ms, so the stick takes one
+  packet fewer than the TD sends, at the start of the data phase; the next CBW then STALLs,
+  which fits all nine packets arriving and the first being consumed before the data phase
+  rather than dropped as a toggle repeat (unconfirmed: the stick was lost before a
+  readback). Not yet tried on a first write: a second doorbell, and the data in another
+  pool buffer than the CBW's. A host test of the TRB form can pin the cause once found.
+  Board logs: `~/erxos-history/pi-stick-2026-11-27`,
+  `~/erxos-history/pi-stick-write-2026-11-27`, `~/erxos-history/pi-stick-toggle-2026-11-27`,
+  `~/erxos-history/pi-stick-fix-2026-11-27` and `~/erxos-history/pi-stick-trb-2026-11-27`.
 * [Medium] USB, the Pi 4 stick after a write that is not answered: the bus answers `{shutdown, {reset_port,
   Rung, Reason}}` by resetting the device's port (design-usb.md, "Reattach"), but the stick does not come
   back: addressing after the reset fails with `{address, transaction_error}` and the drive shows `medium
