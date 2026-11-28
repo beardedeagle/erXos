@@ -1971,10 +1971,16 @@ written). The root refuses the boot unless the pool's free pages and its own ima
 the archive and what the boot keeps besides. The packer checks the same inequality: archive plus
 `root_memory` at most RAM less `fiasco_reserve` less what the boot keeps.
 
-It estimates what the boot keeps as the platform record's `root_withheld`, plus the contiguous pool the
-manifest's devices' memory takes ([The pool](#the-pool)), plus the pool's page index. `root_withheld` counts
-Fiasco's and `sigma0`'s images, the device tree, the handoff page, and the pool's object table, the root's
-range table and its thread table. The packer sizes the contiguous pool from the
+It estimates what the boot keeps as the extents `bootstrap` holds for Fiasco's kernel and `sigma0`,
+plus the platform record's `root_withheld`, plus the contiguous pool the manifest's devices' memory takes
+([The pool](#the-pool)), plus the pool's page index. The packer reads both extents from the files the
+archive packs at `boot_kernel_path` and `boot_sigma0_path`: the pack tools' planner (`elf-plan --kernel`,
+`ElfPlanner#kernel_extent`) plans each with `erx_elf_plan_kernel`, as `bootstrap` does, and takes its
+page-rounded extent at its link addresses with `erx_elf_kernel_extent`, the range `erx_boot_load_plan`
+holds for the image wherever it places it. A kernel that grows, as one does with a static array, is
+counted as it grows, and no record states its size. `root_withheld` counts the rest: the device tree,
+the handoff page, and the pool's object table, the root's range table and its thread table.
+The packer sizes the contiguous pool from the
 `dma_memory` of the manifest check's report by `RootStartup.contiguous_pool_bytes`, the rule `erx_fiasco_contig_order` applies at boot to
 the same total, which `liberx/backend/core/boot_manifest.c` reads from the manifest;
 `test/host/fiasco_vm_test.rb` holds the two rules to each other and `test/host/boot_manifest_test.rb` the
@@ -1985,16 +1991,25 @@ which covers every page the pool's own sizing counts.
 Boots of the development image at 112, 256 and 768 MiB (the Apple M3 Max host, HVF, QEMU 11.1.3), about
 2,600 of them at 256 MiB, on 1 and 4 guest CPUs, each kept 4,321,280 bytes besides the index, counted as
 RAM less the reserve, the archive, the pool's pages and the root's image. Each took a 2 MiB contiguous pool,
-for the development manifest's 1.25 MiB of devices' memory, so each kept 2,224,128 bytes besides the index
-and the contiguous pool; `test/host/manifest_check_test.rb` pins those boots. QEMU `virt`'s
-`root_withheld`, 2.5 MiB, errs high by 388 KiB, so the packer refuses an
-archive that would boot with less than that to spare, and never passes one that fails while the boot keeps
-no more than measured and `fiasco_reserve` is at least the kernel memory Fiasco takes. The Raspberry Pi 4's record states the same for its smallest board, 948 MiB: one boot of the development image on QEMU's `raspi4b` (TCG, 4 guest CPUs, an Apple M3 Max host, QEMU 11.1.3) reserved 58 MiB as kernel memory, its `fiasco_reserve`, and kept 3,837,952 bytes besides the index, 2 MiB of them its contiguous pool, so its `root_withheld` is 2 MiB, 348 KiB high. Neither follows
-Fiasco's or `liberx`'s growth by itself, so the boots check the estimate: the root's manifest line reports
-the pool's free pages and its image, what `root_memory_fits` counted, and the production image suite
+for the development manifest's 1.25 MiB of devices' memory, and each booted a kernel without the trace
+rings' array, for which `bootstrap` held 520 KiB, and 100 KiB for `sigma0`, so each kept 1,589,248 bytes
+besides the index, the contiguous pool and those extents; `test/host/manifest_check_test.rb` pins those
+boots. A boot of the production image at 704 MiB (the same host, HVF, 1 guest CPU, QEMU 11.1.3, the
+development kernel with the trace rings' 2 MiB array, for which `bootstrap` held 2.5 MiB) took a 16 MiB
+contiguous pool and kept 1,425,408 bytes besides the index, the pool and the extents. QEMU `virt`'s
+`root_withheld`, 1.875 MiB, errs high by 368 KiB over the development boots and by 528 KiB over the
+production boot, so the packer refuses an archive that would boot with less than that to spare, and never
+passes one that fails while the boot keeps no more than measured and `fiasco_reserve` is at least the
+kernel memory Fiasco takes. The Raspberry Pi 4's record states the same for its smallest board, 948 MiB,
+measured on QEMU alone: one boot of the development image on QEMU's `raspi4b` (TCG, 4 guest CPUs, the same
+host, QEMU 11.1.3) reserved 58 MiB as kernel memory, its `fiasco_reserve`, and kept 3,837,952 bytes besides
+the index, 2 MiB of them its contiguous pool and 620 KiB the extents of a kernel without the trace rings'
+array and of `sigma0`, so its `root_withheld` is 1.5 MiB, 456 KiB high. `root_withheld` does not follow
+`liberx`'s growth by itself, so the boots check the estimate: the root's manifest line reports the pool's
+free pages and its image, what `root_memory_fits` counted, and the production image suite
 (`RootStartup.check_boot`, seeded in `test/host/production_image_test.rb`) fails a boot whose RAM less
-`fiasco_reserve`, the archive, those pages and the image is more than `root_withheld`, the contiguous pool and
-the page index.
+`fiasco_reserve`, the archive, those pages and the image is more than the two extents the packer counted,
+`root_withheld`, the contiguous pool and the page index.
 `root_withheld` is in bytes, and a platform record without it is refused when it is loaded.
 `erx_root_plan` replaces the rule behind the same check in Track K.
 
