@@ -1547,7 +1547,11 @@ echo eject > /media/disk0/ctl     the stick safe to pull
 `[ro]`: the entry at DIR is the same `media` grant, rooted at
 `disk0/s1`, so it names the place, carries the `nofollow` mark, and
 reaches whatever volume `s1` of `disk0` is at each lookup, the next
-stick's after a replug. `-r` is a read-only view: writes through DIR
+stick's after a replug. An entry binds an existing place: `mount` of a
+SOURCE that is not there or is not a directory is refused with `enoent`
+or `enotdir`, as `erx_ns:bind` walks the SOURCE on its holder's grant,
+and the table is unchanged; after the bind, DIR answers whatever that
+path holds at each lookup, `enoent` while the stick is out. `-r` is a read-only view: writes through DIR
 answer `erofs`, while the volume stays as the media domain mounted it
 and other entries may still write it, which is weaker than a read-only
 file system, the writable rule's alone. `umount DIR` is

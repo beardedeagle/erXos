@@ -618,12 +618,10 @@ to the corpus and follow rc
   package file of `/apps` mounted as its EROFS image
   ([design-shell.md](design-shell.md#interfaces)): `erx_cmd_mount.erl` binds any SOURCE that is
   not under `/dev`, a file included, so a package file is bound as the file, not mounted.
-* [Medium] shell, `mount [-r] SOURCE DIR` binds a place, not a directory (`erlang/apps/erx_shell/src/erx_cmd_mount.erl`,
-  `erlang/apps/erx/src/erx_ns.erl` `holder/2`): erx_ns roots the entry at any place an entry holds, so a SOURCE that
-  does not exist or is a file binds and answers `ok`, and `/mnt` answers `enoent` or `enotdir` at each use, where
-  design-shell.md says SOURCE is "a directory the session already reaches" and FreeBSD refuses. Whether a bind of a
-  place that is not there yet is allowed, as `/media/disk0/s1` before a stick arrives, is open: design-drives.md's
-  "Placing a volume" has the entry reach whatever `s1` is at each lookup.
+* [Medium] shell, `mount` and `umount` at the system console change the system domain's namespace
+  (`erlang/apps/erx_shell/src/erx_cmd_mount.erl`, `erx_cmd_umount.erl`): the root console runs in the system domain,
+  so an entry placed there is every system service's, not one session's. It stands until the approved move of the root
+  console out of the system domain lands, when the commands change that console's own session's namespace.
 * [Low] files and shell, paths resolve logically for a bind (`erlang/apps/erx/src/erx_ns.erl` `reached/1`): a bind's
   source is placed by its names, `..` dropping the name before it, where design-files.md has a link on the way followed
   and the entry rooted at its target. When erx_path resolves bind sources, `mount`'s `/dev` refusal, which tests the

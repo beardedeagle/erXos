@@ -18,17 +18,36 @@ class ErxCmdMountTest < Minitest::Test
   APPLICATIONS = %w[erx erx_shell erx_files erx_storage].freeze
   TESTS = %w[test/erlang/erx_cmd_mount_tests.erl test/erlang/erx_ns_prim_stub.erl
              test/erlang/erx_fs_test_tree.erl].freeze
+  NS = 'erlang/apps/erx/src/erx_ns.erl'
+  ROOT = File.expand_path('../..', __dir__)
 
   def test_mount_cases_pass_under_eunit
+    output, status = eunit
+    assert status.success?, output
+  end
+
+  # Seeded fault: a bind that no longer walks its source binds a place that is not there.
+  def test_a_bind_that_skips_the_directory_check_is_caught
+    text = File.read(File.join(ROOT, NS))
+    check = "        ok ?= directory(Holder, Prim),\n"
+    assert_equal 1, text.scan(check).size, "erx_ns has no #{check.strip} to seed"
+    output, status = eunit(NS => text.sub(check) { '' })
+    refute status.success?, output
+    assert_match(/a_source_that_is_not_a_directory_is_refused.*\*failed\*/, output)
+    assert_match(/every_bind_refuses_a_source_that_is_not_a_directory.*\*failed\*/, output)
+  end
+
+  private
+
+  def eunit(seeded = {})
     Dir.mktmpdir('erx-cmd-mount-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS,
-                                replaced: { ErlangBuild::FILE_REMOTE => ErlangBuild.stand_in_fid },
+                                replaced: { ErlangBuild::FILE_REMOTE => ErlangBuild.stand_in_fid, **seeded },
                                 includes: %w[otp/lib/kernel/include])
 
-      output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                                                 '-eval', ErlangBuild.eunit_eval('erx_cmd_mount_tests'),
-                                                 chdir: work, stdin_data: '')
-      assert status.success?, output
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_cmd_mount_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

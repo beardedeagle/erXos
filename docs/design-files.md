@@ -1531,7 +1531,10 @@ and `From` through a link roots the entry at the link's target. A `From`
 that ends in the empty root, or on a directory of the namespace above a
 mount point that no provider holds, is refused with `enoent`, since no
 entry's tree holds it. It then hands the place it reached to `erx_ns`'s
-process, which checks it as a place is checked and places it again on
+process, which checks it as a place is checked, walks its names on the
+holder's provider and refuses a place that is not there or is not a
+directory with the walk's error (`enoent`, `enotdir`) before it changes
+anything, and places it again on
 the table it changes: the new entry takes the provider of the entry the
 place lies on then, and the place's names below that entry's point as
 its `root`. A bind is thus the one change that reads two tables, the one

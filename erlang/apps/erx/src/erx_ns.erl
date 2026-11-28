@@ -70,7 +70,7 @@
 -behaviour(gen_server).
 
 -export([start_link/0, start_link/1, mount/3, mount_facets/1, mount_own/2, unmount/1, bind/2, bind/3, tmp_limit/0,
-         change/2, place/1, packages_place/0, home_place/1]).
+         change/2, change/3, place/1, packages_place/0, home_place/1]).
 -export([image_log/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 -export_type([entry/0, table/0, option/0]).
@@ -104,7 +104,7 @@
 -type checked() :: {mount, [name()], provider(), rights()}
                  | {mount_app, [name()], ro | rx}
                  | {mount, [name()], provider(), rights(), file()}
-                 | {bind, [name()], [name()], boolean()}
+                 | {bind, [name()], [name()], boolean(), entry()}
                  | {unmount, [name()]}.
 %% The module whose erx_mounts/0 reads the term (prim_file, or a stub in the EUnit
 %% cases), the monitor of each grant pid the table holds and the fids its images hold,
@@ -291,9 +291,14 @@ tmp_limit() ->
 %% answered, a malformed one with einval.
 -spec change(request() | term(), table()) -> {ok, table()} | {error, reason()}.
 change(Request, Table) ->
+    change(Request, Table, prim_file).
+
+%% change/2 with the module whose erx_walk/2 walks a bind's source, prim_file on erXos.
+-spec change(request() | term(), table(), module()) -> {ok, table()} | {error, reason()}.
+change(Request, Table, Prim) ->
     maybe
         {ok, Checked} ?= checked(Request, Table),
-        {ok, Ready} ?= mounted(Checked),
+        {ok, Ready} ?= mounted(Checked, Prim),
         {ok, applied(Ready, Table)}
     end.
 
@@ -307,7 +312,7 @@ init(Prim) ->
 -spec handle_call(term(), gen_server:from(), state()) -> {reply, ok | {error, reason()}, state()}.
 handle_call(Request, _From, #{prim := Prim} = State) ->
     Table = Prim:erx_mounts(),
-    case change(Request, Table) of
+    case change(Request, Table, Prim) of
         {ok, Changed} ->
             {reply, ok, put_table(Changed, State)};
         {error, _} = Error ->
@@ -398,10 +403,10 @@ checked({mount, To, {erofs, app}, Options}, Table) ->
 checked({bind, From, To, Options}, Table) when Options =:= []; Options =:= [ro] ->
     maybe
         {ok, Place} ?= names(From),
-        {ok, #{root := Root}} ?= holder(Place, Table),
+        {ok, #{root := Root} = Holder} ?= holder(Place, Table),
         {ok, Point} ?= new_point(To, Table),
         ok ?= bounded(Root),
-        {ok, {bind, Place, Point, Options =:= [ro]}}
+        {ok, {bind, Place, Point, Options =:= [ro], Holder}}
     end;
 checked({unmount, To}, Table) ->
     case names(To) of
@@ -508,8 +513,7 @@ applied({mount, Point, Provider, Rights}, Table) ->
     Table ++ [#{point => Point, provider => Provider, root => [], rights => Rights}];
 applied({mount, Point, Provider, Rights, File}, Table) ->
     Table ++ [#{point => Point, provider => Provider, root => [], rights => Rights, fid => File}];
-applied({bind, Place, Point, ReadOnly}, Table) ->
-    {ok, #{rights := Rights} = Holder} = holder(Place, Table),
+applied({bind, _Place, Point, ReadOnly, #{rights := Rights} = Holder}, Table) ->
     Table ++ [Holder#{point := Point, rights := case ReadOnly of true -> ro; false -> Rights end}];
 applied({unmount, Point}, Table) ->
     [Entry || #{point := At} = Entry <- Table, At =/= Point].
@@ -534,7 +538,7 @@ grant_pid(_Provider) -> none.
 %% A checked change with its image mounted: the mount's entry change, or the error once
 %% its diagnostic, fixed text and numbers, is in the kernel log. Every other change is
 %% ready as it is.
-mounted({mount_app, Point, Rights}) ->
+mounted({mount_app, Point, Rights}, _Prim) ->
     maybe
         {ok, #{place := {Facet, Names}, layout := Layout}} ?= app_record(),
         {ok, Grant} ?= erx_facets:file_grant(Facet, Rights),
@@ -542,8 +546,33 @@ mounted({mount_app, Point, Rights}) ->
         {ok, Fs} ?= image(Grant, Fid, Layout),
         {ok, {mount, Point, {erofs, Fs}, Rights, {Grant, Fid}}}
     end;
-mounted(Checked) ->
+mounted({bind, _Place, _Point, _ReadOnly, Holder} = Checked, Prim) ->
+    maybe
+        ok ?= directory(Holder, Prim),
+        {ok, Checked}
+    end;
+mounted(Checked, _Prim) ->
     {ok, Checked}.
+
+%% A bind's source is a directory its holder's server reaches, as mount's SOURCE is "a
+%% directory the session already reaches" (design-shell.md): the walk of the source's
+%% names answers enoent for a name that is not there and enotdir for a file or a link,
+%% so a place a use would answer enoent at is not bound. The holder is resolved as a
+%% resolution resolves it, so a facet the registry does not hold answers eio. What the
+%% place holds after a replug is read at each lookup, not here.
+directory(Holder, Prim) ->
+    [#{root := Root} = Entry] = erx_facets:table([Holder]),
+    case Prim:erx_walk(Entry, Root) of
+        {Kinds, ok} when length(Kinds) =:= length(Root) ->
+            case lists:all(fun(Kind) -> Kind =:= directory end, Kinds) of
+                true -> ok;
+                false -> {error, enotdir}
+            end;
+        {_Kinds, {error, Reason}} ->
+            {error, Reason};
+        {_Kinds, ok} ->
+            {error, eio}
+    end.
 
 %% The app's record as the session's agent holds it, its place a facet and plain names.
 app_record() ->

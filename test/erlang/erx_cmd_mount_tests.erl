@@ -145,10 +145,13 @@ placing_test_() ->
       fun umount_removes_the_entry_and_sends_the_server_nothing/1,
       fun a_dev_source_and_t_are_refused_naming_the_working_form/1,
       fun umount_of_no_entry_names_eject/1,
+      fun a_source_that_is_not_a_directory_is_refused/1,
+      fun every_bind_refuses_a_source_that_is_not_a_directory/1,
       fun usage/1]}.
 
 start_media() ->
     persistent_term:erase(erx_ns),
+    persistent_term:put(erx_ns_prim_stub_walk, true),
     {ok, Ns} = erx_ns:start_link(erx_ns_prim_stub),
     unlink(Ns),
     {ok, Grant, Handle} = erx_fs:start_link(erx_fs_test_tree, [{name, <<"media">>}], rw),
@@ -164,6 +167,7 @@ stop_media({Ns, Grant}) ->
          receive {'DOWN', Ref, process, Pid, _} -> ok end
      end || Pid <- [Ns, Grant]],
     persistent_term:erase(erx_ns),
+    persistent_term:erase(erx_ns_prim_stub_walk),
     flush().
 
 flush() ->
@@ -275,6 +279,35 @@ umount_of_no_entry_names_eject(_) ->
         ?assertEqual(<<"invalid argument">>, Status),
         ?assertMatch({_, _}, binary:match(Err, <<"echo eject > /media/diskN/ctl">>)),
         ?assertEqual(Before, table())
+    end.
+
+%% A SOURCE that is not a directory the session reaches is refused with the error of
+%% reading its file info, and the table is as it was: nothing is bound for a place
+%% that answers enoent or enotdir at each use (design-shell.md, mount).
+a_source_that_is_not_a_directory_is_refused(_) ->
+    fun() ->
+        Before = table(),
+        [begin
+             {Status, <<>>, Err} = run_line(Line),
+             ?assertEqual(Reason, Status),
+             ?assertMatch({_, _}, binary:match(Err, Source)),
+             ?assertEqual(Before, table())
+         end || {Line, Source, Reason} <-
+                    [{<<"mount /media/none /mnt">>, <<"/media/none">>, <<"no such file or directory">>},
+                     {<<"mount -r /media/a/none /mnt">>, <<"/media/a/none">>, <<"no such file or directory">>},
+                     {<<"mount /media/a/f /mnt">>, <<"/media/a/f">>, <<"not a directory">>}]]
+    end.
+
+%% The check is erx_ns's own, so a bind from any caller is refused alike, and a
+%% directory still binds.
+every_bind_refuses_a_source_that_is_not_a_directory(_) ->
+    fun() ->
+        Before = table(),
+        ?assertEqual({error, enoent}, erx_ns:bind(<<"/media/none">>, <<"/mnt">>)),
+        ?assertEqual({error, enotdir}, erx_ns:bind(<<"/media/a/f">>, <<"/mnt">>, [ro])),
+        ?assertEqual({error, enotdir}, erx_ns:bind(<<"/media/a/f/x">>, <<"/mnt">>)),
+        ?assertEqual(Before, table()),
+        ?assertEqual(ok, erx_ns:bind(<<"/media/a/b">>, <<"/mnt">>))
     end.
 
 usage(_) ->

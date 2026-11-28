@@ -440,7 +440,7 @@ the_system_domain_trees_mount_at_their_places() ->
 the_svc_entry_shows_each_svc_facet_by_name() ->
     ?assertEqual(ok, erx_ns:mount_facets([])),
     ok = erx_ns:bind(<<"/svc/start">>, <<"/mnt">>, [ro]),
-    {ok, Program} = erx_ns:change({bind, <<"/svc/start/x">>, <<"/p">>, []}, table()),
+    {ok, Program} = erx_ns:change({bind, <<"/svc/start/x">>, <<"/p">>, []}, table(), erx_ns_prim_stub),
     Bt = grant(),
     Start = grant(),
     persistent_term:put({erx, facets},
@@ -592,7 +592,7 @@ a_media_facet_entry_follows_no_link() ->
     ok = erx_ns:mount({facet, data}, <<"/data">>, [rw]),
     ok = erx_ns:bind(<<"/data">>, <<"/d">>),
     ok = erx_ns:mount({grant(), <<"media">>, rw}, <<"/own">>, [rw]),
-    {ok, Program} = erx_ns:change({bind, <<"/media/disk0">>, <<"/p">>, [ro]}, table()),
+    {ok, Program} = erx_ns:change({bind, <<"/media/disk0">>, <<"/p">>, [ro]}, table(), erx_ns_prim_stub),
     Marked = fun(Table) -> [Point || #{point := Point, nofollow := true} <- Table] end,
     ?assertEqual({[], [], []}, {Marked(table()), Marked(Program), Marked(at_use())}),
     persistent_term:put({erx, facets}, erx_facets:value(1, #{media => {?ERX_SERVICE_FILES, {Granted, <<"media">>, rw}},
@@ -617,7 +617,7 @@ a_media_facet_entry_follows_no_link() ->
 a_service_tree_entry_follows_no_link() ->
     ok = erx_ns:mount({facet, ntp}, <<"/ntp">>, [rw]),
     ok = erx_ns:bind(<<"/ntp">>, <<"/n">>, [ro]),
-    {ok, Program} = erx_ns:change({bind, <<"/ntp">>, <<"/p">>, [ro]}, table()),
+    {ok, Program} = erx_ns:change({bind, <<"/ntp">>, <<"/p">>, [ro]}, table(), erx_ns_prim_stub),
     Marked = fun(Table) -> [Point || #{point := Point, nofollow := true} <- Table] end,
     persistent_term:put({erx, facets}, erx_facets:value(1, #{ntp => {?ERX_SERVICE_FILES, {grant(), <<"ntp">>, rw}}})),
     ?assertEqual([], Marked(at_use())),

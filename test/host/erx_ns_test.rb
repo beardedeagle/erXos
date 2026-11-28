@@ -95,8 +95,8 @@ class ErxNsTest < Minitest::Test
               {ok, {mount_layout, Point, Rights, Place, Layout}}
           end;
     ERLANG
-    ["mounted({mount_app, Point, Rights}) ->\n", <<~'ERLANG']
-      mounted({mount_layout, Point, Rights, {Facet, Names}, Layout}) ->
+    ["mounted({mount_app, Point, Rights}, _Prim) ->\n", <<~'ERLANG']
+      mounted({mount_layout, Point, Rights, {Facet, Names}, Layout}, _Prim) ->
           maybe
               {ok, Grant} ?= erx_facets:file_grant(Facet, Rights),
               {ok, Fid} ?= erx_file_remote:open_fid(Grant, Names),
