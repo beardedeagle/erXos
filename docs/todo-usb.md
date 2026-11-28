@@ -35,11 +35,24 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   packet fewer than the TD sends, at the start of the data phase; the next CBW then STALLs,
   which fits all nine packets arriving and the first being consumed before the data phase
   rather than dropped as a toggle repeat (unconfirmed: the stick was lost before a
-  readback). Not yet tried on a first write: a second doorbell, and the data in another
-  pool buffer than the CBW's. A host test of the TRB form can pin the cause once found.
+  readback). Also not the cause, each on a first write: a read of the doorbell register
+  before and after its store (what the Raspberry Pi's Linux does on its non-coherent
+  PCIe, so that TRBs and data are visible before the doorbell arrives) together with the
+  data in another pool buffer than the CBW's; the SYNCHRONIZE CACHE that the raw window's
+  flush sends before the write (TEST UNIT READY in its place fails the same way); and the
+  TD's place in the 16-TRB ring (every earlier first write had its CBW at index 1, just
+  past the link; with the CBW at index 7 it fails the same way). The controller reports
+  the data TD done, 4096 bytes, within 1 ms of the CBW's completion. VL805 overfetch past
+  a segment's link and a Set TR Dequeue Pointer onto a link cannot reach a first write
+  whose TRBs sit mid-ring with no dequeue command before it. A second doorbell is still
+  untried on a first write. A host test of the TRB form can pin the cause once found.
   Board logs: `~/erxos-history/pi-stick-2026-11-27`,
   `~/erxos-history/pi-stick-write-2026-11-27`, `~/erxos-history/pi-stick-toggle-2026-11-27`,
-  `~/erxos-history/pi-stick-fix-2026-11-27` and `~/erxos-history/pi-stick-trb-2026-11-27`.
+  `~/erxos-history/pi-stick-fix-2026-11-27`, `~/erxos-history/pi-stick-trb-2026-11-27` and
+  `~/erxos-history/pi-stick-db-2026-11-27`.
+* [Low] USB, `erlang/apps/erx_usb/src/erx_usb_bot_core.erl`: a flush sends SYNCHRONIZE CACHE even when nothing was
+  written since the last one (the raw window flushes before the first write of a boot); FreeBSD's da driver makes
+  such a flush a no-op (sys/cam/scsi/scsi_da.c:3478-3490 at 95719d8a, DA_FLAG_DIRTY). Skip it when the medium is clean.
 * [Medium] USB, the Pi 4 stick after a write that is not answered: the bus answers `{shutdown, {reset_port,
   Rung, Reason}}` by resetting the device's port (design-usb.md, "Reattach"), but the stick does not come
   back: addressing after the reset fails with `{address, transaction_error}` and the drive shows `medium
