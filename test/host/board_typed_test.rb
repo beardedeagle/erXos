@@ -66,6 +66,7 @@ class BoardTypedTest < Minitest::Test
     end
 
     def boot = @boots << :boot
+    def alive? = @thread.alive?
 
     # Puts the time of the board's next timed reply, or nil, on reply once the board has
     # read everything sent to it and said everything it has to say until then.
@@ -216,6 +217,20 @@ class BoardTypedTest < Minitest::Test
     end
   end
 
+  # The stand-in board's shell whose reboot's ssh fails as the board reboots: by the time
+  # it returns, the board has printed the next boot's banner, so the walk reads ssh's end
+  # and that banner in one read.
+  class DroppedShell < Shell
+    def start_reboot(at:)
+      @asked += 1
+      @board.boot
+      Queue.new.tap { |reply| @board.idle(reply) }.pop
+      reader, writer = IO.pipe
+      writer.close
+      Erx::BoardRun::Ssh::Reboot.new(io: reader, waiter: Thread.new { Status.new(ok: false) }, until_at: at + 30)
+    end
+  end
+
   # The stand-in board's shell whose reboot's ssh cannot be started.
   class SpawnlessShell < Shell
     def start_reboot(at:)
@@ -301,6 +316,7 @@ class BoardTypedTest < Minitest::Test
     loop do
       ready = IO.select(ios, nil, nil, 0.005)&.first
       return ready if ready
+      raise 'the stand-in board stopped' unless @board.alive?
       next if reply.empty?
 
       ready = IO.select(ios, nil, nil, 0)&.first
@@ -411,6 +427,14 @@ class BoardTypedTest < Minitest::Test
                  said(walk, read)
     assert_equal 2, @board.typed.join.scan(Erx::BoardRun::CONSOLE_REBOOT).size
     assert_equal walk, Erx::BoardFiles.read_walk(File.join(@ran.fetch(0).directory, Erx::BoardFiles::WALK))
+  end
+
+  # The reboot's ssh fails in the same read as the next boot's banner: the walk reads the
+  # banner first, so it types no reboot on the console.
+  def test_a_reboot_ssh_that_fails_in_the_read_of_the_next_banner_types_nothing
+    walk, read, = walk(2, shell: DroppedShell)
+    assert_equal [%w[ended ended], [['measured'], ['measured']]], [walk.outcomes, statuses(read)], said(walk, read)
+    refute_includes @board.typed.join, Erx::BoardRun::CONSOLE_REBOOT
   end
 
   def test_the_walk_types_after_the_sessions_banner_in_either_order

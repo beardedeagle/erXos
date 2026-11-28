@@ -1909,29 +1909,29 @@ nothing else, and whose run the walk types.
 * **The walk types a typed entry's steps and asks each entry's reboot.**
   `BoardWalk` holds a typed entry's wait, the steps typed of it, whether
   its session's banner came, the tail and whether the latest reboot is
-  unanswered (`State`, `tools/lib/erx/board_walk.rb:87-90`), and its acts,
+  unanswered (`State`, `tools/lib/erx/board_walk.rb:86-94`), and its acts,
   each numbered, are a step to type, a reboot to ask over ssh and the
-  console's reboot (`Act`, `:72`). `BoardRun` does each act once
-  (`act`, `tools/lib/erx/board_run.rb:321`): it types a step through
+  console's reboot (`Act`, `:73`). `BoardRun` does each act once
+  (`act`, `tools/lib/erx/board_run.rb:329`): it types a step through
   `BoardConsole#type`, in pieces of `TYPE_PIECE` bytes `TYPE_PAUSE_SECONDS`
   apart (`tools/lib/erx/board_console.rb:148`), and starts the reboot's
-  ssh as a child (`Ssh#start_reboot`, `board_run.rb:152`), with
+  ssh as a child (`Ssh#start_reboot`, `board_run.rb:160`), with
   `ConnectTimeout` and `ServerAliveInterval` in its argument vector
-  (`:118`). `BoardConsole#read` waits on the console and on ssh's output
+  (`:120-122`). `BoardConsole#read` waits on the console and on ssh's output
   pipe together (`board_console.rb:127`), and the run reaps ssh once its
-  output ends or its deadline passes (`answered`, `board_run.rb:341`). A
+  output ends or its deadline passes (`answered`, `board_run.rb:350`). A
   failure, an ssh that could not be started among them, is
   `BoardWalk::RebootFailed`, stepped after the console's events of the
-  same read (`stepped`, `board_run.rb:310`), and the walk answers it with
+  same read (`stepped`, `board_run.rb:318`), and the walk answers it with
   the console's reboot only while no banner, nor the next entry's first
-  naming line, has come since the request (`board_walk.rb:116`). The
+  naming line, has come since the request (`board_walk.rb:122`). The
   walk's first reboot, before any entry, runs ssh to its end and types
-  `CONSOLE_REBOOT` when it fails (`reboot`, `board_run.rb:352`).
+  `CONSOLE_REBOOT` when it fails (`reboot`, `board_run.rb:361`).
   `BoardConsole` reports whole lines only, so a prompt never reaches the
   walk.
 * **A board walk's outcomes reach the disk only at its end.**
   `BoardRun#ended` writes `walk.json` as the walk ends
-  (`board_run.rb:361`). The import takes a bench set's log without it,
+  (`board_run.rb:370`). The import takes a bench set's log without it,
   judging each entry from its lines alone, and refuses a typed set's,
   whose entries end only where the walk says (`BoardRecord.import`,
   `UNWALKED`, `tools/lib/erx/board_record.rb:41`, `:184-191`).
@@ -2120,8 +2120,9 @@ Each requirement follows:
   resets. Every line naming the entry the walk has just ended, read before
   the next banner, is that boot's tail: the walk counts its bytes to that
   boot and reads it as nothing, and the entry's cells stay `timed_out`.
-  A line naming no entry, read then, is the tail's too: its name was
-  changed on its way back.
+  A line naming no entry, read then, is read as nothing too: its name
+  was changed on its way back, and its bytes go to the boot that claims
+  them next, as `BoardLog` places a line that names no entry.
   After a banner, a line naming an ended entry is a boot repeated, as for
   every set: the walk ends, and `BoardLog` finds the entry's naming lines
   on both sides of a banner and rejects its cells.
@@ -2131,10 +2132,14 @@ Each requirement follows:
   the console, typed in pieces as a step is, but only while no banner,
   nor the next entry's first naming line, has come since the reboot was
   asked: either shows the board has booted again, and a reboot typed then
-  would end the next entry's boot. ssh runs with `ConnectTimeout` and
-  `ServerAliveInterval`, so a board that does not answer, or stops
-  answering as it resets, fails it well within its deadline, and an ssh
-  that cannot be started has failed. `Ctrl-C` discards a damaged
+  would end the next entry's boot. ssh runs with `ConnectTimeout`,
+  `ServerAliveInterval` and `ServerAliveCountMax`, so a board that does
+  not answer, or stops answering as it resets, fails it well within its
+  deadline, and an ssh that cannot be started has failed. A session that
+  drops after the board took the reboot fails ssh too, before the next
+  banner, so the console's reboot is typed at a board that is resetting;
+  whether those bytes reach the next boot's shell is unverified, and if
+  they do, that entry ends early and is recorded so, never measured. `Ctrl-C` discards a damaged
   request and ends a program still running, so the console's `reboot`
   reaches the command shell after a lost line too; at the Erlang shell it
   is unverified, and if the board does not restart within the boot
@@ -2161,7 +2166,7 @@ hold for a typed entry, with these in place of its end deadline:
 | a wait's deadline passing | the entry has `timed_out`; the walk asks for the reboot and goes on as above |
 | a line naming no entry while it waits on a run | that run's, whose name was changed on its way: counted to the boot, read as nothing |
 | a line naming the entry it has just ended, before the next banner | that boot's tail: counted to it, read as nothing |
-| a line naming no entry, after it ended a typed entry and before the next banner | that boot's tail, whose name was changed on its way: counted, read as nothing |
+| a line naming no entry, after it ended a typed entry and before the next banner | read as nothing, its name changed on its way: its bytes go to the next boot that claims them |
 | the reboot's ssh failing, or not starting | it types the console's reboot if no banner, nor the next entry's first naming line, came since the reboot was asked; otherwise nothing |
 
 Any other banner, a later session banner of the same boot among them,

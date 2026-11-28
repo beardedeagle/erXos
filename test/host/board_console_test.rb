@@ -200,7 +200,6 @@ class BoardConsoleTest < Minitest::Test
     assert console.type("erx_peer_bench posix 4\r")
     assert_equal ['erx_peer', '_bench p', 'osix 4' + "\r"], board.written.map(&:first)
     assert_equal [Erx::BoardConsole::TYPE_PAUSE_SECONDS] * 2, pauses
-    assert_equal [8, 0.02], [Erx::BoardConsole::TYPE_PIECE, Erx::BoardConsole::TYPE_PAUSE_SECONDS]
   end
 
   # A quiet console's read is woken by the end of ssh's output, closes that pipe, and

@@ -265,7 +265,8 @@ class BoardRunTest < Minitest::Test
   def test_ssh_runs_an_argument_vector_in_batch_mode_without_checking_the_host_key_and_refuses_a_destination_it_could_take_as_an_option
     ssh = Erx::BoardRun::Ssh.new('root@board')
     options = %w[-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-                 -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -T -a -x
+                 -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5
+                 -o ServerAliveCountMax=3 -T -a -x
                  -o ClearAllForwardings=yes -o ControlMaster=no
                  -o ControlPath=none --]
     assert_equal [['ssh', *options, 'root@board', 'reboot'],

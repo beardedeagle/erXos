@@ -227,6 +227,9 @@ class BoardWalkTest < Minitest::Test
     assert_equal 1, early.map(&:act).uniq.count { |act| act&.kind == :console_reboot }
     late = typed_states([*run, line(Fuzz.banner(**Fuzz::BENCH_BUILD), at: 7), failed])
     assert_equal [:reboot, nil], acts(late).last
+    # The next entry's first naming line answers it too, its banner lost.
+    named = typed_states([*run, line("erx: bench: boot #{B}", at: 7), failed])
+    assert_equal [:reboot, nil], acts(named).last
   end
 
   # A name of no entry is read as nothing while a typed run is awaited and while the tail
@@ -254,7 +257,9 @@ class BoardWalkTest < Minitest::Test
     waits = TYPED_STEPS.sum { |steps| TYPED_SMALL.boot_seconds + (TYPED_SMALL.session_seconds * (steps.size + 1)) + TYPED_SMALL.end_seconds }
     bound = waits + TYPED_SMALL.return_seconds
     seen = Set.new
-    explore = lambda do |state, now, depth|
+    # answered: whether a banner, or a naming line of an entry other than the tail's (not of no entry), was
+    # stepped since the latest reboot was asked, read from the events, not the state.
+    explore = lambda do |state, now, depth, answered|
       assert_operator state.deadline, :<=, bound
       if state.ended?
         typed_events(now).each { |event| assert_same state, Walk.step(small, state, event) }
@@ -262,16 +267,21 @@ class BoardWalkTest < Minitest::Test
       end
       # A typed entry's deadline moves the walk on, so a quiet board ends it within three.
       assert_predicate((1..3).reduce(state) { |quiet, times| Walk.step(small, quiet, Walk::Quiet.new(at: times * 10**6)) }, :ended?)
-      next if depth.zero? || !seen.add?([state, now, depth])
+      next if depth.zero? || !seen.add?([state, now, depth, answered])
 
       typed_events(now).each do |event|
         after = Walk.step(small, state, event)
         assert_operator (after.act&.number || 0) - (state.act&.number || 0), :<=, 1
-        assert state.unanswered, 'a console reboot no reboot asked for' if after.act&.kind == :console_reboot && !after.act.equal?(state.act)
-        explore.call(after, event.at, depth - 1)
+        fresh = !after.act.equal?(state.act)
+        refute answered, 'a console reboot for a reboot the board answered' if fresh && after.act.kind == :console_reboot
+        kept = event.is_a?(Walk::Line) ? event.kept : nil
+        entry = kept&.kind == :naming && kept.name && small.names.index(kept.name)
+        named = entry && entry != state.tail
+        asked = fresh && after.act.kind == :reboot
+        explore.call(after, event.at, depth - 1, !asked && (answered || fresh || kept&.kind == :banner || named))
       end
     end
-    explore.call(Walk.start(small, at: 0), 0, 7)
+    explore.call(Walk.start(small, at: 0), 0, 7, true)
     assert_operator seen.size, :>, 500
   end
 end

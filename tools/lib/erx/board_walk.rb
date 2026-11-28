@@ -32,8 +32,9 @@ module Erx
   # ended, read before the next banner, are that boot's tail: counted to it, read as
   # nothing, and so are lines naming no entry, a name changed on its way. When the reboot's
   # ssh fails, the run says so with a RebootFailed event, and the walk asks for the
-  # console's reboot only if no banner came since the reboot was asked: a banner shows
-  # the board has booted again, and a reboot typed then would end the next entry's boot.
+  # console's reboot only if no banner, nor the next entry's first naming line, came since
+  # the reboot was asked: either shows the board has booted again, and a reboot typed then
+  # would end the next entry's boot.
   #
   # Each boot's bytes are held to the byte limit as BoardLog later slices them: a boot's own
   # bytes run to its last naming line, or the end line after it, and the bytes after that go
@@ -81,12 +82,15 @@ module Erx
     # running entry waits for (:session or :erlang, the banner its next step is typed after;
     # :run, the run's first naming line; :done, its done form), typed the steps typed of
     # it, session whether the boot's session banner came since its banner, act the latest
-    # act, tail the position of the ended entry whose boot is still the board's, and
-    # unanswered whether a reboot was asked and no banner, nor the next entry's first naming
-    # line, has come since.
+    # act, and tail the position of the ended entry whose boot is still the board's.
     State = Data.define(:phase, :position, :outcomes, :deadline, :bytes, :pending, :open, :seen, :ending, :returned,
-                        :wait, :typed, :session, :act, :tail, :unanswered) do
+                        :wait, :typed, :session, :act, :tail) do
       def ended? = phase == :ended
+
+      # Whether the latest act asked a reboot that no banner, nor the next entry's first
+      # naming line, has answered: both clear the tail the reboot set, and a console's
+      # reboot asked for it replaces the act.
+      def unanswered = !tail.nil? && act&.kind == :reboot
     end
 
     module_function
@@ -95,7 +99,7 @@ module Erx
     def start(plan, at:)
       State.new(phase: :waiting, position: 0, outcomes: Array.new(plan.names.size).freeze,
                 deadline: at + plan.deadlines.boot_seconds, bytes: 0, pending: 0, open: false, seen: nil, ending: nil,
-                returned: nil, wait: nil, typed: 0, session: false, act: nil, tail: nil, unanswered: false)
+                returned: nil, wait: nil, typed: 0, session: false, act: nil, tail: nil)
     end
 
     # The state after event. A typed entry's deadline passing times it out and the walk
@@ -107,19 +111,25 @@ module Erx
 
       if event.at >= state.deadline
         expired = expire(plan, state, event.at)
-        return expired.ended? || event.is_a?(Quiet) || event.is_a?(RebootFailed) ? expired : step(plan, expired, event)
+        return expired if expired.ended? || ends_with_expiry?(event)
+
+        return step(plan, expired, event)
       end
 
       case event
       in Stop(ending:) then finish(state, ending)
       in Quiet then state
-      in RebootFailed then state.unanswered ? state.with(act: act(state, :console_reboot), unanswered: false) : state
+      in RebootFailed then state.unanswered ? state.with(act: act(state, :console_reboot)) : state
       in Bytes(bytes:) then limited(plan, state.with(pending: state.pending + bytes)) || state.with(pending: state.pending + bytes)
       in Line(kept:, bytes:, at:)
         counted = count(plan, state, kept, bytes)
         limited(plan, counted) || read(plan, counted, kept, at)
       end
     end
+
+    # Whether event says no more than that time has passed once a deadline it showed has
+    # passed: a quiet console, or a reboot's failure the expiry has made moot.
+    def ends_with_expiry?(event) = event.is_a?(Quiet) || event.is_a?(RebootFailed)
 
     # The walk file's value of an ended state (BoardFiles::Walk).
     def walk(state, restored:)
@@ -187,7 +197,6 @@ module Erx
 
     def banner(plan, state, kept)
       identity = identity(kept)
-      state = state.with(unanswered: false)
       case state.phase
       in :waiting then state.with(seen: identity, session: false, tail: nil)
       in :returning then finish(state, 'returned', returned: returned(plan, identity))
@@ -209,7 +218,7 @@ module Erx
       outcomes[state.position] = 'ended_unseen' if state.phase == :running
       ((state.phase == :running ? state.position + 1 : state.position)...index).each { |skipped| outcomes[skipped] = 'not_run' }
       begun = state.with(phase: :running, position: index, outcomes: outcomes.freeze, deadline: at + plan.deadlines.end_seconds,
-                         seen: nil, tail: nil, unanswered: false)
+                         seen: nil, tail: nil)
       return typed_begun(plan, begun, at) if plan.typed?(index)
 
       form ? ended(plan, begun, at) : begun
@@ -259,7 +268,7 @@ module Erx
     def ended(plan, state, at, outcome: 'ended')
       outcomes = state.outcomes.dup
       outcomes[state.position] = outcome
-      after = plan.typed?(state.position) ? state.with(act: act(state, :reboot), wait: nil, session: false, tail: state.position, unanswered: true) : state
+      after = plan.typed?(state.position) ? state.with(act: act(state, :reboot), wait: nil, session: false, tail: state.position) : state
       if state.position == plan.names.size - 1
         after.with(phase: :returning, outcomes: outcomes.freeze, deadline: at + plan.deadlines.return_seconds)
       else
@@ -309,7 +318,7 @@ module Erx
       "#{waited}; a banner of another build, #{seen.build} index #{seen.index}, came: the board runs it until it is reset"
     end
 
-    private_class_method :expire, :count, :limited, :read, :banner, :named, :running_named, :typed_begun, :banner_read,
+    private_class_method :ends_with_expiry?, :expire, :count, :limited, :read, :banner, :named, :running_named, :typed_begun, :banner_read,
                          :typed_step, :act, :ended, :finish, :identity, :returned, :returned_said, :boot_deadline_said
   end
 end

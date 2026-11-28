@@ -136,6 +136,16 @@ configured; and `NativeBench` builds native_task's program beside `NativeTask`'s
   positional `[wanted, declared]` pairs, which a named value would read better as; a boot that timed out before
   its `CLOCK` line also notes that line's absence as a refusal; `test/host/erx_bench_hist_test.rb` writes its own `erx` stand-in beside
   `test/erlang/stand_in/erx.erl`. `xdomain-throughput` and `xdomain-stall` wait for their own design with G5's runs.
+* [Medium] benchmarks, the typed walk's console reboot after a dropped session
+  (`tools/lib/erx/board_walk.rb`, `RebootFailed`;
+  [design-bench.md](design-bench.md#the-program-rows-on-the-board)): when the board takes
+  the reboot and its ssh session drops before the exit status (ssh exits 255, with
+  `ServerAliveInterval` within about 15 s), no banner has come yet, so the walk types
+  `Ctrl-C`, `reboot` into a resetting board. Whether the bytes survive into the next boot's
+  console is unverified; if they do, the next entry is rebooted and recorded
+  `ended_unseen` or `not_run`. Tell "never reached the board" (connect timeout, refusal,
+  authentication) from "dropped after the command was sent", or type the console's reboot
+  only after a boot's worth of silence with no banner.
 * [Medium] benchmarks, the cycle probe on the board (`test/guest/native_bench/cycles.c`,
   [design-bench.md](design-bench.md#the-cycle-counter)): the probe runs on every image, QEMU's included; its
   board test is not run: the count times the counter's frequency within 2% of `/proc/sensors`'s `arm_clock`,

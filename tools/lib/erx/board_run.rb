@@ -93,7 +93,8 @@ module Erx
     # The ssh calls of a run: `ssh -o BatchMode=yes ... -T -- DEST reboot` and the read of
     # /proc/sensors/status, each an argument vector, never a shell line, within
     # DEADLINE_SECONDS. BatchMode makes ssh fail at once where it would ask for a password,
-    # which no one at the run answers; ConnectTimeout and ServerAliveInterval make it fail
+    # which no one at the run answers; ConnectTimeout and ServerAliveInterval, with its count
+    # pinned against the developer's configuration, make it fail
     # well within the deadline on a board that does not answer, or stops answering as it
     # resets. identity, a path, is handed to ssh as -i FILE -o
     # IdentitiesOnly=yes and never opened here; without it ssh uses the developer's own
@@ -102,6 +103,7 @@ module Erx
       DEADLINE_SECONDS = 30
       CONNECT_SECONDS = 10
       ALIVE_SECONDS = 5
+      ALIVE_COUNT = 3
       # How long a reboot's ssh, whose output has ended, is given to be reaped.
       REAP_SECONDS = 2
       SENSORS = '/proc/sensors/status'
@@ -116,19 +118,17 @@ module Erx
       # forwards nothing of the user's. The residual is in TODO.md's security residuals.
       SSH = [*%w[ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
                  -o GlobalKnownHostsFile=/dev/null], '-o', "ConnectTimeout=#{CONNECT_SECONDS}",
-             '-o', "ServerAliveInterval=#{ALIVE_SECONDS}", '-T', *SshHardening::OPTIONS].freeze
+             '-o', "ServerAliveInterval=#{ALIVE_SECONDS}", '-o', "ServerAliveCountMax=#{ALIVE_COUNT}", '-T',
+             *SshHardening::OPTIONS].freeze
 
       # A reboot asked over ssh, running: io, ssh's output, ends when it exits; until_at is
-      # its deadline on the run's clock. A reboot whose ssh could not be started has neither
-      # io nor waiter, and has failed at once.
+      # its deadline on the run's clock.
       Reboot = Data.define(:io, :waiter, :until_at) do
         # Whether ssh has exited or its deadline has passed at now.
-        def over?(now) = io.nil? || io.closed? || now >= until_at
+        def over?(now) = io.closed? || now >= until_at
 
         # Whether ssh ran the reboot: reaped once its output ended, stopped otherwise.
         def finish
-          return false if waiter.nil?
-
           io.close unless io.closed?
           return waiter.value.success? if waiter.join(REAP_SECONDS)
 
@@ -148,13 +148,21 @@ module Erx
       def reboot_argv = [*SSH, *@identity, '--', @dest, 'reboot']
       def sensors_argv = [*SSH, *@identity, '--', @dest, 'cat', SENSORS]
 
-      # The reboot asked as a child, at at on the run's clock (Reboot).
+      # A reboot whose ssh could not be started, and why: it has failed at once.
+      Unstarted = Data.define(:reason) do
+        def io = nil
+        def until_at = nil
+        def over?(_now) = true
+        def finish = false
+      end
+
+      # The reboot asked as a child, at at on the run's clock (Reboot, or Unstarted).
       def start_reboot(at:)
         stdin, output, waiter = @start.call(*reboot_argv)
         stdin.close
         Reboot.new(io: output, waiter: waiter, until_at: at + @deadline)
-      rescue SystemCallError
-        Reboot.new(io: nil, waiter: nil, until_at: at)
+      rescue SystemCallError => e
+        Unstarted.new(reason: e.message)
       end
 
       # Whether ssh ran the reboot.
@@ -308,10 +316,10 @@ module Erx
     # console's events of the same read, so a reboot an entry's end asks among them ends
     # the outstanding one first, and the failure read is always the latest request's.
     def stepped(plan, state, events, console, acted)
-      events.reduce([state, acted]) do |(now, done), event|
-        break [now, done] if now.ended?
+      events.reduce([state, acted]) do |(current, done), event|
+        break [current, done] if current.ended?
 
-        act(plan, BoardWalk.step(plan, now, event), console, done)
+        act(plan, BoardWalk.step(plan, current, event), console, done)
       end
     end
 
@@ -327,6 +335,7 @@ module Erx
       in :reboot
         @rebooting&.finish
         @rebooting = @shell.start_reboot(at: @clock.call)
+        say("bench: ssh could not be started: #{LineEscape.escape(@rebooting.reason)}") if @rebooting.is_a?(Ssh::Unstarted)
         [state, act.number]
       in :console_reboot
         typed = console.type(CONSOLE_REBOOT)
