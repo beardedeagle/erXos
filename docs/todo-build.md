@@ -156,27 +156,6 @@ configured; and `NativeBench` builds native_task's program beside `NativeTask`'s
   disposable task's gate, start, stop and join are written twice (`cycles.c`, `vm.c`'s `protect_faults`) and
   want one helper in `guest.c`; the fault branch has no seed (a trapping read in `MODE_CYCLES`), nor does the
   design's "system counter read twice" seed run on QEMU, where it would give exactly 1.000.
-* [Medium] benchmarks, the typed `posix` set's pipe cells ([design-bench.md](design-bench.md#the-program-rows-on-the-board)):
-  typed at root's session on QEMU's `raspi4b` under TCG, the program reports all four `pipe-rtt` cells, both
-  `poll-rtt` and both `pipe-stream` `failed`, "wrong result", in every entry of two walks
-  (`~/erxos-history/bench-typed-tcg-2026-11-28/attempt5/`). The same program, typed the same way at root's
-  session of the programs suite's image on QEMU `virt`, measures every one of those cells under HVF and under
-  TCG at four CPUs (`~/erxos-history/pipe-cells-2026-11-28/`), so neither the session, the tty nor TCG is the
-  cause: what differs is the `raspi4b` platform's image. Typed on `raspi4b` under TCG, the program names the
-  reason: `pipe failed with errno 12`, so root's session's pipe server refuses the pipe itself; every other
-  cell, thread creation and `mmap` included, measures (`~/erxos-history/pipe-cells-2026-11-28/raspi4b/`).
-  With the server naming the status, the refusal is no budget: every pipe cell fails with `ENFILE`, and the
-  session logs `status: limit, pipe_make: make_lane`, the first make of the pipe
-  (`~/erxos-history/pipe-cells-2026-11-28/raspi4b-2/`). On Fiasco a memory create answers `ERX_ELIMIT` when
-  the creating task's handle table holds every entry its limit allows
-  (`liberx/backend/core/handles.c`, `entries_grow`), and a domain's table is 64 entries
-  (`liberx/system/dom_boot_view.c`, `BOOT_CAP_LIMIT`). So root's session's handle table is full by the time
-  the program asks for its first pipe, after the `pcie`, `network` and `bt` domains, whose hardware QEMU's
-  `raspi4b` lacks, have restarted 18 times; root's session holds connections to two of them (`net`,
-  `bluetooth`), and nothing restarts on `virt`. Next: find what root's session keeps per connection to a
-  peer that restarts (its handles through `erx_connections` and the lane driver) and never closes, and fix
-  it at its class with a test that fails first; the session's handle count at boot and before the pipe
-  cells would settle it (whether `/proc` shows that count is not yet checked). Not yet run on the board.
 * [Low] benchmarks, the typed set's accelerator (`SystemBench::TypedSets`, `tools/erx`'s `board_deadline`,
   [design-bench.md](design-bench.md#the-program-rows-on-the-board)): `TypedSets#call` takes the accelerator that
   sets both the program's compiled run deadline and the laid set's, but a set handed to the walk with `--set DIR`
