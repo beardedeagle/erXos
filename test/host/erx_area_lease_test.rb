@@ -33,8 +33,9 @@ class ErxAreaLeaseTest < Minitest::Test
   PIXELS_CORE = 'erlang/apps/erx_win/src/erx_pixels_core.erl'
   TESTS = %w[test/erlang/erx_area_lease_tests.erl test/erlang/erx_pixels_tests.erl].freeze
   SUITES = '[erx_area_lease_tests, erx_pixels_tests]'
-  HARNESS_FUNCTIONS = 'take/3, give/1, map_lease/2, leases/0, peek/3, poke/3'
+  HARNESS_FUNCTIONS = 'closed/0, take/3, give/1, map_lease/2, leases/0, peek/3, poke/3'
   STUBS = <<~ERLANG
+    closed() -> erlang:nif_error(undef).
     take(_, _, _) -> erlang:nif_error(undef).
     give(_) -> erlang:nif_error(undef).
     map_lease(_, _) -> erlang:nif_error(undef).
@@ -90,7 +91,10 @@ class ErxAreaLeaseTest < Minitest::Test
     "an allocator that keeps the area's term" =>
       Mutant.new(file: PIXELS, catching_case: 'area_is_let_go_once_no_range_is_live_test',
                  anchor: '{Idle =/= [], State#state{areas = maps:without(Idle, Areas)}}.',
-                 replacement: '{Idle =/= [], State}.')
+                 replacement: '{Idle =/= [], State}.'),
+    "a destructor that leaves the area's capability in its slot" =>
+      Mutant.new(file: NIF, catching_case: 'unmapped_area_closes_its_capability_test',
+                 anchor: "\t(void)erx_cap_close((erx_cap_t){ .raw = area->slot });\n", replacement: '')
   }.freeze
 
   def test_seeded_faults_are_caught

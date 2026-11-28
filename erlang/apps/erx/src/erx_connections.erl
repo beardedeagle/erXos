@@ -685,10 +685,10 @@ inserted(#{domain_pid := DomainPid}, Peer, Port, Held) ->
 
 %% An introduced port ended by itself: a malformed frame or position, a signal past
 %% peer_held, erlang:disconnect_node/1, or its owner's end. ERTS has taken down the entry,
-%% if the port controlled one yet, and the driver's stop unmaps both sides (close/2 says
-%% when), so the agent tells the domain pid connection_lost with what ended it
-%% (lost_reason/1), in {map, Lost} while the entry was not yet up, once the connection's
-%% pixel area, if it has one, is unmapped too (let_go/5).
+%% if the port controlled one yet, and the driver's stop unmaps both sides and closes the
+%% three capabilities the open took (close/2 says when), so the agent tells the domain pid
+%% connection_lost with what ended it (lost_reason/1), in {map, Lost} while the entry was
+%% not yet up, once the connection's pixel area, if it has one, is unmapped too (let_go/5).
 %% A port the agent ended itself is no longer monitored, so it is never answered here.
 ended_itself(Env, Peer, Monitor, Port, Reason, Held) ->
     case Held of
@@ -717,9 +717,10 @@ lost_reason(_Reason) -> noconnection.
 %% connection_down: the port finishes, so every whole frame the peer published before the
 %% position it reads then is delivered, and then ends with the record's reason, which takes
 %% the peer's entry down and fires its links and monitors with it (edit 56); the driver's
-%% stop unmaps both sides; then the agent answers connection_unmapped, once the pixel area
-%% is unmapped too (let_go/5). About a peer it holds nothing for, one it never mapped or
-%% already lost, it answers at once, having nothing mapped. A port that ended by itself as
+%% stop unmaps both sides and closes the three capabilities the open took; then the agent
+%% answers connection_unmapped, once the pixel area is unmapped too (let_go/5). About a
+%% peer it holds nothing for, one it never mapped or already lost, it answers at once,
+%% having nothing mapped. A port that ended by itself as
 %% the record came is gone already: its end is not answered connection_lost, since
 %% connection_unmapped answers the record, and so does a connection whose connection_lost
 %% still waits for its area: the record's answer replaces it.

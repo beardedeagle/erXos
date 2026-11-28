@@ -152,7 +152,7 @@ class SystemDomainTest < Minitest::Test
     # that leaves its capabilities in their slots), or fewer cycles, each fails.
     churn = points.find { |point| point.fetch(:name) == 'connection-churn' }
     churn.fetch(:verify).call("#{Suite::CONNECTION_CHURN_ANSWER}\r\n")
-    [Suite::CONNECTION_CHURN_ANSWER.sub('[]', '[{21,{true,none,{error,limit}}}]'),
+    [Suite::CONNECTION_CHURN_ANSWER.sub('[]', '[{16,{true,none,{error,system_limit}}}]'),
      Suite::CONNECTION_CHURN_ANSWER.sub(Suite::CHURN_CYCLES.to_s, '2')].each do |line|
       assert_raises(Erx::Error) { churn.fetch(:verify).call("#{line}\r\n") }
     end

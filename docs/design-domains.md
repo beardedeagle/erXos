@@ -1852,7 +1852,8 @@ constraints:
    it holds with the peer's processes with `noconnection`, fails its
    pending spawns there, discards the entry's output queue and reports
    `nodedown`, ends every export toward the peer, unmaps both sides,
-   closes its three capabilities to the connection's objects, and tells
+   closes its three capabilities to the connection's objects, and its
+   pixel area's, if it has one, once nothing maps the area, and tells
    its domain pid `connection_lost` with the reason. The system
    connection is the exception: a runtime that finds it malformed halts
    its own domain, and the domain service learns of the end through the

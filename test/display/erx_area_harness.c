@@ -30,6 +30,9 @@
 #include <strings.h>
 
 static struct erx_area_lease *harness_taken[64];
+/* The capabilities erx_cap_close was given, in order, for closed/0. */
+static uint64_t harness_closed[64];
+static unsigned harness_nclosed;
 static struct {
 	uint64_t space, addr, bytes, mem, offset;
 	uint32_t prot, flags;
@@ -70,6 +73,14 @@ erx_vm_map(uint64_t space, uint64_t addr, uint64_t size, uint64_t mem, uint64_t 
 }
 
 int
+erx_cap_close(erx_cap_t cap)
+{
+	if (harness_nclosed < sizeof harness_closed / sizeof harness_closed[0])
+		harness_closed[harness_nclosed++] = cap.raw;
+	return (ERX_OK);
+}
+
+int
 erx_vm_release(uint64_t space, uint64_t addr, uint64_t size)
 {
 	if (space == ERX_CAP_SELF)
@@ -98,6 +109,19 @@ erx_area_harness_take(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 		return (enif_make_atom(env, "none"));
 	harness_taken[number % HARNESS_SLOTS] = lease;
 	return (enif_make_atom(env, "ok"));
+}
+
+/* closed() -> [Slot]: every capability closed so far, in order. */
+ERL_NIF_TERM
+erx_area_harness_closed(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+	ERL_NIF_TERM list = enif_make_list(env, 0);
+
+	(void)argc;
+	(void)argv;
+	for (unsigned i = harness_nclosed; i > 0; i--)
+		list = enif_make_list_cell(env, enif_make_uint64(env, harness_closed[i - 1]), list);
+	return (list);
 }
 
 /* give(Number) -> ok: the driver's return of the lease it took as Number. */

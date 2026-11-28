@@ -926,6 +926,22 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   Fiasco backend's destroy also removes the system domain's mapping was not checked; if it
   does not, the pages can be reused while still mapped. Make the unmap the signal: the
   finish (control command 2) or a synchronous close unmaps both sides before it answers.
+* [Medium] Runtime, `erx_connections.erl` (`connection_up/6`), `erx_area_nif.c` (`map_nif`):
+  a `connection_up` record's capabilities enter the domain's handle table when the record
+  arrives, but only the lane port's open, and the area's resource once mapped, own and close
+  them. Where no port opens they stay in their slots: an area `map/4` refuses (the three
+  lane capabilities and the area's), a value that is not an integer (`open_introduced/4`),
+  a word the driver's `lane_open_parse` cannot read, and a record the agent drops by its
+  guard. Each leaks up to four of the table's 64 entries until the domain restarts, after
+  which introductions answer `system_limit`. Fix by having the port's open be the first
+  thing done with a record (open, then map the area, then `accepted`, an area refusal
+  ending the port), and `map/4` take its slot on every refusal after decoding it.
+* [Low] Runtime, `erx_lane_drv.c` (`lane_start`): any process of a domain can open
+  `erx_lane` with handle numbers of its choosing, and the port closes the introduced form's
+  three at its end, the boot page's system-connection handles included, while `erx_area:map`
+  has a chokepoint making the agent its only caller. The authority is not new (the same open
+  maps those objects) and stays within the domain; a chokepoint for the driver's open, as
+  for the area's, would close it.
 * [Low] Runtime, `erx_event_table.h`: the system domain binds one connection sink per
   live domain, at most `ERX_EVENT_CONNECTIONS` (64), and nothing ties the manifest's
   `max_domains` to it, so creates past it, or earlier while slots stay unsettled, fail

@@ -23,6 +23,8 @@
  * The harness's NIF functions, defined in test/display/erx_area_harness.c,
  * and their entries in the NIF's function table.
  */
+ERL_NIF_TERM erx_area_harness_closed(ErlNifEnv *env, int argc,
+    const ERL_NIF_TERM argv[]);
 ERL_NIF_TERM erx_area_harness_take(ErlNifEnv *env, int argc,
     const ERL_NIF_TERM argv[]);
 ERL_NIF_TERM erx_area_harness_give(ErlNifEnv *env, int argc,
@@ -37,6 +39,7 @@ ERL_NIF_TERM erx_area_harness_poke(ErlNifEnv *env, int argc,
     const ERL_NIF_TERM argv[]);
 
 #define ERX_AREA_HARNESS_FUNCTIONS						\
+	{ "closed", 0, erx_area_harness_closed, 0 },			\
 	{ "take", 3, erx_area_harness_take, 0 },				\
 	{ "give", 1, erx_area_harness_give, 0 },				\
 	{ "map_lease", 2, erx_area_harness_map_lease, 0 },			\

@@ -12,11 +12,13 @@
  * Every term that refers to the area, every image erx_memdraw built over
  * it (erx_area.h) and every lease of it keeps the resource alive; the
  * destructor, which runs only once the last of them is gone, unmaps the
- * area and only then tells the agent {erx_area_unmapped, Tag}, so the
- * agent answers that the connection is unmapped only when nothing in the
- * runtime or in a program can reach the area's memory any more. The
- * capability stays in its slot, as the sides' do; the system domain
- * deletes the object with the connection.
+ * area, closes the area's capability, which connection_up passed into this
+ * domain for this connection alone, and only then tells the agent
+ * {erx_area_unmapped, Tag}, so the agent answers that the connection is
+ * unmapped only when nothing in the runtime or in a program can reach the
+ * area's memory any more, and the area leaves no entry in the domain's
+ * handle table; the system domain deletes the object with the connection
+ * (docs/design-domains.md, "Introduction and connection down", step 1).
  *
  * A lease (erx_area.h) lends one whole range of a writable area to one
  * program. Its decisions are erx_area_lease_core.c's; this file holds
@@ -99,6 +101,7 @@ area_dtor(ErlNifEnv *env, void *object)
 	area_t *area = object;
 
 	(void)erx_vm_release(ERX_CAP_SELF, area->addr, area->bytes);
+	(void)erx_cap_close((erx_cap_t){ .raw = area->slot });
 	(void)enif_send(env, &area->owner, area->tag_env,
 	    enif_make_tuple2(area->tag_env, atom_unmapped, area->tag));
 	enif_free_env(area->tag_env);

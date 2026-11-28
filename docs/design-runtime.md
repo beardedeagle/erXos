@@ -1889,8 +1889,11 @@ system domain's own. The library calls built on links and monitors keep stock's 
 for a node gone down (edit 64): a remote spawn returns a pid that exits
 with `noconnection`, `gen:call` exits `{nodedown, Node}`, `erpc` raises
 `{erpc, noconnection}` and `rpc:call` returns `{badrpc, nodedown}`. ERTS sends `nodedown` to the node's monitors as on a stock
-node, and `erx_connections` unmaps both sides, closes its three
-capabilities, and answers `connection_unmapped`, or, when this side ended
+node, and the lane driver's stop unmaps both sides and closes its three
+capabilities, which the port's open took, so a connection that ends leaves
+no entry in the domain's handle table; a pixel area's capability is closed
+by the area's destructor once it has unmapped the area
+([design-display.md](design-display.md#the-pixel-area)). `erx_connections` then answers `connection_unmapped`, or, when this side ended
 the connection, tells the domain pid `connection_lost` with the reason. The system
 domain deletes the connection's objects only once both parties have
 unmapped them or ended, never on a timer while a party lives

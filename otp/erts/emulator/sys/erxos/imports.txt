@@ -142,6 +142,17 @@ erx_cap_pass erx_thread_create erx_thread_start erx_space_stop erx_object_destro
 erx_mem_create erx_cap_close
 erx_pipe_wstart erx_pipe_wrun erx_pipe_rstart erx_pipe_rrun erx_pipe_rtake
 
+# erx_lane_drv.c alone, the lane driver: the close of the three capabilities a
+# connection_up passed into the domain, once the port's end has unmapped the sides
+# (docs/design-domains.md, "Introduction and connection down", step 1).
+[only_erx_lane_drv]
+erx_cap_close
+
+# erx_area_nif.c alone: the close of a connection's pixel area capability, once the
+# area's destructor has unmapped it (docs/design-display.md, "The pixel area").
+[only_erx_area_nif]
+erx_cap_close
+
 # erx_stdio_nif.c alone, hosted mode's console device: the only object of the runtime
 # that may use these for a host terminal.
 [only_erx_stdio_nif]

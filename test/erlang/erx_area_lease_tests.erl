@@ -53,6 +53,17 @@ unmapped(Tag) ->
     erlang:garbage_collect(),
     receive {erx_area_unmapped, Tag} -> ok after 1000 -> timeout end.
 
+%% The destructor has closed the area's capability by the time the agent hears the
+%% area is unmapped, so a connection's area leaves no entry in the domain's handle table
+%% (docs/design-domains.md, "Introduction and connection down", step 1).
+unmapped_area_closes_its_capability_test() ->
+    Slot = 77,
+    Tag = make_ref(),
+    {ok, _} = erx_area:map(Slot, ?PAGES * ?PAGE, read, Tag),
+    ?assertNot(lists:member(Slot, erx_area:closed())),
+    ?assertEqual(ok, unmapped(Tag)),
+    ?assert(lists:member(Slot, erx_area:closed())).
+
 lend_refusals_test() ->
     {Area, _} = area(write),
     {ReadOnly, _} = area(read),

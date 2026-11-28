@@ -394,12 +394,14 @@ module Erx
     CONNECTION_DOWN_START = /\A#{PROMPT}\{connection_down,/n
     # The pair's connection ended and introduced again CHURN_CYCLES times: peer disconnects
     # erts, the service lets the connection go, and the pair is introduced again. Each
-    # introduction passes three capabilities into each party's handle table, of
-    # BOOT_CAP_LIMIT (64) entries, so a party that does not close them when its port ends
-    # (docs/design-domains.md, "Introduction and connection down", step 1) fills its table
-    # within the cycles, and an introduction is refused. SdChurn lists each cycle that did
-    # not answer {true,none,ok}, with its number.
-    CHURN_CYCLES = 24
+    # introduction passes three capabilities into each party's handle table, so a party
+    # that leaves even one of them in its slot when its port ends (docs/design-domains.md,
+    # "Introduction and connection down", step 1) fills its table within the cycles, one
+    # more than the table's entries (BOOT_CAP_LIMIT, read from the domain library's source),
+    # and an introduction is refused. SdChurn lists each cycle that did not answer
+    # {true,none,ok}, with its number.
+    BOOT_VIEW = File.expand_path('../../../liberx/system/dom_boot_view.c', __dir__)
+    CHURN_CYCLES = Integer(File.read(BOOT_VIEW)[/^#define BOOT_CAP_LIMIT\t(\d+)u$/, 1]) + 1
     SERVICE_KILL_CHURN = "SdChurn=[{SdCi,SdCv}||SdCi<-lists:seq(1,#{CHURN_CYCLES})," \
                          'SdCv<-[{erpc:call(peer@erxos,erlang,disconnect_node,[erts@erxos],10000),SdNone(600),SdIntroAgain()}],' \
                          'SdCv=/={true,none,ok}]'
@@ -762,7 +764,7 @@ module Erx
           verify: ->(text) { raise Error, "the forged records gave #{text.inspect}" unless hostile.match?(text) } }.freeze,
         { name: 'connection-down', pattern: CONNECTION_DOWN_START, seconds: 180,
           verify: ->(text) { raise Error, "the connection went down as #{text.inspect}" unless down.match?(text) } }.freeze,
-        { name: 'connection-churn', pattern: CONNECTION_CHURN_START, seconds: 300,
+        { name: 'connection-churn', pattern: CONNECTION_CHURN_START, seconds: 900,
           verify: ->(text) { raise Error, "the pair's connection churned as #{text.inspect}" unless churn.match?(text) } }.freeze,
         { name: 'ignored-down', pattern: IGNORED_DOWN_START, seconds: 180,
           verify: ->(text) { raise Error, "the ignored connection_down gave #{text.inspect}" unless ignored.match?(text) } }.freeze,

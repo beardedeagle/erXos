@@ -88,11 +88,25 @@ uint32_t erx_lane_batch = ERX_LANE_BATCH_DEFAULT;
 /* -erx test_lane_hold: port_control 4 may hold a port's ring. */
 bool erx_lane_test_hold = false;
 
+/*
+ * A connection's three handles, which a port owns when connection_up passed them into this
+ * domain for one connection alone (docs/design-domains.md, "Introduction and
+ * connection down", step 1), which the port's end closes after unmapping the sides,
+ * so its stop is their one release and an introduced connection leaves no entry in
+ * the domain's handle table (open_owns). The system connection's are the boot
+ * page's for the runtime's life, and the system domain's side of one holds the
+ * domain library's, which it closes at the domain's end, so neither port owns them.
+ */
+typedef struct lane_caps {
+	uint64_t	 side, peer_side, peer_bell;
+} lane_caps_t;
+
 typedef struct lane_conn {
 	ErlDrvPort		 port;
 	Port			*prt;
 	uint32_t		 label;		/* the bell's, in the event table */
-	uint64_t		 peer_bell;
+	lane_caps_t		 caps;		/* the sides' and the peer's bell */
+	bool			 owns_caps;	/* the introduced form's: conn_free closes caps */
 	void			*own_side;	/* writable mapping of the own side */
 	const void		*peer_side;	/* read-only mapping of the peer's */
 	uint64_t		 own_bytes, peer_bytes;
@@ -166,7 +180,7 @@ port_decide(lane_conn_t *conn, const erx_lane_port_input_t *input, erx_lane_coun
 static void
 ring_peer(lane_conn_t *conn)
 {
-	if (erx_irq_trigger(conn->peer_bell) != ERX_OK)
+	if (erx_irq_trigger(conn->caps.peer_bell) != ERX_OK)
 		count(conn, ERX_LANE_COUNT_RING_FAILED);
 }
 
@@ -746,6 +760,18 @@ side_map(uint64_t mem, uint64_t bytes, uint32_t prot)
 	return (addr);
 }
 
+/* Closes each capability the port owns. */
+static void
+caps_close(const lane_caps_t *caps)
+{
+	const uint64_t each[] = { caps->side, caps->peer_side, caps->peer_bell };
+
+	for (size_t i = 0; i < sizeof(each) / sizeof(each[0]); i++)
+		if (each[i] != ERX_CAP_NULL)
+			(void)erx_cap_close((erx_cap_t){ .raw = each[i] });
+}
+
+/* Unmaps the sides, then closes what the port owns, then frees the rest. */
 static void
 conn_free(lane_conn_t *conn)
 {
@@ -753,6 +779,8 @@ conn_free(lane_conn_t *conn)
 		(void)erx_vm_release(ERX_CAP_SELF, (uint64_t)(uintptr_t)conn->own_side, conn->own_bytes);
 	if (conn->peer_side != NULL)
 		(void)erx_vm_release(ERX_CAP_SELF, (uint64_t)(uintptr_t)conn->peer_side, conn->peer_bytes);
+	if (conn->owns_caps)
+		caps_close(&conn->caps);
 	if (conn->out != NULL)
 		driver_free(conn->out);
 	if (conn->in != NULL)
@@ -768,7 +796,7 @@ conn_free(lane_conn_t *conn)
 
 /* A connection's values, from the open command. */
 typedef struct lane_open {
-	uint64_t	 side, peer_side, peer_bell;
+	lane_caps_t	 caps;
 	uint32_t	 label, out_size, in_size, peer_id;
 	uint32_t	 pid_number, pid_serial, ctl_slots;
 	const char	*peer_node;
@@ -821,7 +849,8 @@ lane_open_parse(const char *command, lane_open_t *open)
 		const erx_boot_info_t *const boot = erx_runtime_boot();
 		const erx_boot_connection_t *const sys = &boot->system_connection;
 
-		*open = (lane_open_t){ .side = sys->side.raw, .peer_side = sys->peer_side.raw, .peer_bell = sys->peer_bell.raw,
+		*open = (lane_open_t){ .caps = { .side = sys->side.raw, .peer_side = sys->peer_side.raw,
+			.peer_bell = sys->peer_bell.raw },
 			.label = sys->label, .out_size = sys->out_size, .in_size = sys->in_size, .peer_id = sys->peer,
 			.ctl_slots = sys->ctl_slots, .system = true };
 		open->peer_node = erx_runtime_system_node(&open->peer_node_len);
@@ -839,7 +868,7 @@ lane_open_parse(const char *command, lane_open_t *open)
 	for (size_t i = 0; i < count; i++)
 		if (!open_word(&at, i < 3 ? UINT64_MAX : UINT32_MAX, &words[i]))
 			return (false);
-	*open = (lane_open_t){ .side = words[0], .peer_side = words[1], .peer_bell = words[2],
+	*open = (lane_open_t){ .caps = { .side = words[0], .peer_side = words[1], .peer_bell = words[2] },
 		.label = (uint32_t)words[3], .out_size = (uint32_t)words[4], .in_size = (uint32_t)words[5],
 		.peer_id = (uint32_t)words[6], .peer_node = at, .peer_node_len = strlen(at), .table = table };
 	if (table) {
@@ -848,6 +877,17 @@ lane_open_parse(const char *command, lane_open_t *open)
 		open->ctl_slots = (uint32_t)words[9];
 	}
 	return (open->label != 0 && open->label < ERX_LABEL_SPLIT);
+}
+
+/*
+ * Whether the open owns its capabilities: only the introduced form, whose three
+ * connection_up passed into the domain for this connection alone. A command that does
+ * not parse owns the words it read, or none, which caps_close skips.
+ */
+static bool
+open_owns(const lane_open_t *open)
+{
+	return (!open->system && !open->table);
 }
 
 static bool
@@ -871,29 +911,32 @@ copy_name(char *into, const char *from, size_t len)
 static ErlDrvData
 lane_start(ErlDrvPort port, char *command, SysDriverOpts *opts)
 {
-	lane_open_t open;
-	lane_conn_t *conn;
-	const Atom *own;
-	const byte *name, *at;
-	size_t host_off;
+lane_open_t open = { 0 };
+lane_conn_t *conn;
+const Atom *own;
+const byte *name, *at;
+size_t host_off;
+ErlDrvData refusal = ERL_DRV_ERROR_BADARG;
 
-	(void)opts;
-	if (!lane_open_parse(command, &open))
-		return (ERL_DRV_ERROR_BADARG);
-	if (erts_this_node->sysname == NIL)
-		return (ERL_DRV_ERROR_BADARG);	/* the node is not alive */
-	own = atom_tab(atom_val(erts_this_node->sysname));
-	name = erts_atom_get_name(own);
-	at = memchr(name, (int)'@', (size_t)own->len);
-	if (at == NULL)
-		return (ERL_DRV_ERROR_BADARG);
-	conn = driver_alloc(sizeof(*conn));
-	if (conn == NULL)
-		return (ERL_DRV_ERROR_GENERAL);
-	memset(conn, 0, sizeof(*conn));
+(void)opts;
+if (!lane_open_parse(command, &open))
+	goto refused;
+if (erts_this_node->sysname == NIL)
+	goto refused;	/* the node is not alive */
+own = atom_tab(atom_val(erts_this_node->sysname));
+name = erts_atom_get_name(own);
+at = memchr(name, (int)'@', (size_t)own->len);
+if (at == NULL)
+	goto refused;
+refusal = ERL_DRV_ERROR_GENERAL;
+conn = driver_alloc(sizeof(*conn));
+if (conn == NULL)
+	goto refused;
+memset(conn, 0, sizeof(*conn));
+	conn->caps = open.caps;
+	conn->owns_caps = open_owns(&open);	/* from here conn_free closes them, failing or at the stop */
 	conn->port = port;
 	conn->prt = erts_drvport2port(port);
-	conn->peer_bell = open.peer_bell;
 	conn->label = open.label;
 	conn->out_size = open.out_size;
 	conn->in_size = open.in_size;
@@ -937,8 +980,8 @@ lane_start(ErlDrvPort port, char *command, SysDriverOpts *opts)
 	conn->in = erts_alloc_fnf(ERTS_ALC_T_DRV, conn->in_cap);
 	if (conn->own_bytes == 0 || conn->peer_bytes == 0 || conn->scratch.block == NULL || conn->in == NULL)
 		goto fail;
-	conn->own_side = (void *)(uintptr_t)side_map(open.side, conn->own_bytes, ERX_PROT_RW);
-	conn->peer_side = (const void *)(uintptr_t)side_map(open.peer_side, conn->peer_bytes, ERX_PROT_R);
+	conn->own_side = (void *)(uintptr_t)side_map(open.caps.side, conn->own_bytes, ERX_PROT_RW);
+	conn->peer_side = (const void *)(uintptr_t)side_map(open.caps.peer_side, conn->peer_bytes, ERX_PROT_R);
 	if (conn->own_side == NULL || conn->peer_side == NULL ||
 	    !erx_lane_writer_init(&conn->writer, conn->own_side, conn->peer_side, open.out_size) ||
 	    !erx_lane_reader_init(&conn->reader, conn->peer_side, conn->own_side, open.in_size))
@@ -949,6 +992,11 @@ lane_start(ErlDrvPort port, char *command, SysDriverOpts *opts)
 fail:
 	conn_free(conn);
 	return (ERL_DRV_ERROR_GENERAL);
+	/* The open takes the introduced form's capabilities: a refusal closes them at once. */
+refused:
+	if (open_owns(&open))
+		caps_close(&open.caps);
+	return (refusal);
 }
 
 void

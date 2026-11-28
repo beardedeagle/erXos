@@ -522,9 +522,9 @@ page size and a range that, with the one word `libmemdraw` may load past
 an image's rows, passes the area's end, so every word `libmemdraw` loads
 or stores in the image is aligned and inside the area; an image over the
 display's read-only mapping is never a destination. The image refers to
-the area, and the agent unmaps the area, and only then answers that the
-connection is unmapped or lost, when the last term that refers to it has
-been collected. `erx_winfs` opens a client's area when the
+the area, and the agent unmaps the area and closes its capability, and
+only then answers that the connection is unmapped or lost, when the last
+term that refers to it has been collected. `erx_winfs` opens a client's area when the
 client's grant is minted and drops it when the grant ends, and
 `erx_screen` collects its heap when a grant's windows end, so a
 connection's end is not held by garbage.
