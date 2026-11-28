@@ -65,11 +65,12 @@ module Erx
     # What a run of benchmark name on a machine of cpus CPUs, reading clock, asks: the
     # benchmark's cells in its boot, and the pair a native-set or posix run calibrates,
     # CPU 0 and the last, on more than one CPU when its threads are pinned.
-    def asked(name, cpus:, clock:, pinned: true)
+    def asked(name, cpus:, clock:, pinned: true, boot_name: nil)
       boot = BOOTS.fetch(name) { raise Error, "bench: #{name} has no peer counterpart" }
       pairs = CALIBRATED.include?(boot) && cpus > 1 && pinned ? [[0, cpus - 1]] : []
       BenchMeasurement::Asked.new(benchmarks: [NativeBench.wanted(BenchSuite.benchmark(name), boot: boot)],
-                                  clock: clock, pairs: pairs)
+                                  clock: clock, pairs: pairs,
+                                  arguments: [*arguments(name, cpus: cpus, pinned: pinned), *boot_name])
     end
 
     # The first line of compiler's own report of its version: how every system's record

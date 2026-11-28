@@ -168,7 +168,8 @@ module Erx
       split = pieces(line('wake-same-cpu'), piece_bytes: 230)
       near = pieces(MEASUREMENT.sealed(repeat_bucket(unsealed_line('wake-same-cpu'), 4000)), piece_bytes: 4096)
       PROFILES.keys.map { |operation| unsealed_line(operation) } + [[clock_line, *split].join("\n"), near.join("\n")] +
-        [unsealed_clock_line, unsealed_clock_line(frequency_hz: 1_000_000_000, increment: 41, wait_rounding: 1_000_000, pairs: []),
+        [unsealed_clock_line, unsealed_clock_line(arguments: ['posix', '4', BOARD_NAMES.first]),
+         unsealed_clock_line(frequency_hz: 1_000_000_000, increment: 41, wait_rounding: 1_000_000, pairs: []),
          unsealed_line('erlang-timer', frequency_hz: 1_000_000_000, status: 'failed', reason: 'a timer message did not come',
                                     counts: { 'lost' => 1, 'early' => 0, 'missed' => 3 }),
          unsealed_window_line, unsealed_longest_window_line, board_log,

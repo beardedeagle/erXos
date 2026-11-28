@@ -74,6 +74,11 @@ module Erx
     # The CLOCK line: one per boot, the guest's calibration (docs/design-bench.md, "A
     # benchmark", "The one clock"), which becomes the record's clock group.
     CLOCK_FIELDS = %w[clock frequency_hz increment read_cost wait_rounding cycles_per_tick pairs].freeze
+    # The CLOCK line's optional field: the words a harness started the guest with, which a
+    # guest started with none does not write (docs/design-bench.md, "The program rows on
+    # the board"). It is the run's, not the clock's, so the clock group never carries it.
+    ARGUMENTS = 'arguments'
+    MAX_ARGUMENTS = 8
     # Cycles per counter tick, the CPU's frequency over the counter's, is at most this.
     MAX_CYCLES_PER_TICK = 1000
     PAIR_FIELDS = %w[cpus before after].freeze
@@ -165,8 +170,12 @@ module Erx
 
     # What a boot asked of its guest: the benchmarks it runs (Wanted), in the order their
     # cells are recorded, the clock the environment reads, and the CPU pairs, lower
-    # first, that its two-CPU cells span. One CLOCK line serves every benchmark.
-    Asked = Data.define(:benchmarks, :clock, :pairs) do
+    # first, that its two-CPU cells span. One CLOCK line serves every benchmark. arguments
+    # are the words the boot's line gave the run, from the one function that makes the
+    # line, or nil for a guest started with none.
+    Asked = Data.define(:benchmarks, :clock, :pairs, :arguments) do
+      def initialize(benchmarks:, clock:, pairs:, arguments: nil) = super
+
       # The benchmark a line names, or nil.
       def find(name) = benchmarks.find { |wanted| wanted.benchmark.name == name }
 
@@ -192,6 +201,9 @@ module Erx
     def boot(lines, asked, timed_out: false, not_run: NOT_RUN)
       whole, broken = joined(lines)
       clocks, others = whole.partition { |text| line_of?(text, 'CLOCK') }
+      refusal = arguments_refusal(clocks, asked, timed_out: timed_out)
+      return refusal if refusal
+
       benches, trailing = with_windows(others)
       answers = benches.map { |text, windows| judged { asked_cell(cell(text, asked, windows: windows), asked) } } + broken
       answers << 'WINDOW lines are followed by no BENCH line' unless trailing.empty?
@@ -214,7 +226,26 @@ module Erx
 
     # Every cell asked asks, rejected for reason, with no samples: a boot whose lines the
     # host refuses whole, as a board's reader refuses an entry that booted twice.
-    def rejected(asked, reason:) = asked.cells.map { |entry| unreported(entry, asked, status: 'rejected', reason: reason) }
+    def rejected(asked, reason:, status: 'rejected')
+      asked.cells.map { |entry| unreported(entry, asked, status: status, reason: reason) }
+    end
+
+    # A boot that asked its run's arguments is judged whole or not at all: unless exactly
+    # one accepted CLOCK line reports exactly those arguments, every asked cell is
+    # rejected, or timed_out when no line reported them and the boot timed out first.
+    # That is a refusal of the run, not a missing calibration, which would keep another
+    # run's clock-independent failures and gaps in this one's record. nil when the boot
+    # asked no arguments or its run reported them.
+    def arguments_refusal(clocks, asked, timed_out:)
+      return if asked.arguments.nil?
+
+      reported = clocks.map { |text| judged { clock(text) } }.grep(Hash).filter_map { |group| group[ARGUMENTS] }
+      return if reported == [asked.arguments]
+
+      reason = reported.empty? ? 'the run did not report its arguments' : 'the run reported arguments other than its line'
+      status = reported.empty? && timed_out ? 'timed_out' : 'rejected'
+      { clock: nil, cells: rejected(asked, reason: reason, status: status), refused: [reason] }
+    end
 
     def line_of?(text, kind) = text.is_a?(String) && text.b.start_with?("#{kind} ")
 
@@ -284,8 +315,9 @@ module Erx
         need(group.fetch('clock') == asked.clock, 'field clock is not the clock the boot reads')
         need(group.fetch('pairs').map { |pair| pair.fetch('cpus') }.sort == asked.pairs.sort,
              'field pairs does not calibrate the pairs the boot asked for')
+        need(group[ARGUMENTS] == asked.arguments, 'field arguments is not what the boot gave its run')
       end
-      group
+      BenchRecord.frozen(group.except(ARGUMENTS))
     end
 
     # An asked cell, [wanted, declared], no single accepted line reported, with no samples.
@@ -394,7 +426,10 @@ module Erx
     end
 
     def clock_group(text)
-      fields = decode(text, kind: 'CLOCK', required: CLOCK_FIELDS, known: CLOCK_FIELDS, max_bytes: LINE_BYTES)
+      fields = decode(text, kind: 'CLOCK', required: CLOCK_FIELDS, known: [*CLOCK_FIELDS, ARGUMENTS], max_bytes: LINE_BYTES)
+      need(!fields.key?(ARGUMENTS) || (fields[ARGUMENTS].is_a?(Array) && fields[ARGUMENTS].size <= MAX_ARGUMENTS &&
+                                       fields[ARGUMENTS].all? { |word| word.is_a?(String) && !word.empty? }),
+           "field arguments is not at most #{MAX_ARGUMENTS} words")
       need(GUEST_CLOCKS.include?(fields['clock']), 'field clock is not a guest clock')
       need(frequency?(fields['frequency_hz']), 'field frequency_hz is not a frequency')
       need(fields['clock'] != 'monotonic' || fields['frequency_hz'] == MONOTONIC_HZ,
@@ -539,7 +574,7 @@ module Erx
     def need(valid, reason) = valid || raise(BenchRecord::Invalid, reason)
 
     private_class_method :measured, :judged, :verdict, :clock_free_failure?, :stripped, :refusing, :bench_cell,
-                         :clock_group, :decode, :line_of?, :with_windows, :sustained_cell, :window_sample, :asked_cell, :calibrated, :unreported, :handshake?, :quantized,
+                         :clock_group, :decode, :line_of?, :with_windows, :sustained_cell, :window_sample, :asked_cell, :calibrated, :arguments_refusal, :unreported, :handshake?, :quantized,
                          :parsed, :conditions, :tick?, :count?, :frequency?, :pairs, :cpu_pair?, :interval?, :ends?,
                          :parameter?, :counts, :detail, :histogram, :largest, :raw, :phases, :need
   end

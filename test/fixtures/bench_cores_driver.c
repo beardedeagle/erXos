@@ -392,8 +392,10 @@ print_lines(void)
 	if (erx_bench_line_cell(line, sizeof(line), &cell) != 0)
 		printf("%s\n", line);
 
+	static const char *const words[] = { "posix", "4", "0123456789abcdef0123456789abcdef" };
 	erx_bench_calibration_t clock = { .clock = "counter", .frequency_hz = 24000000, .increment = 1,
-		.read_cost = 2, .wait_rounding = 24, .cycles_per_tick_milli = 27778, .pairs = pairs, .npairs = 2 };
+		.read_cost = 2, .wait_rounding = 24, .cycles_per_tick_milli = 27778, .pairs = pairs, .npairs = 2,
+		.arguments = words, .narguments = 3 };
 	if (erx_bench_line_clock(line, sizeof(line), &clock) != 0)
 		printf("%s\n", line);
 	/*

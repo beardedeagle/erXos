@@ -53,6 +53,7 @@ class BenchGuestLinesTest < Minitest::Test
     assert_equal [20, 20], [expensive.summary.fetch('samples'), expensive.detail.fetch('raw').size]
     calibration = Erx::BenchMeasurement.clock(clock)
     assert_in_delta 27.778, calibration.fetch('cycles_per_tick'), 1e-9
+    assert_equal %w[posix 4 0123456789abcdef0123456789abcdef], calibration.fetch('arguments')
     assert_equal [[-40, 12], [-35, 15], nil, [-(1 << 63), (1 << 63) - 1]],
                  calibration.fetch('pairs').flat_map { |pair| pair.values_at('before', 'after') }
     assert_equal 'boundary ok', boundary

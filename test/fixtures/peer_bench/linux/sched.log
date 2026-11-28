@@ -12,5 +12,5 @@ WINDOW {"window":2,"thread":1,"iterations":3749511,"longest":3555917,"lost":40,"
 WINDOW {"window":2,"thread":2,"iterations":3217042,"longest":5902160,"lost":31,"waited":23713245} 94f40e71
 WINDOW {"window":2,"thread":3,"iterations":3030542,"longest":6153063,"lost":27,"waited":23801132} 12a5f0c6
 BENCH {"benchmark":"sched","operation":"share-equal","conditions":{"load":"idle","placement":"other-cpu","parameters":{"threads":4,"window-ms":1000},"clock":"counter","batch":1},"frequency_hz":24000000,"status":"measured","samples":3,"counts":{"lost":0,"early":0,"missed":0}} b9786710
-CLOCK {"clock":"counter","frequency_hz":24000000,"increment":1,"read_cost":1,"wait_rounding":1,"cycles_per_tick":"unknown","pairs":[{"cpus":[0,15],"before":[-2,2],"after":[-4,3]}]} c77e8df8
+CLOCK {"clock":"counter","frequency_hz":24000000,"increment":1,"read_cost":1,"wait_rounding":1,"cycles_per_tick":"unknown","pairs":[{"cpus":[0,15],"before":[-2,2],"after":[-4,3]}],"arguments":["sched"]} 8112a0ef
 erx: bench: done

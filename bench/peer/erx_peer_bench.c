@@ -119,6 +119,8 @@
 #define PIECE_BYTES	LINE_BYTES
 #endif
 #define MORE		"MORE "
+/* A boot's name, as a typed run is given it. */
+#define NAME_DIGITS	32
 _Static_assert(PIECE_BYTES > sizeof(MORE) - 1 && PIECE_BYTES <= LINE_BYTES,
     "a piece holds more than its MORE and fits a line");
 #define NS_PER_SECOND	UINT64_C(1000000000)
@@ -170,6 +172,14 @@ static unsigned cpus;
 static bool unpinned;
 static const char *benchmark;
 static size_t page_bytes;
+/*
+ * The words the run was given after the program's name, which its CLOCK line reports, and
+ * the boot's name a typed run is given last, or NULL (docs/design-bench.md, "The program
+ * rows on the board"): given one, the run brackets its lines with naming lines.
+ */
+static const char *const *given;
+static size_t ngiven;
+static const char *boot_name;
 
 static char line[LINE_BYTES];
 /* Each cell's histogram, which a line carries. */
@@ -195,6 +205,14 @@ peer_say(const char *text)
 {
 	fputs(text, stdout);
 	fflush(stdout);
+}
+
+/* The naming line of a typed run's boot, followed by form ("" or " done"). */
+static void
+peer_name_line(const char *form)
+{
+	if (printf("erx: bench: boot %s%s\n", boot_name, form) < 0 || fflush(stdout) != 0)
+		peer_fail("a line was not written");
 }
 
 /* Writes prefix and n bytes of text as one line. */
@@ -227,6 +245,8 @@ peer_print_line(size_t length)
 		peer_print_piece(MORE, line + at, n);
 		at += n;
 	}
+	if (boot_name != NULL)
+		peer_name_line("");
 	funlockfile(stdout);
 }
 
@@ -521,7 +541,7 @@ print_clock(const erx_bench_pair_t *pair, size_t npairs)
 	const erx_bench_calibration_t clock = { .clock = clock_name, .frequency_hz = clock_hz,
 	    .increment = reads.increment, .read_cost = reads.read_cost,
 	    .wait_rounding = (clock_hz + NS_PER_SECOND - 1) / NS_PER_SECOND, .cycles_per_tick_milli = 0,
-	    .pairs = pair, .npairs = npairs };
+	    .pairs = pair, .npairs = npairs, .arguments = given, .narguments = ngiven };
 
 	peer_print_line(erx_bench_line_clock(line, sizeof(line), &clock));
 }
@@ -2605,6 +2625,19 @@ static const struct {
 	{ "posix", posix_run, true },
 };
 
+/* Whether text is a boot's name: thirty-two lowercase hexadecimal digits. */
+static bool
+name_given(const char *text)
+{
+	size_t n = 0;
+
+	for (; text[n] != '/* The CPU count a posix run is given, 1 to 256, or 0 for any other argument. */
+'; n++)
+		if (!((text[n] >= '0' && text[n] <= '9') || (text[n] >= 'a' && text[n] <= 'f')))
+			return (false);
+	return (n == NAME_DIGITS);
+}
+
 /* The CPU count a posix run is given, 1 to 256, or 0 for any other argument. */
 static long
 cpus_given(const char *text)
@@ -2637,10 +2670,16 @@ main(int argc, char **argv)
 	for (size_t at = 0; argc >= 2 && at < count; at++)
 		if (strcmp(argv[1], benchmarks[at].name) == 0)
 			chosen = at;
-	/* A run given the CPU count takes it after the name, and "unpinned" after it. */
+	/*
+	 * A run given the CPU count takes it after the name, "unpinned" after it, and a
+	 * boot's name last.
+	 */
 	if (chosen < count && benchmarks[chosen].given_cpus) {
-		unpinned = argc == 4 && strcmp(argv[3], "unpinned") == 0;
-		wanted = unpinned ? 4 : 3;
+		wanted = 3;
+		unpinned = argc > wanted && strcmp(argv[wanted], "unpinned") == 0;
+		wanted += unpinned;
+		if (argc > wanted && name_given(argv[wanted]))
+			boot_name = argv[wanted++];
 	}
 	if (chosen < count && argc == wanted)
 		online = benchmarks[chosen].given_cpus ? cpus_given(argv[2]) : 1;
@@ -2648,7 +2687,8 @@ main(int argc, char **argv)
 #if !defined(ERX_PEER_ERXOS)
 		fputs("usage: erx_peer_bench nullcall|vm|wake|sched|xdomain\n", stderr);
 #endif
-		fputs("usage: erx_peer_bench posix CPUS [unpinned], CPUS from 1 to 256\n", stderr);
+		fputs("usage: erx_peer_bench posix CPUS [unpinned] [NAME], CPUS from 1 to 256, NAME 32 hex digits\n",
+		    stderr);
 		return (2);
 	}
 	if (!benchmarks[chosen].given_cpus)
@@ -2656,6 +2696,8 @@ main(int argc, char **argv)
 	if (online < 1 || online > 256 || page < 64)
 		peer_fail("the CPU count or the page size did not read");
 	benchmark = benchmarks[chosen].name;
+	given = (const char *const *)argv + 1;
+	ngiven = (size_t)argc - 1;
 	cpus = (unsigned)online;
 	page_bytes = (size_t)page;
 	/* A write to an echo that ended fails with EPIPE, which the run reports. */
@@ -2664,8 +2706,12 @@ main(int argc, char **argv)
 	alarm(ERX_PEER_RUN_DEADLINE_S);
 	clock_choose();
 	erx_bench_read_pairs(clock_read, read_pairs, READ_PAIRS);
+	if (boot_name != NULL)
+		peer_name_line("");
 	peer_say("erx: bench: timing\n");
 	benchmarks[chosen].run();
 	peer_say("erx: bench: done\n");
+	if (boot_name != NULL)
+		peer_name_line(" done");
 	return (0);
 }

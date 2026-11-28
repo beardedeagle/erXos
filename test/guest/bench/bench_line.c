@@ -333,6 +333,16 @@ erx_bench_line_clock(char *buf, size_t size, const erx_bench_calibration_t *cloc
 		close_value(&t, "}");
 	}
 	close_value(&t, "]");
+	if (clock->arguments != NULL) {
+		open_value(&t, "arguments", "[");
+		for (size_t i = 0; i < clock->narguments; i++) {
+			member(&t);
+			put(&t, "\"");
+			put(&t, clock->arguments[i]);
+			put(&t, "\"");
+		}
+		close_value(&t, "]");
+	}
 	return (finish(&t));
 }
 

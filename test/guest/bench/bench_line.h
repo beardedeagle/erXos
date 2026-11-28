@@ -114,6 +114,13 @@ typedef struct {
 	uint64_t cycles_per_tick_milli;
 	const erx_bench_pair_t *pairs;
 	size_t npairs;
+	/*
+	 * The words a harness started the guest with, after its name, written as the line's
+	 * arguments exactly as given; NULL for a guest started with none, whose line has no
+	 * such field. Each word is one the guest has already accepted, so none needs an escape.
+	 */
+	const char *const *arguments;
+	size_t narguments;
 } erx_bench_calibration_t;
 
 /*
