@@ -1451,7 +1451,7 @@ an_interrupt_pass_is_bounded_test() ->
 %% controller sets IMAN.IP, and with it ERDP's event handler busy bit (EHB), once its
 %% moderation counter is 0, EHB is clear and the event ring is not empty; setting IP loads
 %% the counter, and so does the core's IMAN write that clears IP, and a loaded counter
-%% reaches 0 at any later point; the line is asserted while IP is set (4.17.3, p. 293).
+%% reaches 0 at any later point; the line is asserted while IP is set (4.17.3, pp. 293-294).
 %% Each complete is the NIF's: it reads at most ?LEVEL_BATCH events and writes ERDP past
 %% them with EHB written 1, which clears it. IMAN.IE stays set. The platform's interrupt
 %% controller delivers an asserted line only while it is unmasked, masking it until the

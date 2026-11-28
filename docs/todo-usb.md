@@ -176,18 +176,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   so `{disabled, reset_disabled}` and `unsupported_speed` are reached by no case, and it checks no route or
   translator parameter of Address Device. With one external hub it cannot reach a hub given up while a port below it holds the
   turn and another hub could reset; `a_hub_given_up_keeps_its_childs_turn_test` covers that case alone.
-* [Medium] USB, the TRB ring form's contexts, settled from the xHCI specification before the board pass: a non-EP0
-  control endpoint takes index
-  2n + 1 (xHCI 4.5.1).
 * [Low] USB, a USB 3 root port after a disable (`erx_xhci_core`, port_operation/2): writing PORTSC's PED to disable a
   USB 3 port leaves it in the Disabled link state, which leaves only through a PLS write of RxDetect with LWS set
   (xHCI 1.2, 5.4.8, p. 406); the core writes no PLS, so the port stays dead until the controller restarts. Nor does
   the core issue a warm reset (WPR) for a port in SS.Inactive, so such a port also waits for a restart.
-* [Medium] USB, events left after a bounded interrupt pass (`erx_xhci_core`, drained/2; design-usb.md, "Completing"):
-  a pass that stops at `xhci_events_per_interrupt` acknowledges the line with events still on the ring, which a next
-  pass reads only if the controller raises the interrupt again. FreeBSD gets that by writing ERDP with its busy bit
-  (EHB) set (xhci.c:1191-1195); the TRB ring form's `complete/2` must publish ERDP the same way, stated in its design
-  with the xHCI section that requires it (not yet read) and covered by the model controller's test.
 * [Low] USB, the TRB ring form's design text (design-usb.md, "Two rules every ring keeps, on every controller"): it says a transfer that
   continues past the link sets the link's chain bit, but each control stage is a TD of one TRB (xHCI 4.11.2.2), so no
   TD of the form spans the link and the sequencer never sets it. design-device-dma.md's refusals list no answer for a command refused while another is

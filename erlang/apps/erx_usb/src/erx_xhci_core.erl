@@ -156,7 +156,10 @@ asks to `complete` again, and an empty one to `ack` the line, so a
 level-triggered line is left deasserted (4.17.2, p. 296). A pass stops
 once it has read `xhci_events_per_interrupt` events, two wraps of the
 event ring, where FreeBSD's poll stops too (xhci.c:1138, :1167-1176), and
-acknowledges the line; what is left waits for the next pass. The process
+acknowledges the line; what is left is read by the next pass, since each
+complete writes ERDP with its event handler busy bit, which clears it
+(5.5.2.3.3, p. 428), and the controller then interrupts again while its
+event ring is not empty (4.17.2, pp. 290-293; 5.5.2.2, p. 426). The process
 feeds the core no `interrupt` between a `complete` and its `{completed,
 Result}`, so passes never overlap.
 
@@ -1392,7 +1395,9 @@ tag(Inflight, N, S) when is_map_key(N, Inflight) -> tag(Inflight, N + 1, S);
 tag(_Inflight, N, _S) -> N.
 
 %% An endpoint's device context index: twice its number, plus one for IN,
-%% and EP0's 1 (xHCI 4.5.1).
+%% and EP0's 1 (xHCI 4.5.1, p. 96). A control endpoint takes twice its
+%% number plus one whatever its direction, but EP0 is the only one that
+%% reaches the core: a claimed pipe is bulk or interrupt (erx_usb_claim).
 dci(EpAddress) when EpAddress band ?ERX_USB_ENDPOINT_NUMBER_MASK =:= 0 -> ?EP0;
 dci(EpAddress) -> 2 * (EpAddress band ?ERX_USB_ENDPOINT_NUMBER_MASK) + direction(EpAddress).
 

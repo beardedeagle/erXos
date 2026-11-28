@@ -2062,7 +2062,13 @@ calls `erx_device:complete/2` until it answers `{ok, []}`, then
 acknowledges the line, so a level-triggered INTx line is not left
 asserted. A pass stops once it has read `xhci_events_per_interrupt`
 events, two wraps of the event ring, where FreeBSD's `xhci_interrupt_poll`
-stops (`xhci.c:1138`, `:1167-1176`), and acknowledges the line too. An
+stops (`xhci.c:1138`, `:1167-1176`), and acknowledges the line too.
+What it leaves is read by the next pass: each `complete/2` writes `ERDP`
+with its event handler busy bit (EHB), which clears it (xHCI 5.5.2.3.3,
+p. 428), and a controller sets `IMAN`'s interrupt pending again once its
+moderation counter is 0, EHB is clear and its event ring is not empty
+(4.17.2, pp. 290-293; 5.5.2.2, Table 5-39, p. 426), so the acknowledged
+line is asserted again. An
 interrupt before the controller runs is held, not
 acknowledged: a line the firmware left asserted, as the VL805's INTx
 may be, stays masked until the install has reset the controller, and
@@ -2428,7 +2434,11 @@ back is not the core's reading but the ledger's releases
 ([What the DMA check judges](#what-the-dma-check-judges)). The sequencer
 writes `ERDP`, at the ledger's consumer position, with the busy bit
 after the events a decision consumed, as FreeBSD does
-(`xhci.c:1193-1196`) and the event ring's rules ask (4.9.4, p. 181).
+(`xhci.c:1192-1196`) and the event ring's rules ask (4.9.4, p. 181).
+Writing the busy bit 1 clears it (5.5.2.3.3, p. 428), which lets the
+controller interrupt again for events still on the ring (5.5.2.2,
+Table 5-39, p. 426); a write that left it set would leave every later
+event unsignalled.
 
 **The event ring cannot fill.** A full event ring stops the controller's
 rings until software advances `ERDP` and costs an entry for the error
