@@ -13,6 +13,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   that text and moves with it.
 * [Low] fuzz drivers (`tools/fuzz/*.rb`): about ten drivers each declare their own `Fault` record;
   one shared definition would do.
+* [High] bluetooth, the echo cell's back-to-back Write Requests race the handler (`test/bt/peer/gatt_peer.py`
+  `exchange`, docs/design-bluetooth.md's stage 2 row): the peer sends two Write Requests of `rx` back to back and
+  expects the link to end, but `erx_gatt_server:arrive/3` can see an overlap only when the second arrives before the
+  handler has answered the first; on hvf-1cpu the echo's handler answers first, the server answers both writes
+  (Bumble logs two responses with no pending request), and the stage fails "the link stayed up 30 s" in each of two
+  runs. A server that answered the first before the second arrived is right by ATT, so the case needs a first request
+  whose answer waits on something the peer controls, or the row's outcome restated; until then the cell fails and its
+  seeded faults are not run.
 * [Medium] bluetooth, the registry registers behind the store's read (`erlang/apps/erx_bt/src/erx_bt_sup.erl`,
   `erx_bt_store`): `erx_bt_sup` starts `erx_bt_store`, whose `init/1` reads storage for up to `bt_store_timeout_ms`
   (5 s), before `erx_gatt_srv`, so the facet can answer `unavailable` for longer than `bt_attach_wait_ms` (also 5 s)
