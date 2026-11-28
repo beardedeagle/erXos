@@ -251,7 +251,7 @@ tree(Fat, Dir, Depth) ->
                                       %% the node the read before left.
                                       At = erlang:phash2(Name, 4096) + 1,
                                       {_, Reading} = both(Node, Node, At, Fat),
-                                      {_, Resumed} = both(Reading, Node, At + ?READ, Fat),
+                                      {_, Resumed} = both(Reading, Node, At + 4096, Fat),
                                       {Start, Restarted} = both(Resumed, Node, 0, Fat),
                                       {Again, _} = both(Restarted, Node, At, Fat),
                                       [{Name, Start}, {{at, Name}, Again}]

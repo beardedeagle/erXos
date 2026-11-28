@@ -247,6 +247,9 @@ a_read_from_a_chain_position_answers_as_a_fresh_read_test() ->
     Size = byte_size(expected(["sub", "Long File Name.dat"])),
     Links = length(long_chain(Image)),
     Looped = [long_relinked(Image, From, To) || From <- lists:seq(0, Links - 1), To <- lists:seq(0, From)],
+    %% And one that runs on past its size into hello.txt's chain, which ends.
+    {ok, Hello} = path(mounted(Image), [<<"hello.txt">>]),
+    Long = put16(Image, fat16_start(Image) + lists:last(long_chain(Image)) * 2, erx_fat:first(Hello)),
     Reads = [{Offset, Piece} || Piece <- [100, 1024, 1500], Offset <- lists:seq(0, Size, Piece)]
         ++ [{4000, 10}, {1000, 100}, {0, Size}, {Size - 1, 100}, {Size, 10}],
     [begin
@@ -263,7 +266,7 @@ a_read_from_a_chain_position_answers_as_a_fresh_read_test() ->
                                      Node
                              end
                      end, File, Reads)
-     end || Volume <- [Image | Looped]].
+     end || Volume <- [Image, Long | Looped]].
 
 %% FAT16 Image with the link of the From-th cluster of the long file's chain, counted
 %% from 0, aimed at its To-th.

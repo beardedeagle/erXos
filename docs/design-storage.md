@@ -2528,10 +2528,15 @@ chain's end proves the chain holds no loop, and from then on no read
 through the node checks; until then each check follows twice as many
 links as the one before, at least the read's own bound, so it refuses
 exactly what that bound refuses, and at most one more than the file's
-clusters. A file read in order is so proved loop-free within about the
-logarithm of its clusters' reads, its checks following at most about
-twice its chain in all, and a read through a positioned node answers
-exactly what a read through a fresh node answers.
+clusters. A check that follows the chain to where the file's size ends
+and finds it running on, or that meets its mark again past the read's
+bound, finds a chain no check will see end, and from then on each check
+follows only the read's own bound, what every check cost before. A file
+whose chain ends where its size says is so proved loop-free within about
+the logarithm of its clusters' reads, its checks following at most about
+twice its chain in all; no chain makes the checks cost more than twice
+the read's bound for more than about as many reads; and a read through a
+positioned node answers exactly what a read through a fresh node answers.
 
 A FAT image is untrusted input like any other: the boot sector, the FATs,
 the directories and the long-name chains are decoded with checked bounds,
