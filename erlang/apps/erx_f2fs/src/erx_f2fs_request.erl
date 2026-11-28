@@ -431,29 +431,35 @@ truncated(#{footer := #{ino := Ino}} = Inode, Size, Next, Volume, Blocks) ->
     end.
 
 %% A truncate's first move: the block holding Size rewritten with its bytes
-%% below Size and zeros past it, the size set exactly, when Size falls
-%% inside a block a slot holds, and always for an inline file, whose size
-%% lies in block 0 and which that write converts to blocks
-%% (docs/design-f2fs.md, "Directories"); else a setattr of the size alone.
+%% below Size and zeros past it, the size set exactly, when rewrites/5 says
+%% so; else a setattr of the size alone.
 sized(#{footer := #{ino := Ino}} = Inode, Size, Volume, Blocks) ->
     Block = Size div ?BLOCK_SIZE,
     Kept = Size rem ?BLOCK_SIZE,
-    Rewritten = fun() ->
-                        maybe
-                            {ok, Old} ?= old_block(Volume, Inode, Block, Blocks),
-                            Zeroed = <<(binary:part(Old, 0, Kept))/binary, 0:((?BLOCK_SIZE - Kept) * 8)>>,
-                            {ok, {write, Ino, [{Block, Zeroed}], {exactly, Size}, ok}}
-                        end
-                end,
-    Slot = case Inode of
-               #{inline_data := _} -> {ok, inline};
-               #{} when Kept =:= 0 -> {ok, boundary};
-               #{} -> erx_f2fs_core:slot(Volume, Inode, Block, Blocks)
-           end,
-    case Slot of
-        {ok, inline} -> Rewritten();
-        {ok, {_Nid, _Index, Address}} when Address =/= ?ERX_F2FS_NULL_ADDR -> Rewritten();
-        {ok, _BoundaryOrHole} -> {ok, {change, {setattr, Ino, #{size => Size}}, fun(ok) -> ok end}};
+    maybe
+        true ?= rewrites(Inode, Block, Kept, Volume, Blocks),
+        {ok, Old} ?= old_block(Volume, Inode, Block, Blocks),
+        Zeroed = <<(binary:part(Old, 0, Kept))/binary, 0:((?BLOCK_SIZE - Kept) * 8)>>,
+        {ok, {write, Ino, [{Block, Zeroed}], {exactly, Size}, ok}}
+    else
+        false -> {ok, {change, {setattr, Ino, #{size => Size}}, fun(ok) -> ok end}};
+        Other -> Other
+    end.
+
+%% Whether a truncate to Kept bytes into block Block rewrites that block:
+%% never at a block's start, where no byte of it stays, an inline file's
+%% size 0 included, which the setattr converts with no block; always for
+%% an inline file otherwise, whose size lies in block 0 and which that
+%% write converts to blocks (docs/design-f2fs.md, "Directories"); else
+%% when a slot holds the block.
+rewrites(_Inode, _Block, 0, _Volume, _Blocks) ->
+    false;
+rewrites(#{inline_data := _}, _Block, _Kept, _Volume, _Blocks) ->
+    true;
+rewrites(Inode, Block, _Kept, Volume, Blocks) ->
+    case erx_f2fs_core:slot(Volume, Inode, Block, Blocks) of
+        {ok, {_Nid, _Index, Address}} -> Address =/= ?ERX_F2FS_NULL_ADDR;
+        {ok, _Hole} -> false;
         Other -> Other
     end.
 

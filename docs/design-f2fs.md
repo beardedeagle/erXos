@@ -743,7 +743,11 @@ inode has `EXTRA_ATTR`; X, the inline xattr words, from
 them the address array, 923 - E - X words, and the inline area ([F 41],
 [F 48]). Every reader and writer of an inode asks it, so a flexible
 inline xattr size moves the address array and the inline area for every
-reader at once. erXos keeps E and X of an existing inode unchanged, and
+reader at once. erXos keeps E and X of an existing inode unchanged but
+for an inline directory's conversion ([Directories](#directories)):
+without `FLEXIBLE_INLINE_XATTR` and `INLINE_XATTR`, only `INLINE_DENTRY`
+reserved its X = 50 words, which held no xattr, so clearing the flag
+gives them to the address array. It
 gives a new inode E = 3 (`i_extra_isize` 12) on a volume with
 `INODE_CHKSUM`, E = 1 with `EXTRA_ATTR` alone and E = 0 without, as
 `mkfs.f2fs` does ([F 41]), and X = 0.

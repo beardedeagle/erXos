@@ -161,7 +161,7 @@ the block's index times 214 plus the slot, or its inline slot ([F 59]).
                    {data, block_addr | owner} | {file, inline | size | type} | {dir, dot} |
                    {space, no_free_section | full} | {mode, read_only} |
                    {sit, valid_bit | summary} | {file, unmapped} | {dir, entry} |
-                   {refused, enospc | enotsup | emlink | enametoolong} | {orphan, links} |
+                   {refused, enospc | emlink | enametoolong} | {orphan, links} |
                    erx_f2fs_codec:failure().
 -type blocks() :: #{non_neg_integer() => binary()}.
 -type result(Value) :: {ok, Value} | {need, [non_neg_integer()]} | {error, failure()}.
@@ -1340,7 +1340,15 @@ made(State0, {rename, Dir, Name, NewDir, NewName}, Time, Blocks) ->
              end,
     {ok, changed_inode(State5, Ino, fun(Moved) -> parented(stamped(Moved, [ctime], Time), {NewDir, NewName}) end)};
 made(State0, {setattr, Ino, Changes}, Time, Blocks) ->
-    {ok, changed_inode(dirty_inode(State0, Ino, Blocks), Ino, fun(Inode) -> attributed(Inode, Changes, Time) end)};
+    State1 = dirty_inode(State0, Ino, Blocks),
+    %% A size of 0 keeps no byte of an inline file, so it converts with no
+    %% block ("Directories"); a truncate to any other size rewrites its
+    %% block 0 through write/6, and a raise follows that truncate.
+    State2 = case {Changes, inode_of(State1, Ino)} of
+                 {#{size := 0}, #{inline_data := _} = Inline} -> addressed(State1, Ino, Inline);
+                 _ -> State1
+             end,
+    {ok, changed_inode(State2, Ino, fun(Inode) -> attributed(Inode, Changes, Time) end)};
 made(State0, {prune, Ino, From}, _Time, Blocks) ->
     pruned(dirty_inode(State0, Ino, Blocks), Ino, From, Blocks);
 made(State, {reap, Ino}, _Time, Blocks) ->
@@ -1536,7 +1544,7 @@ buckets_at(Level, DirLevel) -> 1 bsl min(Level + DirLevel, ?ERX_F2FS_DIR_BUCKETS
 bucket_blocks(Level) when Level < ?ERX_F2FS_DIR_WIDE_LEVEL -> ?ERX_F2FS_DIR_BUCKET_BLOCKS;
 bucket_blocks(_Level) -> ?ERX_F2FS_DIR_WIDE_BUCKET_BLOCKS.
 
-file_blocks_max(#{addresses := Addresses}) -> length(Addresses) + lists:sum([span(D) || D <- ?TREE_DEPTHS]).
+file_blocks_max(#{addresses := Addresses}) -> addressed_blocks(length(Addresses)).
 
 %% The first slot of a run of Run clear bits of Bitmap.
 free_run(Bitmap, Run) -> free_run(Bitmap, Run, 0, 0).
@@ -1905,14 +1913,14 @@ words less the extra attributes' and the inline xattr area's, which
 clearing INLINE_DATA leaves where they are ([F 48]).
 """.
 -spec max_size(erx_f2fs_codec:inode()) -> non_neg_integer().
-max_size(#{addresses := Addresses}) -> blocks_size(length(Addresses));
+max_size(#{addresses := Addresses}) -> addressed_blocks(length(Addresses)) * ?BLOCK_SIZE;
 max_size(#{inline_data := _, i_extra_isize := ExtraSize, inline_xattr := Xattr}) ->
-    blocks_size(?ERX_F2FS_ADDRS_PER_INODE - (ExtraSize + byte_size(Xattr)) div 4);
+    addressed_blocks(?ERX_F2FS_ADDRS_PER_INODE - (ExtraSize + byte_size(Xattr)) div 4) * ?BLOCK_SIZE;
 max_size(#{}) -> 0.
 
-%% The bytes a file of an address array of Slots slots and the five node
-%% trees addresses.
-blocks_size(Slots) -> (Slots + lists:sum([span(D) || D <- ?TREE_DEPTHS])) * ?BLOCK_SIZE.
+%% The file blocks an address array of Slots slots and the five node trees
+%% address.
+addressed_blocks(Slots) -> Slots + lists:sum([span(D) || D <- ?TREE_DEPTHS]).
 
 -doc """
 State with Node held by Grant (docs/design-f2fs.md, "The interface"):

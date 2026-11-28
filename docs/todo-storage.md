@@ -956,7 +956,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   fuzz target's write-back round trips. The conversions of inline files and directories are tested
   over inodes the volume tests plant on an erXos volume, not over a Linux-written image: an inline
   image in the oracle guest's set that fsck.f2fs checks after erXos rewrote and converted it is still
-  to write; nor does
+  to write, as are planted inodes with non-zero bytes past i_size, with INLINE_XATTR or on a
+  FLEXIBLE_INLINE_XATTR volume, and an unlink or a rename through an inline directory. Every change
+  to a Linux inline directory converts it first, so an unlink there on a full volume answers
+  `enospc`: the conversion takes a block before the reap frees any. The 923 - E - X count of an
+  inode's address array is written in the codec and in erx_f2fs_core:max_size/1, not by the one
+  layout function design-f2fs.md names; nor does
   a test drive a crafted i_links near 0xffffffff to emlink. Regression test still to write: a freed
   image inode in a NAT block the free nid scan has not reached, which only its pending mark keeps
   from a new inode until the commit

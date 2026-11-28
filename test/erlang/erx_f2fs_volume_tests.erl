@@ -1060,14 +1060,15 @@ a_write_makes_the_nodes_a_slot_needs_and_converts_inline_data_test() ->
 
 %% Linux's inline files, planted on an erXos volume, convert to blocks at
 %% their first content change (docs/design-f2fs.md, "Directories"): a write
-%% inside the inline bytes, one past block 0, a truncate and a raised size
-%% each leave the file's bytes as a block file holds them, block 0 its old
-%% bytes below the size and zeros after them, and a remount reads them back
-%% from the file's blocks, the inode inline no more.
+%% inside the inline bytes, one past block 0, a truncate, a raised size and
+%% an open with O_TRUNC each leave the file's bytes as a block file holds
+%% them, block 0 its old bytes below the size and zeros after them, and a
+%% remount reads them back from the file's blocks, the inode inline no
+%% more. The emptied file holds no block, only its inode.
 inline_files_convert_to_blocks_at_their_first_change_test_() ->
     {timeout, 600,
      fun() ->
-             Names = [<<"inside">>, <<"past">>, <<"cut">>, <<"raised">>],
+             Names = [<<"inside">>, <<"past">>, <<"cut">>, <<"raised">>, <<"emptied">>],
              {Base, Files} = made_on(fresh(), fun(Volume, Root) ->
                                                       [element(1, file(Volume, Root, N)) || N <- Names]
                                               end),
@@ -1088,14 +1089,18 @@ inline_files_convert_to_blocks_at_their_first_change_test_() ->
                                                    {Cut, _} = Open(<<"cut">>),
                                                    ok = erx_f2fs:setattr({node, Cut}, #{size => 4}, Volume),
                                                    {Raised, _} = Open(<<"raised">>),
-                                                   ok = erx_f2fs:setattr({node, Raised}, #{size => 20}, Volume)
+                                                   ok = erx_f2fs:setattr({node, Raised}, #{size => 20}, Volume),
+                                                   {ok, Emptied, _} = erx_f2fs:walk(Root, <<"emptied">>, Volume),
+                                                   {ok, _} = erx_f2fs:open(Emptied, ?ERX_P9_O_RDWR bor ?ERX_P9_O_TRUNC, Volume)
                                            end),
              Expected = [{[<<"cut">>], <<"hell">>},
+                         {[<<"emptied">>], <<>>},
                          {[<<"inside">>], <<"hello, WOrld">>},
                          {[<<"past">>], <<Hello/binary, 0:((5000 - byte_size(Hello)) * 8), "!">>},
                          {[<<"raised">>], <<Hello/binary, 0:64>>}],
              ?assertEqual(Expected, paths_on(After)),
-             ?assert(lists:all(fun(F) -> is_map_key(addresses, inode_on(After, F)) end, Files))
+             ?assert(lists:all(fun(F) -> is_map_key(addresses, inode_on(After, F)) end, Files)),
+             ?assertMatch(#{i_blocks := 1, i_size := 0}, inode_on(After, lists:last(Files)))
      end}.
 
 %% A Linux inline directory at i_dir_level 2, planted on an erXos volume

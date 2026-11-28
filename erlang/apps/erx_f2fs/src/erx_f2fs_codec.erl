@@ -1193,14 +1193,15 @@ check_inode_fields(#{feature := Feature} = Super, Nid,
 
 %% The rules that turn on the file type, i_mode's S_IFMT bits: it is one of
 %% F2FS's seven ([F 66]), a directory never has exactly one link ([F 69]),
-%% only a directory has inline dentries ([F 68]), and inline data obeys
+%% only a directory has inline dentries ([F 68]), and then no node, which
+%% its conversion to blocks would make its tree's, and inline data obeys
 %% check_inline_data. So an inode has at most one inline body.
 check_file_type(#{i_mode := Mode, i_links := Links, i_inline := Inline} = Inode, Nids) ->
     Type = Mode band ?ERX_F2FS_MODE_TYPE_MASK,
     require(lists:member(Type, ?FILE_TYPES), mode),
     require(Type =/= ?ERX_F2FS_MODE_DIR orelse Links =/= 1, links),
     require(Inline band ?ERX_F2FS_INLINE_DENTRY =:= 0 orelse
-                Type =:= ?ERX_F2FS_MODE_DIR,
+                (Type =:= ?ERX_F2FS_MODE_DIR andalso lists:all(fun(Node) -> Node =:= 0 end, Nids)),
             inline_dentry),
     case Inline band ?ERX_F2FS_INLINE_DATA of
         0 -> ok;
