@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # frozen_string_literal: true
 
-require_relative 'bench_record'
 require_relative 'bench_side_by_side'
 require_relative 'bench_suite'
 require_relative 'bench_system'
@@ -22,7 +21,7 @@ module Erx
   # written as it ends, so a boot that fails loses nothing before it and the session
   # goes on with the next. A session gives no verdict: its runs are set side by side.
   module BenchSession
-    # The systems that boot in QEMU; FreeBSD runs on the board only.
+    # The systems that boot in QEMU.
     SYSTEMS = %w[erxos l4re linux genode-hw].freeze
     ROUNDS = { 'landing' => 1, 'full' => 3 }.freeze
     # The accelerators a session may run under, the first that boots every system chosen.
@@ -113,8 +112,6 @@ module Erx
       raise Error, "bench: #{twice} is listed twice" if twice
 
       systems.each do |system|
-        raise Error, "bench: #{system} has no guest in QEMU; it runs on the board only" if
-          BenchRecord::SYSTEMS.include?(system) && !SYSTEMS.include?(system)
         raise Error, "bench: #{LineEscape.escape(system)} is not a system: #{SYSTEMS.join(', ')}" unless
           SYSTEMS.include?(system)
 

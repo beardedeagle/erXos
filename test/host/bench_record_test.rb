@@ -322,7 +322,7 @@ class BenchRecordTest < Minitest::Test
     assert_equal 'qemu-hvf-Mac16,10-4cpu-linux', environment('qemu-hvf', system: 'linux').name
     assert_equal 'qemu-tcg-Mac16,10-1cpu-l4re', environment('qemu-tcg', system: 'l4re', cpus: 1).name
     assert_equal 'qemu-det-erxos', environment('qemu-det', system: 'erxos', model: nil, cpus: 1).name
-    assert_equal 'pi4-4gb-freebsd', environment('pi4', system: 'freebsd', model: nil).name
+    assert_equal 'pi4-4gb-l4re', environment('pi4', system: 'l4re', model: nil).name
     assert_equal 'host-Mac16,10', environment('host', system: nil).name
     %w[qemu-hvf qemu-tcg qemu-det pi4].each do |kind|
       assert_match(/needs its system/, assert_raises(Erx::Error) { environment(kind, system: nil) }.message, kind)

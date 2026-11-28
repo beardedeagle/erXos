@@ -136,7 +136,6 @@ class BenchSessionTest < Minitest::Test
   def test_systems_are_refused_before_any_boot
     guests = [Guest.new('erxos')]
     refusal = ->(systems, profile: 'landing') { assert_raises(Erx::Error) { Session.plan(wake, systems: systems, profile: profile, guests: guests) }.message }
-    assert_match(/freebsd has no guest in QEMU/, refusal.call(%w[erxos freebsd]))
     assert_match(/plan9 is not a system/, refusal.call(%w[plan9]))
     assert_match(/linux has no guest/, refusal.call(%w[erxos linux]))
     assert_match(/twice/, refusal.call(%w[erxos erxos]))
