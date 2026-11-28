@@ -211,7 +211,10 @@ address space, a thread or a device's interrupt, and records the
 object's **generation**, a count that grows each time the root
 service frees an object's record. So when an object is destroyed,
 every handle to it answers `ERX_ESTALE`, its entry freed in whichever
-table holds it, and never names whatever object comes next. The handle's value also carries
+table holds it, and no service call through it reaches whatever
+object comes next; a device's interrupt rung directly through the old
+value can reach only a later interrupt object of the same domain
+once its entry is reused (FD1 of the Fiasco design). The handle's value also carries
 its entry's own generation, which a close advances, so a program that
 uses a number after its own close gets `ERX_ESTALE` too, even once the
 entry, reused first in, first out, names another object. Each entry

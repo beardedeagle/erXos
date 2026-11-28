@@ -262,7 +262,10 @@ the domain's task
 * **A destroyed object's handle names nothing.** Each entry records
   its object's generation, which a destroy advances, so every other
   holder's entry answers `ERX_ESTALE` and is freed before the destroy
-  answers, and never names the object that takes the record next.
+  answers, and no service call through it names the object that takes
+  the record next. An interrupt rung directly through a freed entry's
+  old value can reach only an interrupt object of the same domain that
+  later takes that entry (FD1).
 * **Handles flow only down.** A holder passes a handle from its own
   table only into a space it created
   ([chapter 8](08-kernel-interface.md#845-why-handles-flow-only-down)),
