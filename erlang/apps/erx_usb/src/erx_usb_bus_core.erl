@@ -151,7 +151,8 @@ End}}`. A pipe reset that fails gives its device's port up.
 
 A function's run is in one of four states: `running`; ended, with the
 pipes it has still to reset, the first of them in flight; held, with the
-time its restart is due and the end it answers; or `{unusable, Why}`. It
+time its restart is due, how it restarts and the name of the end it answers;
+or `{unusable, Why}`. It
 keeps the number of the instance last started. Every
 start carries its instance's number and the bus process echoes it in that
 instance's end and, for a hub function, in its reports, `{changed, Ref,
@@ -343,14 +344,15 @@ its functions' runs by interface.
 -doc """
 A claimed function's run: `running`; ended and with the addresses of its
 pipes still to reset, in order, the first of them in flight; ended past its
-restarts, held until its restart is due, with the end that restart answers;
+restarts, held until its restart is due, with how it restarts and the name of
+the end that restart answers;
 or ended unusable for good, with the function's reason; the number of the
 instance last started;
 and the times of its counted ends within the last
 `usb_function_restart_window_ms`, oldest first, at most
 `usb_function_restarts_max` of them.
 """.
--type run() :: #{state := running | {resetting, [byte(), ...]} | {held, ms(), term()} | {unusable, term()},
+-type run() :: #{state := running | {resetting, [byte(), ...]} | {held, ms(), port | pipes, term()} | {unusable, term()},
                  number := run_no(),
                  ends := [ms()]}.
 
@@ -474,9 +476,8 @@ event({function_ended, Ref, Interface, Run, Reason}, Now, State) ->
     function_ended(Ref, Interface, Run, Reason, Now, State);
 event({pipe_reset, Ref, Interface, Address, Result}, _Now, State) ->
     pipe_reset(Ref, Interface, Address, Result, State);
-event(expired, Now, State = #{hubs := Hubs, devices := Devices}) ->
-    Expired = lists:foldl(fun(Id, Acc) -> expire_hub(Id, Now, Acc) end, {[], State}, lists:sort(maps:keys(Hubs))),
-    lists:foldl(fun(Ref, Acc) -> release(Ref, Now, Acc) end, Expired, lists:sort(maps:keys(Devices))).
+event(expired, Now, State = #{hubs := Hubs}) ->
+    lists:foldl(fun(Id, Acc) -> expire_hub(Id, Now, Acc) end, {[], State}, lists:sort(maps:keys(Hubs))).
 
 %% Enumeration.
 
@@ -575,9 +576,9 @@ enumerated(set_interface, Ref, _Device, Result, _Now, State) ->
 enumerated(hub_descriptor, Ref, Device, Result, _Now, State) ->
     Hub = value(erx_usb_desc:hub(value(Result))),
     configure_endpoints(Ref, put_device(Ref, Device#{hub := Hub}, State));
-enumerated(configuring_endpoints, Ref, Device, Result, _Now, State) ->
+enumerated(configuring_endpoints, Ref, Device, Result, Now, State) ->
     ok = value(Result),
-    configured(Ref, Device, State).
+    configured(Ref, Device, Now, State).
 
 %% The value of a step's answer or decoding; a failure leaves through refuse/2, to be
 %% tried again: a transfer or a decoding may not fail the same way at the next attempt.
@@ -665,17 +666,18 @@ multi_tt(Functions) ->
 %% The device configured: its port `running`, its functions started and running,
 %% and a hub's ports added `off`. A device whose identity is, whole, the one its
 %% port's reset kept takes the runs carried over, each function not already unusable
-%% starting again as its next instance, with the ends it had counted; any other,
-%% a part answered otherwise or missing on either side, starts each function as
-%% instance 1, as any new device.
+%% starting again as its next instance, with the ends it had counted, one whose
+%% restart is held only once its hold fell due by Now; any other, a part answered
+%% otherwise or missing on either side, starts each function as instance 1, as any
+%% new device.
 configured(Ref, Device = #{port := {Id, N}, speed := Speed, route := Route, functions := Functions, hub := Hub,
                            identity := Identity, kept := Kept},
-           State0 = #{hubs := Hubs}) ->
+           Now, State0 = #{hubs := Hubs}) ->
     Before = case Kept of
                  #{identity := Identity, runs := KeptRuns} -> KeptRuns;
                  _Other -> #{}
              end,
-    Runs = maps:from_list([{Interface, next_run(maps:get(Interface, Before, none))}
+    Runs = maps:from_list([{Interface, next_run(maps:get(Interface, Before, none), Now)}
                            || #{interface := Interface} <- Functions]),
     State1 = put_device(Ref, Device#{runs := Runs, kept := none}, State0),
     State = case Hub of
@@ -691,11 +693,19 @@ configured(Ref, Device = #{port := {Id, N}, speed := Speed, route := Route, func
 
 %% A claimed function's run at its device's configuration, from the run its port kept
 %% for it, if any: a new function's first instance; a kept function, unless unusable,
-%% as its next instance, its counted ends kept.
-next_run(none) -> #{state => running, number => 1, ends => []};
-next_run(Run = #{state := {unusable, _Why}}) -> Run;
-next_run(Run = #{state := {held, _At, _End}}) -> Run;
-next_run(Run = #{number := Number}) -> Run#{state := running, number := Number + 1}.
+%% as its next instance, its counted ends kept. A function whose restart was held when
+%% its port was reset, and fell due by Now, takes the configuration as that restart:
+%% its end is counted, which the window admits since a hold falls due when the oldest
+%% counted end leaves it, and it starts as its next instance, so the end is never taken
+%% a second time on the device just configured. One not yet due stays held, and
+%% release/3 takes its end when it falls due.
+next_run(none, _Now) -> #{state => running, number => 1, ends => []};
+next_run(Run = #{state := {unusable, _Why}}, _Now) -> Run;
+next_run(Run = #{state := {held, At, _By, _Name}, number := Number, ends := Ends}, Now) when At =< Now ->
+    {admitted, Admitted} = admit_end(Ends, Now),
+    Run#{state := running, number := Number + 1, ends := Admitted};
+next_run(Run = #{state := {held, _At, _By, _Name}}, _Now) -> Run;
+next_run(Run = #{number := Number}, _Now) -> Run#{state := running, number := Number + 1}.
 
 %% A function's end (docs/design-usb.md, "A function's end" and "Failure handling").
 
@@ -719,41 +729,55 @@ function_ended(Ref, Interface, Run, Reason, Now, State) ->
 %% reset, starts the function again when fewer than usb_function_restarts_max of its
 %% ends fell in the last usb_function_restart_window_ms, by restart_by/2's way. Past
 %% them the restart is held until the oldest of them leaves the window, when
-%% release/3 takes the end again (docs/design-recovery.md, "Restarts are paced"); the
-%% hold is logged naming the end by end_name/1, since a function that ends on a
-%% failed transfer leaves no crash report of its own.
+%% release/3 takes it again (docs/design-recovery.md, "Restarts are paced"). The end
+%% is decided once, here: what follows keeps only its way and its name by
+%% end_name/1, never the end itself, which may carry what the function held; the
+%% hold is logged by that name, since a function that ends on a failed transfer
+%% leaves no crash report of its own.
 ended(Ref, Interface, {shutdown, {unusable, Why}}, Current, _Now, State0) ->
     State = put_run(Ref, Interface, Current#{state := {unusable, Why}}, State0),
     case [I || I := #{state := S} <- runs(Ref, State), not is_tuple(S) orelse element(1, S) =/= unusable] of
         [] -> fail_device(Ref, no_usable_function, final, State);
         [_ | _] -> {[], State}
     end;
-ended(Ref, Interface, End, Current = #{ends := Ends}, Now, State) ->
-    case admit(Ends, Now, ?ERX_USB_FUNCTION_RESTARTS_MAX, ?ERX_USB_FUNCTION_RESTART_WINDOW_MS) of
+ended(Ref, Interface, End, Current, Now, State) ->
+    take(Ref, Interface, restart_by(End, claimed(Ref, Interface, State)), end_name(End), Current, Now, State).
+
+%% Function Interface's end, its restart going By its port's or its pipes' reset and
+%% named Name, counted by the restart window: admitted, it restarts; refused, it is
+%% held until Until.
+take(Ref, Interface, By, Name, Current = #{ends := Ends}, Now, State) ->
+    case admit_end(Ends, Now) of
         {admitted, Admitted} ->
-            Claimed = #{pipes := Pipes} = claimed(Ref, Interface, State),
-            case restart_by(End, Claimed) of
-                port ->
-                    reset_port(Ref, Now, put_run(Ref, Interface, Current#{ends := Admitted}, State));
-                pipes ->
-                    reset_next_or_start(Ref, Interface, [Address || #{address := Address} <- Pipes],
-                                        Current#{ends := Admitted}, State)
-            end;
+            %% The end is taken: the run leaves any hold, as the instance that ended.
+            Taken = Current#{ends := Admitted, state := running},
+            restart(Ref, Interface, By, Taken, Now, State);
         {refused, Until} ->
             #{port := {Id, N}} = maps:get(Ref, maps:get(devices, State)),
-            {[{log, Id, N, {held, {function, Interface, end_name(End)}}}],
-             put_run(Ref, Interface, Current#{state := {held, Until, End}}, State)}
+            {[{log, Id, N, {held, {function, Interface, Name}}}],
+             put_run(Ref, Interface, Current#{state := {held, Until, By, Name}}, State)}
     end.
 
-%% Every held restart of device Ref that is due at Now, taken as its end again,
-%% which the window now admits. A restart that resets the port detaches the
-%% device, so each run is looked up again in turn, and one of a device gone is
-%% not due.
+restart(Ref, Interface, port, Taken, Now, State) ->
+    reset_port(Ref, Now, put_run(Ref, Interface, Taken, State));
+restart(Ref, Interface, pipes, Taken, _Now, State) ->
+    #{pipes := Pipes} = claimed(Ref, Interface, State),
+    reset_next_or_start(Ref, Interface, [Address || #{address := Address} <- Pipes],
+                        Taken, State).
+
+%% A function's end at Now counted by its restart window (admit/4).
+admit_end(Ends, Now) ->
+    admit(Ends, Now, ?ERX_USB_FUNCTION_RESTARTS_MAX, ?ERX_USB_FUNCTION_RESTART_WINDOW_MS).
+
+%% Every held restart of device Ref that is due at Now, taken again, which the
+%% window now admits. A restart that resets the port detaches the device, so each
+%% run is looked up again in turn, and one of a device gone is not due.
 release(Ref, Now, {Actions, State}) ->
-    Due = lists:sort([Interface || Interface := #{state := {held, At, _End}} <- runs(Ref, State), At =< Now]),
+    Due = lists:sort([Interface || Interface := #{state := {held, At, _By, _Name}} <- runs(Ref, State), At =< Now]),
     lists:foldl(fun(Interface, {Acc, S}) ->
                         case find_run(Ref, Interface, S) of
-                            Run = #{state := {held, _At, End}} -> then(Acc, ended(Ref, Interface, End, Run, Now, S));
+                            Run = #{state := {held, _At, By, Name}} ->
+                                then(Acc, take(Ref, Interface, By, Name, Run, Now, S));
                             _Gone -> {Acc, S}
                         end
                 end, {Actions, State}, Due).
@@ -977,17 +1001,29 @@ read(_Id, hub, _HubStatus, _Now, State) ->
     {[], State};
 read(Id, N, Status = #{connected := Connected}, Now, State) ->
     Port = port(Id, N, State),
-    {Actions, Moved} = case connection_changed(Status, Port) of
-                           true ->
-                               Arrival = case Connected of
-                                             true -> {settling, Now + ?ERX_USB_POWER_UP_DELAY_MS};
-                                             false -> empty
-                                         end,
-                               set_port(Id, N, Arrival, forget_kept(Id, N, State));
-                           false ->
-                               follow(Id, N, Port, Status, Now, State)
+    {Actions, Moved} = case {connection_changed(Status, Port), Connected} of
+                           {true, true} -> connected(Id, N, Port, Now, forget_kept(Id, N, State));
+                           {true, false} -> set_port(Id, N, empty, forget_kept(Id, N, State));
+                           {false, _} -> follow(Id, N, Port, Status, Now, State)
                        end,
     then(Actions, over_current(Id, N, Status, Moved)).
+
+%% A connection change that leaves something connected settles the port, unless the
+%% port holds the address-zero turn or has a port below its hub that does: then the
+%% port is given up, holding the turn until its hub has disabled it, since a device
+%% plugged in during the port's reset may have taken that reset and sit enabled at
+%% address zero, where the next port's reset would put a second device. The read
+%% queued after the change's clear finds the port disabled, and its retry settles
+%% what is connected as any arrival. The disable is sent even while the read shows
+%% the port resetting: a hub takes it in Resetting and ends the reset (USB 2.0,
+%% 11.5.1.4). A port that reads disconnected is out of Resetting, in Disconnected
+%% or Powered-off, the only states whose connection bit reads zero (11.24.2.7.1.1),
+%% and has no device to keep out of the way, so it gives the turn back at once.
+connected(Id, N, Port, Now, State) ->
+    case holds_turn_below(Port, State) of
+        true -> give_up(Id, N, connection_changed, retry, State);
+        false -> set_port(Id, N, {settling, Now + ?ERX_USB_POWER_UP_DELAY_MS}, State)
+    end.
 
 %% A connection change ends whatever the port kept for a reattach: what is connected
 %% now is a new device, never the one that asked for the reset.
@@ -1199,11 +1235,16 @@ occupant({enumerating, Ref, _Step}) -> [Ref];
 occupant({running, Ref}) -> [Ref];
 occupant(_Unoccupied) -> [].
 
-%% After every event: the turn, each hub's next operation and answer, and the
-%% earliest deadline.
+%% After every event: every held restart that is due taken, the turn, each hub's
+%% next operation and answer, and the earliest deadline. A restart falls due at its
+%% deadline; one that falls due while its device is enumerated again after a port
+%% reset is taken by the configuration itself (next_run/2). Taking every due one
+%% first means the deadline named is never in the past.
 
-settle(Now, Actions, State0) ->
-    {Granted, State1} = grant_turn(prune_waiting(State0)),
+settle(Now, Actions0, State0) ->
+    {Actions, Released} = lists:foldl(fun(Ref, Acc) -> release(Ref, Now, Acc) end, {Actions0, State0},
+                                      lists:sort(maps:keys(maps:get(devices, State0)))),
+    {Granted, State1} = grant_turn(prune_waiting(Released)),
     {Operations, State} = run_hubs(Now, State1),
     {State, Actions ++ Granted ++ Operations ++ deadline(State)}.
 
@@ -1288,7 +1329,7 @@ issue(Id, Target, Op, Hub) ->
     {[{port, Id, Target, Op}], Hub#{op := {Target, Op}}}.
 
 deadline(#{hubs := Hubs, devices := Devices}) ->
-    Held = [At || #{runs := Runs} <- maps:values(Devices), #{state := {held, At, _End}} <- maps:values(Runs)],
+    Held = [At || #{runs := Runs} <- maps:values(Devices), #{state := {held, At, _By, _Name}} <- maps:values(Runs)],
     case Held ++ [At || #{ports := Ports, power := Power} <- maps:values(Hubs),
                         At <- [A || {good_at, A} <- [Power]] ++ lists:flatmap(fun port_deadlines/1, maps:values(Ports))] of
         [] -> [];

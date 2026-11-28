@@ -35,8 +35,9 @@ class ErxUsbBusCoreTest < Minitest::Test
 
   SEEDS = [
     Seed.new(fault: 'a connection change with the port still connected not detaching the occupant',
-             anchor: 'true -> {settling, Now + ?ERX_USB_POWER_UP_DELAY_MS};',
-             replacement: 'true when Port =/= empty -> Port; true -> {settling, Now + ?ERX_USB_POWER_UP_DELAY_MS};',
+             anchor: 'false -> set_port(Id, N, {settling, Now + ?ERX_USB_POWER_UP_DELAY_MS}, State)',
+             replacement: 'false when Port =/= empty -> {[], State}; ' \
+                          'false -> set_port(Id, N, {settling, Now + ?ERX_USB_POWER_UP_DELAY_MS}, State)',
              catching: [3, 0, 0]),
     Seed.new(fault: "the address-zero turn released at the reset's end instead of the address",
              anchor: "holds_turn({recovering, _At, _Speed}) -> true;\n" \
@@ -125,12 +126,12 @@ class ErxUsbBusCoreTest < Minitest::Test
     Seed.new(fault: 'an end past the bound detaching its device instead of holding the next restart',
              anchor: "        {refused, Until} ->\n            \#{port := {Id, N}}",
              replacement: "        {refused, Until} when Until > 0 ->\n" \
-                          "            fail_device(Ref, {function, Interface, End}, retry, State);\n" \
+                          "            fail_device(Ref, {function, Interface, Name}, retry, State);\n" \
                           "        {refused, Until} ->\n            \#{port := {Id, N}}",
              catching: 'a_function_past_its_restarts_is_held_then_restarted_test'),
     Seed.new(fault: 'a held restart not started when the oldest end leaves the window',
-             anchor: 'lists:foldl(fun(Ref, Acc) -> release(Ref, Now, Acc) end, Expired',
-             replacement: 'lists:foldl(fun(_Ref, Acc) -> Acc end, Expired',
+             anchor: 'lists:foldl(fun(Ref, Acc) -> release(Ref, Now, Acc) end, {Actions0, State0},',
+             replacement: 'lists:foldl(fun(_Ref, Acc) -> Acc end, {Actions0, State0},',
              catching: 'a_function_past_its_restarts_is_held_then_restarted_test'),
     Seed.new(fault: 'every failure a final verdict, so a port given up is never tried again',
              anchor: 'disabled(Reason, retry, Now) -> {disabled, Reason, {retry, Now + ?ERX_USB_POWER_UP_DELAY_MS}}.',
@@ -198,16 +199,26 @@ class ErxUsbBusCoreTest < Minitest::Test
              replacement: "restart_by({shutdown, {reset_port_never, _Rung, _Why}}, _Claimed) -> port;",
              catching: 'a_port_reset_carries_the_runs_to_a_fresh_reference_test'),
     Seed.new(fault: 'a function kept across a port reset starting again as a first instance',
-             anchor: 'next_run(Run = #{number := Number}) -> Run#{state := running, number := Number + 1}.',
-             replacement: 'next_run(Run = #{number := _Number}) -> Run#{state := running, number := 1}.',
+             anchor: 'next_run(Run = #{number := Number}, _Now) -> Run#{state := running, number := Number + 1}.',
+             replacement: 'next_run(Run = #{number := _Number}, _Now) -> Run#{state := running, number := 1}.',
              catching: 'a_port_reset_carries_the_runs_to_a_fresh_reference_test'),
     Seed.new(fault: 'a request for a port reset not counted toward the restarts',
-             anchor: 'reset_port(Ref, Now, put_run(Ref, Interface, Current#{ends := Admitted}, State));',
-             replacement: 'reset_port(Ref, Now, put_run(Ref, Interface, Current, State));',
+             anchor: 'reset_port(Ref, Now, put_run(Ref, Interface, Taken, State));',
+             replacement: 'reset_port(Ref, Now, put_run(Ref, Interface, ' \
+                          'Taken#{ends := lists:droplast(maps:get(ends, Taken))}, State));',
              catching: 'a_port_reset_carries_the_runs_to_a_fresh_reference_test'),
+    Seed.new(fault: 'a taken end leaving its run held, so a released port reset carries the hold to the reattach',
+             anchor: 'Taken = Current#{ends := Admitted, state := running},',
+             replacement: 'Taken = Current#{ends := Admitted},',
+             catching: 'a_released_port_reset_starts_the_function_after_the_reattach_test'),
+    Seed.new(fault: 'a connection change on a port holding the address-zero turn handing it on before the port ' \
+                    'is disabled',
+             anchor: 'case holds_turn_below(Port, State) of',
+             replacement: 'case false of',
+             catching: 'a_replug_during_a_reset_keeps_the_turn_until_its_port_is_disabled_test'),
     Seed.new(fault: 'a request for a port reset past the restarts resetting the port at once',
              anchor: "        {refused, Until} ->\n            \#{port := {Id, N}}",
-             replacement: "        {refused, _Until} when element(1, element(2, End)) =:= reset_port ->\n" \
+             replacement: "        {refused, _Until} when By =:= port ->\n" \
                           "            reset_port(Ref, Now, State);\n" \
                           "        {refused, Until} ->\n            \#{port := {Id, N}}",
              catching: 'a_port_reset_past_the_restarts_is_held_test'),
@@ -225,8 +236,12 @@ class ErxUsbBusCoreTest < Minitest::Test
              replacement: REATTACH_REUSED,
              catching: [1, 0, 1]),
     Seed.new(fault: 'a connection change keeping what the port kept for a reattach',
-             anchor: 'set_port(Id, N, Arrival, forget_kept(Id, N, State));',
-             replacement: 'set_port(Id, N, Arrival, State);',
+             anchor: '{true, true} -> connected(Id, N, Port, Now, forget_kept(Id, N, State));',
+             replacement: '{true, true} -> connected(Id, N, Port, Now, State);',
+             catching: 'a_replug_before_the_port_reset_forgets_the_kept_device_test'),
+    Seed.new(fault: 'a disconnect read keeping what the port kept for a reattach',
+             anchor: '{true, false} -> set_port(Id, N, empty, forget_kept(Id, N, State));',
+             replacement: '{true, false} -> set_port(Id, N, empty, State);',
              catching: 'a_replug_before_the_port_reset_forgets_the_kept_device_test'),
     Seed.new(fault: "a port's reset left waiting past its deadline",
              anchor: "expire_port(Id, N, {resetting, At, _Phase}, Now, State) when At =< Now ->\n" \
@@ -238,7 +253,12 @@ class ErxUsbBusCoreTest < Minitest::Test
                     "command its predecessor left and its CBW lands as that write's data",
              anchor: "restart_by(_End, \#{driver := erx_usb_bot}) -> port;\n",
              replacement: '',
-             catching: 'a_bot_functions_replacement_starts_after_its_ports_reset_test')
+             catching: 'a_bot_functions_replacement_starts_after_its_ports_reset_test'),
+    Seed.new(fault: 'a hold that fell due during a reattach kept held at the configuration, so its end ' \
+                    'resets the port the device was just configured on',
+             anchor: "_Name}, number := Number, ends := Ends}, Now) when At =< Now ->\n",
+             replacement: "_Name}, number := Number, ends := Ends}, Now) when At =< Now, false ->\n",
+             catching: 'a_held_restart_due_in_a_reattach_is_that_restart_test')
   ].freeze
 
   def test_bus_core_cases_pass_under_eunit
@@ -265,7 +285,7 @@ class ErxUsbBusCoreTest < Minitest::Test
   # Why the case a seed names did not fail on it as it must, or nil when it did.
   def missed_because(seed, output, status)
     if status.success? then 'passed'
-    elsif !output.match?(/Failed: 1\./) then "did not fail exactly one case:\n#{output[-2000..]}"
+    elsif !output.match?(/Failed: 1\./) then "did not fail exactly one case:\n#{output.lines.last(40).join}"
     elsif seed.catching.is_a?(String) && !output.match?(/#{seed.catching}[^\n]*\*failed\*/) then 'failed another case'
     elsif output.match?(/no_such_function|undef/) then 'failed on an undefined function'
     end

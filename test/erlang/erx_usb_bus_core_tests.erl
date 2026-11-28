@@ -68,10 +68,15 @@
 %% one device ending together, either of them unusable.
 %% Past ?ATTEMPTS_MAX of them together, a port's fourth attempt within a minute can be
 %% held: one and three failures carry a device failing at every attempt until its port
-%% is held, then tried again once the window has passed (?HOLDING).
--define(DEPTHS, [{3, 0, 0}, {2, 1, 0}, {2, 0, 1}, {1, 1, 1}, {1, 0, 2}, {1, 3, 0}]).
+%% is held, then tried again once the window has passed; one and four ends carry a
+%% function whose fourth end within a minute, a request for a port reset, is held,
+%% then taken, and its run carried across the port's reset (?HOLDING).
+%% Four connects or disconnects, a replug during a port's reset with a device waiting
+%% on the other port among them, outgrow the walk's heap cap; that path is a trace case
+%% (a_replug_during_a_reset_keeps_the_turn_until_its_port_is_disabled_test).
+-define(DEPTHS, [{3, 0, 0}, {2, 1, 0}, {2, 0, 1}, {1, 1, 1}, {1, 0, 2}, {1, 3, 0}, {1, 0, 4}]).
 %% The depths whose walk must reach a hold.
--define(HOLDING, [{1, 3, 0}]).
+-define(HOLDING, [{1, 3, 0}, {1, 0, 4}]).
 %% The heap one depth's walk may take, about 1 GB.
 -define(WALK_HEAP_BYTES, (1 bsl 30)).
 %% Power-good times: the root's 10 units, the simulated hub's 50, each times 2 ms plus 20.
@@ -170,7 +175,7 @@ explore([Node | Rest], Seen, Held) ->
 holding({#{now := Now}, Core}) ->
     Ports = [P || P = {settling, At} <- maps:values(erx_usb_bus_core:ports(Core)), At > Now + ?POWER_UP_DELAY],
     Runs = [Run || #{runs := Runs} <- maps:values(erx_usb_bus_core:devices(Core)),
-                   Run = #{state := {held, _At, _End}} <- maps:values(Runs)],
+                   Run = #{state := {held, _At, _By, _Name}} <- maps:values(Runs)],
     Ports ++ Runs =/= [].
 
 %% The seen set holds each state's key by its 128-bit digest, a few words where the key
@@ -1152,6 +1157,26 @@ a_change_between_a_read_and_its_clear_is_not_lost_test() ->
     Again = settle(follow({stimulus, [1], dev2}, Clearing)),
     ?assertMatch({running, _}, port_of(Again, {root, 1})).
 
+%% Root port 1's device is unplugged and another plugged in while the port settles,
+%% before the root hub signals the change, and a device is plugged into port 2: port
+%% 1's reset completes on the new device, whose read shows a connection change with
+%% the port enabled. The port keeps the address-zero turn until its hub has disabled
+%% it, so port 2's reset never opens a second window (check_default_state/2, at every
+%% step), and both devices run in the end.
+a_replug_during_a_reset_keeps_the_turn_until_its_port_is_disabled_test() ->
+    Port1 = fun(Tag, Node) -> Port = port_of(Node, {root, 1}), is_tuple(Port) andalso element(1, Port) =:= Tag end,
+    Idle = fun(Node = {#{ops := Ops}, _Core}) -> Port1(settling, Node) andalso not is_map_key(root, Ops) end,
+    Settling = drive(follow({stimulus, [1], dev1}, trace_start()), Idle, fun(_) -> true end),
+    ?assert(Idle(Settling)),
+    Replugged = lists:foldl(fun follow/2, Settling,
+                            [{stimulus, [1], none}, {stimulus, [1], dev1}, {stimulus, [2], dev1}]),
+    Disabling = drive(Replugged, fun(Node) -> Port1(disabling, Node) end,
+                      fun({signal, {port_event, 1}}) -> false; (_) -> true end),
+    ?assertEqual({disabling, connection_changed, retry, true}, port_of(Disabling, {root, 1})),
+    Settled = settle(Disabling),
+    ?assertMatch({running, _}, port_of(Settled, {root, 1})),
+    ?assertMatch({running, _}, port_of(Settled, {root, 2})).
+
 a_connection_storm_stays_bounded_test() ->
     Toggle = fun(I, Node) ->
                      Thing = case I rem 2 of 0 -> none; 1 -> dev1 end,
@@ -1457,12 +1482,16 @@ back_as_another(Was, Is) ->
 
 %% A device replugged while its port waits for the reset a function asked for is a new
 %% device, even when it answers the same: the connection change forgets what the port
-%% kept.
+%% kept, whether its read finds the port connected or, the device unplugged and the
+%% read made before the replug, empty.
 a_replug_before_the_port_reset_forgets_the_kept_device_test() ->
     Running = settle(follow({stimulus, [1], dev1}, trace_start())),
     {running, Ref} = port_of(Running, {root, 1}),
     Reset = follow({finish, Ref, 0, reset_port}, Running),
     Back = {_, Core} = settle(follow({stimulus, [1], dev1}, follow({stimulus, [1], none}, Reset))),
+    Unplugged = {_, Empty} = settle(follow({stimulus, [1], none}, Reset)),
+    ?assertEqual(empty, port_of(Unplugged, {root, 1})),
+    ?assertMatch(#{{root, 1} := #{kept := none}}, erx_usb_bus_core:histories(Empty)),
     {running, New} = port_of(Back, {root, 1}),
     ?assertNotEqual(Ref, New),
     ?assertMatch(#{0 := #{number := 1, ends := []}}, runs(New, Core)).
@@ -1494,6 +1523,44 @@ a_port_reset_past_the_restarts_is_held_test() ->
     {Released, Reset} = erx_usb_bus_core:step(expired, Until, Held),
     ?assertEqual([{detach, Ref}, {deadline, Until + ?POWER_UP_DELAY}], Reset),
     ?assertEqual({settling, Until + ?POWER_UP_DELAY}, maps:get({root, 1}, erx_usb_bus_core:ports(Released))).
+
+%% A held request for a port reset, once released, is taken once: the device comes
+%% back under a fresh reference with its function started again as its next instance,
+%% not held a second time nor counted again at the configuration, and no deadline the
+%% core names is past (follow/2 checks each one).
+a_released_port_reset_starts_the_function_after_the_reattach_test() ->
+    Running = settle(follow({stimulus, [1], dev1}, trace_start())),
+    {running, Ref} = port_of(Running, {root, 1}),
+    Failed = lists:foldl(fun(End, Node) -> settle(follow({finish, Ref, 0, End}, Node)) end, Running,
+                         [failed, failed, failed]),
+    {_, HeldCore} = Held = follow({finish, Ref, 0, reset_port}, Failed),
+    #{0 := #{state := {held, Until, port, ?RESET_PORT}}} = runs(Ref, HeldCore),
+    Back = {_, Core} = settle(Held),
+    {running, New} = port_of(Back, {root, 1}),
+    ?assert(New > Ref),
+    ?assertMatch(#{0 := #{state := running, number := 5}}, runs(New, Core)),
+    #{0 := #{ends := Ends}} = runs(New, Core),
+    ?assertEqual(1, length([T || T <- Ends, T >= Until])).
+
+%% A restart held when a sibling's end resets the port, and falling due during the
+%% reattach, is satisfied by the reattach itself (docs/design-usb.md, "Reattach"): the
+%% fresh configuration is that restart, its end counted there, so the core does not reset
+%% the port a second time for an end the reset already answered. The composite's second
+%% function ends three times and then asks for a port reset, held until a minute after the
+%% first; a millisecond before then the first function asks for one too. The device comes
+%% back under the first fresh reference with both functions started as their next
+%% instances, each with its end counted.
+a_held_restart_due_in_a_reattach_is_that_restart_test() ->
+    Running = settle(follow({stimulus, [1], dev2}, trace_start())),
+    {running, Ref} = port_of(Running, {root, 1}),
+    Failed = lists:foldl(fun(_, Node) -> settle(follow({finish, Ref, 1, failed}, Node)) end, Running, [1, 2, 3]),
+    {_, HeldCore} = Held = follow({finish, Ref, 1, reset_port}, Failed),
+    #{1 := #{state := {held, Until, port, ?RESET_PORT}, number := 4}} = runs(Ref, HeldCore),
+    Back = {_, Core} = settle(follow({finish, Ref, 0, reset_port}, follow({expire, Until - 1}, Held))),
+    {running, New} = port_of(Back, {root, 1}),
+    ?assertEqual({device, element(2, Ref) + 1}, New),
+    ?assertMatch(#{0 := #{state := running, number := 2, ends := [_]},
+                   1 := #{state := running, number := 5, ends := [_ | _]}}, runs(New, Core)).
 
 %% The end that holds a restart is logged by name only (docs/design-log.md, "Reports
 %% carry no term"): a crash whose stack frame holds the keys a keyboard reported
