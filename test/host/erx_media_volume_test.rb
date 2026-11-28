@@ -29,11 +29,15 @@ class ErxMediaVolumeTest < Minitest::Test
   DRIVE = 'erlang/apps/erx_media/src/erx_media_drive.erl'
   TREE = 'erlang/apps/erx_media/src/erx_media_tree.erl'
   FAT = 'erlang/apps/erx_fat/src/erx_fat.erl'
+  FAT_DIR = 'erlang/apps/erx_fat/src/erx_fat_dir.erl'
 
   Fault = Data.define(:name, :path, :from, :to, :caught_by)
 
   # Each fault replaces one passage of a module; the case named in caught_by must fail.
   FAULTS = [
+    Fault.new(name: "a run the batch holds in part read from the medium alone", path: FAT_DIR,
+              from: '[false, true] -> overlaid(Under(First, Count), Held)', to: '[false, true] -> Under(First, Count)',
+              caught_by: 'a_run_reads_the_batch_and_the_medium_test'),
     Fault.new(name: 'max_heap_size given media_volume_bytes as words unconverted', path: MEDIUM,
               from: '?ERX_MEDIA_VOLUME_BYTES div erlang:system_info(wordsize)', to: '?ERX_MEDIA_VOLUME_BYTES',
               caught_by: 'each_volume_runs_under_its_memory_bound_and_ends_alone_test'),
@@ -102,7 +106,7 @@ class ErxMediaVolumeTest < Minitest::Test
               from: 'answered(erx_fat_plan:apply(Plan, RunMax,', to: 'answered(erx_fat_plan:apply(Plan, 1 + 0 * RunMax,',
               caught_by: 'a_sequential_mib_reaches_the_window_in_runs_test_/0-fun-1- (fat16.img)'),
     Fault.new(name: 'the ownership check skipped at a writable mount', path: VOLUME,
-              from: 'ok -> checked(Fat, State)',
+              from: 'ok -> checked(Fat)',
               to: 'ok -> erx_fat_alloc:writable(erx_fat:info(Fat))',
               caught_by: 'a_crossed_chain_mounts_read_only_test'),
     Fault.new(name: "the ownership check's stack filled past its places", path: FAT,
@@ -116,7 +120,7 @@ class ErxMediaVolumeTest < Minitest::Test
                   "    PerSector = ?SECTOR * 8 div Type,\n" \
                   "    lists:foreach(fun(Index) ->\n" \
                   "                          Values = [Entry band mask(Type) || <<Entry:Type/little>> <= " \
-                  "sector(Read, Start + Index)],\n" \
+                  "run(Read, Start + Index, 1)],\n" \
                   "                          [Fun(Cluster, Value) || {Cluster, Value} <- " \
                   "lists:enumerate(Index * PerSector, Values),\n" \
                   "                                                  Cluster >= 2, Cluster < Clusters + 2]\n" \
@@ -130,9 +134,9 @@ class ErxMediaVolumeTest < Minitest::Test
               caught_by: 'the_fat_is_read_in_runs_test_/0-fun-4-'),
     # A directory walk that lists the sectors of its whole chain before it reads an entry.
     Fault.new(name: "a directory's chain listed whole before it is read", path: FAT,
-              from: '    links_fold(Fat, data_cluster(Clusters, First), 1, Max, Fun, Acc).',
+              from: '    links_fold(Fat, data_cluster(Clusters, First), 1, Max, Fun, Acc, none).',
               to: "    {Listed, Total} = links_fold(Fat, data_cluster(Clusters, First), 1, Max,\n" \
-                  "                                 fun(Sector, Entries, L) -> [{Sector, Entries} | L] end, []),\n" \
+                  "                                 fun(Sector, Entries, L) -> [{Sector, Entries} | L] end, [], none),\n" \
                   "    {lists:foldl(fun({Sector, Entries}, A) -> Fun(Sector, Entries, A) end, Acc, " \
                   "lists:reverse(Listed)), Total}.",
               caught_by: 'the_largest_directory_is_walked_within_the_memory_bound_test_/0-fun-5-'),

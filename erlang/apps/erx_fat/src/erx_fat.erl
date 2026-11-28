@@ -5,9 +5,10 @@
 -moduledoc """
 The FAT server's read path (docs/design-storage.md, "Removable media: FAT", and
 docs/design-drives.md, "FAT"): one FAT16 or FAT32 volume of a drive, read through
-the function it is handed, which reads one 512-byte sector of the volume's
-placement. It holds no device and no process; the volume process
-(erx_media_volume) holds what mount/2 answers and runs each operation on it. Every
+the function it is handed, which reads a run of 512-byte sectors of the volume's
+placement, as many as mount/3 was told one call reads, at most 64 KiB. It holds no
+device and no process; the volume process (erx_media_volume) holds what mount/3
+answers and runs each operation on it. Every
 byte of the volume is untrusted input.
 
 * **The mount.** The boot sector's type is erx_fat_read:boot_sector/1's, the
@@ -37,7 +38,10 @@ byte of the volume is untrusted input.
 * **Reads.** A chain is followed from its first cluster as many steps as the read
   needs, at most as many as the volume has clusters, each link a cluster of the
   data area, and only the clusters the read answers are kept, so what a read holds
-  does not grow with its file; consecutive links in one FAT sector read it once. A
+  does not grow with its file. The FAT is read in runs from the sector of the
+  first entry a walk needs, so the links a run holds cost no read, and the data as
+  runs of the sectors that hold the bytes asked for, each stretch of them that lies
+  in a row one read. Nothing read is kept past the call that read it. A
   link out of the data area, an end of chain before the clusters needed and a read
   past more links than the volume has clusters are `does_not_read`, and so is a
   walk that meets a cluster twice by the read's last cluster: the walk goes on
@@ -68,7 +72,7 @@ throw, `{erx_fat, Finding}`, caught at each exported entry; anything else the re
 function raises propagates.
 """.
 
--export([mount/2, admission/2, info/1, layout/1, geometry/1, checked_clusters_max/0, check/1, check/3, root/1, walk/3, attr/1, list/2, read/4, key/1]).
+-export([mount/2, mount/3, sector_runs/1, admission/2, info/1, layout/1, geometry/1, checked_clusters_max/0, check/1, check/3, root/1, walk/3, attr/1, list/2, read/4, key/1]).
 -export([with_read/2, first/1, fold/4, entry_node/4, cluster_sectors/2, entry_slot/2, refreshed/2, with_contents/3,
          with_attributes/3]).
 -export_type([fat/0, fat_node/0, finding/0, refusal/0, read_sector/0, read_run/0, dir/0, event/0]).
@@ -108,12 +112,13 @@ function raises propagates.
 %% first cluster and its parent's, stays within an eighth of the bound: 16,384. The
 %% rest of the bound holds the volume's heap.
 -define(CHECK_PENDING_MAX, (?ERX_MEDIA_VOLUME_BYTES div 8 div 16)).
-%% The longest run of FAT sectors a pass of the check reads at once, a thirty-second
-%% of the volume's memory bound (64 KiB of 2 MiB) whatever its function would read.
+%% The longest run a read holds, of a file's data or of the FAT a walk or a pass of
+%% the check reads, a thirty-second of the volume's memory bound (64 KiB of 2 MiB)
+%% whatever its function would read.
 -define(RUN_MAX, (?ERX_MEDIA_VOLUME_BYTES div 32 div ?SECTOR)).
 
 -type read_sector() :: fun((non_neg_integer()) -> {ok, binary()} | {error, term()}).
-%% Count sectors of the volume from First, the check's reads of its FAT.
+%% Count sectors of the volume from First, one window request's worth at most.
 -type read_run() :: fun((First :: non_neg_integer(), Count :: pos_integer()) -> {ok, binary()} | {error, term()}).
 -type finding() :: not_its_volume | does_not_read | read_failed.
 %% Why admission refuses a volume, the boot sector's first failed rule.
@@ -126,7 +131,8 @@ function raises propagates.
 %% cluster. fat_start is the FAT the server reads, first_fat the first of the fats
 %% copies of fat_sectors each; fsinfo is FAT32's FSInfo sector when the boot sector
 %% names one in the reserved area.
--record(fat, {read :: read_sector(),
+-record(fat, {read :: read_run(),
+              run_max :: pos_integer(),
               type :: 16 | 32,
               per_cluster :: pos_integer(),
               fat_start :: pos_integer(),
@@ -180,9 +186,36 @@ from the boot sector and its FAT's second entry.
 """.
 -spec mount(read_sector(), non_neg_integer()) -> {ok, fat()} | {error, finding()}.
 mount(Read, Sectors) ->
-    case admission(Read, Sectors) of
+    mount(sector_runs(Read), Sectors, 1).
+
+-doc """
+mount/2 of a volume read through ReadRun, which reads at most RunMax sectors in one
+call: a file's data, as many of its sectors as lie in a row, and its chain's FAT
+are read in runs of that length, so a medium that costs a round trip a read, as a
+USB stick does, is not read a sector at a time.
+""".
+-spec mount(read_run(), non_neg_integer(), pos_integer()) -> {ok, fat()} | {error, finding()}.
+mount(ReadRun, Sectors, RunMax) ->
+    case guarded(fun() -> admit(ReadRun, RunMax, Sectors, run(ReadRun, 0, 1)) end) of
         {error, {not_its_volume, _Why}} -> {error, not_its_volume};
         Admitted -> Admitted
+    end.
+
+-doc """
+Read, a function that reads one sector, as a read_run(): Count sectors read one at
+a time, the first that does not answer 512 bytes the run's answer.
+""".
+-spec sector_runs(read_sector()) -> read_run().
+sector_runs(Read) ->
+    fun(First, Count) -> sectors_read(Read, First, First + Count, []) end.
+
+sectors_read(_Read, End, End, Got) ->
+    {ok, iolist_to_binary(lists:reverse(Got))};
+sectors_read(Read, Sector, End, Got) ->
+    case Read(Sector) of
+        {ok, <<_:?SECTOR/binary>> = Bytes} -> sectors_read(Read, Sector + 1, End, [Bytes | Got]);
+        {ok, _Short} -> {error, read_failed};
+        Error -> Error
     end.
 
 -doc """
@@ -192,7 +225,8 @@ doc that its boot sector fails, which the checker (erx_fat_check) reports.
 -spec admission(read_sector(), non_neg_integer()) ->
           {ok, fat()} | {error, {not_its_volume, refusal()} | does_not_read | read_failed}.
 admission(Read, Sectors) ->
-    guarded(fun() -> admit(Read, Sectors, sector(Read, 0)) end).
+    Runs = sector_runs(Read),
+    guarded(fun() -> admit(Runs, 1, Sectors, run(Runs, 0, 1)) end).
 
 -doc """
 What the volume's status shows of it: its type, label, serial, its dirty and
@@ -213,9 +247,9 @@ count of clusters and FAT32's FSInfo sector; with the function that reads the
 volume's sectors.
 """.
 -spec layout(fat()) -> erx_fat_alloc:layout().
-layout(#fat{read = Read, type = Type, first_fat = First, fats = Fats, fat_sectors = FatSectors,
+layout(#fat{read = Read, run_max = RunMax, type = Type, first_fat = First, fats = Fats, fat_sectors = FatSectors,
             clusters = Clusters, fsinfo = FsInfo}) ->
-    #{read => Read, type => Type, fat_start => First, fats => Fats, fat_sectors => FatSectors,
+    #{read => Read, run_max => RunMax, type => Type, fat_start => First, fats => Fats, fat_sectors => FatSectors,
       clusters => Clusters, fsinfo => FsInfo}.
 
 -doc """
@@ -281,12 +315,36 @@ read(#fat_node{first = First, size = Size}, Offset, Count, Fat = #fat{per_cluste
                     End = min(Size, Offset + Count),
                     Skip = Offset div Bytes,
                     Chain = clusters(Fat, First, Skip, (End - 1) div Bytes + 1 - Skip),
-                    Data = iolist_to_binary([cluster(Fat, Cluster) || Cluster <- Chain]),
-                    binary:copy(binary:part(Data, Offset - Skip * Bytes, End - Offset))
+                    %% Only the sectors that hold the bytes asked for, from the chain's
+                    %% From-th sector to its To-th.
+                    From = (Offset - Skip * Bytes) div ?SECTOR,
+                    To = (End - Skip * Bytes - 1) div ?SECTOR,
+                    Data = iolist_to_binary([run(Fat#fat.read, Start, Sectors)
+                                             || {Start, Sectors} <- data_runs(Fat, Chain, From, To)]),
+                    binary:copy(binary:part(Data, (Offset - Skip * Bytes) rem ?SECTOR, End - Offset))
             end).
 
+%% The From-th to the To-th sectors of the clusters of Chain, counted from the first
+%% cluster's first sector, as runs {Start, Count} of contiguous sectors of at most
+%% the volume's run_max each, in order.
+data_runs(Fat = #fat{per_cluster = PerCluster, run_max = Max}, Chain, From, To) ->
+    Pieces = [{cluster_start(Fat, Cluster) + max(From - I * PerCluster, 0),
+               min(To - I * PerCluster, PerCluster - 1) - max(From - I * PerCluster, 0) + 1}
+              || {I, Cluster} <- lists:enumerate(0, Chain)],
+    lists:reverse(lists:foldl(fun(Piece, Runs) -> joined(Piece, Runs, Max) end, [], Pieces)).
+
+%% Runs, last first, with the run {Start, Count} after them: joined to the last when
+%% it follows it, cut at Max sectors a run.
+joined({_Start, 0}, Runs, _Max) ->
+    Runs;
+joined({Start, Count}, [{Last, Had} | Runs], Max) when Last + Had =:= Start, Had < Max ->
+    Taken = min(Count, Max - Had),
+    joined({Start + Taken, Count - Taken}, [{Last, Had + Taken} | Runs], Max);
+joined({Start, Count}, Runs, Max) ->
+    joined({Start + min(Count, Max), Count - min(Count, Max)}, [{Start, min(Count, Max)} | Runs], Max).
+
 -doc "The volume read through Read, the batch's view of it (erx_fat_dir).".
--spec with_read(fat(), read_sector()) -> fat().
+-spec with_read(fat(), read_run()) -> fat().
 with_read(Fat, Read) -> Fat#fat{read = Read}.
 
 -doc "A node's first cluster: 0 for an empty file, root for the root directory.".
@@ -331,7 +389,7 @@ names a file is `does_not_read`.
 refreshed(#fat_node{key = {file, Parent, Index}} = File, Fat) ->
     guarded(fun() ->
                     {Sector, Offset} = slot_of(Parent, Index, Fat),
-                    <<_:Offset/binary, Bytes:?ENTRY/binary, _/binary>> = sector(Fat#fat.read, Sector),
+                    <<_:Offset/binary, Bytes:?ENTRY/binary, _/binary>> = run(Fat#fat.read, Sector, 1),
                     case erx_fat_entry:decode(Bytes) of
                         {short, Short} ->
                             erx_fat_entry:kind(Short) =:= file orelse fail(does_not_read),
@@ -391,16 +449,10 @@ fail(Finding) -> throw({?MODULE, Finding}).
 %% The volume
 %% ---------------------------------------------------------------------------
 
-sector(Read, Index) ->
-    case Read(Index) of
-        {ok, <<Bytes:?SECTOR/binary>>} -> Bytes;
-        _ -> fail(read_failed)
-    end.
-
 %% The BIOS parameter block (section 3.1), then FAT16's tail or FAT32's (sections
 %% 3.2 and 3.3), each destructured once. A FAT32 volume states its size and its
 %% FAT's only in their 32-bit fields.
-admit(Read, Sectors, <<_:11/binary, ?SECTOR:16/little, PerCluster, Reserved:16/little, Fats,
+admit(Read, RunMax, Sectors, <<_:11/binary, ?SECTOR:16/little, PerCluster, Reserved:16/little, Fats,
                        RootEntries:16/little, Total16:16/little, Media, FatSize16:16/little, _:8/binary,
                        Total32:32/little, Tail/binary>> = Boot) ->
     Total = case Total16 of 0 -> Total32; _ -> Total16 end,
@@ -428,14 +480,14 @@ admit(Read, Sectors, <<_:11/binary, ?SECTOR:16/little, PerCluster, Reserved:16/l
                {32, Cluster} when RootEntries =:= 0 -> data_cluster(Clusters, Cluster);
                _ -> fail({not_its_volume, root})
            end,
-    Fat = #fat{read = Read, type = Type, per_cluster = PerCluster, fat_start = Reserved + Active * FatSectors,
+    Fat = #fat{read = Read, run_max = min(RunMax, ?RUN_MAX), type = Type, per_cluster = PerCluster, fat_start = Reserved + Active * FatSectors,
                first_fat = Reserved, fats = Fats, fat_sectors = FatSectors, mirrored = Mirrored,
                fsinfo = case FsInfo of N when N >= 1, N < Reserved -> N; _ -> none end,
                data_start = DataStart, clusters = Clusters, root = Root,
                label = Label, media = Media, serial = Serial, clean = true, hard_error = false},
     #{clean := Clean, hard_error := HardError} = erx_fat_alloc:volume_flags(Type, raw_entry(Fat, 1)),
     Fat#fat{clean = Clean, hard_error = HardError};
-admit(_Read, _Sectors, Boot) ->
+admit(_Read, _RunMax, _Sectors, Boot) ->
     case erx_fat_read:boot_sector(Boot) of
         not_fat -> fail({not_its_volume, not_fat});
         {fat, _Type} -> fail({not_its_volume, sector_size})
@@ -475,7 +527,7 @@ identity(_Signature, _Serial, _Label, Tail) ->
 %% The value of Cluster's entry in the FAT the server reads.
 raw_entry(#fat{read = Read, type = Type, fat_start = FatStart}, Cluster) ->
     {Index, Offset} = erx_fat_alloc:entry_place(Type, Cluster),
-    <<_:Offset/binary, Entry:Type/little, _/binary>> = sector(Read, FatStart + Index),
+    <<_:Offset/binary, Entry:Type/little, _/binary>> = run(Read, FatStart + Index, 1),
     Entry.
 
 %% Cluster, when it is one of the Clusters clusters of the data area, the one check
@@ -493,9 +545,6 @@ data_cluster(Clusters, Cluster) ->
 data_area(Clusters, Cluster) when is_integer(Cluster), Cluster >= 2, Cluster < Clusters + 2 -> true;
 data_area(_Clusters, _Cluster) -> false.
 
-%% Cluster's link: end of chain, or the next cluster of the data area.
-next_link(Fat, Cluster) -> link_of(Fat, raw_entry(Fat, Cluster)).
-
 %% What entry Entry links to: end of chain, or the next cluster of the data area.
 link_of(#fat{type = Type, clusters = Clusters}, Entry) ->
     case Entry band mask(Type) of
@@ -509,8 +558,8 @@ mask(32) -> 16#0fffffff.
 %% The Count clusters of the chain from First that follow its first Skip, first to
 %% last. A chain that ends before them, that they would take past as many links as
 %% the volume has clusters, or that meets a cluster twice by the last of them
-%% (unlooped/5), is does_not_read. The skipped clusters are followed, not kept, and a
-%% FAT sector is read once for the links in it that follow each other.
+%% (unlooped/5), is does_not_read. The skipped clusters are followed, not kept, and
+%% the FAT is read a run at a time (cached_entry/3).
 clusters(#fat{clusters = Clusters}, _First, Skip, Count) when Skip + Count > Clusters ->
     fail(does_not_read);
 clusters(Fat, First, Skip, Count) ->
@@ -518,7 +567,7 @@ clusters(Fat, First, Skip, Count) ->
 
 %% Cluster, the Index-th of the chain counted from 0, and the clusters after it to the
 %% Last-th, each kept from the Skip-th on; Got holds those kept before Cluster, last
-%% first, and Cache the FAT sector of the link read last (cached_link/3).
+%% first, and Cache the run of the FAT read last (cached_link/3).
 kept(Fat, Cluster, Last, _Skip, Last, Cache, Got) ->
     unlooped(Fat, Cluster, Cluster, Last, Cache),
     lists:reverse([Cluster | Got]);
@@ -547,21 +596,20 @@ unlooped(Fat = #fat{type = Type, clusters = Clusters}, Mark, Cluster, Left, Cach
         true -> unlooped(Fat, Mark, Next, Left - 1, Cache1)
     end.
 
-%% Cluster's link as next_link/2 answers it, and the FAT sector it lies in (cached_entry/3).
+%% Cluster's link, end of chain or the next cluster of the data area (link_of/2), and the
+%% run of the FAT it lies in (cached_entry/3).
 cached_link(Fat, Cluster, Cache) ->
     {Entry, Cache1} = cached_entry(Fat, Cluster, Cache),
     {link_of(Fat, Entry), Cache1}.
 
-%% Cluster's entry, and the FAT sector it lies in, {Sector, Bytes}, kept for the next
-%% entry: Cache when it is that sector already.
-cached_entry(#fat{read = Read, type = Type, fat_start = FatStart}, Cluster, Cache) ->
-    {Index, Offset} = erx_fat_alloc:entry_place(Type, Cluster),
-    Sector = case Cache of
-                 {Index, Bytes} -> Bytes;
-                 _ -> sector(Read, FatStart + Index)
-             end,
-    <<_:Offset/binary, Entry:Type/little, _/binary>> = Sector,
-    {Entry, {Index, Sector}}.
+%% Cluster's entry, and the run of FAT sectors it lies in, kept for the next entry
+%% (erx_fat_alloc:run_entry/4); the run lives only as long as the walk.
+cached_entry(#fat{read = Read, type = Type, fat_start = FatStart, fat_sectors = FatSectors, run_max = Max},
+             Cluster, Cache) ->
+    case erx_fat_alloc:run_entry(Read, {Type, FatStart, FatSectors, Max}, Cluster, Cache) of
+        {ok, Entry, Cache1} -> {Entry, Cache1};
+        {error, read_failed} -> fail(read_failed)
+    end.
 
 %% The first sector of data cluster Cluster.
 cluster_start(#fat{data_start = DataStart, per_cluster = PerCluster}, Cluster) ->
@@ -571,8 +619,6 @@ cluster_sectors_of(Fat = #fat{per_cluster = PerCluster}, Cluster) ->
     First = cluster_start(Fat, Cluster),
     lists:seq(First, First + PerCluster - 1).
 
-cluster(Fat = #fat{read = Read}, Cluster) ->
-    [sector(Read, Sector) || Sector <- cluster_sectors_of(Fat, Cluster)].
 
 %% ---------------------------------------------------------------------------
 %% The ownership check
@@ -593,7 +639,7 @@ time.
 check(#fat{clusters = Clusters}, _ReadRun, _Max) when Clusters > ?CHECKED_CLUSTERS_MAX ->
     {read_only, too_large};
 check(Volume = #fat{clusters = Clusters}, ReadRun, Max) ->
-    Fat = with_read(Volume, fun(Sector) -> ReadRun(Sector, 1) end),
+    Fat = with_read(Volume, ReadRun),
     Sets = {bits(Clusters), bits(Clusters)},
     Runs = {ReadRun, min(Max, ?RUN_MAX)},
     try
@@ -606,10 +652,10 @@ check(Volume = #fat{clusters = Clusters}, ReadRun, Max) ->
         throw:{?MODULE, _Tree} -> {read_only, tree}
     end.
 
--doc "check/3 of Fat read through its own function, a sector at a time.".
+-doc "check/3 of Fat read through its own function, in the runs it was mounted with.".
 -spec check(fat()) -> ok | {read_only, too_large | tree} | {error, read_failed}.
-check(Fat = #fat{read = Read}) ->
-    check(Fat, fun(First, 1) -> Read(First) end, 1).
+check(Fat = #fat{read = Read, run_max = RunMax}) ->
+    check(Fat, Read, RunMax).
 
 %% Fun applied to every cluster of the data area with its entry's value, the FAT the
 %% server reads taken from start to end in runs, {ReadRun, Max}, of at most Max
@@ -635,7 +681,7 @@ fat_pass(Fat = #fat{type = Type, fat_start = Start}, Runs = {ReadRun, Max}, Fun,
     fat_pass(Fat, Runs, Fun, Next, End).
 
 %% Count sectors from First, read through ReadRun; anything but exactly their bytes is
-%% read_failed, as for sector/2.
+%% read_failed.
 run(ReadRun, First, Count) ->
     Size = Count * ?SECTOR,
     case ReadRun(First, Count) of
@@ -780,16 +826,17 @@ dir_fold(#fat_node{first = First}, Fat, Fun, Acc) ->
 
 chain_fold(Fat = #fat{per_cluster = PerCluster, clusters = Clusters}, First, Fun, Acc) ->
     Max = min(Clusters, max(1, (?DIR_ENTRIES_MAX * ?ENTRY) div (PerCluster * ?SECTOR))),
-    links_fold(Fat, data_cluster(Clusters, First), 1, Max, Fun, Acc).
+    links_fold(Fat, data_cluster(Clusters, First), 1, Max, Fun, Acc, none).
 
-%% Cluster, the Taken-th of a chain of at most Max, folded, then the rest of the chain.
-links_fold(Fat = #fat{per_cluster = PerCluster}, Cluster, Taken, Max, Fun, Acc) ->
+%% Cluster, the Taken-th of a chain of at most Max, folded, then the rest of the chain,
+%% its FAT read a run at a time through Cache (cached_entry/3).
+links_fold(Fat = #fat{per_cluster = PerCluster}, Cluster, Taken, Max, Fun, Acc, Cache) ->
     Entries = PerCluster * ?ENTRIES_PER_SECTOR,
     Folded = region_fold(cluster_start(Fat, Cluster), Entries, Fun, Acc),
-    case next_link(Fat, Cluster) of
-        end_of_chain -> {Folded, Taken * Entries};
-        _Next when Taken =:= Max -> fail(does_not_read);
-        Next -> links_fold(Fat, Next, Taken + 1, Max, Fun, Folded)
+    case cached_link(Fat, Cluster, Cache) of
+        {end_of_chain, _} -> {Folded, Taken * Entries};
+        {_Next, _} when Taken =:= Max -> fail(does_not_read);
+        {Next, Cache1} -> links_fold(Fat, Next, Taken + 1, Max, Fun, Folded, Cache1)
     end.
 
 %% Fun folded over the sectors from Sector on that hold Left entries.
@@ -816,7 +863,7 @@ kept_step(Step) ->
 %% {ended, Acc}: its entries folded while the directory has not ended.
 entry_step(#fat{read = Read}, Fun) ->
     fun(_Sector, _Entries, {ended, _Acc} = Ended) -> Ended;
-       (Sector, Entries, {reading, Acc}) -> entries_of(sector(Read, Sector), Entries, Fun, Acc)
+       (Sector, Entries, {reading, Acc}) -> entries_of(run(Read, Sector, 1), Entries, Fun, Acc)
     end.
 
 entries_of(_Bytes, 0, _Fun, Acc) ->

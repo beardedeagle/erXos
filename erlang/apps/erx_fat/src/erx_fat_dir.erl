@@ -5,7 +5,7 @@
 -moduledoc """
 The FAT server's directory changes (docs/design-storage.md, "Removable media: FAT"):
 creating, removing and renaming names of one FAT16 or FAT32 volume as a pure core
-over the volume's sector reader and its allocator, erx_fat_alloc. A batch gathers
+over the volume's run reader and its allocator, erx_fat_alloc. A batch gathers
 changes and commit/1 answers its write plan, `[{Step, [{Sector, Bytes}]}]`, which
 the caller writes in order with a flush after each step. It starts on a volume
 whose ownership check (erx_fat:check/3) passed.
@@ -134,12 +134,26 @@ new(Fat) ->
 -spec view(batch()) -> erx_fat:fat().
 view(#batch{fat = Fat, alloc = Alloc, images = Images}) ->
     Under = erx_fat_alloc:view(Alloc),
-    erx_fat:with_read(Fat, fun(Sector) ->
-                                   case Images of
-                                       #{Sector := Steps} -> {ok, latest(Steps)};
-                                       #{} -> Under(Sector)
-                                   end
-                           end).
+    erx_fat:with_read(Fat, fun(First, Count) -> imaged(Under, Images, First, Count) end).
+
+%% Count sectors from First as the batch leaves them: each it holds an image of as its
+%% latest image, the rest as Under, the allocator's view, reads them. A run whose
+%% every sector the batch holds reads nothing.
+imaged(Under, Images, First, Count) when map_size(Images) =:= 0 ->
+    Under(First, Count);
+imaged(Under, Images, First, Count) ->
+    Held = [maps:get(Sector, Images, none) || Sector <- lists:seq(First, First + Count - 1)],
+    case lists:usort([Steps =:= none || Steps <- Held]) of
+        [false] -> {ok, iolist_to_binary([latest(Steps) || Steps <- Held])};
+        [true] -> Under(First, Count);
+        [false, true] -> overlaid(Under(First, Count), Held)
+    end.
+
+overlaid({ok, Bytes}, Held) when byte_size(Bytes) =:= length(Held) * ?SECTOR ->
+    {ok, iolist_to_binary([case Steps of none -> Sector; _ -> latest(Steps) end
+                           || {Sector, Steps} <- lists:zip([S || <<S:?SECTOR/binary>> <= Bytes], Held)])};
+overlaid(_Unread, _Held) ->
+    {error, read_failed}.
 
 -doc """
 The batch's share of what the volume holds: each directory sector once for every
@@ -657,13 +671,14 @@ entry_at(B, {Sector, Offset}) -> binary:part(sector(B, Sector), Offset, ?ENTRY).
 %% ---------------------------------------------------------------------------
 
 %% Bytes, an entry or a file's data, at Slot from Step on: Step's image takes them, made from the latest image
-%% of Step or a step before it, else from the medium, and so does every later image
-%% the sector has.
+%% of Step or a step before it, else from the medium unless they cover the sector
+%% whole, and so does every later image the sector has.
 set_entry(B = #batch{images = Images}, Step, {Sector, Offset}, Bytes) ->
     Steps = maps:get(Sector, Images, #{}),
     {Before, [Step | After]} = lists:splitwith(fun(Other) -> Other =/= Step end, ?STEPS),
     Base = case [maps:get(Other, Steps) || Other <- [Step | lists:reverse(Before)], is_map_key(Other, Steps)] of
                [Latest | _] -> Latest;
+               [] when Offset =:= 0, byte_size(Bytes) =:= ?SECTOR -> Bytes;
                [] -> medium(B, Sector)
            end,
     Later = #{Other => patched(Image, Offset, Bytes) || Other := Image <- Steps, lists:member(Other, After)},
@@ -686,12 +701,12 @@ latest(Steps) -> maps:get(lists:last([Step || Step <- ?STEPS, is_map_key(Step, S
 %% Sector as the batch leaves it.
 sector(B, Sector) ->
     #{read := Read} = erx_fat:layout(view(B)),
-    checked_sector(Read(Sector)).
+    checked_sector(Read(Sector, 1)).
 
 %% Sector as the medium holds it, beneath the batch's directory images.
 medium(#batch{fat = Fat}, Sector) ->
     #{read := Read} = erx_fat:layout(Fat),
-    checked_sector(Read(Sector)).
+    checked_sector(Read(Sector, 1)).
 
 checked_sector({ok, <<Bytes:?SECTOR/binary>>}) -> Bytes;
 checked_sector(_) -> fail(read_failed).

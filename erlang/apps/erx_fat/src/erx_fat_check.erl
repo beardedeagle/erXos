@@ -245,7 +245,7 @@ fat_value(#st{type = 32}, _Cluster, Value) -> {fat32, Value}.
 %% it reads. The checker's sets go with its state, which nothing holds past
 %% repair/2.
 writable(none, Fat, Read) ->
-    accepted(erx_fat:check(erx_fat:with_read(Fat, Read))),
+    accepted(erx_fat:check(erx_fat:with_read(Fat, erx_fat:sector_runs(Read)))),
     none;
 writable(Repair = #{layout := #{type := Type, fat_start := FirstFat, fats := Fats, fat_sectors := FatSectors},
                     edits := Steps}, Fat, Read) ->
@@ -255,7 +255,7 @@ writable(Repair = #{layout := #{type := Type, fat_start := FirstFat, fats := Fat
                        ?EDIT_STEPS),
     Copies = {FirstFat + FatSectors, FirstFat + Fats * FatSectors, FatSectors},
     ViewRead = fun(Sector) -> view_sector(Read, merged(View, Clean), Copies, Sector) end,
-    accepted(erx_fat:check(erx_fat:with_read(Fat, ViewRead))),
+    accepted(erx_fat:check(erx_fat:with_read(Fat, erx_fat:sector_runs(ViewRead)))),
     Repair.
 
   accepted(ok) -> ok;
@@ -1181,7 +1181,7 @@ write(none, _Read, _Write, _Flush) ->
     ok;
 write(#{layout := Layout, edits := Steps}, Read, Write, Flush) ->
     Writer = #{read => Read, write => Write, flush => Flush},
-    Alloc = fun() -> erx_fat_alloc:new(Layout#{read => Read}) end,
+    Alloc = fun() -> erx_fat_alloc:new(Layout#{read => erx_fat:sector_runs(Read)}) end,
     try
         planned(erx_fat_alloc:dirty(Alloc()), Writer),
         [edited(Step, maps:get(Step, Steps, #{}), Writer) || Step <- ?EDIT_STEPS],

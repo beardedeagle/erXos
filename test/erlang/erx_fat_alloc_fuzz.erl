@@ -56,7 +56,8 @@ round_of(Base) ->
 written(Fat, Entries, Image, Mutated) ->
     L = erx_fat:layout(Fat),
     #{cluster_bytes := ClusterBytes} = erx_fat:info(Fat),
-    A = erx_fat_alloc:new(L#{read := watched(L)}),
+    %% Its FAT read in runs of one to four sectors, so they end at every place.
+    A = erx_fat_alloc:new(L#{read := erx_fat:sector_runs(watched(L)), run_max := rand:uniform(4)}),
     try
         Chains = maps:map(fun(_Offset, 0) -> []; (_Offset, First) -> answer(erx_fat_alloc:chain(A, First)) end,
                           Entries),

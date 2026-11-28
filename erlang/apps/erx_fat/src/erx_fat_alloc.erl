@@ -65,15 +65,15 @@ and no chain reaches a free cluster.
   release that comes back to a cluster reads it free; a free, reserved or bad
   link and a loop are each `does_not_read`.
 
-A sector the function does not answer with 512 bytes is `read_failed`; a request
+A run the function does not answer whole is `read_failed`; a request
 for more clusters than are free is `no_space`. Each finding leaves through one
 throw, `{erx_fat_alloc, Finding}`, caught at each exported entry, and leaves the
 allocator as it was.
 """.
 
--export([new/1, chain/2, span/3, grow/3, shrink/3, free/2, held/1, commit/1, dirty/1, finish/1, finish/2, volume_flags/2, fsinfo/1, entry_place/2,
+-export([new/1, chain/2, span/3, grow/3, shrink/3, free/2, held/1, commit/1, dirty/1, finish/1, finish/2, volume_flags/2, fsinfo/1, entry_place/2, run_entry/4,
          writable/1, view/1, batch_sectors/0, held_sector_words/0]).
--export_type([alloc/0, layout/0, plan/0, step/0, finding/0, cluster/0]).
+-export_type([alloc/0, layout/0, plan/0, step/0, finding/0, cluster/0, fat_run/0]).
 
 -include("generated/erx_abi.hrl").
 
@@ -117,8 +117,9 @@ allocator as it was.
 -define(BATCH_SECTORS, (?ERX_MEDIA_VOLUME_BYTES div 4 div ?HELD_SECTOR_BYTES)).
 
 -type cluster() :: pos_integer().
--type read_sector() :: fun((non_neg_integer()) -> {ok, binary()} | {error, term()}).
--type layout() :: #{read := read_sector(), type := 16 | 32, fat_start := pos_integer(), fats := pos_integer(),
+%% A run of the FAT a walk holds: the index in the FAT of its first sector, and its bytes.
+-type fat_run() :: {non_neg_integer(), binary()}.
+-type layout() :: #{read := erx_fat:read_run(), run_max := pos_integer(), type := 16 | 32, fat_start := pos_integer(), fats := pos_integer(),
                     fat_sectors := pos_integer(), clusters := pos_integer(), fsinfo := pos_integer() | none}.
 -type step() :: dirty | dirty_mirrors | preparation | linking | publication | cutting | release | clean_mirrors | clean.
 -type plan() :: [{step(), [{erx_fat_plan:place(), binary()}]}].
@@ -132,7 +133,8 @@ allocator as it was.
 %% yet freed and how many more clusters its release may free, the volume's count at
 %% first, so a medium that answers a chain differently on a later read cannot keep
 %% a release going across commits.
--record(alloc, {read :: read_sector(),
+-record(alloc, {read :: erx_fat:read_run(),
+                run_max :: pos_integer(),
                 type :: 16 | 32,
                 fat_start :: pos_integer(),
                 fats :: pos_integer(),
@@ -195,9 +197,9 @@ held_sector_words() -> ?HELD_SECTOR_WORDS.
 
 -doc "The allocator of a volume a writable mount admitted, with no batch open.".
 -spec new(layout()) -> alloc().
-new(#{read := Read, type := Type, fat_start := FatStart, fats := Fats, fat_sectors := FatSectors,
+new(#{read := Read, run_max := RunMax, type := Type, fat_start := FatStart, fats := Fats, fat_sectors := FatSectors,
       clusters := Clusters, fsinfo := FsInfo}) ->
-    #alloc{read = Read, type = Type, fat_start = FatStart, fats = Fats, fat_sectors = FatSectors,
+    #alloc{read = Read, run_max = RunMax, type = Type, fat_start = FatStart, fats = Fats, fat_sectors = FatSectors,
            clusters = Clusters, fsinfo = FsInfo}.
 
 %% ---------------------------------------------------------------------------
@@ -205,30 +207,35 @@ new(#{read := Read, type := Type, fat_start := FatStart, fats := Fats, fat_secto
 %% ---------------------------------------------------------------------------
 
 -doc """
-The volume as the batch leaves it: a function that reads one of its sectors, each
-sector of the first FAT with every entry the batch changes, so a reader that
-follows chains through it (erx_fat:with_read/2) sees the batch's. Making it reads
-nothing and costs nothing, and a read of a FAT sector looks up only that sector's
-entries, so what a read costs does not grow with the batch.
+The volume as the batch leaves it: a function that reads a run of its sectors as
+the medium does, each sector of the first FAT in it with every entry the batch
+changes, so a reader that follows chains through it (erx_fat:with_read/2) sees the
+batch's. Making it reads nothing and costs nothing; a run that holds no FAT sector,
+or read while the batch holds no entry, is the medium's as it reads.
 """.
--spec view(alloc()) -> read_sector().
+-spec view(alloc()) -> erx_fat:read_run().
+view(#alloc{read = Read, batch = Batch}) when map_size(Batch) =:= 0 ->
+    Read;
 view(Alloc = #alloc{read = Read, fat_start = FatStart, fat_sectors = FatSectors}) ->
-    fun(Sector) when Sector >= FatStart, Sector < FatStart + FatSectors ->
-            case sector_entries(Alloc, Sector - FatStart) of
-                [] -> Read(Sector);
-                Entries -> guarded(fun() -> patched(Alloc, Sector - FatStart, Entries) end)
-            end;
-       (Sector) ->
-            Read(Sector)
+    fun(First, Count) when First >= FatStart + FatSectors; First + Count =< FatStart ->
+            Read(First, Count);
+       (First, Count) ->
+            Size = Count * ?SECTOR,
+            case Read(First, Count) of
+                {ok, <<_:Size/binary>> = Bytes} -> {ok, overlaid(Alloc, First, Bytes)};
+                _ -> {error, read_failed}
+            end
     end.
 
-%% The batch's {Cluster, Value} entries that lie in FAT sector Index.
-sector_entries(#alloc{batch = Batch}, _Index) when map_size(Batch) =:= 0 ->
-    [];
-sector_entries(#alloc{type = Type, batch = Batch}, Index) ->
-    PerSector = ?SECTOR * 8 div Type,
-    [{Cluster, Value} || Cluster <- lists:seq(Index * PerSector, Index * PerSector + PerSector - 1),
-                         {_Kind, Value} <- [maps:get(Cluster, Batch, none)]].
+%% Bytes, the run read from sector First, with the batch's entries laid over each
+%% sector of the first FAT in it that holds one of them.
+overlaid(Alloc = #alloc{fat_start = FatStart, batch = Batch}, First, Bytes) ->
+    BySector = maps:groups_from_list(fun({Cluster, _Value}) -> FatStart + entry_sector(Alloc, Cluster) end,
+                                     [{Cluster, Value} || Cluster := {_Kind, Value} <- Batch]),
+    iolist_to_binary([case BySector of
+                          #{(First + I) := Entries} -> patched_bytes(Alloc, Sector, Entries);
+                          #{} -> Sector
+                      end || {I, Sector} <- lists:enumerate(0, [S || <<S:?SECTOR/binary>> <= Bytes])]).
 
 -doc "The whole chain from First as the batch leaves it, first to last; the tests' oracle, as the server follows only spans (span/3).".
 -spec chain(alloc(), cluster()) -> {ok, [cluster()]} | {error, finding()}.
@@ -395,7 +402,7 @@ next_free(Alloc) ->
         throw:{?MODULE, no_space} -> ?UNKNOWN
     end.
 
-%% A range of clusters scanned in order, one FAT sector read at a time. run is the
+%% A range of clusters scanned in order, the FAT read a run at a time. run is the
 %% current run of free clusters and met the first Count free ones, each with its
 %% length; the last cluster and the first are not adjacent, so a run does not
 %% continue across a range's end.
@@ -574,10 +581,13 @@ release(Alloc, BySector, [{Cluster, Left} | Rest] = Waiting, Sectors) ->
 
 %% FAT sector Index of the first FAT with Entries, each of which lies in it, written,
 %% a later entry of a cluster over an earlier one. The sector is built once, whatever
-%% the count of entries: a view reads a FAT sector at every link a walk follows, and
-%% one rebuilt for each entry would leave garbage in proportion to the entries.
-patched(Alloc = #alloc{type = Type}, Index, Entries) ->
-    Sector = fat_sector(Alloc, Index),
+%% the count of entries (patched_bytes/3, which the view's runs share), since one
+%% rebuilt for each entry would leave garbage in proportion to the entries.
+patched(Alloc, Index, Entries) ->
+    patched_bytes(Alloc, fat_sector(Alloc, Index), Entries).
+
+%% Sector, a FAT sector's bytes, with each of Entries, {Cluster, Value}, set in it.
+patched_bytes(#alloc{type = Type} = Alloc, Sector, Entries) ->
     Values = maps:from_list([{entry_offset(Alloc, Cluster), Value} || {Cluster, Value} <- Entries]),
     {End, Parts} = maps:fold(fun(Offset, Value, {At, Acc}) ->
                                      <<_:Offset/binary, Old:Type/little, _/binary>> = Sector,
@@ -663,7 +673,7 @@ guarded(Fun) ->
 fail(Finding) -> throw({?MODULE, Finding}).
 
 sector(#alloc{read = Read}, Index) ->
-    case Read(Index) of
+    case Read(Index, 1) of
         {ok, <<Bytes:?SECTOR/binary>>} -> Bytes;
         _ -> fail(read_failed)
     end.
@@ -690,9 +700,42 @@ entry_value(Alloc = #alloc{type = Type}, Cluster, Sector) ->
     <<_:Offset/binary, Entry:Type/little, _/binary>> = Sector,
     case Type of 16 -> Entry; 32 -> Entry band ?VALUE_32 end.
 
-%% Cluster's entry as the medium holds it, read through Cache, the last FAT sector
-%% read as {Index, Bytes} or none; with the sector read.
-medium(Alloc, Cluster, Cache) ->
-    Index = entry_sector(Alloc, Cluster),
-    Bytes = case Cache of {Index, Cached} -> Cached; _ -> fat_sector(Alloc, Index) end,
-    {entry_value(Alloc, Cluster, Bytes), {Index, Bytes}}.
+%% Cluster's entry as the medium holds it, in its value bits, read through Cache, the
+%% run of the FAT read last (run_entry/4), or none; with the run that holds it.
+medium(#alloc{read = Read, type = Type, fat_start = FatStart, fat_sectors = FatSectors, run_max = Max},
+       Cluster, Cache) ->
+    case run_entry(Read, {Type, FatStart, FatSectors, Max}, Cluster, Cache) of
+        {ok, Entry, Cache1} when Type =:= 16 -> {Entry, Cache1};
+        {ok, Entry, Cache1} -> {Entry band ?VALUE_32, Cache1};
+        {error, read_failed} -> fail(read_failed)
+    end.
+
+-doc """
+Cluster's entry, all its bits, in a FAT of Type-bit entries that Read reads as
+FatSectors sectors from FatStart, read through Cache, the run of that FAT read
+last, or none: the entry and the run that holds it. A miss reads the run from the
+entry's sector on, Max sectors or to the FAT's end, so a walk along a chain reads
+its FAT a run at a time, and a link whose entry the run holds costs no read. A run
+lives only as long as the walk that holds it, which drops it when it returns, so no
+change to the volume outlives a read of it. A run that does not read whole is
+read_failed.
+""".
+-spec run_entry(erx_fat:read_run(), {16 | 32, pos_integer(), pos_integer(), pos_integer()}, cluster(),
+                fat_run() | none) -> {ok, non_neg_integer(), fat_run()} | {error, read_failed}.
+run_entry(Read, {Type, FatStart, FatSectors, Max}, Cluster, Cache) ->
+    {Index, Offset} = entry_place(Type, Cluster),
+    case Cache of
+        {First, Bytes} when Index >= First, (Index - First) * ?SECTOR < byte_size(Bytes) ->
+            {ok, entry_at(Type, Bytes, (Index - First) * ?SECTOR + Offset), Cache};
+        _ ->
+            Count = min(Max, FatSectors - Index),
+            Size = Count * ?SECTOR,
+            case Read(FatStart + Index, Count) of
+                {ok, <<_:Size/binary>> = Bytes} -> {ok, entry_at(Type, Bytes, Offset), {Index, Bytes}};
+                _ -> {error, read_failed}
+            end
+    end.
+
+entry_at(Type, Bytes, At) ->
+    <<_:At/binary, Entry:Type/little, _/binary>> = Bytes,
+    Entry.

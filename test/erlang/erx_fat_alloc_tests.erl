@@ -146,7 +146,7 @@ synthetic(Type, Clusters, Fats, Top, Second) ->
     Fat = <<Raw/binary, 0:((FatSectors * ?SECTOR - byte_size(Raw)) * 8)>>,
     Info = case Type of 32 -> fsinfo(4660, 77); 16 -> <<0:(?SECTOR * 8)>> end,
     use(<<0:(?SECTOR * 8), Info/binary, (binary:copy(Fat, Fats))/binary>>),
-    #{read => reader(), type => Type, fat_start => 2, fats => Fats, fat_sectors => FatSectors,
+    #{read => erx_fat:sector_runs(reader()), run_max => 1, type => Type, fat_start => 2, fats => Fats, fat_sectors => FatSectors,
       clusters => Clusters, fsinfo => case Type of 32 -> 1; 16 -> none end}.
 
 top(16, _Top, _Cluster) -> 0;
@@ -356,7 +356,7 @@ long_chain(Clusters, Last) ->
     FatSectors = ((Clusters + 2) * 4 + ?SECTOR - 1) div ?SECTOR,
     Raw = << <<Value:32/little>> || Value <- [16#0ffffff8, 16#0fffffff | lists:seq(3, Clusters + 1)] ++ [Last] >>,
     use(<<0:(?SECTOR * 8), (fsinfo(4660, 77))/binary, Raw/binary, 0:((FatSectors * ?SECTOR - byte_size(Raw)) * 8)>>),
-    #{read => reader(), type => 32, fat_start => 2, fats => 1, fat_sectors => FatSectors, clusters => Clusters,
+    #{read => erx_fat:sector_runs(reader()), run_max => 1, type => 32, fat_start => 2, fats => 1, fat_sectors => FatSectors, clusters => Clusters,
       fsinfo => 1}.
 
 %% A chain of 140,000 clusters cut to its first: the cut's sector, counted for linking
@@ -464,7 +464,7 @@ a_shrink_past_the_chain_is_refused_test() ->
 
 a_sector_the_medium_does_not_read_is_read_failed_test() ->
     L = synthetic(16, 300, 1, fun zero/1),
-    A = erx_fat_alloc:new(L#{read := fun(_) -> {error, eio} end}),
+    A = erx_fat_alloc:new(L#{read := fun(_, _) -> {error, eio} end}),
     ?assertEqual({error, read_failed}, erx_fat_alloc:grow(A, none, 1)),
     ?assertEqual({error, read_failed}, erx_fat_alloc:chain(A, 2)).
 
@@ -642,7 +642,7 @@ a_view_read_builds_its_fat_sector_once_test() ->
                                        put(image, Image),
                                        erlang:garbage_collect(),
                                        {binary, Before} = process_info(self(), binary),
-                                       {ok, Sector} = View(2),
+                                       {ok, Sector} = View(2, 1),
                                        {binary, After} = process_info(self(), binary),
                                        Parent ! {self(), Sector, length(After) - length(Before)}
                                end),

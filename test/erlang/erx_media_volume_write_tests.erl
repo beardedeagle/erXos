@@ -145,6 +145,92 @@ sequential_mib(Name) ->
     ?assertMatch({0, _}, erx_fat_alloc_tests:verify(Medium)),
     ?assertEqual({<<"mib.bin">>, Mib}, lists:keyfind(<<"mib.bin">>, 1, extracted(Medium))).
 
+%% A 1 MiB read and a 1 MiB write of a 64 MiB file of 4 KiB clusters, as a 9P
+%% server hands them to the volume in 64 KiB pieces, reach the window in runs at the
+%% file's start and at its 63rd MiB alike: its data as runs of up to max_sectors
+%% contiguous sectors, a sector a write covers whole not read first, and the chain's
+%% FAT in runs too, so what a request costs barely grows with its offset. The bytes
+%% read back are the ones written.
+reads_and_writes_reach_the_window_in_runs_at_any_offset_test_() ->
+    [{integer_to_list(Mib), {timeout, 300, fun() -> runs_at(Mib) end}} || Mib <- [0, 63]].
+
+runs_at(Mib) ->
+    Medium = long_file(8, 16_384),
+    Proxy = ram(Medium, infinity),
+    Pid = volume(Proxy, Medium),
+    ?assertMatch(#{mount := rw}, erx_media_volume:outcome(Pid)),
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    {ok, file, F} = erx_media_volume:walk(Pid, Root, <<"LONG.DAT">>),
+    Offset = Mib bsl 20,
+    Pieces = lists:seq(0, 15),
+    Data = << <<((I * 7 + Mib) rem 251)>> || I <- lists:seq(1, 1 bsl 20) >>,
+    Piece = fun(N) -> binary:copy(binary:part(Data, N * 65536, 65536)) end,
+    ReadBack = fun() -> << <<(element(2, {ok, _} = read(Pid, F, Offset + N * 65536, 65536)))/binary>> || N <- Pieces >> end,
+    {Reads0, Writes0} = counts(Proxy),
+    ?assertEqual(<<0:((1 bsl 20) * 8)>>, ReadBack()),
+    {Reads1, Writes1} = counts(Proxy),
+    [{ok, 65536} = erx_media_volume:write(Pid, F, Offset + N * 65536, Piece(N)) || N <- Pieces],
+    {Reads2, _} = counts(Proxy),
+    ?assertEqual(Data, ReadBack()),
+    {Reads3, _} = counts(Proxy),
+    ok = erx_media_volume:fsync(Pid),
+    Runs = (1 bsl 20) div ?SECTOR div erx_ram_window:max_sectors(),
+    %% Each 64 KiB request a run or two of the chain's FAT, three at most.
+    Chain = 16 * 3,
+    ?assert(Reads1 - Reads0 =< Runs + Chain andalso Writes1 =:= Writes0, {read, Mib, Reads1 - Reads0, Runs + Chain}),
+    ?assert(Reads3 - Reads2 =< Runs + Chain, {read_back, Mib, Reads3 - Reads2, Runs + Chain}),
+    %% A write reads no data, its chain's FAT as a read does, and its file's entry and
+    %% directory, five sectors at most.
+    ?assert(Reads2 - Reads1 =< Chain + 16 * 5, {write, Mib, Reads2 - Reads1, Chain + 16 * 5}),
+    finish(Pid).
+
+%% A run that the batch holds in part reads its held sectors from the batch and the
+%% rest from the medium: after each 64 KiB write, a read from 16 KiB before it, whose
+%% first run of 32 KiB holds sectors of it and of the write before it, answers both
+%% writes' bytes, wherever the batch's commits fall.
+a_run_reads_the_batch_and_the_medium_test() ->
+    Medium = long_file(8, 512),
+    Proxy = ram(Medium, infinity),
+    Pid = volume(Proxy, Medium),
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    {ok, file, F} = erx_media_volume:walk(Pid, Root, <<"LONG.DAT">>),
+    Data = << <<((I * 13) rem 251)>> || I <- lists:seq(1, 8 * 65536) >>,
+    {ok, 65536} = erx_media_volume:write(Pid, F, 0, binary:copy(binary:part(Data, 0, 65536))),
+    [begin
+         {ok, 65536} = erx_media_volume:write(Pid, F, N * 65536, binary:copy(binary:part(Data, N * 65536, 65536))),
+         ?assertEqual({N, {ok, binary:part(Data, N * 65536 - 16384, 65536)}},
+                      {N, read(Pid, F, N * 65536 - 16384, 65536)})
+     end || N <- lists:seq(1, 7)],
+    finish(Pid).
+
+%% A synthesized FAT32 medium of 70,000 clusters of PerCluster sectors and two FATs
+%% whose root, cluster 2, holds LONG.DAT, a file of Clusters clusters chained in
+%% order from cluster 3, its data zeroes.
+long_file(PerCluster, Clusters) ->
+    Count = 70_000,
+    FatSectors = ((Count + 2) * 4 + ?SECTOR - 1) div ?SECTOR,
+    Data = 32 + 2 * FatSectors,
+    Total = Data + Count * PerCluster,
+    Last = Clusters + 2,
+    Boot = <<16#eb, 16#58, 16#90, "ERXOS   ", ?SECTOR:16/little, PerCluster, 32:16/little, 2, 0:16, 0:16, 16#f8,
+             0:16, 0:16, 0:16, 0:32, Total:32/little, FatSectors:32/little, 0:16, 0:16, 2:32/little, 0:16, 0:16,
+             0:96, 16#80, 0, 16#29, 1:32/little, "NO NAME    ", "FAT32   ", 0:(420 * 8), 16#55, 16#aa>>,
+    Entry = fun(0) -> 16#0ffffff8;
+               (C) when C =:= 1; C =:= 2; C =:= Last -> 16#0fffffff;
+               (C) when C >= 3, C < Last -> C + 1;
+               (_) -> 0
+            end,
+    Root = erx_fat_entry:encode(erx_fat_entry:with_size(erx_fat_entry:new(<<"LONG    DAT">>, 0, file, 3, 315532800),
+                                                        Clusters * PerCluster * ?SECTOR)),
+    Sector = fun(0) -> Boot;
+                (S) when S >= 32, S < Data ->
+                     First = (S - 32) rem FatSectors * (?SECTOR div 4),
+                     << <<(Entry(C)):32/little>> || C <- lists:seq(First, First + ?SECTOR div 4 - 1) >>;
+                (S) when S =:= Data -> <<Root/binary, 0:((?SECTOR - byte_size(Root)) * 8)>>;
+                (_) -> <<0:(?SECTOR * 8)>>
+             end,
+    {synthesized, Total, Sector}.
+
 %% ---------------------------------------------------------------------------
 %% Cuts and refusals
 %% ---------------------------------------------------------------------------

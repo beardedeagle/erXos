@@ -381,3 +381,12 @@ of its run) are in the full list as it stood before it was grouped,
 * [Low] `tools/lib/erx/generated.rb`, `Erx::Generated.require_ruby`: every Ruby process that loads a generated Ruby file (each `tools/erx` call, host tests using the ABI or terminal tables) loads the generators and hashes every `tools/lib` file and every input and output to check the stamp, a probe of about 80 ms on a fresh tree. Settled by `make check` and `ruby tools/erx status` with and without the check; fix: a cheap digest of the stamp's inputs first.
 * [Low] `test/fixtures/erlang_build.rb`, `ErlangBuild.compile`: each EUnit host test process compiles every module of its applications and their dependencies, at least erx's, about 2 to 4 s per small runner in a loaded parallel run (probe), across about 70 runners. Settled by `make check`'s wall time against its parent; fixes: compiled applications under build/ keyed by their sources' content, or the runtime build's ebin directories.
 * **Runner's poll for a child's exit** (`tools/lib/erx/runner.rb`): `run` checks every 50 ms, so a short child costs up to that much more, and one pack starts about 450 children. Measure a pack's time with a poll starting at 1 ms and backing off to 50 ms.
+
+* **FAT views: what a run read costs beside its request.** erx_fat_alloc's view
+  groups the whole batch's FAT entries on every run read through it
+  (`overlaid/3`), and a FAT run cache miss reads a whole run, up to 64 KiB, from
+  the entry's sector on, so a chain that jumps backward, or the allocator's
+  step/3 for each live entry, reads up to 128 times the bytes it needs, in as many
+  requests. Settled by host timings of a write-heavy load with a large batch and
+  a fragmented file (erx_fat_load), and the board's per-request latency for a
+  64-sector read against a 1-sector one (4.81 ms against 3.24 ms over USB).

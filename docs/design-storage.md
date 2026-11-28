@@ -2165,6 +2165,22 @@ designed. It maps the format onto the file protocol as follows:
   number of slots, and a name that finds no run in it fails with
   `enospc`.
 
+**Reads reach the window as runs.** A read asks the window for the
+sectors that hold the bytes it answers, each stretch of them that lies in
+a row on the medium, up to the most one request carries (the window's
+`max_sectors`, at most 64 KiB), as one request, and a write reads no
+sector it covers whole. A walk along a chain reads the FAT the same way,
+a run from the sector of the first entry it needs, so the links a run
+holds cost no request. A run lives only as long as the request that reads
+it: nothing read is kept from one request to the next, so no write, the
+volume's own or one through the raw tree, leaves a later read with sectors
+the medium no longer holds, and a request holds at most one run of the FAT
+beside the bytes it answers. So a sequential read costs one request for
+each `max_sectors` of its data and a few for its chain's FAT, at any
+offset; a walk still starts at the file's first cluster, so what a
+request reads of the FAT grows with its offset, a run for each
+`max_sectors` of entries.
+
 A FAT image is untrusted input like any other: the boot sector, the FATs,
 the directories and the long-name chains are decoded with checked bounds,
 a cluster chain is followed at most as many steps as the volume has

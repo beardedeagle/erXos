@@ -77,6 +77,17 @@ round_of({Seed, Count}, Hello) ->
                end
            catch Class:Reason -> error({raised, Class, Reason, changed(Seed, Sectors)})
            end,
+    %% The volume mounted to read in runs of one to eight sectors, so they end at every
+    %% place, reads exactly as one read a sector at a time.
+    RunMax = rand:uniform(8),
+    RunSaid = try
+                  case erx_fat:mount(erx_fat:sector_runs(Read), Count, RunMax) of
+                      {ok, RunFat} -> {mounted, tree(RunFat, erx_fat:root(RunFat), ?DEPTH)};
+                      {error, RunFinding} -> {refused, [finding(RunFinding)]}
+                  end
+              catch RunClass:RunReason -> error({raised_in_runs, RunMax, RunClass, RunReason, changed(Seed, Sectors)})
+              end,
+    RunSaid =:= Said orelse error({runs_read_otherwise, RunMax, changed(Seed, Sectors)}),
     erlang:system_info(atom_count) =:= Atoms orelse error(atoms_made),
     Mutated orelse lists:member({<<"hello.txt">>, {ok, Hello}}, element(2, Said))
         orelse error({seed_misread, Said}),
@@ -85,24 +96,11 @@ round_of({Seed, Count}, Hello) ->
         _ -> 0
     end.
 
-%% Read as a run reader: Count sectors from First, each read through Read, or the first
-%% answer that is not a sector.
-runs(Read) ->
-    fun(First, Count) ->
-            lists:foldl(fun(Sector, {ok, Acc}) ->
-                                case Read(Sector) of
-                                    {ok, Bytes} -> {ok, <<Acc/binary, Bytes/binary>>};
-                                    Other -> Other
-                                end;
-                           (_Sector, Failed) -> Failed
-                        end, {ok, <<>>}, lists:seq(First, First + Count - 1))
-    end.
-
 %% The ownership check over a mounted volume, its FAT read in runs of one to four
 %% sectors so the runs end at every place: it answers one of its outcomes, and a volume
 %% it finds no tree is one fsimg's verify (ERX_FSIMG) also rejects.
 owned(Fat, Sectors, Count) ->
-    case erx_fat:check(Fat, runs(reader(Sectors, Count)), rand:uniform(4)) of
+    case erx_fat:check(Fat, erx_fat:sector_runs(reader(Sectors, Count)), rand:uniform(4)) of
         ok -> rand:uniform(?CHANGES_EVERY) =:= 1 andalso changed_volume(Fat, Sectors, Count), ok;
         {read_only, too_large} -> ok;
         {error, read_failed} -> ok;
@@ -129,7 +127,7 @@ changed_volume(Fat, Sectors, Count) ->
                    {ok, maps:get(Index, get(fuzz_image), <<0:(?SECTOR * 8)>>)};
               (Index) -> error({outside_the_volume, Index})
            end,
-    Volume = erx_fat:with_read(Fat, Read),
+    Volume = erx_fat:with_read(Fat, erx_fat:sector_runs(Read)),
     case erx_fat_alloc:dirty(erx_fat_alloc:new(erx_fat:layout(Volume))) of
         {ok, Plan} -> applied(Plan), changes(Volume, erx_fat_dir:new(Volume), ?CHANGES, {Count, Verified});
         {error, _} -> ok
@@ -244,8 +242,9 @@ tree(Fat, Dir, Depth) ->
                               case erx_fat:attr(Node) of
                                   #{kind := dir} -> tree(Fat, Node, Depth - 1);
                                   #{kind := file} ->
-                                      answer(erx_fat:read(Node, rand:uniform(4096), ?READ, Fat)),
-                                      [{Name, answer(erx_fat:read(Node, 0, ?READ, Fat))}]
+                                      answer(erx_fat:read(Node, erlang:phash2(Name, 4096) + 1, ?READ, Fat)),
+                                      [{Name, answer(erx_fat:read(Node, 0, ?READ, Fat))},
+                                       {{at, Name}, answer(erx_fat:read(Node, erlang:phash2(Name, 4096) + 1, ?READ, Fat))}]
                               end
                           end || {Name, Node} <- Entries]);
         {error, Finding} ->
