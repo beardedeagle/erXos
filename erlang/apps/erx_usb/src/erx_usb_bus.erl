@@ -65,7 +65,7 @@ hub its port count.
 """.
 -type start() :: #{function := erx_usb_claim:function_(), control := erx_usb_pipe:pipe(),
                    pipes := [erx_usb_pipe:pipe()], places := pid(), bus => pid(),
-                   device => erx_usb_bus_core:ref(), run => erx_usb_bus_core:run_no(),
+                   device => erx_usb_bus_core:ref(), run := erx_usb_bus_core:run_no(),
                    ports => pos_integer()}.
 -export([init/1, handle_continue/2, handle_call/3, handle_cast/2, handle_info/2]).
 

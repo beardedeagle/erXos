@@ -157,8 +157,8 @@ class ErxUsbBusCoreTest < Minitest::Test
              catching: [2, 0, 0]),
     Seed.new(fault: 'a request for a port reset answered by pipe resets alone, so a stick only a port reset ' \
                     'revives stays wedged',
-             anchor: "{shutdown, {reset_port, _Rung, _Why}} ->\n                    reset_port(",
-             replacement: "{shutdown, {reset_port_never, _Rung, _Why}} ->\n                    reset_port(",
+             anchor: "restart_by({shutdown, {reset_port, _Rung, _Why}}, _Claimed) -> port;",
+             replacement: "restart_by({shutdown, {reset_port_never, _Rung, _Why}}, _Claimed) -> port;",
              catching: 'a_port_reset_carries_the_runs_to_a_fresh_reference_test'),
     Seed.new(fault: 'a function kept across a port reset starting again as a first instance',
              anchor: 'next_run(Run = #{number := Number}) -> Run#{state := running, number := Number + 1}.',
@@ -196,7 +196,12 @@ class ErxUsbBusCoreTest < Minitest::Test
                      '    give_up(Id, N, reset_timeout, State);',
              replacement: "expire_port(_Id, _N, {resetting, At, _Phase}, Now, State) when At =< Now ->\n" \
                           '    {[], State};',
-             catching: 'a_port_reset_past_its_deadline_gives_the_port_up_test')
+             catching: 'a_port_reset_past_its_deadline_gives_the_port_up_test'),
+    Seed.new(fault: "a BOT function restarted by its pipes' resets alone, so its replacement meets the " \
+                    "command its predecessor left and its CBW lands as that write's data",
+             anchor: "restart_by(_End, \#{driver := erx_usb_bot}) -> port;\n",
+             replacement: '',
+             catching: 'a_bot_functions_replacement_starts_after_its_ports_reset_test')
   ].freeze
 
   def test_bus_core_cases_pass_under_eunit

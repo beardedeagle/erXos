@@ -828,7 +828,7 @@ a_write_is_not_sent_again_once_its_medium_has_ended_test() ->
 %% Every event decides the deadlines first, as a tick at its time would: an answer that
 %% comes past its step's deadline, or its attempt's, advances nothing.
 an_answer_past_its_deadline_finds_the_deadline_decided_test() ->
-    {Resetting, [class_reset]} = erx_usb_bot_core:step(start, 0, erx_usb_bot_core:new()),
+    Resetting = resetting(),
     ?assertMatch({_, [{stop, {reset_port, reset_1, timeout}}]},
                  erx_usb_bot_core:step({control, {ok, <<>>}}, 6000, Resetting)),
     {Ready, Ref} = ready(started(), 0, true),
@@ -842,45 +842,95 @@ an_answer_past_its_deadline_finds_the_deadline_decided_test() ->
     ?assertMatch({_, [{answer, i, {error, {device, deadline}}}, {stop, {reset_port, reset_1, timeout}}]},
                  erx_usb_bot_core:step(tick, 10000, Queued)).
 
-the_start_runs_reset_recovery_before_get_max_lun_test() ->
-    {S1, [class_reset]} = step(start, erx_usb_bot_core:new()),
+%% The start's one action is Get Max LUN, as FreeBSD's umass_attach sends it and nothing
+%% else (sys/dev/usb/storage/umass.c:1104-1110): no class reset (0x21/0xFF) and no clear
+%% of a halt before it, a SanDisk Cruzer Fit never sending the CSW of a write after one.
+the_start_asks_get_max_lun_and_nothing_before_it_test() ->
+    {S1, [get_max_lun]} = step(start, erx_usb_bot_core:new()),
     ?assertEqual(5000, erx_usb_bot_core:deadline(S1)),
     %% A request waits for the units.
     {S2, []} = step({request, early, none, {inquiry, 0}}, S1),
-    {S3, [{reset_pipe, in}]} = step({control, {ok, <<>>}}, S2),
-    {S4, [{reset_pipe, out}]} = step({reset_pipe, ok}, S3),
-    {S5, [get_max_lun]} = step({reset_pipe, ok}, S4),
-    ?assertMatch({_, [{units, 1}, {command, _, {inquiry, 0}}]}, step({control, {error, stall}}, S5)),
-    {Asking, [{units, 1}, {command, _, {inquiry, 0}}]} = erx_usb_bot_core:step(tick, 5000, S5),
+    ?assertMatch({_, [{units, 2}, {command, _, {inquiry, 0}}]}, step({control, {ok, <<1>>}}, S2)),
+    ?assertMatch({_, [{units, 1}, {command, _, {inquiry, 0}}]}, step({control, {error, stall}}, S2)),
+    {Asking, [{units, 1}, {command, _, {inquiry, 0}}]} = erx_usb_bot_core:step(tick, 5000, S2),
     %% Its answer, come after all, finds a phase waiting on no step and changes nothing.
     ?assertEqual({Asking, []}, erx_usb_bot_core:step({control, {error, gone}}, 5100, Asking)),
-    ?assertEqual({Asking, []}, erx_usb_bot_core:step({reset_pipe, ok}, 5100, Asking)),
-    ?assertMatch({_, [{stop, {max_lun, 16}}]}, step({control, {ok, <<16>>}}, S5)),
-    %% Each rung that fails, or passes its 5 s, ends the function naming it.
+    ?assertMatch({_, [{stop, {max_lun, 16}}]}, step({control, {ok, <<16>>}}, S2)).
+
+%% Reset recovery runs only on trouble: a CBW the device stalls is its first class reset,
+%% and each rung that fails, or passes its 5 s, ends the function naming it.
+reset_recovery_runs_only_on_trouble_test() ->
+    S1 = resetting(),
+    {S2, [{reset_pipe, in}]} = step({control, {ok, <<>>}}, S1),
+    {S3, [{reset_pipe, out}]} = step({reset_pipe, ok}, S2),
+    ?assertMatch({_, [{command, _, {test_unit_ready, 0}}]}, step({reset_pipe, ok}, S3)),
     ?assertMatch({_, [{stop, {reset_port, reset_1, stall}}]}, step({control, {error, stall}}, S1)),
     ?assertMatch({_, [{stop, {reset_port, reset_1, timeout}}]}, erx_usb_bot_core:step(tick, 5000, S1)),
-    ?assertMatch({_, [{stop, {reset_port, reset_2, gone}}]}, step({reset_pipe, {error, gone}}, S3)),
-    ?assertMatch({_, [{stop, {reset_port, reset_3, gone}}]}, step({reset_pipe, {error, gone}}, S4)).
+    ?assertMatch({_, [{stop, {reset_port, reset_2, gone}}]}, step({reset_pipe, {error, gone}}, S2)),
+    ?assertMatch({_, [{stop, {reset_port, reset_3, gone}}]}, step({reset_pipe, {error, gone}}, S3)).
 
 %% ---------------------------------------------------------------------------------------
 %% Quirks: each kind against a device that has it, and against one that does not.
 
 a_single_unit_device_is_asked_no_max_lun_test() ->
     {_, Actions, []} = run(erx_usb_bot_core:new([single_unit]), [start, {request, t, none, {test_unit_ready, 0}}],
-                           [ok, ok, ok, ok, {csw, 0, 0}]),
+                           [ok, {csw, 0, 0}]),
     ?assertNot(lists:member(get_max_lun, Actions)),
+    ?assertNot(lists:member(class_reset, Actions)),
     ?assert(lists:member({units, 1}, Actions)),
     ?assertEqual([ok], replies(Actions)).
 
 %% Reset recovery keeps the device's quirks: a single_unit device is asked no Get Max LUN
-%% after a reset either, and the retry's CSW is judged under ignore_csw_tag.
-quirks_hold_after_reset_recovery_test() ->
-    Script = [ok, ok, ok, ok, {raw, <<0>>}, ok, ok, ok, ok, {tagged, 16#dead, 0, 0}],
+%% after its class reset either, and the retry's CSW is judged under ignore_csw_tag.
+a_single_unit_device_is_asked_no_max_lun_after_its_reset_either_test() ->
+    Script = [ok, {raw, <<0>>}, ok, ok, ok, ok, {tagged, 16#dead, 0, 0}],
     {_, Actions, []} = run(erx_usb_bot_core:new([single_unit, ignore_csw_tag]),
                            [start, {request, t, none, {test_unit_ready, 0}}], Script),
-    ?assertEqual(2, length([reset || class_reset <- Actions])),
+    ?assertEqual(1, length([reset || class_reset <- Actions])),
     ?assertNot(lists:member(get_max_lun, Actions)),
     ?assertEqual([ok], replies(Actions)).
+
+%% A device a class reset breaks is sent none: trouble with a transfer posted is cancelled
+%% at rung 1 and then goes to the port, and trouble the device reported, with nothing
+%% posted, goes to the port at once; a device without the quirk gets its class reset.
+a_no_bot_reset_device_goes_from_its_cancel_to_the_port_test() ->
+    Started = fun(Quirks) ->
+                      {S1, [get_max_lun]} = step(start, erx_usb_bot_core:new(Quirks)),
+                      {S2, _} = step({control, {ok, <<0>>}}, S1),
+                      {S3, [{command, Tag, _}]} = step({request, t, none, {test_unit_ready, 0}}, S2),
+                      {S3, Tag}
+              end,
+    {Hung, _} = Started([no_bot_reset]),
+    {Cancelling, [{reset_pipe, out}]} = erx_usb_bot_core:step(tick, 8000, Hung),
+    {_, After} = step({reset_pipe, ok}, Cancelling),
+    ?assertNot(lists:member(class_reset, After)),
+    ?assertEqual({stop, {reset_port, reset_1, no_bot_reset}}, lists:last(After)),
+    {Stalling, Tag} = Started([no_bot_reset]),
+    {_, Stalled} = step({transfer, Tag, {error, stall}}, Stalling),
+    ?assertNot(lists:member(class_reset, Stalled)),
+    ?assertEqual({stop, {reset_port, reset_1, no_bot_reset}}, lists:last(Stalled)),
+    {Plain, PlainTag} = Started([]),
+    ?assertMatch({_, [class_reset]}, step({transfer, PlainTag, {error, stall}}, Plain)).
+
+%% A CBW's tag carries the instance's run in its high byte, so no tag of one instance is
+%% a tag of the instance before it.
+an_instances_tags_are_none_of_its_predecessors_test() ->
+    Tags = fun(Run, Count) ->
+                   {S1, _} = step(start, erx_usb_bot_core:new([], Run)),
+                   {S2, _} = step({control, {ok, <<0>>}}, S1),
+                   tags(S2, Count, [])
+           end,
+    ?assertEqual([], [T || T <- Tags(2, 50), lists:member(T, Tags(1, 50))]),
+    ?assertEqual([], [T || T <- Tags(257, 50), lists:member(T, Tags(256, 50))]),
+    ?assert(lists:all(fun(T) -> T bsr 24 =:= 1 end, Tags(1, 50))).
+
+tags(_State, 0, Tags) ->
+    lists:reverse(Tags);
+tags(State, Count, Tags) ->
+    {Sent, [{command, Tag, _}]} = step({request, Count, none, {test_unit_ready, 0}}, State),
+    {Status, [{status, Tag}]} = step({transfer, Tag, {ok, 31}}, Sent),
+    {Idle, [{answer, Count, ok}]} = step({transfer, Tag, {ok, csw(Tag, 0, 0)}}, Status),
+    tags(Idle, Count - 1, [Tag | Tags]).
 
 a_no_inquiry_device_has_its_inquiry_answered_unsent_test() ->
     Inquiry = {request, i, none, {inquiry, 0}},
@@ -954,13 +1004,20 @@ step(Event, State) -> erx_usb_bot_core:step(Event, 0, State).
 
 %% An engine started with Get Max LUN naming two units.
 started() ->
-    {State, _Actions, []} = run(erx_usb_bot_core:new(), [start], [ok, ok, ok, {max_lun, <<1>>}]),
+    {State, _Actions, []} = run(erx_usb_bot_core:new(), [start], [{max_lun, <<1>>}]),
     State.
 
 %% An engine of a device with Quirks started with Get Max LUN naming one unit.
 quirked(Quirks) ->
-    {State, _Actions, []} = run(erx_usb_bot_core:new(Quirks), [start], [ok, ok, ok, {max_lun, <<0>>}]),
+    {State, _Actions, []} = run(erx_usb_bot_core:new(Quirks), [start], [{max_lun, <<0>>}]),
     State.
+
+%% A started engine at time 0 on its first rung of reset recovery, the class reset, the
+%% device having stalled the CBW of a TEST UNIT READY.
+resetting() ->
+    {Busy, [{command, Tag, {test_unit_ready, 0}}]} = step({request, t, none, {test_unit_ready, 0}}, started()),
+    {Resetting, [class_reset]} = step({transfer, Tag, {error, stall}}, Busy),
+    Resetting.
 
 %% Every action of Command, a request for no medium, on a device with Quirks answered
 %% from Script.

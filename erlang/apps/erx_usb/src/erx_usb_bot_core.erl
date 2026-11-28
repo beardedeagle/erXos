@@ -29,11 +29,12 @@ turn. Its phases are the design's table:
 * `clear_status`: `reset_pipe` on bulk-in; then `status_again`;
 * `status_again`: the CSW once more; a failure: reset recovery;
 * `cancel`: `reset_pipe` on the pipe whose transfer is still posted,
-  which the controller answers `stopped`; then reset recovery;
+  which the controller answers `stopped`; then reset recovery, or for a
+  `no_bot_reset` device the port;
 * `reset_1` to `reset_3`: the Bulk-Only Mass Storage Reset, then
   `reset_pipe` on bulk-in, then on bulk-out; then the operation sent
-  again, done or failed, or at the function's start Get Max LUN
-  (`max_lun`).
+  again, done or failed;
+* `max_lun`: Get Max LUN, at the function's start only.
 
 **The recovery ladder** (docs/design-usb.md, "Recovery"). Trouble on the
 wire climbs it a rung at a time, and every rung waits under a deadline of
@@ -119,17 +120,29 @@ reference, changes nothing either when it meets a phase waiting on no step
 of its kind. A stop is the last action of its step. deadline/1 is the time
 of the next tick that can change anything.
 
-At start the engine runs reset recovery before Get Max LUN or any CBW, so
-a device a predecessor left inside a command is ready for a new CBW (BOT
-1.0, 6.2.1 and 5.3.4). Get Max LUN's answer (max_lun/1) names the units;
-then queued requests run.
+**The start.** Every engine starts on a device just enumerated: the bus
+core restarts a BOT function only through its port's reset
+(erx_usb_bus_core, "A function's end"), which ends whatever command a
+predecessor left in the device. So the start is one case: the first
+request is Get Max LUN, with no class reset and no clear of a halt
+before it, as FreeBSD's umass_attach sends it
+(sys/dev/usb/storage/umass.c:1104-1110, release/15.1.0) and resets a
+device only in umass_reset (umass.c:1200-1209), on trouble and on CAM's
+device reset (umass.c:2440). Get Max LUN's answer (max_lun/1) names the
+units; then queued requests run.
+
+**Tags.** A CBW's tag is the engine's counter in its low 24 bits, which
+wrap there, under the instance's run number, modulo 256, in its high
+byte, so a CSW of an earlier command of this instance, or of the
+instance before it, never matches.
 
 **Quirks.** The engine is made with the device's quirks
 (`erx_usb_quirks`), and asks erx_usb_quirks:has/2 for each; what each kind
 changes is the table of design-usb.md, "Device quirks". Each fails safe
 on a device that claims a quirk it lacks: it gets fewer units, no flush,
-a smaller medium, or a CSW judged by what the data phase moved, and a
-READ or WRITE still succeeds only whole.
+a smaller medium, a CSW judged by what the data phase moved, or its port
+reset where a class reset would do, and a READ or WRITE still succeeds
+only whole.
 
 Everything a device sends is untrusted: csw/3, max_lun/1 and the
 decoders take exactly the fields their formats have, answer instead of
@@ -139,7 +152,7 @@ unit Get Max LUN did not name, crashes the function, which its supervisor
 restarts.
 """.
 
--export([new/0, new/1, step/3, deadline/1, data_phase/1, csw/3, max_lun/1, inquiry/1, sense/1,
+-export([new/0, new/1, new/2, step/3, deadline/1, data_phase/1, csw/3, max_lun/1, inquiry/1, sense/1,
          read_capacity_10/1, read_capacity_16/1]).
 
 -export_type([state/0, event/0, action/0, request/0, command/0, reply/0, lun/0, medium_ref/0]).
@@ -192,7 +205,7 @@ end the function.
                 | {units, 1..16}
                 | {stop, {reset_port, rung(), term()} | {max_lun, byte()}}.
 
--doc "The rung that failed, `again` for an operation that needed recovery a second time.".
+-doc "The rung that failed, `again` for an operation that needed recovery a second time, or `reset_1` with the reason `no_bot_reset` for a device that is sent no class reset.".
 -type rung() :: cancel | reset_1 | reset_2 | reset_3 | again.
 
 -type phase() :: new | idle | command | data_in | data_out | clear_data | status | clear_status | status_again
@@ -235,7 +248,16 @@ new() ->
 -doc "An engine that has not started, of a device with Quirks.".
 -spec new([erx_usb_quirks:kind()]) -> state().
 new(Quirks) ->
-    #{phase => new, tag => 0, op => none, until => none, queue => queue:new(), units => none, quirks => Quirks}.
+    new(Quirks, 1).
+
+-doc """
+An engine that has not started, of a device with Quirks, for the function's instance Run,
+the bus core's count of its starts, which the tags carry.
+""".
+-spec new([erx_usb_quirks:kind()], pos_integer()) -> state().
+new(Quirks, Run) ->
+    #{phase => new, tag => (Run band 16#ff) bsl 24, op => none, until => none, queue => queue:new(),
+      units => none, quirks => Quirks}.
 
 -doc "The next state on Event at time Now, in milliseconds, and the actions the function performs.".
 -spec step(event(), integer(), state()) -> {state(), [action()]}.
@@ -362,7 +384,7 @@ expire(Now, State) ->
 on(_Event, _Now, State = #{phase := stopped}) ->
     {State, []};
 on(start, Now, State = #{phase := new}) ->
-    reset(Now, State);
+    start(Now, State);
 on({request, Id, Medium, Request}, Now, State = #{queue := Queue}) ->
     Entry = #{id => Id, medium => Medium, request => Request, accepted => Now},
     next(Now, State#{queue := queue:in(Entry, Queue)});
@@ -435,10 +457,11 @@ command({flush, Lun}) -> {synchronize_cache, Lun};
 command({ready, Lun, _Ref}) -> {synchronize_cache, Lun};
 command(Request) -> Request.
 
-%% Posts Command's CBW under the next tag, a counter of this engine's, so a CSW or a late
-%% completion of an earlier command never matches; the attempt's clock starts with it.
+%% Posts Command's CBW under the next tag, the counter in the low 24 bits under the run's
+%% byte, so a CSW or a late completion of an earlier command never matches; the attempt's
+%% clock starts with it.
 send(Op, Command, Now, State = #{tag := Last}) ->
-    Tag = (Last + 1) band 16#ffffffff,
+    Tag = (Last band 16#ff000000) bor ((Last + 1) band 16#00ffffff),
     {_Direction, Length} = data_phase(Command),
     {State#{phase := command, tag := Tag,
             op := Op#{command => Command, tag => Tag, length => Length, moved => 0, data => <<>>, attempt => Now}},
@@ -521,8 +544,13 @@ recover(Posted, _Reason, Now, State) ->
         Pipe -> wait(cancel, {reset_pipe, Pipe}, Now, Marked)
     end.
 
-reset(Now, State) ->
-    wait(reset_1, class_reset, Now, State).
+%% The ladder's one reset decision, taken with no transfer posted: rung 2, the class
+%% reset, or for a device a class reset breaks (no_bot_reset) rung 3, the port.
+reset(Now, State = #{quirks := Quirks}) ->
+    case erx_usb_quirks:has(no_bot_reset, Quirks) of
+        true -> stop({reset_port, reset_1, no_bot_reset}, State);
+        false -> wait(reset_1, class_reset, Now, State)
+    end.
 
 %% The pipe a phase waiting on a bulk transfer has it posted on.
 posted(Phase) when Phase =:= command; Phase =:= data_out -> out;
@@ -534,13 +562,16 @@ units(Count, Now, State) ->
     {Next, Actions} = next(Now, State#{phase := idle, until := none, units := Units}),
     {Next, [{units, Count} | Actions]}.
 
-%% Reset recovery done. Units are asked for only once, after the first: a later recovery
-%% keeps them, so a single_unit device is never sent Get Max LUN, before or after a reset.
-recovered(Now, State = #{units := none, quirks := Quirks}) ->
+%% The function's start, on a device just enumerated: Get Max LUN, the first request on
+%% the wire, or the one unit of a single_unit device unasked.
+start(Now, State = #{quirks := Quirks}) ->
     case erx_usb_quirks:has(single_unit, Quirks) of
         true -> units(1, Now, State);
         false -> wait(max_lun, get_max_lun, Now, State)
-    end;
+    end.
+
+%% Reset recovery done. It runs only on trouble once the units are known, and keeps them:
+%% Get Max LUN is sent once, at the start.
 recovered(Now, State = #{op := none}) ->
     next(Now, State#{phase := idle});
 recovered(Now, State = #{op := #{stage := command}}) ->

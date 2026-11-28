@@ -295,8 +295,9 @@ command_answer(_EvaluatedOrConfigured, _Ref, none, _M) ->
     ok.
 
 %% The devices: dev1 a full-speed HID device whose EP0 takes 64 bytes, dev2 a
-%% high-speed device of two HID interfaces, and a high-speed single-TT hub of two
-%% ports; each answers a request by the bytes it holds, cut to the length asked.
+%% high-speed device of two HID interfaces, dev3 a high-speed Bulk-Only stick, and a
+%% high-speed single-TT hub of two ports; each answers a request by the bytes it holds,
+%% cut to the length asked. The trace's stimuli attach dev3 only where a case names it.
 device_answer(Thing, Setup = <<_:6/binary, Length:16/little>>) ->
     Bytes = case request_name(Setup) of
                 Device when Device =:= device_head; Device =:= device -> device_bytes(Thing);
@@ -326,6 +327,10 @@ config_bytes(dev2) ->
                                       erx_usb_desc_tests:endpoint(16#81, 3, 8, 10),
                                       erx_usb_desc_tests:interface(1, 0, 3, 0, 0),
                                       erx_usb_desc_tests:endpoint(16#82, 3, 8, 10)]);
+config_bytes(dev3) ->
+    erx_usb_desc_tests:configuration([<<9, 4, 0, 0, 2, 8, 6, 16#50, 0>>,
+                                      erx_usb_desc_tests:endpoint(16#81, 2, 512, 0),
+                                      erx_usb_desc_tests:endpoint(16#02, 2, 512, 0)]);
 config_bytes(hub) ->
     erx_usb_desc_tests:configuration([erx_usb_desc_tests:interface(0, 0, 9, 0, 0),
                                       erx_usb_desc_tests:endpoint(16#81, 3, 1, 12)]).
@@ -334,11 +339,12 @@ config_bytes(hub) ->
 %% its functions and hub fields once configured.
 expected_steps(dev1) -> [device_head, ep0_packet, device, config_head, configuration, set_configuration,
                          configure_endpoints];
-expected_steps(dev2) -> [device, config_head, configuration, set_configuration, configure_endpoints];
+expected_steps(Dev) when Dev =:= dev2; Dev =:= dev3 ->
+    [device, config_head, configuration, set_configuration, configure_endpoints];
 expected_steps(hub) -> [device, config_head, configuration, set_configuration, hub_descriptor,
                         configure_endpoints].
 
-expected_pipes(dev2) -> 2;
+expected_pipes(Dev) when Dev =:= dev2; Dev =:= dev3 -> 2;
 expected_pipes(_Dev1OrHub) -> 1.
 
 expected_hub_fields(hub) -> #{ports => 2, think_time => 0, multi_tt => false};
@@ -401,7 +407,7 @@ world_answer(_H, hub, get_status, _M) ->
 world_answer(H, N, get_status, M = #{world := World}) ->
     #{thing := Thing, chg := Chg, enabled := Enabled, powered := Powered} = maps:get(where(H, N, M), World),
     Status = bit(Thing =/= none, 1) bor bit(Enabled, 2) bor bit(Powered, 256)
-        bor bit(H =/= root andalso (Thing =:= dev2 orelse Thing =:= hub), 1024),
+        bor bit(H =/= root andalso lists:member(Thing, [dev2, dev3, hub]), 1024),
     Change = lists:sum([maps:get(C, #{connection => 1, enabled => 2, reset => 16}) || C <- Chg]),
     Words = <<Status:16/little, Change:16/little>>,
     case H of
@@ -1135,6 +1141,142 @@ a_port_reset_carries_the_runs_to_a_fresh_reference_test() ->
     ?assert(New > Ref),
     ?assertNot(is_map_key(Ref, erx_usb_bus_core:devices(Core))),
     ?assertMatch(#{0 := #{state := running, number := 2, ends := [_]}}, runs(New, Core)).
+
+%% A BOT function's replacement (docs/design-usb.md, "A function's end"). A Bulk-Only
+%% device keeps the command its predecessor left, which no pipe reset ends (BOT 1.0, 3.1),
+%% so the bus starts the replacement only after its port's reset, as FreeBSD's attach
+%% follows an enumeration. The predecessor ends on a failed transfer once its device has
+%% taken a WRITE(10)'s CBW, halfway through that write's data-out, halfway through a
+%% READ(10)'s data-in, and with a CSW unread. Each time the replacement starts under a fresh
+%% reference, and its first write lands whole on a model device whose command state only a
+%% port reset, a CBW, data, a CSW read or a class reset changes. The two write cases tear
+%% the predecessor's write when the restart skips the port; the read and CSW cases show only
+%% that the replacement is safe, since its own recovery mends them.
+a_bot_functions_replacement_starts_after_its_ports_reset_test() ->
+    Running = settle(follow({stimulus, [1], dev3}, trace_start())),
+    {running, Ref} = port_of(Running, {root, 1}),
+    Data = binary:copy(<<"erXos BOT">>, 455),
+    [?assertEqual({Left, {ok, #{state => cbw, written => [{8, Data}], torn => false}}},
+                  {Left, replaced(Left, Ref, Data, Running)}) || Left <- [write_cbw, write_data, read_data, csw]].
+
+%% The bus's answer to the predecessor's crash with the device as Left: the bus is driven
+%% until the port runs again, the replacement then writes Data at sector 8, and the result
+%% is its answer and the device as the write left it.
+replaced(Left, Ref, Data, {M = #{fns := Fns, now := Now, ends := E}, Core}) ->
+    #{0 := #{number := Run}} = runs(Ref, Core),
+    Fn = #{pipes := Pipes} = maps:get({Ref, 0}, Fns),
+    %% The model's bookkeeping takes the pipe resets the core asks for, if any.
+    {_, Peek} = erx_usb_bus_core:step({function_ended, Ref, 0, Run, ?FAILED}, Now, Core),
+    Resets = case lists:member({detach, Ref}, Peek) of
+                 true -> [];
+                 false -> Pipes
+             end,
+    Ending = M#{ends := E - 1, fns := Fns#{{Ref, 0} := Fn#{state := {ended, Resets}, ended := [Now]}}},
+    {_, Back} = Node = settle(deliver({function_ended, Ref, 0, Run, ?FAILED}, Ending, Core)),
+    {running, New} = port_of(Node, {root, 1}),
+    #{0 := #{state := running, number := Next}} = runs(New, Back),
+    %% A fresh reference follows only an enumeration, which follows the port's reset.
+    Device = case New of
+                 Ref -> predecessor_left(Left, Run);
+                 _ -> #{state => cbw, written => [], torn => false}
+             end,
+    first_write(Next, Data, Device).
+
+%% What the predecessor, instance Run, left in the device: its first command's tag, and
+%% that command's state.
+predecessor_left(Left, Run) ->
+    Tag = first_tag(Run),
+    State = case Left of
+                write_cbw -> {data_out, Tag, 4096};
+                write_data -> {data_out, Tag, 2048};
+                read_data -> {data_in, Tag, 2048};
+                csw -> {csw, Tag}
+            end,
+    #{state => State, written => [], torn => false}.
+
+first_tag(Run) ->
+    {E1, _} = erx_usb_bot_core:step(start, 0, erx_usb_bot_core:new([], Run)),
+    {E2, _} = erx_usb_bot_core:step({control, {ok, <<0>>}}, 0, E1),
+    {_, [{command, Tag, _}]} = erx_usb_bot_core:step({request, r, none, {test_unit_ready, 0}}, 0, E2),
+    Tag.
+
+%% Instance Run's engine readying its medium and writing Data at sector 8 against Device,
+%% each action the device's answer, and a transfer the device leaves unanswered answered by the engine's deadline.
+first_write(Run, Data, Device) ->
+    {E1, A1} = erx_usb_bot_core:step(start, 0, erx_usb_bot_core:new([], Run)),
+    {E2, A2} = erx_usb_bot_core:step({request, r, none, {ready, 0, medium}}, 0, E1),
+    {E3, A3} = erx_usb_bot_core:step({request, w, medium, {write, 0, 8, Data}}, 0, E2),
+    wire(A1 ++ A2 ++ A3, E3, Device, 0, 200).
+
+wire(_Actions, _Engine, Device, _Now, 0) ->
+    {no_answer, Device};
+wire([], Engine, Device, _Now, Steps) ->
+    At = erx_usb_bot_core:deadline(Engine),
+    {E, A} = erx_usb_bot_core:step(tick, At, Engine),
+    wire(A, E, Device, At, Steps - 1);
+wire([{answer, w, Reply} | _], _Engine, Device, _Now, _Steps) ->
+    {Reply, Device};
+wire([{stop, Why} | _], _Engine, Device, _Now, _Steps) ->
+    {{stop, Why}, Device};
+wire([Action | Rest], Engine, Device0, Now, Steps) ->
+    case bot_device(Action, Device0) of
+        {none, Device} ->
+            wire(Rest, Engine, Device, Now, Steps);
+        {Event, Device} ->
+            {E, A} = erx_usb_bot_core:step(Event, Now, Engine),
+            wire(Rest ++ A, E, Device, Now, Steps - 1)
+    end.
+
+%% The model Bulk-Only device (BOT 1.0, 5 and 6): waiting for a CBW, taking Left bytes of
+%% a write's data out, holding Left bytes of a read's data in, or holding the CSW of its
+%% command's tag. A CBW meets it as a command only when it waits for one; while it takes
+%% data, a CBW is data of the command it holds, which tears that write; holding data in or
+%% a CSW, it takes a CBW and ignores it, a shortcut for the NAK a device answers, and
+%% answers a bulk-in read with what it holds. It keeps no halt or toggle, so a pipe reset
+%% changes nothing; the class reset readies it for a CBW. Its answer to each action of the
+%% engine is the event the engine is fed, or none.
+bot_device(get_max_lun, D) ->
+    {{control, {ok, <<0>>}}, D};
+bot_device(class_reset, D) ->
+    {{control, {ok, <<>>}}, D#{state := cbw}};
+bot_device({reset_pipe, _Pipe}, D) ->
+    {{reset_pipe, ok}, D};
+bot_device({command, Tag, Command}, D = #{state := cbw}) ->
+    State = case erx_usb_bot_core:data_phase(Command) of
+                {none, 0} -> {csw, Tag};
+                {out, Length} -> {data_out, Tag, Length};
+                {in, Length} -> {data_in, Tag, Length}
+            end,
+    {{transfer, Tag, {ok, 31}}, D#{state := State}};
+bot_device({command, Tag, _Command}, D = #{state := {data_out, Held, Left}}) ->
+    {{transfer, Tag, {ok, 31}}, D#{state := taken(Held, Left - 31), torn := true}};
+bot_device({command, Tag, _Command}, D) ->
+    {{transfer, Tag, {ok, 31}}, D};
+bot_device({data_out, Tag, {write, 0, Sector, Data}}, D = #{state := {data_out, Held, Left}, written := W}) ->
+    case Held of
+        Tag when Left =:= byte_size(Data) ->
+            {{transfer, Tag, {ok, Left}}, D#{state := {csw, Tag}, written := W ++ [{Sector, Data}]}};
+        _Other ->
+            Taken = min(Left, byte_size(Data)),
+            {{transfer, Tag, {ok, Taken}}, D#{state := taken(Held, Left - Taken), torn := true}}
+    end;
+bot_device({data_out, Tag, _Command}, D) ->
+    {{transfer, Tag, {error, stall}}, D};
+bot_device({data_in, Tag, Length}, D = #{state := {data_in, Held, Left}}) ->
+    {{transfer, Tag, {ok, binary:copy(<<0>>, min(Length, Left))}}, D#{state := {csw, Held}}};
+bot_device({data_in, Tag, _Length}, D) ->
+    {{transfer, Tag, {error, stall}}, D};
+bot_device({status, Tag}, D = #{state := {csw, Held}}) ->
+    {{transfer, Tag, {ok, <<16#53425355:32/little, Held:32/little, 0:32, 0>>}}, D#{state := cbw}};
+bot_device({status, Tag}, D = #{state := {data_in, Held, Left}}) ->
+    {{transfer, Tag, {ok, binary:copy(<<0>>, min(13, Left))}}, D#{state := {csw, Held}}};
+bot_device({status, _Tag}, D) ->
+    {none, D};
+bot_device(_NotOnTheWire, D) ->
+    {none, D}.
+
+taken(Held, Left) when Left > 0 -> {data_out, Held, Left};
+taken(Held, _None) -> {csw, Held}.
 
 %% A device that answers its port's reset as another, with no connection change, is a
 %% new device: back at another speed (full-speed dev1 back as high-speed dev2), or at its

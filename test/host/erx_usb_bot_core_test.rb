@@ -26,7 +26,9 @@ require_relative '../fixtures/erlang_build'
 # quirks (docs/design-usb.md, "Device quirks"), each failing the case it names: any
 # signature taken from a device with wrong_csw_signature, every device's capacity read
 # as a count, and every device's residue taken from its data phase, which the
-# exploration's devices with no quirk catch.
+# exploration's devices with no quirk catch. Two more: the no_bot_reset quirk ignored,
+# so a device a class reset breaks is sent one, and the run's byte dropped from the tag,
+# so a replacement's tags are its predecessor's.
 class ErxUsbBotCoreTest < Minitest::Test
   APPLICATIONS = %w[erx_usb].freeze
   CORE = 'erlang/apps/erx_usb/src/erx_usb_bot_core.erl'
@@ -67,8 +69,8 @@ class ErxUsbBotCoreTest < Minitest::Test
              anchor: 'Pipe -> wait(cancel, {reset_pipe, Pipe}, Now, Marked)',
              replacement: '_Pipe -> reset(Now, Marked)'),
     Seed.new(fault: 'a rung with no deadline',
-             anchor: "reset(Now, State) ->\n    wait(reset_1, class_reset, Now, State).",
-             replacement: "reset(_Now, State) ->\n    {State\#{phase := reset_1}, [class_reset]}."),
+             anchor: "false -> wait(reset_1, class_reset, Now, State)",
+             replacement: "false -> {State\#{phase := reset_1}, [class_reset]}"),
     Seed.new(fault: 'a failed recovery that stops instead of escalating',
              anchor: '    stop({reset_port, Rung, Reason}, State).',
              replacement: '    stop({reset, Reason}, State).'),
@@ -99,7 +101,15 @@ class ErxUsbBotCoreTest < Minitest::Test
              test: 'a_capacity_is_count_device_has_its_last_block_read_as_a_count_test'),
     Seed.new(fault: "every device's residue taken from its data phase",
              anchor: 'pick(Has(ignore_residue), max(0, Length - Moved), Residue)',
-             replacement: 'pick(true, max(0, Length - Moved), Residue)')
+             replacement: 'pick(true, max(0, Length - Moved), Residue)'),
+    Seed.new(fault: 'the no_bot_reset quirk ignored, so a device a class reset breaks is sent one',
+             anchor: 'true -> stop({reset_port, reset_1, no_bot_reset}, State);',
+             replacement: 'true -> wait(reset_1, class_reset, Now, State);',
+             test: 'a_no_bot_reset_device_goes_from_its_cancel_to_the_port_test'),
+    Seed.new(fault: "the run's byte dropped from the tag, so a replacement's tags are its predecessor's",
+             anchor: 'tag => (Run band 16#ff) bsl 24,',
+             replacement: 'tag => 0 * Run,',
+             test: 'an_instances_tags_are_none_of_its_predecessors_test')
   ].freeze
 
   def test_bot_core_cases_pass_under_eunit

@@ -122,7 +122,9 @@ drive its interface, is final, as a FreeBSD probe that answers ENXIO: the
 run keeps Why for the device's inspection record, nothing is reset or
 started again, and the end counts toward no bound, so the device's other
 functions run on. An end as `{shutdown, {reset_port, Rung, Reason}}`, a BOT
-function's top rung, resets the device's port: the port keeps the device's
+function's top rung, and every other end of a BOT function, whose device
+keeps the command an instance left, which no pipe reset ends (BOT 1.0,
+section 3.1), resets the device's port: the port keeps the device's
 identity (its speed and the bytes of its device and configuration
 descriptors) and its runs, its occupant is detached, retiring its
 reference, and the port settles and takes its turn as a connected port
@@ -676,9 +678,8 @@ function_ended(Ref, Interface, Run, Reason, Now, State) ->
 %% bound, as a FreeBSD probe that answers ENXIO leaves its interface unattached.
 %% Any other end, a crash, a failed transfer or a BOT function's request for a port
 %% reset, starts the function again when fewer than usb_function_restarts_max of its
-%% ends fell in the last usb_function_restart_window_ms: a request for a port reset,
-%% {shutdown, {reset_port, Rung, Reason}}, by its device's port's reset, and every
-%% other end by its pipes' resets. Past them its device's port is given up, the
+%% ends fell in the last usb_function_restart_window_ms, by restart_by/2's way. Past
+%% them its device's port is given up, the
 %% failure naming the end that went past them by end_name/1, since a function that
 %% ends on a failed transfer leaves no crash report of its own.
 ended(Ref, Interface, {shutdown, {unusable, Why}}, Current, _Now, State) ->
@@ -686,17 +687,27 @@ ended(Ref, Interface, {shutdown, {unusable, Why}}, Current, _Now, State) ->
 ended(Ref, Interface, End, Current = #{ends := Ends}, Now, State) ->
     case admit(Ends, Now, ?ERX_USB_FUNCTION_RESTARTS_MAX, ?ERX_USB_FUNCTION_RESTART_WINDOW_MS) of
         {admitted, Admitted} ->
-            case End of
-                {shutdown, {reset_port, _Rung, _Why}} ->
+            Claimed = #{pipes := Pipes} = claimed(Ref, Interface, State),
+            case restart_by(End, Claimed) of
+                port ->
                     reset_port(Ref, Now, put_run(Ref, Interface, Current#{ends := Admitted}, State));
-                _Other ->
-                    #{pipes := Pipes} = claimed(Ref, Interface, State),
+                pipes ->
                     reset_next_or_start(Ref, Interface, [Address || #{address := Address} <- Pipes],
                                         Current#{ends := Admitted}, State)
             end;
         {refused, _Until} ->
             fail_device(Ref, {function, Interface, {restarts, end_name(End)}}, State)
     end.
+
+%% How an ended function starts again. A BOT function, every time, by its device's port's
+%% reset: its device keeps the command the ended instance left, still expecting data or
+%% holding a CSW, which neither a pipe reset nor a halt's clear ends (BOT 1.0, section
+%% 3.1), so its next instance starts on a device just enumerated, as FreeBSD's
+%% umass_attach runs only on one. Any other function by its pipes' resets, unless its end
+%% asks for the port.
+restart_by(_End, #{driver := erx_usb_bot}) -> port;
+restart_by({shutdown, {reset_port, _Rung, _Why}}, _Claimed) -> port;
+restart_by(_End, _Claimed) -> pipes.
 
 %% The bus's answer to a request for a port reset, the top rung of a BOT function's
 %% recovery (docs/design-usb.md, "Recovery" and "Reattach"), as FreeBSD's

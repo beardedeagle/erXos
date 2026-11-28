@@ -5,42 +5,20 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
-* [High] USB on the Raspberry Pi 4, a write to a Bulk-Only stick lands the wrong bytes and never completes
-  (`erlang/apps/erx_usb/src/erx_usb_bot_core.erl`, the start-time reset recovery): the SanDisk Cruzer Fit
-  (0781:5571), high speed behind the board's USB 2 hub, mishandles the first write after a Bulk-Only Mass
-  Storage Reset. With the endpoint halts cleared after the reset, as reset recovery does (BOT 1.0, 5.3.4),
-  it takes the CBW and the data, drops one 512-byte packet, waits for one more and never sends the CSW
-  (a 4 KiB write at 500000 left blocks 1 to 7 and the next CBW); without the clears it STALLs the data
-  phase. Reads, CBWs and CSWs are unaffected, and the effect outlives the thirteen commands between the
-  reset and the write. erXos runs reset recovery at the function's start, before Get Max LUN, so its first
-  write always fails, and rung 2 of the recovery ladder is the same reset, so every write after a recovery
-  fails too (the after-reattach STALLs). Bisected with Linux netbooted on the board driving the stick from
-  user space through usbfs with no kernel driver: erXos's sequence fails the same way on Linux's xHCI
-  driver, so the controller programming is not at fault; the same sequence without the Mass Storage Reset
-  writes and reads back right, CLEAR_FEATURE(ENDPOINT_HALT) on either bulk endpoint before a write is
-  harmless, and the reset alone, or the full recovery, before a write reproduces the fault. Neither Linux's
-  usb-storage nor FreeBSD's umass sends the reset at attach: FreeBSD's attach sends Get Max LUN and no reset
-  (sys/dev/usb/storage/umass.c:1104-1110 at 95719d8a), and resets only after a failed transfer. Fix: drop
-  the start-time reset recovery (Get Max LUN first, as umass does), with a host test of the engine's first
-  actions, and decide what rung 2 does for a device whose writes a reset breaks (a quirk that goes straight
-  to the port reset, or the port reset for every stick); the design's "Recovery" section in
-  `docs/design-usb.md` and the engine's module doc change with it. Whether a port reset brings this stick
-  back from the broken state is open (neither erXos nor Linux re-addressed it). Board logs:
-  `~/erxos-history/pi-stick-linux-2026-11-28` (the bisection), and the earlier rounds
-  `~/erxos-history/pi-stick-2026-11-27`, `pi-stick-write-2026-11-27`, `pi-stick-toggle-2026-11-27`,
-  `pi-stick-fix-2026-11-27`, `pi-stick-trb-2026-11-27` and `pi-stick-db-2026-11-27`, whose ruled-out
-  controller variants this result explains.
+* [Medium] USB, the Pi 4's SanDisk Cruzer Fit (0781:5571) after trouble: its port's reset is now its only
+  recovery (`no_bot_reset`, design-usb.md, "Recovery") and every BOT function's restart path. A forced
+  `reset_port` end on a healthy stick brought it back as its next instance, writing rightly
+  (`~/erxos-history/pi-stick-restart-2026-11-28`); whether it comes back from a wedged write, where an
+  earlier round saw addressing fail with `{address, transaction_error}` and `medium none` until a reboot, is
+  unconfirmed. Plant a wedge on the board (a write cancelled mid data-out) and confirm the reattach.
+* [Medium] USB, `test/erlang/erx_usb_bus_core_tests.erl`: the BOT replacement case decides the model's pipe
+  resets and its device's state from the core's own answer (a peek at the end's actions, a changed
+  reference), and the trace model's failed-end rule still expects pipe resets for every driver, so an
+  exploration that attached dev3 would refuse the core's port reset. Put the BOT rule in the model's
+  `follow({finish, _, _, failed}, _)` and have the device model see the port's reset itself.
 * [Low] USB, `erlang/apps/erx_usb/src/erx_usb_bot_core.erl`: a flush sends SYNCHRONIZE CACHE even when nothing was
   written since the last one (the raw window flushes before the first write of a boot); FreeBSD's da driver makes
   such a flush a no-op (sys/cam/scsi/scsi_da.c:3478-3490 at 95719d8a, DA_FLAG_DIRTY). Skip it when the medium is clean.
-* [Medium] USB, the Pi 4 stick after a write that is not answered: the bus answers `{shutdown, {reset_port,
-  Rung, Reason}}` by resetting the device's port (design-usb.md, "Reattach"), but the stick does not come
-  back: addressing after the reset fails with `{address, transaction_error}` and the drive shows `medium
-  none` until the board reboots. Whether the stick itself is wedged by the wrong data phase above or the
-  reset path is at fault is open until writes are right; re-run then and confirm the stick comes back with
-  its function's runs carried over. QEMU's suite plants no fault that needs a port reset; the host tests over
-  `erx_usb_fake_stick`'s `wedge` are the only check of the rung until then. The BOT engine's step trace
-  shows the rungs it ran.
 * [Medium] USB, the final verdict of a device with no usable function (`erlang/apps/erx_usb/src/erx_usb_bus_core.erl:684`): an end as unusable is only recorded; when it was the device's last usable function the bus core does not yet detach the device and disable its port until its connection changes, as design-usb's Failure handling and design-recovery's final verdicts state.
 * [Medium] USB, the reset recovery as a break (`erlang/apps/erx_usb/src/erx_usb_bot.erl`,
   `erlang/apps/erx_blk/src/erx_blk_window.erl`): design-usb.md's Recovery says a reset recovery is a

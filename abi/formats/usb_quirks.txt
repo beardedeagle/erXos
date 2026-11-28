@@ -37,6 +37,10 @@
 # written in its own words by a reader separate from this table's author; no code,
 # comment, name or ordering of that GPL-2.0 file is reproduced here.
 #
+# Rows from erXos carry its own measurements, each cited bare to a source naming the
+# measurement record's directory in erXos's history repository as its RELEASE and that
+# repository's commit as its COMMIT.
+#
 # Lines are tokens separated by spaces, # starting a comment:
 #
 #   source NAME RELEASE COMMIT FORM    a source rows may cite, at its pinned release
@@ -67,6 +71,10 @@
 
 source freebsd release/15.1.0 96841ea08dcf line
 source linux v6.19.14 ca1def992480 bare
+# A SanDisk Cruzer Fit, bcdDevice 1.00, takes the CBW and the data of the first write
+# after a Bulk-Only Mass Storage Reset and never sends its CSW; sent no reset, it reads
+# and writes rightly, on erXos and under Linux's xHCI driver alike.
+source erxos pi-stick-linux-2026-11-28 bf78bc8e6104 bare
 
 quirk 03eb:2002 0100-0100 ignore_residue from linux
 quirk 03ee:6906 0003-0003 ignore_residue from linux
@@ -179,6 +187,7 @@ quirk 0727:0306 0100-0100 ignore_residue from linux
 quirk 0781:0002 0000-ffff capacity_is_count force_bot force_scsi from freebsd:414
 quirk 0781:0002 0009-0009 capacity_is_count from linux
 quirk 0781:0200 0000-ffff single_unit capacity_is_count force_scsi from freebsd:400
+quirk 0781:5571 0100-0100 no_bot_reset from erxos
 quirk 0781:5581 0000-ffff no_sync_cache from freebsd:412
 quirk 0781:7100 0000-ffff ignore_residue no_sync_cache force_bot force_scsi from freebsd:404
 quirk 0781:7104 0000-ffff ignore_residue force_bot force_scsi from freebsd:406

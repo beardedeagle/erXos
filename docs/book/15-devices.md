@@ -651,12 +651,25 @@ same, its descriptors byte for byte, the function starts again on it
 as its next instance, its ends still counted; a device that comes back
 as another starts afresh.
 The ladder and the bus's port reset are **Built**.
+
 After a recovery that works, the command is sent again, at most four
 times and within the request's own deadline, which is safe because
 every command the engine sends reads or writes the same blocks when
 repeated. A caller sees an error only once the retries or the deadline
 are spent, and a stick that stops answering costs its own requests and,
 at worst, its own port.
+
+A storage function that crashes starts again the same way, after its
+port's reset, never after its pipes' resets alone: the stick keeps the
+command its last instance left, still waiting for a write's data, and
+a new instance's first command would land as that data. So every
+instance starts on a stick just enumerated, and its first request asks
+how many units the stick has, with no class reset before it, as
+FreeBSD's driver attaches. Some sticks mishandle the class reset
+itself, taking the next write's data and never confirming it; the
+quirk table names them, and their ladder skips the class reset and
+goes to the port
+([design-usb.md, Recovery](../design-usb.md#recovery)).
 
 ## 15.8 The Raspberry Pi 4's small devices
 

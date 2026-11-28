@@ -502,7 +502,7 @@ controller when it addresses the device.
 | the event ring overflows | the event ring holds more entries than every source can have outstanding ([The TRB ring form](#the-trb-ring-form)) |
 | a driver points the controller at memory of its choosing | the NIF builds every context from bounded parameters and forces streams off |
 | a function orders a halt's recovery wrongly | `reset_pipe` is one operation of the controller process |
-| a function's new instance meets its predecessor's transfers, halt or toggle | the bus resets a function's pipes after it ends and before it starts again ([A function's end](#ports-hubs-and-devices-the-bus-core)) |
+| a function's new instance meets its predecessor's transfers, halt or toggle, or a BOT instance the command its predecessor left in the device | the bus resets a function's pipes after it ends and before it starts again, and a BOT function's port ([A function's end](#ports-hubs-and-devices-the-bus-core)) |
 | a stop's forced event names a transfer that has already completed | a stop's event completes nothing, and its span starts at the last TRB that completed ([Completing](#the-trb-ring-form)) |
 | a controller is pointed at a link TRB as its dequeue pointer | the enqueue position, the only dequeue the NIF ever sets, never rests on a link |
 | a reset of the bridge loses the VL805's firmware without asking for it again | PERST# is asserted only by the bring-up whose last step asks for the firmware ([The BCM2711 bridge](#the-bcm2711-bridge)) |
@@ -1632,13 +1632,18 @@ the device. Restarts are bounded as [Failure
 handling](#failure-handling) says. A function never resets its own
 pipes at start, so no class has to remember to. What a pipe reset
 cannot restore is a class's own protocol state in the device: a BOT
-device keeps the command its predecessor started, and every BOT
-instance starts with its class's reset recovery for that reason
-([The BOT engine](#the-bot-engine)). A BOT function's end as
+device keeps the command its predecessor started, still expecting data
+or holding a CSW, which neither a pipe reset nor a halt's clear ends
+(BOT 1.0, section 3.1, p. 7). So every end of a BOT function but an
+unusable one, a crash included, has the bus core reset the device's
+port and start the function again on a device that comes back the same
+([Reattach](#reattach)), as a BOT function's end as
 `{shutdown, {reset_port, Rung, Reason}}`, the top rung of its
-[Recovery](#recovery), asks for more than its pipes: the bus core resets
-the device's port and starts the function again on a device that comes
-back the same ([Reattach](#reattach)).
+[Recovery](#recovery), asks: every BOT instance starts on a device just
+enumerated, as FreeBSD's `umass_attach` runs only after the device's
+enumeration ([The BOT engine](#the-bot-engine), "The start"). The rule
+follows from the function's driver, `erx_usb_bot`, the one class whose
+protocol state outlives its pipes.
 
 Each instance of a function has a run number, which the bus core keeps
 per function: 1 at the device's configuration, one more at each start
@@ -1935,7 +1940,7 @@ transfer that fails on its pipes, any answer but `ok`:
 | --- | --- | --- |
 | HID | ends the function, with the failure as its reason | its input number's stream sees the end and writes `release`; the bus resets the pipes and starts the function again ([A function's end](#ports-hubs-and-devices-the-bus-core)) |
 | hub | ends the function, with the failure as its reason | the same; the hub's ports and the devices behind them stay in the bus core's state, and the change bits a hub latches while no transfer is posted are reported by the new instance's first transfer |
-| BOT | the engine's status flow or reset recovery ([The BOT engine](#the-bot-engine)), which calls `reset_pipe`; a failed reset recovery ends the function | the same as HID's once the function ends |
+| BOT | the engine's status flow or reset recovery ([The BOT engine](#the-bot-engine)), which calls `reset_pipe`; a failed reset recovery ends the function | the bus resets the device's port and starts the function again on a device that comes back the same ([Reattach](#reattach)) |
 
 So no class keeps a pipe it cannot use: HID and hubs have no recovery
 of their own to choose, and ending the function hands the pipes to the
@@ -3075,7 +3080,8 @@ completions and the queued requests, and whose actions are transfers:
 | `status` | the CSW on bulk-in | the CSW checked: status 1 on the operation's own command, `command` for its REQUEST SENSE; otherwise the operation done; a STALL: `clear_status` |
 | `clear_status` | `reset_pipe` on bulk-in | `status_again` |
 | `status_again` | the CSW on bulk-in, once more | as `status`; a STALL: reset |
-| `reset_1`, `reset_2`, `reset_3` | the Bulk-Only Mass Storage Reset, then `reset_pipe` on bulk-in, then on bulk-out | the operation sent again ([Recovery](#recovery), "Retry"), or done, failed, once its retries or its deadline are spent; at the function's start (below), Get Max LUN |
+| `reset_1`, `reset_2`, `reset_3` | the Bulk-Only Mass Storage Reset, then `reset_pipe` on bulk-in, then on bulk-out | the operation sent again ([Recovery](#recovery), "Retry"), or done, failed, once its retries or its deadline are spent |
+| `max_lun` | Get Max LUN on EP0, at the function's start only (below) | the units, then the queue |
 
 The engine's unit of work is an **operation**: one request of the
 queue, its command and, when that command fails, its REQUEST SENSE. The
@@ -3093,9 +3099,12 @@ length, which FreeBSD truncates, makes the CSW not meaningful, and the
 engine resets too, since a device that cannot count its bytes is not
 trusted with their meaning. The tag is a counter the engine keeps, so a
 CSW left over from an earlier command of the same instance never
-matches; one left by a predecessor is not there to be read, since the
-reset recovery every instance starts with readies the device for a new
-CBW (below). One command is in
+matches, and its high byte is the instance's run number, the bus
+core's count of the function's starts, modulo 256, with the counter
+wrapping in the low 24 bits, so no tag of an instance is one of the
+instance before it. A predecessor's CSW is not there to be read in any
+case, since every instance starts on a device its port's reset has
+just readied (below). One command is in
 flight on an interface at a time, so a card reader's logical units share
 it in turn.
 
@@ -3143,32 +3152,32 @@ the operation:
   across a change it could not see would be written with another
   medium's blocks.
 
-**The start.** Every instance of the function begins with reset
-recovery, the states `reset_1` to `reset_3` above, before it sends Get
-Max LUN or any CBW. A predecessor that ended after the device accepted
-its CBW, during its data phase or with its CSW still to be read leaves
-the device inside that command, still expecting data or holding a CSW.
-The bus core's pipe resets do not end that command: they clear halts
-and toggles, which the device keeps through a class reset anyway (BOT
-1.0, section 3.1, p. 7). A CBW is valid only after the device has sent
-a CSW or after a reset (section 6.2.1, p. 17), and reset recovery is
-the class reset, then a clear of bulk-in's halt, then of bulk-out's
-(section 5.3.4, p. 16). The first instance runs the same recovery: it
-costs one control request and two pipe resets at attach, and spares the
-function knowing whether it replaces another, so no start is a special
-case. A step that fails ends the function, which the bus restarts within
-its bound before it detaches the device ([Failure
-handling](#failure-handling)). Detaching the device whenever a BOT
-function ends would restore the boundary too, but is not taken: a crash
-would cost the drive a whole enumeration at the port's paced attempts,
-and the bus core would carry a rule for one class.
+**The start.** Every instance of the function starts on a device just
+enumerated: the first after the device's configuration, and every
+other after its port's reset, since the bus core restarts a BOT
+function only through the port ([A function's
+end](#ports-hubs-and-devices-the-bus-core)). A predecessor that ended
+after the device accepted its CBW, during its data phase or with its
+CSW still to be read leaves the device inside that command, still
+expecting data or holding a CSW, and neither a pipe reset nor a halt's
+clear ends it (BOT 1.0, section 3.1, p. 7); a bus reset does, and the
+device then takes a CBW (section 6.2.1, p. 17). So the start is one
+case, with no recovery in it: the instance's first request is Get Max
+LUN, with no class reset and no clear of a halt before it, as
+FreeBSD's `umass_attach` sends it
+(`sys/dev/usb/storage/umass.c:1104-1110`, release/15.1.0) and resets a
+device only on trouble, in `umass_reset` (`umass.c:1200-1209`), from
+its transfers' failures and CAM's device reset (`umass.c:2440`). The
+class reset is not harmless: a SanDisk Cruzer Fit (0781:5571) takes the
+CBW and the data of the first write after a class reset and never sends
+its CSW, though it reads and writes rightly when it is sent none
+([Device quirks](#device-quirks)).
 
-Then the function sends Get Max LUN, a one-byte answer, decoded by
-`erx_usb_bot_core`; a STALL or any failure means one unit, as BOT
-allows, and a value above 15 refuses the interface. A device with the
-quirk `single_unit` ("Device quirks") is sent none and has one unit. The
-units are asked for only after the start's reset recovery; a later one
-keeps them.
+Get Max LUN has a one-byte answer, decoded by `erx_usb_bot_core`; a
+STALL or any failure means one unit, as BOT allows, and a value above
+15 refuses the interface. A device with the quirk `single_unit`
+("Device quirks") is sent none and has one unit. The units are asked
+for once, at the start; a later reset recovery keeps them.
 
 ### Recovery
 
@@ -3207,6 +3216,14 @@ no port reset or re-enumeration) and leaves a device its reset does not
 revive to the disk driver's retries and then to the user's replug. A
 stick whose endpoint does not answer a clear after the class reset is
 such a device, and only its port revives it.
+
+**A device a class reset breaks skips rung 2.** A device with the quirk
+`no_bot_reset` ([Device quirks](#device-quirks)) is never sent the
+Bulk-Only Mass Storage Reset: the ladder's one reset decision, which
+every path into rung 2 takes, cancels a transfer still posted as rung 1
+does, then goes to rung 3, under the same bounds. Its CSW is still
+judged by its tag: the quirk says the device mishandles the reset, not
+that its wrappers are stale, so `ignore_csw_tag` is never its remedy.
 
 **Retry.** After a reset recovery that succeeds, the operation's command
 is sent again under a fresh tag, at most `usb_bot_retries` times (4, as
@@ -3393,11 +3410,12 @@ a behaviour for. Each names its consumer and the one rule it changes:
 | `no_inquiry` | `erx_usb_bot_core` | INQUIRY is answered unsent, a removable direct-access unit, so it is polled (`umass.c:2339-2346`) |
 | `ignore_residue` | `erx_usb_bot_core` | the CSW's residue is replaced by what the data phase did not move before the CSW is judged (`umass.c:1560-1563`) |
 | `ignore_csw_tag` | `erx_usb_bot_core` | the CSW's tag is taken as the CBW's |
+| `no_bot_reset` | `erx_usb_bot_core` | no Bulk-Only Mass Storage Reset: reset recovery is the port's ([Recovery](#recovery)); erXos's own measurement, the first write after a class reset taken whole and its CSW never sent |
 | `wrong_csw_signature` | `erx_usb_bot_core` | a CSW signed with one of FreeBSD's two known wrong signatures is taken as signed rightly (`umass.c:259-261`, `:1569-1576`) |
 | `no_sync_cache` | `erx_usb_bot_core` | no readiness SYNCHRONIZE CACHE; the medium is one that cannot flush, as FreeBSD's ILLEGAL REQUEST answer makes it (`umass.c:2358-2361`) |
 | `capacity_is_count` | `erx_usb_bot_core` | READ CAPACITY(10)'s last block, below all ones, is read as the count of blocks (`umass.c:2554-2562`); a count of 0 serves nothing, and all ones is left as it is, so READ CAPACITY(16) still follows |
 
-The rows come from two sources. FreeBSD's `sys/dev/usb/quirk/usb_quirk.c`
+The rows come from three sources. FreeBSD's `sys/dev/usb/quirk/usb_quirk.c`
 (release/15.1.0, BSD-2-Clause) gives every row of a mass-storage quirk
 that maps onto the set above, cited by line, with its notices
 reproduced at the top of the table. Linux's
@@ -3408,7 +3426,11 @@ the table's Linux rows carry those facts, never Linux's code, comments,
 names or ordering. Its `single_lun` maps to `single_unit`,
 `fake_inquiry` to `no_inquiry`, `capacity_minus_one` to
 `capacity_is_count`, and a row forcing SCSI or Bulk-Only to
-`force_scsi` or `force_bot`. macOS's mass-storage driver has no
+`force_scsi` or `force_bot`. erXos's own measurement records, in its
+history repository, cited by directory and commit, give a row for a
+device erXos found to need a behaviour: the SanDisk Cruzer Fit's
+`no_bot_reset`, bisected on the Pi 4 under Linux, where erXos's own
+sequence failed the same way through Linux's xHCI driver. macOS's mass-storage driver has no
 per-device table, so it gives no row. OpenBSD's and NetBSD's tables are
 not imported; OpenBSD's SCSI table is under a four-clause license.
 
@@ -3659,13 +3681,13 @@ mounts, the same as if the medium had gone after the request.
 | a malformed or oversized descriptor, a STALL or a timeout during enumeration | `erx_usb_desc`, the pipe's answer | the enumeration; the device is detached | the port is enumerated again at its paced attempts; the reason is in the port's inspection record |
 | a device of no claimed class, or past a bound | the claim table, the bounds | nothing: configured with no function, or refused | the inspection record names the reason |
 | a malformed HID report | the fold | nothing: the report is dropped and counted | none needed |
-| a function process crashes, ends on a failed transfer of its HID or hub pipes, or, for HID, on a report descriptor read that timed out or met a controller error | its supervisor link, seen by the bus | the function; its place is freed, an input number with `release` | the bus resets the function's pipes, which answers what its predecessor left posted `stopped`, then restarts it, at most 3 times in 60 s; past that the next restart is held until the oldest end leaves the window, the device kept; only when a pipe's reset fails is the device detached and enumerated again at its port's paced attempts ([design-recovery.md](design-recovery.md#restarts-are-paced)) |
+| a function process crashes, ends on a failed transfer of its HID or hub pipes, or, for HID, on a report descriptor read that timed out or met a controller error | its supervisor link, seen by the bus | the function; its place is freed, an input number with `release` | the bus resets the function's pipes, which answers what its predecessor left posted `stopped`, or for a BOT function its device's port ([Reattach](#reattach)), then restarts it, at most 3 times in 60 s; past that the next restart is held until the oldest end leaves the window, the device kept; only when a pipe's reset fails is the device detached and enumerated again at its port's paced attempts ([design-recovery.md](design-recovery.md#restarts-are-paced)) |
 | an interface its function cannot drive; for HID, no usable report, a descriptor read refused with a stall or otherwise failed than by a timeout or a controller error, with no boot fallback, or no free input number | the function, which ends or fails its start with `{shutdown, {unusable, Reason}}` | that function, for good while its device stays; the device and its port too once none of its functions is left usable | none: it is not restarted and counts toward no restart bound, the device's other functions run on, and the reason is in the device's inspection record; once none is left usable, a final verdict ([design-recovery.md](design-recovery.md#restarts-are-paced)), the device is detached and its port stays `disabled` until its connection changes |
 | a halted endpoint | the completion's code | the transfer; EP0 is reset by the controller, any other pipe stays halted | HID and hubs end the function, as above; BOT's own recovery through `reset_pipe` (its status flow or reset recovery) |
 | a step of `reset_pipe` fails | the command's or request's answer | the reset; the pipe is `halted` | the class's recovery; for BOT, as the rows below |
 | an Address Device that fails | the command's completion | the enumeration; the slot is disabled, and behind a transaction translator after a USB Transaction Error, the translator's buffer cleared before the answer | the port is disabled as for any failed enumeration; a CLEAR_TT_BUFFER that fails detaches the translator's hub and every device behind it |
 | a failed command whose REQUEST SENSE fails | `erx_usb_bot_core` | the operation, answered `{device, no_sense}`; the unit's medium | reset recovery when the sense's CSW calls for it; the medium is found again by TEST UNIT READY |
-| an invalid CSW, a phase error, a stalled CBW, or a CSW that stays stalled after its clear | `erx_usb_bot_core` | the attempt | reset recovery, then the command sent again under a fresh tag, at most 4 times within the 18 s issue bound; with no retry left, the operation answered `{device, reset}`, the medium kept; each reset recovery is a break the medium's window is told of, which ends a window holding an unflushed write ([Recovery](#recovery)) |
+| an invalid CSW, a phase error, a stalled CBW, or a CSW that stays stalled after its clear | `erx_usb_bot_core` | the attempt | reset recovery, then the command sent again under a fresh tag, at most 4 times within the 18 s issue bound; with no retry left, the operation answered `{device, reset}`, the medium kept; each reset recovery is a break the medium's window is told of, which ends a window holding an unflushed write; for a `no_bot_reset` device the port, as the last row ([Recovery](#recovery)) |
 | a bulk transfer still posted 8 s after its attempt's CBW: a device that stopped answering | the BOT core, on its tick | the attempt | the transfer cancelled by `reset_pipe` on its pipe, then reset recovery and a retry as the row above |
 | a sense of MEDIUM ERROR, HARDWARE ERROR or ABORTED COMMAND | `erx_usb_bot_core` | the attempt | the command sent again, at most 4 times within the 18 s issue bound; with no retry left, the sense is the answer |
 | a second recovery of one operation, or a rung of the ladder (the cancel, or a step of reset recovery) that fails or is not answered in 5 s | the BOT core | the function, ending `{shutdown, {reset_port, Rung, Reason}}` with the rung in its log line and its engine's last 24 steps after it; every operation and medium of the function | the bus resets the device's port and starts the function again, carrying its functions' runs over to a fresh reference when the device comes back the same ([Reattach](#reattach)), within the function's restart bound as above |
@@ -3759,10 +3781,10 @@ targeted traces carry the longer sequences.
 | `erx_hid_desc` against FreeBSD's `hid.c` compiled on the host as the oracle, over the fuzz corpus, comparing each input field's offset, size, count and usage | the push-depth bound removed: a descriptor of four nested pushes is accepted |
 | `erx_hid_core` | the ErrorRollOver check removed; the state reduced to one previous report; the interrupt length taken as the packet size |
 | the usage table, `abi/formats/hid.txt`'s map compared with FreeBSD's `evdev_usb_scancodes` read from the pinned source | one map entry changed |
-| `erx_usb_bot_core`, explored to a fixed point over two units, two media generations a unit and every CSW and sense outcome, and over the recovery ladder with time (ticks at its deadline, transfers that never complete or complete after their cancel, steps answered late, failed or never, and the function's end of a medium at any moment), and a table of BOT 1.0's thirteen cases (section 6.7) | the tag check removed; the residue rule removed; the medium reference check removed; the engine idle after status 1 with the sense queued behind it, so a queued write runs before a UNIT ATTENTION is seen; a failed sense answered by asking for sense again; a refused flush answered `ok`; the class reset sent while the transfer it gave up on is still posted; a rung waiting with no deadline of its own; a failed rung ending the function without asking for the port; a retry counter that never stops; a retry sent for a medium the function has ended; a retried write of the next block; the function's end of a medium ignored; a cancel that resets the other pipe; every device's residue taken from its data phase |
-| `erx_usb_bot_core`'s quirks, a trace of each kind on a device that has it and on one that does not: `single_unit` asks no Get Max LUN and serves one unit; `no_inquiry` answers INQUIRY unsent; `ignore_csw_tag` takes a CSW of another tag; `wrong_csw_signature` takes FreeBSD's two signatures and no other; `capacity_is_count` reads a count of 0 as short, an ordinary count as one more than the last block, and leaves all ones | any signature taken under `wrong_csw_signature`; every device's capacity read as a count |
+| `erx_usb_bot_core`, explored to a fixed point over two units, two media generations a unit and every CSW and sense outcome, and over the recovery ladder with time (ticks at its deadline, transfers that never complete or complete after their cancel, steps answered late, failed or never, and the function's end of a medium at any moment), and a table of BOT 1.0's thirteen cases (section 6.7) | the tag check removed; the residue rule removed; the medium reference check removed; the engine idle after status 1 with the sense queued behind it, so a queued write runs before a UNIT ATTENTION is seen; a failed sense answered by asking for sense again; a refused flush answered `ok`; the class reset sent while the transfer it gave up on is still posted; a rung waiting with no deadline of its own; a failed rung ending the function without asking for the port; a retry counter that never stops; a retry sent for a medium the function has ended; a retried write of the next block; the function's end of a medium ignored; a cancel that resets the other pipe; every device's residue taken from its data phase; the run's byte dropped from the tag, so an instance's tags are the one before it's |
+| `erx_usb_bot_core`'s quirks, a trace of each kind on a device that has it and on one that does not: `single_unit` asks no Get Max LUN and serves one unit; `no_inquiry` answers INQUIRY unsent; `ignore_csw_tag` takes a CSW of another tag; `wrong_csw_signature` takes FreeBSD's two signatures and no other; `capacity_is_count` reads a count of 0 as short, an ordinary count as one more than the last block, and leaves all ones; `no_bot_reset` goes from a cancel, or from trouble with nothing posted, to the port with no class reset | any signature taken under `wrong_csw_signature`; every device's capacity read as a count; `no_bot_reset` ignored, so the class reset is sent |
 | `tools/lib/erx/usb_quirks.rb` on each refusal (a kind outside the enum `usb_quirk`, an undeclared source, a malformed device or range, a range that ends before it starts, a kind twice, a row out of order or twice, a citation not in the form its source declares, a source line whose commit or form is malformed), then the generated `erx_usb_quirks`, its leading comment carrying erXos's copyright line and the three `usb_quirk.c` reproduces, against devices written from the sources, a FreeBSD row, a vendor-only row and the two Linux rows of one device whose ranges differ by a kind; and through the bus, a stick the table names that misreports every residue, served with its residue taken from its data phases and no flush | a lookup that ignores the range; a generator that drops a row's last kind |
-| a BOT function's replacement, on the host, through `erx_usb_bus_core`'s restart path and `erx_usb_bot_core`, against a model BOT device whose command state (waiting for a CBW, expecting data out, holding data in, holding a CSW) survives the function's end, changes only on a CBW, data, a CSW read or a class reset, and whose halts and toggles survive a class reset (BOT 1.0, section 3.1); the function killed after the device accepted a WRITE(10) CBW, halfway through a WRITE(10)'s data-out and a READ(10)'s data-in phase, and with a CSW not yet read | the start's reset recovery skipped, so the model takes the replacement's CBW as the write's data and no valid CSW answers it; the recovery's halt clears run before its class reset |
+| a BOT function's replacement, on the host, through `erx_usb_bus_core`'s restart path and `erx_usb_bot_core`, against a model BOT device whose command state (waiting for a CBW, expecting data out, holding data in, holding a CSW) survives the function's end and its pipes' resets and changes only on a port reset, a CBW, data, a CSW read or a class reset; the function killed after the device accepted a WRITE(10) CBW, halfway through a WRITE(10)'s data-out and a READ(10)'s data-in phase, and with a CSW not yet read; each time the replacement starts under a fresh reference, after its port's reset, and its first write lands whole | the BOT function restarted by its pipes' resets alone, so the model takes the replacement's first CBW as the write's data |
 | `erx_blk_write`'s BOT functions on a trial boot value | the trial check removed |
 | the HID function, `erx_usb_hid` with `erx_hid_core`'s plan, from a model device behind a stand-in of `erx_usb_pipe` through the places to the records a reader of the input tree decodes: a keyboard's attach and its requests, typing, removal with a key held, a stop mid-typing and the next instance, a refused descriptor on a boot keyboard, a report storm with no reader, and no free number | a transfer not posted again; one posted again before the stream took its records; SET_IDLE(0) not sent; a failed transfer posted again instead of ending; a refused descriptor kept in the report protocol |
 | the places, a property test over attach, detach, crash, a halted interrupt pipe and restart sequences | `release` skipped on a crash; the window process kept across media |

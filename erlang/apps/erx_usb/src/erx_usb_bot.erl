@@ -13,9 +13,12 @@ phase of a write through `erx_blk_write`, the class requests on EP0, the
 timers, and one block transport, `erx_blk_usb`, for each ready medium.
 
 **Start.** The bus process starts one per claimed interface, with its
-bulk-IN and bulk-OUT pipes in the claim's order. Once told to go, it
-starts the engine, which runs reset recovery and Get Max LUN; then each
-unit the answer names begins.
+bulk-IN and bulk-OUT pipes in the claim's order and its run number, on a
+device just enumerated: the first instance after the device's
+configuration, every other after its port's reset (erx_usb_bus_core, "A
+function's end"). Once told to go, it starts the engine, made for that
+run, whose first request is Get Max LUN; then each unit the answer names
+begins.
 
 **A unit.** Its INQUIRY decides whether it is served: a direct-access
 device (type 0, qualifier 0) is; anything else, or an INQUIRY that fails,
@@ -43,7 +46,8 @@ needs recovery twice, ends the function with
 asks the bus for a port reset (docs/design-usb.md, "Recovery"); the bus
 resets the device's port and starts the function again on a device that
 comes back the same, within the function's restart bound
-(erx_usb_bus_core, "A function's end"). A Get
+(erx_usb_bus_core, "A function's end"), as it does after any other end
+of the function but an unusable one, a crash included. A Get
 Max LUN answer above usb_bot_lun_max ends it unusable. The device's
 detach has the bus stop the function; a transfer answered `gone` before
 that climbs the ladder as any failure does. Each transport monitors the
@@ -130,9 +134,9 @@ request(Function, Ref, Request) ->
 
 -doc false.
 init(#{function := #{interface := Interface, quirks := Quirks}, control := Control, pipes := [In, Out],
-       places := Places}) ->
+       places := Places, run := Run}) ->
     {ok, #bot{interface = Interface, control = Control, in = In, out = Out, places = Places,
-              engine = erx_usb_bot_core:new(Quirks)}}.
+              engine = erx_usb_bot_core:new(Quirks, Run)}}.
 
 -doc false.
 handle_call({request, Ref, Request}, From, B) ->

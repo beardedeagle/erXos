@@ -312,6 +312,8 @@ limit usb_bot_csw_signature_olympus u32 0x55425355
 # no_sync_cache: erx_usb_bot_core sends no SYNCHRONIZE CACHE; the medium cannot flush.
 # capacity_is_count: erx_usb_bot_core reads READ CAPACITY(10)'s last block, below all
 #   ones, as the count of blocks, one more than the last.
+# no_bot_reset: erx_usb_bot_core sends no Bulk-Only Mass Storage Reset; its reset
+#   recovery is the port's.
 enum usb_quirk u8
   value force_bot 0
   value force_scsi 1
@@ -322,6 +324,7 @@ enum usb_quirk u8
   value wrong_csw_signature 6
   value no_sync_cache 7
   value capacity_is_count 8
+  value no_bot_reset 9
 enum usb_bot_status u8
   value good 0
   value failed 1
