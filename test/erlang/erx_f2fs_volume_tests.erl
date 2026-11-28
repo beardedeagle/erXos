@@ -1541,6 +1541,7 @@ stale_nodes_and_handles_never_reach_the_file_at_their_nid_test() ->
                            {walk, erx_f2fs:walk(Old, <<"x">>, Volume)},
                            {setattr_node, erx_f2fs:setattr({node, Old}, #{mode => 8#666}, Volume)},
                            {make_in, erx_f2fs:make(Old, <<"x">>, {file, 8#644, 0}, Volume)},
+                           {link_to, erx_f2fs:make(Root, <<"x">>, {link, Old}, Volume)},
                            {rename_to, erx_f2fs:rename(Root, <<"new">>, Old, <<"x">>, Volume)}]],
     ?assertEqual({error, enoent}, erx_f2fs:unlink(Root, <<"new">>, {node, Old}, Volume)),
     ?assertEqual({ok, <<"new">>}, erx_f2fs:read(NewHandle, 0, 16, Volume)),

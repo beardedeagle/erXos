@@ -214,7 +214,11 @@ class ErxF2fsVolumeTest < Minitest::Test
     Seed.new(fault: 'the generation taken from the epoch alone', source: CORE,
              anchor: '#{Nid := Last} -> Last + 1;',
              replacement: '#{Nid := _Last} -> Version + 1;',
-             caught_by: 'freed_nids_return_at_the_next_commit_and_survive_every_cut_test_')
+             caught_by: 'freed_nids_return_at_the_next_commit_and_survive_every_cut_test_'),
+    Seed.new(fault: "a hard link's target read by its nid alone", source: REQUEST,
+             anchor: 'presented(Node, fun(Inode, _Volume, _Blocks) ->',
+             replacement: 'step(erx_f2fs_core:ref_nid(Node), fun(Inode, _Volume, _Blocks) ->',
+             caught_by: 'stale_nodes_and_handles_never_reach_the_file_at_their_nid_test')
   ].freeze
 
   def test_eunit_cases_pass
