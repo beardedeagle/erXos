@@ -996,6 +996,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   admits at any length up to the medium's end (docs/design-storage.md, "The boot medium's table"), and grow the
   littlefs volume. It needs its own design first: who may write the table (only the slot writer writes the
   record and slots today), how a power cut midway is recovered, and how littlefs grows in place.
+* [Low] storage, F2FS file versions: a rename that moves a directory to another parent draws new
+  versions for both parents but not for the moved directory, whose ".." slot names another parent after
+  it (erx_f2fs_volume:changed_files/1); a client that caches a directory listing under its version would
+  keep the old "..". Draw for the moved inode too, which the rename change does not name today.
 * [Medium] storage, F2FS read-write volume review residuals: a mount checkpoint that does not fit would
   fail the mount with eio rather than mount read-only (design-f2fs.md, "Read-write mounts: the mount
   checkpoint"), though no volume reaches it yet: it writes into the logs only the nodes its orphans'

@@ -366,7 +366,7 @@ a_window_naming_no_integer_max_sectors_is_refused_test() ->
 
 each_callback_refuses_what_it_cannot_do_test() ->
     {Volume, _Device, #{superblock := Super, checkpoint := Header}, Paths} = some_tree(),
-    {ok, _, Root, {?ERX_P9_QTDIR, 0, _}} = erx_f2fs:root(Volume),
+    {ok, _, Root, {?ERX_P9_QTDIR, _, _}} = erx_f2fs:root(Volume),
     File = node(Volume, maps:get(file, Paths)),
     Dir = node(Volume, maps:get(dir, Paths)),
     ?assertEqual({error, enoent}, erx_f2fs:walk(Root, <<"no such name here">>, Volume)),
