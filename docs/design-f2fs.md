@@ -1908,8 +1908,12 @@ checkpoint planned of it, of erXos's fresh volume and of the same
 volume after a checkpoint of its own, with one block the commit reads
 mutated, a node log's allocation, segment or offset among them: each
 stage keeps the need loop's rules, the plan writes whole blocks at
-distinct addresses inside the partition and past the superblock, and
-the medium it leaves mounts again.
+distinct addresses inside the partition, from segment 0's first block
+on, and over none the old checkpoint keeps (its pack, the current copy
+of each NAT and SIT block, the main area blocks its SIT holds valid and
+the walk's footprint), and the medium it leaves mounts the other pack
+at the next version, with the root the commit read, or, dirty, the one
+root block the plan wrote, its body the dirty root's.
 
 Each reader's and the mount's entry
 starts from blocks of the corpora's images ([Corpora](#corpora):
@@ -1937,6 +1941,13 @@ failure named for them:
 | volume state | the summary rebuild's entries running past its segment's last block |
 | volume state | a log resuming in a segment of another type without entering it |
 | checkpoint plan | the checkpoint's copy written over the superblock |
+| checkpoint plan | the checkpoint's copy written blank, so the mount falls back to the old pack |
+| checkpoint plan | a dirty node written over the block before its allocation, the walk's end |
+| checkpoint plan | a dirty node written two blocks before its allocation, over a block the SIT holds valid |
+| checkpoint plan | a SIT block written over its current copy |
+| checkpoint plan | the checkpoint written over its live pack |
+| checkpoint plan | a NAT block written over its current copy |
+| checkpoint plan | a dirty node's NAT entry left at its old block |
 
 ## Formatting a volume
 

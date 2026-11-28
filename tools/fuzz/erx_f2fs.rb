@@ -13,7 +13,8 @@ require_relative '../lib/erx/generated'
 # codec tests' fixtures and of the corpus images' superblocks and checkpoint packs,
 # the checksums mostly fixed up, fail every malformed block with an error naming the
 # rule, never a crash; a mutated read-write volume carried through its state and a
-# checkpoint plan (erx_f2fs_core, erx_f2fs_plan) commits blocks that mount again.
+# checkpoint plan (erx_f2fs_core, erx_f2fs_plan) commits over no block the old checkpoint
+# keeps, and the medium mounts the new one.
 # The corpus images are decoded from the files the fetch step put in build/third_party
 # (or ERX_F2FS_CORPUS) and checked against their deps.lock pins, so the target fails,
 # naming the image, until every corpus source is fetched. Compiled
@@ -98,7 +99,31 @@ module ErxF2fsFuzz
     Seed.new(fault: 'a log resuming in a segment of another type without entering it', target: :core,
              anchor: '                #{type := Type} when NextSegno =:= Segno -> put_log(State, Type, Next);',
              replacement: '                #{} when NextSegno =:= Segno -> put_log(State, Type, Next);',
-             failure: 'remount')
+             failure: 'remount'),
+    Seed.new(fault: "the checkpoint's copy written blank, so the mount falls back to the old pack", target: :plan,
+             anchor: '        {ok, [Phase1, [{Last, Copy}]], ',
+             replacement: '        {ok, [Phase1, [{Last, binary:copy(<<0>>, byte_size(Copy))}]], ', failure: 'remount'),
+    Seed.new(fault: "a dirty node written over the block before its allocation, the walk's end", target: :plan,
+             anchor: '    {{Address, erx_f2fs_core:encode_node(Super, completed(',
+             replacement: '    {{Address - 1, erx_f2fs_core:encode_node(Super, completed(', failure: 'plan'),
+    Seed.new(fault: "a NAT block written over its current copy", target: :plan,
+             anchor: '    Writes = [{erx_f2fs_codec:table_block(nat, Super, 1 - erx_f2fs_codec:bit(Bitmap, Index), Index),',
+             replacement: '    Writes = [{erx_f2fs_codec:table_block(nat, Super, erx_f2fs_codec:bit(Bitmap, Index), Index),',
+             failure: 'plan'),
+    Seed.new(fault: "a dirty node written two blocks before its allocation, over a block the SIT holds valid",
+             target: :plan,
+             anchor: '    {{Address, erx_f2fs_core:encode_node(Super, completed(',
+             replacement: '    {{Address - 2, erx_f2fs_core:encode_node(Super, completed(', failure: 'plan'),
+    Seed.new(fault: "a SIT block written over its current copy", target: :plan,
+             anchor: '    Writes = [{erx_f2fs_codec:table_block(sit, Super, 1 - erx_f2fs_codec:bit(Bitmap, Index), Index),',
+             replacement: '    Writes = [{erx_f2fs_codec:table_block(sit, Super, erx_f2fs_codec:bit(Bitmap, Index), Index),',
+             failure: 'plan'),
+    Seed.new(fault: "the checkpoint written over its live pack", target: :plan,
+             anchor: '        NewPack = other_pack(Super, Pack),',
+             replacement: '        NewPack = Pack,', failure: 'plan'),
+    Seed.new(fault: "a dirty node's NAT entry left at its old block", target: :plan,
+             anchor: '    State2 = result(erx_f2fs_core:set_node(State1, Nid, Ino, Address, Blocks)),',
+             replacement: '    State2 = State1,', failure: 'remount')
   ].freeze
 
   module_function
