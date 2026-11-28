@@ -1730,7 +1730,24 @@ nothing above the callback module changes.
   opens and handles do. A walk through a directory needs its owner's `x`
   bit and answers `eacces` without it, by erx_ramfs's rule too
   (`erx_fs:search_permitted/1`).
-* **Nodes and identity.** A node is a nid. A qid's path is the nid in the
+* **Nodes and identity.** A node is an inode's nid and its `i_generation`,
+  and a handle its node, the access it was opened for and whether it
+  appends; only the
+  volume's modules build them, from the inode itself, and every request
+  that reaches a file resolves the node or handle it names through one
+  lookup that reads the inode at the nid and answers `estale` when its
+  file was freed: the nid is free, holds another inode's node, or holds
+  an inode of another generation. An `fsync` reaches no file and resolves
+  nothing. A remove of a node whose name now names another file answers
+  `enoent`, as erx_ramfs's does; erx_ramfs, whose nodes are never
+  reused, answers `enoent` and `ebadf` where F2FS answers `estale`. The
+  generation keeps a node from naming the next file at its nid; it is
+  not a secret, so it does not stop a caller in the storage domain from
+  naming a file it never walked. A freed inode's nid is handed out again after
+  the next commit, so without the generation a released node or handle
+  presented again would reach the next file at its nid, past that file's
+  permission checks; a hold is kept by node, so a stale `forget` or
+  `clunk` releases nothing. A qid's path is the nid in the
   low 32 bits and `i_generation` in the high 32
   ([design-storage.md](design-storage.md#read-write-storage)), unique
   while the domain lives by the generation rule of [Inodes](#inodes), and
@@ -1753,7 +1770,9 @@ nothing above the callback module changes.
 * **Errors.** `enoent`, `eexist`, `enotempty`, `enotdir`, `eisdir`,
   `enametoolong` past 255 bytes, `efbig`, `emlink` at 2^32 - 1 links,
   `enospc` ([Space](#space-and-the-cleaner), the orphan bound),
-  `erofs` on a read-only or frozen volume, `eperm` for a device node,
+  `erofs` on a read-only or frozen volume, `estale` for a node or handle
+  whose file was freed ([Nodes and identity](#the-interface)), `eperm`
+  for a device node,
   `enotsup` as above, and `eio` for a block read that failed or a
   structure that failed its checks, with a log line naming the block.
 * **The durability facet.** The storage service's handler of

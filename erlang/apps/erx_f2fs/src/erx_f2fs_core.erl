@@ -71,11 +71,11 @@ block's owner is judged against the state's summaries, so a read sees
 every change since the checkpoint and no summary a commit replaced.
 """.
 
--export([nat/2, inode/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
+-export([nat/2, inode/3, file_ref/1, ref_nid/1, largest_ref/0, presented/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
 -export([state/2, allocate/3, set_slot/5, set_node/5, put_node/3, put_dentries/3, logs/1,
          free_sections/1, roomy/1, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
          change/4, max_size/1, hold/4, release/4, release_grant/2, unheld_orphans/1]).
--export_type([nat/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, state/0, node_value/0,
+-export_type([nat/0, node_ref/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, state/0, node_value/0,
               epoch/0, change/0]).
 
 -include("generated/erx_abi.hrl").
@@ -114,12 +114,20 @@ every change since the checkpoint and no summary a commit replaced.
 %% generations: each nid whose inode was freed in this mount and that no
 %% inode has taken since, with that inode's i_generation; a node other than
 %% an inode taking the nid keeps the entry. holds
-%% maps {Grant, Nid} to {Walked, Opens}, the holds Grant places on node
-%% Nid: whether its walks hold it and how many of its opens do.
+%% maps {Grant, Node} to {Walked, Opens}, the holds Grant places on node
+%% Node: whether its walks hold it and how many of its opens do.
 -record(state, {volume, logs, free, summaries, sit_dirty, nodes, dentries, counts, orphans,
                 allocated, nid_cursor = 0, pool = gb_sets:new(), pending = gb_sets:new(),
                 freed = #{}, holds = #{}}).
 
+-doc """
+A node as a caller holds it (docs/design-f2fs.md, "The interface"): an
+inode's nid and its i_generation, built only by file_ref/1 from the inode
+itself and resolved only by presented/3, which answers stale once another
+inode holds the nid. So a node names one file, never the next file at its
+nid.
+""".
+-opaque node_ref() :: {non_neg_integer(), non_neg_integer()}.
 -doc "The NAT journal's entries by nid, read only by this module.".
 -opaque nat() :: #{non_neg_integer() => erx_f2fs_codec:nat_entry()}.
 -doc """
@@ -180,6 +188,34 @@ for an inode block ([F 41], [F 42]).
 -spec inode(volume(), non_neg_integer(), blocks()) -> result(erx_f2fs_codec:inode()).
 inode(#{superblock := Super} = Volume, Ino, Blocks) ->
     run(fun() -> ok(erx_f2fs_codec:inode(Super, Ino, node_block(Volume, Ino, Ino, Blocks))) end).
+
+-doc "The file reference naming Inode: its nid and its generation.".
+-spec file_ref(erx_f2fs_codec:inode()) -> node_ref().
+file_ref(#{footer := #{ino := Ino}, i_generation := Generation}) -> {Ino, Generation}.
+
+-doc "The largest node, on the largest nid and generation, which only sizes a grant's reserve.".
+-spec largest_ref() -> node_ref().
+largest_ref() -> {16#ffffffff, 16#ffffffff}.
+
+-doc "Node's nid, which a failed read of its inode is logged under.".
+-spec ref_nid(node_ref()) -> non_neg_integer().
+ref_nid({Nid, _Generation}) -> Nid.
+
+-doc """
+The inode Node names, read as inode/3 reads it, or stale when Node's file
+was freed: its nid is free, holds another inode's node, or holds an inode
+of another generation. Node was built from a valid inode of this volume,
+so in this mount those states mean only that. The one way from a node a
+caller presents to its inode.
+""".
+-spec presented(volume(), node_ref(), blocks()) -> result(erx_f2fs_codec:inode()) | stale.
+presented(Volume, {Nid, Generation}, Blocks) ->
+    case inode(Volume, Nid, Blocks) of
+        {ok, #{i_generation := Generation}} = Found -> Found;
+        {ok, #{}} -> stale;
+        {error, {nat, Gone}} when Gone =:= free; Gone =:= owner -> stale;
+        Other -> Other
+    end.
 
 -doc """
 The slot of file block Block of Inode, a file with an address array:
@@ -1782,37 +1818,41 @@ max_size(#{addresses := Addresses}) -> (length(Addresses) + lists:sum([span(D) |
 max_size(#{}) -> 0.
 
 -doc """
-State with node Nid held by Grant (docs/design-f2fs.md, "The interface"):
+State with Node held by Grant (docs/design-f2fs.md, "The interface"):
 by its walks, once however often it walks the node, until it forgets it,
-or by one of its opens, until that open's clunk.
+or by one of its opens, until that open's clunk. A held inode is never
+freed, so its nid keeps the generation Node names while any hold lasts.
 """.
--spec hold(state(), term(), non_neg_integer(), walk | open) -> state().
-hold(#state{holds = Holds} = State, Grant, Nid, Kind) ->
-    {Walked, Opens} = maps:get({Grant, Nid}, Holds, {false, 0}),
-    State#state{holds = Holds#{{Grant, Nid} => case Kind of
+-spec hold(state(), term(), node_ref(), walk | open) -> state().
+hold(#state{holds = Holds} = State, Grant, Node, Kind) ->
+    {Walked, Opens} = maps:get({Grant, Node}, Holds, {false, 0}),
+    State#state{holds = Holds#{{Grant, Node} => case Kind of
                                                    walk -> {true, Opens};
                                                    open -> {Walked, Opens + 1}
                                                end}}.
 
--doc "State with the hold of Kind that Grant placed on Nid released; a hold it does not have changes nothing.".
--spec release(state(), term(), non_neg_integer(), walk | open) -> state().
-release(#state{holds = Holds} = State, Grant, Nid, Kind) ->
-    case {Kind, maps:get({Grant, Nid}, Holds, {false, 0})} of
-        {walk, {_, 0}} -> State#state{holds = maps:remove({Grant, Nid}, Holds)};
-        {walk, {_, Opens}} -> State#state{holds = Holds#{{Grant, Nid} := {false, Opens}}};
-        {open, {false, Opens}} when Opens =< 1 -> State#state{holds = maps:remove({Grant, Nid}, Holds)};
-        {open, {Walked, Opens}} -> State#state{holds = Holds#{{Grant, Nid} => {Walked, max(Opens - 1, 0)}}}
+-doc """
+State with the hold of Kind that Grant placed on Node released; a hold it
+does not have, a stale node's among them, changes nothing.
+""".
+-spec release(state(), term(), node_ref(), walk | open) -> state().
+release(#state{holds = Holds} = State, Grant, Node, Kind) ->
+    case {Kind, maps:get({Grant, Node}, Holds, {false, 0})} of
+        {walk, {_, 0}} -> State#state{holds = maps:remove({Grant, Node}, Holds)};
+        {walk, {_, Opens}} -> State#state{holds = Holds#{{Grant, Node} := {false, Opens}}};
+        {open, {false, Opens}} when Opens =< 1 -> State#state{holds = maps:remove({Grant, Node}, Holds)};
+        {open, {Walked, Opens}} -> State#state{holds = Holds#{{Grant, Node} => {Walked, max(Opens - 1, 0)}}}
     end.
 
 -doc "State with every hold Grant placed released, as at its end.".
 -spec release_grant(state(), term()) -> state().
 release_grant(#state{holds = Holds} = State, Grant) ->
-    State#state{holds = maps:filter(fun({G, _Nid}, _Held) -> G =/= Grant end, Holds)}.
+    State#state{holds = maps:filter(fun({G, _Node}, _Held) -> G =/= Grant end, Holds)}.
 
 -doc "The orphans no grant holds, in the order they became orphans, whose freeing may run.".
 -spec unheld_orphans(state()) -> [non_neg_integer()].
 unheld_orphans(#state{orphans = []}) ->
     [];
 unheld_orphans(#state{orphans = Orphans, holds = Holds}) ->
-    Held = #{Nid => true || {_Grant, Nid} := _Held <- Holds},
+    Held = #{Nid => true || {_Grant, {Nid, _Generation}} := _Held <- Holds},
     [Ino || Ino <- Orphans, not is_map_key(Ino, Held)].

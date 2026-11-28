@@ -222,12 +222,12 @@ handle_call(Request, {Grant, _Tag}, State) ->
             end
     end.
 
-%% The holds a request's answer places, {Nid, walk | open} each: a walk's
+%% The holds a request's answer places, {Node, walk | open} each: a walk's
 %% and a make's node, an open's and a file make's handle.
-placed({walk, _Dir, _Name}, {ok, Nid, _Qid}) -> [{Nid, walk}];
-placed({make, _Make}, {ok, Nid, _Qid}) -> [{Nid, walk}];
-placed({make, _Make}, {ok, Nid, _Qid, _Handle}) -> [{Nid, walk}, {Nid, open}];
-placed({open, Nid, _Flags}, {ok, _Handle}) -> [{Nid, open}];
+placed({walk, _Dir, _Name}, {ok, Node, _Qid}) -> [{Node, walk}];
+placed({make, _Make}, {ok, Node, _Qid}) -> [{Node, walk}];
+placed({make, _Make}, {ok, Node, _Qid, _Handle}) -> [{Node, walk}, {Node, open}];
+placed({open, Node, _Flags}, {ok, _Handle}) -> [{Node, open}];
 placed(_Request, _Reply) -> [].
 
 %% State with Holds placed for Grant, watched by a monitor; a read-only
@@ -235,7 +235,7 @@ placed(_Request, _Reply) -> [].
 held([], _Grant, State) ->
     State;
 held(Holds, Grant, #{core := Core, monitors := Monitors} = State) ->
-    Held = lists:foldl(fun({Nid, Kind}, C) -> erx_f2fs_core:hold(C, Grant, Nid, Kind) end, Core, Holds),
+    Held = lists:foldl(fun({Node, Kind}, C) -> erx_f2fs_core:hold(C, Grant, Node, Kind) end, Core, Holds),
     Watched = case Monitors of
                   #{Grant := _} -> Monitors;
                   #{} -> Monitors#{Grant => monitor(process, Grant)}
@@ -249,15 +249,16 @@ held(_Holds, _Grant, State) ->
 reader(#{core := Core}) -> erx_f2fs_core:view(Core);
 reader(#{volume := Volume}) -> Volume.
 
-%% A grant's forget of a node and clunk of a handle release their holds.
+%% A grant's forget of a node and clunk of a handle's node release their
+%% holds; a stale node holds nothing here, so its release changes nothing.
 -doc false.
-handle_cast({Release, Grant, Nid}, #{core := Core} = State)
-  when (Release =:= forget orelse Release =:= clunk), is_pid(Grant), is_integer(Nid) ->
+handle_cast({Release, Grant, Node}, #{core := Core} = State)
+  when (Release =:= forget orelse Release =:= clunk), is_pid(Grant) ->
     Kind = case Release of
                forget -> walk;
                clunk -> open
            end,
-    after_release(State#{core := erx_f2fs_core:release(Core, Grant, Nid, Kind)});
+    after_release(State#{core := erx_f2fs_core:release(Core, Grant, Node, Kind)});
 handle_cast(_Request, State) ->
     {noreply, State}.
 

@@ -20,9 +20,12 @@ what lies under it, so the blocks it pins in the cache while it runs are
 those of one node's operation and the summary blocks of the segments its
 data blocks lie in.
 
-A node is its nid. A qid's path is the nid in its low 32 bits and the
-inode's i_generation in its high 32; its version is 0, since nothing on a
-read-only volume changes. Every mutation answers erofs, an open for
+A node is its inode's nid and i_generation (erx_f2fs_core:node_ref/0), and a
+request reaches the inode a node or a handle names only through
+erx_f2fs_core:presented/3, which answers a node whose file was freed and
+whose nid another inode took estale. A qid's path is the nid in its low
+32 bits and the inode's i_generation in its high 32; its version is 0,
+since nothing on a read-only volume changes. Every mutation answers erofs, an open for
 writing or truncation among them, and a directory opened for writing
 eisdir; a symlink is never opened, as the server follows none (eloop),
 and a device, FIFO or socket answers enotsup.
@@ -83,8 +86,8 @@ costs a request about a quarter of a core call per block it claims, not
 one per slot.
 """.
 
--export([start/2]).
--export_type([request/0, handle/0, step/0, move/0, failure/0]).
+-export([start/2, handle_node/1, largest_handle/0]).
+-export_type([request/0, node_ref/0, handle/0, step/0, move/0, failure/0]).
 
 -include("generated/erx_abi.hrl").
 
@@ -108,21 +111,28 @@ one per slot.
                         bor ?ERX_P9_GETATTR_MASK_GEN bor ?ERX_P9_GETATTR_MASK_DATA_VERSION)).
 
 -doc """
-A request: the root, or one of erx_fs's callbacks on a node, a nid, or a
-handle.
+A request: the root, or one of erx_fs's callbacks on a node or a handle.
 """.
--type request() :: root | {walk, non_neg_integer(), binary()} | {getattr, non_neg_integer()}
-                 | {open, non_neg_integer(), non_neg_integer()}
+-type request() :: root | {walk, node_ref(), binary()} | {getattr, node_ref()}
+                 | {open, node_ref(), non_neg_integer()}
                  | {read, handle(), non_neg_integer(), pos_integer()}
                  | {readdir, handle(), non_neg_integer(), pos_integer()}
-                 | {readlink, non_neg_integer()} | statfs | {fsync, handle()}
+                 | {readlink, node_ref()} | statfs | {fsync, handle()}
                  | {write | make | setattr | unlink | rename, term()}.
 -doc """
-An open node's handle: its nid, the access it was opened for and whether
-it appends. A read through a handle not opened for reading, and a write
-through one not opened for writing, answer ebadf, as erx_ramfs_core's do.
+A node a request names: the inode's nid and generation, which every
+request resolves through erx_f2fs_core:presented/3, so a node whose file
+was freed answers estale even once another file holds its nid.
 """.
--type handle() :: {non_neg_integer(), read | write | read_write, Append :: boolean()}.
+-type node_ref() :: erx_f2fs_core:node_ref().
+-doc """
+An open node's handle: its node, the access it was opened for and whether
+it appends, built only by an open or a file make here. A read through a
+handle not opened for reading, and a write through one not opened for
+writing, answer ebadf, as erx_ramfs_core's do; a handle whose file was
+freed answers estale, as its node does.
+""".
+-opaque handle() :: {node_ref(), read | write | read_write, Append :: boolean()}.
 -doc "A check of the medium a step broke: the core's, or a readdir past its bound.".
 -type failure() :: erx_f2fs_core:failure() | {dir, blocks | parent}.
 -doc "What a request does next.".
@@ -138,41 +148,41 @@ through one not opened for writing, answer ebadf, as erx_ramfs_core's do.
 -doc "Request's first move on Volume.".
 -spec start(request(), erx_f2fs_core:volume()) -> move().
 start(root, #{superblock := #{root_ino := Root}}) ->
-    {then, step(Root, fun(Inode, _, _) -> {reply, {ok, Root, qid(Inode)}} end)};
+    {then, step(Root, fun(Inode, _, _) -> {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode)}} end)};
 start({walk, Dir, Name}, _Volume) ->
     case name(Name) of
-        ok -> {then, step(Dir, fun(Inode, Volume, Blocks) -> walk(Inode, Name, Volume, Blocks) end)};
+        ok -> {then, presented(Dir, fun(Inode, Volume, Blocks) -> walk(Inode, Name, Volume, Blocks) end)};
         Refused -> {reply, Refused}
     end;
-start({getattr, Nid}, _Volume) ->
-    {then, step(Nid, fun(Inode, _, _) -> {reply, {ok, attr(Inode)}} end)};
-start({open, Nid, Flags}, Volume) ->
+start({getattr, Node}, _Volume) ->
+    {then, presented(Node, fun(Inode, _, _) -> {reply, {ok, attr(Inode)}} end)};
+start({open, Node, Flags}, Volume) ->
     Writable = writable(Volume),
-    {then, step(Nid, fun(Inode, View, Blocks) -> open_moves(Nid, Inode, Flags, Writable, View, Blocks) end)};
+    {then, presented(Node, fun(Inode, View, Blocks) -> open_moves(Inode, Flags, Writable, View, Blocks) end)};
 start({read, Handle, Offset, Count}, _Volume) ->
     maybe
-        {ok, Nid} ?= opened_for(Handle, read),
-        {then, step(Nid, fun(Inode, Volume, Blocks) ->
-                                 maybe
-                                     ok ?= readable(kind(Inode)),
-                                     {ok, Bytes} ?= erx_f2fs_core:read(Volume, Inode, Offset, Count, Blocks),
-                                     {reply, {ok, Bytes}}
-                                 end
-                         end)}
+        {ok, Node} ?= opened_for(Handle, read),
+        {then, presented(Node, fun(Inode, Volume, Blocks) ->
+                                       maybe
+                                           ok ?= readable(kind(Inode)),
+                                           {ok, Bytes} ?= erx_f2fs_core:read(Volume, Inode, Offset, Count, Blocks),
+                                           {reply, {ok, Bytes}}
+                                       end
+                               end)}
     end;
 start({readdir, Handle, Position, Max}, _Volume) ->
     maybe
-        {ok, Nid} ?= opened_for(Handle, read),
-        {then, core_call(Nid, Position, Max, [], 1)}
+        {ok, Node} ?= opened_for(Handle, read),
+        {then, core_call(Node, Position, Max, [], 1)}
     end;
-start({readlink, Nid}, _Volume) ->
-    {then, step(Nid, fun(Inode, Volume, Blocks) ->
-                             maybe
-                                 ok ?= of_kind(Inode, symlink, einval),
-                                 {ok, Target} ?= erx_f2fs_core:symlink(Volume, Inode, Blocks),
-                                 {reply, {ok, Target}}
-                             end
-                     end)};
+start({readlink, Node}, _Volume) ->
+    {then, presented(Node, fun(Inode, Volume, Blocks) ->
+                                   maybe
+                                       ok ?= of_kind(Inode, symlink, einval),
+                                       {ok, Target} ?= erx_f2fs_core:symlink(Volume, Inode, Blocks),
+                                       {reply, {ok, Target}}
+                                   end
+                           end)};
 start(statfs, Volume) ->
     {reply, {ok, statfs(Volume)}};
 start({fsync, _Handle}, Volume) ->
@@ -182,36 +192,36 @@ start({fsync, _Handle}, Volume) ->
     end;
 start({write, {Handle, Offset, Bytes}}, #{dirty := _}) ->
     maybe
-        {ok, Nid} ?= opened_for(Handle, write),
-        {then, write_step(Nid, at(Handle, Offset), Bytes, false)}
+        {ok, Node} ?= opened_for(Handle, write),
+        {then, write_step(Node, at(Handle, Offset), Bytes, false)}
     end;
 start({make, {Dir, Name, What}}, #{dirty := _}) ->
     case {made(What), name(Name)} of
         {{error, _} = Refused, _} -> {reply, Refused};
         {_, {error, _} = Refused} -> {reply, Refused};
-        {Made, ok} -> {then, step(Dir, fun(D, Volume, Blocks) -> make(D, Name, Made, Volume, Blocks) end)}
+        {Made, ok} -> {then, presented(Dir, fun(D, Volume, Blocks) -> make(D, Name, Made, Volume, Blocks) end)}
     end;
 start({unlink, {Dir, Name, Kind}}, #{dirty := _}) ->
     case {unlink_kind(Kind), name(Name)} of
         {{error, _} = Refused, _} -> {reply, Refused};
         {_, {error, _} = Refused} -> {reply, Refused};
-        {ok, ok} -> {then, step(Dir, fun(D, Volume, Blocks) -> unlink(D, Name, Kind, Volume, Blocks) end)}
+        {ok, ok} -> {then, presented(Dir, fun(D, Volume, Blocks) -> unlink(D, Name, Kind, Volume, Blocks) end)}
     end;
 start({rename, {Dir, Name, NewDir, NewName}}, #{dirty := _}) ->
     case {name(Name), name(NewName)} of
-        {ok, ok} -> {then, step(Dir, fun(D, Volume, Blocks) ->
-                                             rename(D, Name, NewDir, NewName, Volume, Blocks)
-                                     end)};
+        {ok, ok} -> {then, presented(Dir, fun(D, Volume, Blocks) ->
+                                                  rename(D, Name, NewDir, NewName, Volume, Blocks)
+                                          end)};
         {{error, _} = Refused, _} -> {reply, Refused};
         {_, Refused} -> {reply, Refused}
     end;
 start({setattr, {Target, Changes}}, #{dirty := _}) ->
     case Target of
-        {open, {Nid, Access, Append}} when (Access =:= read orelse Access =:= write orelse
-                                            Access =:= read_write) andalso is_boolean(Append) ->
-            {then, step(Nid, fun(I, Volume, Blocks) -> setattr(I, Changes, {open, Access}, Volume, Blocks) end)};
-        {node, Nid} when is_integer(Nid) ->
-            {then, step(Nid, fun(I, Volume, Blocks) -> setattr(I, Changes, node, Volume, Blocks) end)};
+        {open, {Node, Access, Append}} when (Access =:= read orelse Access =:= write orelse
+                                             Access =:= read_write) andalso is_boolean(Append) ->
+            {then, presented(Node, fun(I, Volume, Blocks) -> setattr(I, Changes, {open, Access}, Volume, Blocks) end)};
+        {node, Node} ->
+            {then, presented(Node, fun(I, Volume, Blocks) -> setattr(I, Changes, node, Volume, Blocks) end)};
         _ ->
             {reply, {error, einval}}
     end;
@@ -220,12 +230,41 @@ start({Mutation, _Arguments}, _Volume)
        Mutation =:= rename ->
     {reply, {error, erofs}}.
 
-%% A step that reads node Nid's inode and goes on with Then over it; the
-%% core's failure, the inode's or one Then meets, is node Nid's.
-step(Nid, Then) ->
+%% Handle's node, for the volume's release of the hold its open placed.
+-doc false.
+-spec handle_node(handle()) -> node_ref().
+handle_node({Node, _Access, _Append}) -> Node.
+
+%% The largest handle, which only sizes a grant's reserve (erx_f2fs:largest_node/0).
+-doc false.
+-spec largest_handle() -> handle().
+largest_handle() -> {erx_f2fs_core:largest_ref(), read_write, false}.
+
+%% A step that reads node Nid's inode, a nid the medium names, and goes on
+%% with Then over it; the core's failure, the inode's or one Then meets, is
+%% node Nid's.
+step(Nid, Then) -> resolved(Nid, fun(Volume, Blocks) -> erx_f2fs_core:inode(Volume, Nid, Blocks) end, Then).
+
+%% A step that reads the inode of Node, a node a request names, and goes on
+%% with Then over it, or answers estale when Node's file was freed and
+%% another inode took its nid (erx_f2fs_core:presented/3).
+presented(Node, Then) ->
+    resolved(erx_f2fs_core:ref_nid(Node), fun(Volume, Blocks) -> presented_inode(Volume, Node, Blocks) end, Then).
+
+%% The inode Node names as the core reads it, or the move that answers
+%% estale, which resolved/3 passes on as it passes a need.
+presented_inode(Volume, Node, Blocks) ->
+    case erx_f2fs_core:presented(Volume, Node, Blocks) of
+        stale -> {reply, {error, estale}};
+        Read -> Read
+    end.
+
+%% The step that runs Read for an inode and Then over it; a failure of
+%% either is node Nid's.
+resolved(Nid, Read, Then) ->
     fun(Volume, Blocks) ->
             Move = maybe
-                       {ok, Inode} ?= erx_f2fs_core:inode(Volume, Nid, Blocks),
+                       {ok, Inode} ?= Read(Volume, Blocks),
                        Then(Inode, Volume, Blocks)
                    end,
             case Move of
@@ -252,34 +291,34 @@ walk(#{i_mode := Mode} = Dir, Name, Volume, Blocks) ->
         ok ?= of_kind(Dir, directory, enotdir),
         ok ?= searchable(Mode),
         {ok, #{ino := Child}} ?= erx_f2fs_core:lookup(Volume, Dir, Name, Blocks),
-        {then, step(Child, fun(Inode, _, _) -> {reply, {ok, Child, qid(Inode)}} end)}
+        {then, step(Child, fun(Inode, _, _) -> {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode)}} end)}
     else
         {ok, none} -> {reply, {error, enoent}};
         Other -> Other
     end.
 
 %% An open's moves: its answer, after the truncate O_TRUNC asks for.
-open_moves(Nid, Inode, Flags, Writable, Volume, Blocks) ->
-    case opened(Nid, Inode, Flags, Writable) of
+open_moves(Inode, Flags, Writable, Volume, Blocks) ->
+    case opened(Inode, Flags, Writable) of
         {ok, _Handle} = Opened when Flags band ?ERX_P9_O_TRUNC =/= 0 ->
             truncated(Inode, 0, {reply, Opened}, Volume, Blocks);
         Answer ->
             {reply, Answer}
     end.
 
-%% An open's handle, the node's nid and the access it was opened for. The
+%% An open's handle, the inode's node and the access it was opened for. The
 %% owner's permission bits decide every open by erx_fs:open_permitted/3,
 %% the rule erx_ramfs_core's opens follow too. An open for writing or
 %% truncation is refused first with eisdir on a directory, then with erofs
 %% on a read-only volume, before that rule. A handle opened with O_APPEND
 %% appends.
-opened(Nid, Inode, Flags, Writable) -> opened(Nid, Inode, kind(Inode), Flags, Writable).
+opened(Inode, Flags, Writable) -> opened(Inode, kind(Inode), Flags, Writable).
 
-opened(_Nid, _Inode, _Kind, Flags, _Writable) when Flags band ?ERX_P9_O_ACCMODE =:= ?ERX_P9_O_ACCMODE ->
+opened(_Inode, _Kind, Flags, _Writable) when Flags band ?ERX_P9_O_ACCMODE =:= ?ERX_P9_O_ACCMODE ->
     {error, einval};
-opened(_Nid, _Inode, Kind, _Flags, _Writable) when Kind =:= device; Kind =:= other -> {error, enotsup};
-opened(_Nid, _Inode, symlink, _Flags, _Writable) -> {error, eloop};
-opened(Nid, #{i_mode := Mode}, Kind, Flags, Writable) ->
+opened(_Inode, Kind, _Flags, _Writable) when Kind =:= device; Kind =:= other -> {error, enotsup};
+opened(_Inode, symlink, _Flags, _Writable) -> {error, eloop};
+opened(#{i_mode := Mode} = Inode, Kind, Flags, Writable) ->
     Access = access(Flags),
     Truncate = Flags band ?ERX_P9_O_TRUNC =/= 0,
     Writes = Access =/= read orelse Truncate,
@@ -287,11 +326,11 @@ opened(Nid, #{i_mode := Mode}, Kind, Flags, Writable) ->
         {true, directory, _, _} -> {error, eisdir};
         {true, _, false, _} -> {error, erofs};
         {_, _, _, {error, eacces} = Refused} -> Refused;
-        {_, _, _, ok} -> {ok, handle(Nid, Flags)}
+        {_, _, _, ok} -> {ok, handle(Inode, Flags)}
     end.
 
-%% The handle an open or a file make with Flags answers for node Nid.
-handle(Nid, Flags) -> {Nid, access(Flags), Flags band ?ERX_P9_O_APPEND =/= 0}.
+%% The handle an open or a file make with Flags answers for Inode.
+handle(Inode, Flags) -> {erx_f2fs_core:file_ref(Inode), access(Flags), Flags band ?ERX_P9_O_APPEND =/= 0}.
 
 %% The access an open's flags ask for.
 access(Flags) ->
@@ -301,16 +340,16 @@ access(Flags) ->
         ?ERX_P9_O_RDWR -> read_write
     end.
 
-%% Handle's nid, when it was opened for Need, else ebadf.
-opened_for({Nid, Access, Append}, Need) when (Access =:= Need orelse Access =:= read_write) andalso
-                                             is_boolean(Append) ->
-    {ok, Nid};
+%% Handle's node, when it was opened for Need, else ebadf.
+opened_for({Node, Access, Append}, Need) when (Access =:= Need orelse Access =:= read_write) andalso
+                                              is_boolean(Append) ->
+    {ok, Node};
 opened_for(_Handle, _Need) -> {reply, {error, ebadf}}.
 
 %% Where a write through Handle starts: the file's end, which its first
 %% step reads, through a handle that appends, else Offset.
-at({_Nid, _Access, true}, _Offset) -> 'end';
-at({_Nid, _Access, false}, Offset) -> Offset.
+at({_Node, _Access, true}, _Offset) -> 'end';
+at({_Node, _Access, false}, Offset) -> Offset.
 
 %% Whether Volume is a read-write volume's view, which holds its dirty
 %% nodes (erx_f2fs_core:view/1).
@@ -318,10 +357,10 @@ writable(Volume) -> is_map_key(dirty, Volume).
 
 %%% write
 
-%% A write's step over node Nid; Raised once the file was truncated to its
+%% A write's step over Node; Raised once the file was truncated to its
 %% old size for a write that starts past the block holding it.
-write_step(Nid, Offset, Bytes, Raised) ->
-    step(Nid, fun(Inode, Volume, Blocks) -> write(Inode, Offset, Bytes, Raised, Volume, Blocks) end).
+write_step(Node, Offset, Bytes, Raised) ->
+    presented(Node, fun(Inode, Volume, Blocks) -> write(Inode, Offset, Bytes, Raised, Volume, Blocks) end).
 
 %% The first step of a write of Bytes at Offset to Inode: the blocks it
 %% covers, at most ?WRITE_BLOCKS of them, merged, each slot checked. An
@@ -342,7 +381,8 @@ write(#{i_size := Size, footer := #{ino := Ino}} = Inode, Offset, Bytes0, Raised
         ok ?= supported(not is_map_key(inline_data, Inode)),
         ok ?= fits(End, Inode),
         false ?= not Raised andalso First > Size div ?BLOCK_SIZE andalso
-                     truncated(Inode, Size, {then, write_step(Ino, Offset, Bytes0, true)}, Volume, Blocks),
+                     truncated(Inode, Size, {then, write_step(erx_f2fs_core:file_ref(Inode), Offset, Bytes0, true)},
+                               Volume, Blocks),
         ok ?= mapped(Volume, Inode, lists:seq(First, Last), Blocks),
         {ok, Head} ?= old_block(Volume, Inode, First, Blocks),
         {ok, Tail} ?= old_block(Volume, Inode, Last, Blocks),
@@ -495,7 +535,7 @@ made({symlink, Target}) when is_binary(Target) ->
         nomatch -> {symlink, Target};
         _ -> {error, einval}
     end;
-made({link, Nid}) when is_integer(Nid) -> {link, Nid};
+made({link, Node}) -> {link, Node};
 made(_What) -> {error, einval}.
 
 %% A make in directory Dir, checked in erx_ramfs_core's order: the
@@ -527,19 +567,21 @@ not_removed(#{}) -> ok.
 created(Dir, Name, {file, Mode, Flags}) ->
     %% A new file is empty, so O_TRUNC asks nothing of it.
     {change, {create, Dir, Name, regular, Mode},
-     fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode), handle(Nid, Flags)} end};
+     fun({made, _Nid, Inode}) -> {ok, erx_f2fs_core:file_ref(Inode), qid(Inode), handle(Inode, Flags)} end};
 created(Dir, Name, {directory, Mode}) ->
-    {change, {create, Dir, Name, directory, Mode}, fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode)} end};
+    {change, {create, Dir, Name, directory, Mode},
+     fun({made, _Nid, Inode}) -> {ok, erx_f2fs_core:file_ref(Inode), qid(Inode)} end};
 created(Dir, Name, {symlink, Target}) ->
     {change, {create, Dir, Name, {symlink, Target}, ?LINK_MODE},
-     fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode)} end};
-created(Dir, Name, {link, Nid}) ->
-    {then, step(Nid, fun(Inode, _Volume, _Blocks) ->
-                             maybe
-                                 ok ?= linkable(Inode),
-                                 {change, {link, Dir, Name, Nid}, fun(ok) -> {ok, Nid, qid(Inode)} end}
-                             end
-                     end)}.
+     fun({made, _Nid, Inode}) -> {ok, erx_f2fs_core:file_ref(Inode), qid(Inode)} end};
+created(Dir, Name, {link, Node}) ->
+    {then, presented(Node, fun(Inode, _Volume, _Blocks) ->
+                                   maybe
+                                       ok ?= linkable(Inode),
+                                       {change, {link, Dir, Name, erx_f2fs_core:ref_nid(Node)},
+                                        fun(ok) -> {ok, Node, qid(Inode)} end}
+                                   end
+                           end)}.
 
 %% A hard link is to a node that is not a directory (eperm) and still has
 %% a name (enoent), as erx_ramfs_core's and Linux's link answer.
@@ -554,13 +596,13 @@ existing(_Ino, {file, _Mode, Flags}) when Flags band ?ERX_P9_O_EXCL =/= 0 ->
     {reply, {error, eexist}};
 existing(Ino, {file, _Mode, Flags}) ->
     {then, step(Ino, fun(Inode, Volume, Blocks) ->
-                             case kind(Inode) =/= directory andalso opened(Ino, Inode, Flags, true) of
+                             case kind(Inode) =/= directory andalso opened(Inode, Flags, true) of
                                  false ->
                                      {reply, {error, eisdir}};
                                  {ok, Handle} when Flags band ?ERX_P9_O_TRUNC =/= 0 ->
-                                     truncated(Inode, 0, {reply, {ok, Ino, qid(Inode), Handle}}, Volume, Blocks);
+                                     truncated(Inode, 0, {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode), Handle}}, Volume, Blocks);
                                  {ok, Handle} ->
-                                     {reply, {ok, Ino, qid(Inode), Handle}};
+                                     {reply, {ok, erx_f2fs_core:file_ref(Inode), qid(Inode), Handle}};
                                  Refused ->
                                      {reply, Refused}
                              end
@@ -569,19 +611,19 @@ existing(_Ino, _DirectorySymlinkOrLink) ->
     {reply, {error, eexist}}.
 
 unlink_kind(Kind) when Kind =:= file; Kind =:= directory -> ok;
-unlink_kind({node, Nid}) when is_integer(Nid) -> ok;
+unlink_kind({node, _Node}) -> ok;
 unlink_kind(_Kind) -> {error, einval}.
 
 %% An unlink of Name in directory D, checked in erx_ramfs_core's order. A
-%% remove, {node, Nid}, takes the name only while it names that node.
+%% remove, {node, Node}, takes the name only while it names Node's file.
 unlink(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Kind, Volume, Blocks) ->
     maybe
         ok ?= of_kind(D, directory, enotdir),
         ok ?= searchable(Mode),
         {ok, #{ino := Ino}} ?= erx_f2fs_core:lookup(Volume, D, Name, Blocks),
-        ok ?= still_names(Kind, Ino),
-        ok ?= changeable(Mode),
         {ok, Victim} ?= erx_f2fs_core:inode(Volume, Ino, Blocks),
+        ok ?= still_names(Kind, Victim),
+        ok ?= changeable(Mode),
         ok ?= removable(Kind, kind(Victim)),
         ok ?= emptied(Victim, Volume, Blocks),
         {change, {unlink, Dir, Name}, fun(ok) -> ok end}
@@ -590,8 +632,15 @@ unlink(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Kind, Volume, Block
         Other -> Other
     end.
 
-still_names({node, Nid}, Found) when Nid =/= Found -> {reply, {error, enoent}};
-still_names(_Kind, _Found) -> ok.
+%% A remove takes the name only while it names Node's file; one naming
+%% another file answers enoent, as erx_ramfs_core's does, whichever nid
+%% that file has.
+still_names({node, Node}, Victim) ->
+    case erx_f2fs_core:file_ref(Victim) of
+        Node -> ok;
+        _Other -> {reply, {error, enoent}}
+    end;
+still_names(_Kind, _Victim) -> ok.
 
 removable(directory, directory) -> ok;
 removable(directory, _Kind) -> {reply, {error, enotdir}};
@@ -607,23 +656,23 @@ rename(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, NewDir, NewName, Vo
     maybe
         ok ?= of_kind(D, directory, enotdir),
         ok ?= searchable(Mode),
-        {ok, #{i_mode := NewMode} = ND} ?= erx_f2fs_core:inode(Volume, NewDir, Blocks),
+        {ok, #{i_mode := NewMode, footer := #{ino := NewNid}} = ND} ?= presented_inode(Volume, NewDir, Blocks),
         ok ?= of_kind(ND, directory, enotdir),
         ok ?= searchable(NewMode),
         ok ?= not_removed(ND),
         {ok, #{ino := Ino}} ?= erx_f2fs_core:lookup(Volume, D, Name, Blocks),
         {ok, #{i_mode := MovedMode} = Moved} ?= erx_f2fs_core:inode(Volume, Ino, Blocks),
         {ok, Target} ?= erx_f2fs_core:lookup(Volume, ND, NewName, Blocks),
-        ok ?= not_below_itself(Ino, kind(Moved), NewDir, Volume, Blocks),
+        ok ?= not_below_itself(Ino, kind(Moved), NewNid, Volume, Blocks),
         {ok, Replaced} ?= replaced(Target, Volume, Blocks),
         ok ?= not_holding_source(Replaced, Dir, Volume, Blocks),
         false ?= same_node(Replaced, Ino) andalso {reply, ok},
         ok ?= changeable(Mode),
         ok ?= changeable(NewMode),
         ok ?= replaceable(kind(Moved), Replaced),
-        ok ?= movable(kind(Moved), MovedMode, Dir, NewDir),
+        ok ?= movable(kind(Moved), MovedMode, Dir, NewNid),
         ok ?= emptied(Replaced, Volume, Blocks),
-        {change, {rename, Dir, Name, NewDir, NewName}, fun(ok) -> ok end}
+        {change, {rename, Dir, Name, NewNid, NewName}, fun(ok) -> ok end}
     else
         {ok, none} -> {reply, {error, enoent}};
         Other -> Other
@@ -734,17 +783,17 @@ changeable(Mode) ->
 
 %%% readdir
 
-%% Call Call of the core's readdir of directory Nid, from Position, after
+%% Call Call of the core's readdir of directory Node, from Position, after
 %% calls that found Found.
-core_call(Nid, Position, Max, Found, Call) ->
-    step(Nid, fun(Dir, Volume, Blocks) ->
-                      maybe
-                          ok ?= of_kind(Dir, directory, enotdir),
-                          ok ?= within(Call, Dir, Volume),
-                          {ok, {Entries, Next}} ?= erx_f2fs_core:readdir(Volume, Dir, Position, Blocks),
-                          after_call(Nid, Found ++ Entries, Next, Max, Call)
-                      end
-              end).
+core_call(Node, Position, Max, Found, Call) ->
+    presented(Node, fun(Dir, Volume, Blocks) ->
+                           maybe
+                               ok ?= of_kind(Dir, directory, enotdir),
+                               ok ?= within(Call, Dir, Volume),
+                               {ok, {Entries, Next}} ?= erx_f2fs_core:readdir(Volume, Dir, Position, Blocks),
+                               after_call(Dir, Found ++ Entries, Next, Max, Call)
+                           end
+                   end).
 
 within(Call, #{i_blocks := Held}, #{checkpoint := #{user_block_count := User}}) ->
     case Call =< (2 * min(Held, User) + 5) div 8 + 1 of
@@ -754,20 +803,20 @@ within(Call, #{i_blocks := Held}, #{checkpoint := #{user_block_count := User}}) 
 
 %% After a core call: enough entries, or the directory's end, takes their
 %% qids; else the core is called again from Next.
-after_call(Nid, Found, Next, Max, _Call) when Next =:= done; length(Found) >= Max ->
+after_call(#{footer := #{ino := Nid}}, Found, Next, Max, _Call) when Next =:= done; length(Found) >= Max ->
     dirents(Nid, lists:sublist(Found, Max), []);
-after_call(Nid, Found, Next, Max, Call) ->
-    {then, core_call(Nid, Next, Max, Found, Call + 1)}.
+after_call(Dir, Found, Next, Max, Call) ->
+    {then, core_call(erx_f2fs_core:file_ref(Dir), Next, Max, Found, Call + 1)}.
 
 %% Each entry of directory Dir with its inode's qid, read a step each.
 dirents(_Dir, [], Dirents) ->
     {reply, {ok, lists:reverse(Dirents)}};
 dirents(Dir, [#{name := Name, ino := Ino, file_type := Type, position := At} | Entries], Dirents) ->
-    Node = case Name of
-               <<".">> -> Dir;
-               _ -> Ino
-           end,
-    {then, step(Node, fun(Inode, _, _) ->
+    Nid = case Name of
+              <<".">> -> Dir;
+              _ -> Ino
+          end,
+    {then, step(Nid, fun(Inode, _, _) ->
                               Dirent = {qid(Inode), At + 1, dirent_type(Type), Name},
                               dirents(Dir, Entries, [Dirent | Dirents])
                       end)}.

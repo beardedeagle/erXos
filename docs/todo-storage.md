@@ -933,14 +933,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   rule's charge is not kept, so the walk's 512-block bound is a constant in erx_f2fs_mount rather than
   derived from it ([design-f2fs.md](design-f2fs.md#the-room-rule)). The walk does not apply the
   inode-checksum rule, which only replay needs.
-* [High] security, F2FS handles name a nid, not a file (erx_f2fs_request, erx_f2fs_volume): a
-  handle is `{Nid, Access}` and a node its nid, and no request checks the inode's `i_generation`
-  or that the asking grant holds the nid. A freed inode's nid is handed out again after the
-  next commit, so a released handle or node presented again reaches the new file at that nid,
-  past its open's permission check. Only the 9P layer's fid table, not yet built over this
-  volume, keeps released handles from being presented. Fix by construction: carry the
-  generation in handles and walk results and refuse a mismatch, or refuse a nid the grant holds
-  no walk or open on ([design-f2fs.md](design-f2fs.md#inodes)).
+* [Medium] security, F2FS admits any node of its own volume (erx_f2fs_request, erx_f2fs_core):
+  a node is its nid and generation, so a stale node never reaches the next file at its nid, but
+  the generation is predictable and the volume admits a node no grant holds: a grant that
+  presents a node or handle after its own forget or clunk reaches that file while another grant
+  holds it, a handle with its old access. Only erx_fs's fid table keeps released nodes from being
+  presented. Fix by construction: admit a node only when the holds hold {Grant, Node}, with a
+  standing hold on the root, so the hold table is each grant's capability table
+  ([design-f2fs.md](design-f2fs.md#the-interface)).
 * [Medium] storage, F2FS namespace operations' open review findings (erx_f2fs_core, erx_f2fs_request):
   the free nid scan's progress does not outlive a need: a step runs again from the cursor it
   started at once per run of 32 NAT blocks it reads, so a full or crafted NAT of N blocks costs
