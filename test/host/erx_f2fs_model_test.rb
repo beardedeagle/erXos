@@ -15,6 +15,7 @@ class ErxF2fsModelTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   MODEL = 'test/erlang/erx_f2fs_model.erl'
   MODEL_TESTS = 'test/erlang/erx_f2fs_model_tests.erl'
+  REQUEST = 'erlang/apps/erx_f2fs/src/erx_f2fs_request.erl'
   CORE = 'erlang/apps/erx_f2fs/src/erx_f2fs_core.erl'
   TESTS = [*%w[test/erlang/erx_f2fs_codec_tests.erl test/erlang/erx_f2fs_corpus.erl
                test/erlang/erx_f2fs_mount_tests.erl test/erlang/erx_f2fs_core_tests.erl
@@ -37,7 +38,11 @@ class ErxF2fsModelTest < Minitest::Test
     Seed.new(fault: 'the volume reading a hole as ones', source: CORE,
              anchor: 'zeros_for_hole(hole) -> <<0:(?BLOCK_SIZE * 8)>>;',
              replacement: 'zeros_for_hole(hole) -> binary:copy(<<1>>, ?BLOCK_SIZE);',
-             caught_by: 'random_workloads_agree_with_the_volume_test_')
+             caught_by: 'random_workloads_agree_with_the_volume_test_'),
+    Seed.new(fault: 'the volume answering an fsync without a checkpoint', source: REQUEST,
+             anchor: '        true -> checkpoint;',
+             replacement: '        true -> {reply, ok};',
+             caught_by: 'fixed_workloads_agree_with_the_volume_test_')
   ].freeze
 
   def test_eunit_cases_pass
@@ -63,7 +68,7 @@ class ErxF2fsModelTest < Minitest::Test
     Dir.mktmpdir('erx-f2fs-model-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx erx_files erx_blk erx_f2fs], tests: TESTS,
                                 replaced: replaced)
-      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '600', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
                                 '-eval', ErlangBuild.eunit_eval(ErlangBuild.eunit_spec([MODEL_TESTS], only)),
                                 chdir: work, stdin_data: '')
     end

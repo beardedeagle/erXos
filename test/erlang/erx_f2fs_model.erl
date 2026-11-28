@@ -29,11 +29,12 @@ symlink's target by the target's own path. A size set on a symlink, which
 POSIX makes only through the link, answers any of the errors a server that
 never follows one may give: einval, eloop or enotsup.
 
-Durability follows the 0.2 form of the design: every fsync and sync is a
-checkpoint, as is a remount's unmount, so an answered one makes the durable
+Durability follows the design while every fsync takes a checkpoint and the
+volume keeps no fsync records: every fsync and sync is a checkpoint, as is a remount's unmount, so an answered one makes the durable
 trees D the current tree T, and no fsync states are kept. The volume also
 commits checkpoints of its own, which the caller notes with committed/1
-between requests and committed/2 during one. A cut leaves D's trees, when
+between requests and committed/2 during one, given the model as it stood
+before the request, as acceptable/2 is for a cut during one. A cut leaves D's trees, when
 the mount reports D's version, or the next base's: T, or the trees of the
 request under way.
 
@@ -151,14 +152,12 @@ acceptable(Model, {next, Op}) -> progress(Model, Op).
 %% during it: for a write, each prefix of its bytes in file order that ends
 %% on a block boundary, from none to all of them; for any other operation
 %% the tree before it and, unless it is refused, the tree after it.
-progress(#{tree := Tree, handles := Handles} = Model, {write, Handle, Offset, Bytes} = Op) ->
+progress(#{tree := Tree, handles := Handles}, {write, Handle, Offset, Bytes}) ->
     case maps:find(Handle, Handles) of
         {ok, {Ino, Access}} when Access =/= read ->
-            #{bytes := Old} = inode(Tree, Ino),
-            At = case Access of append -> byte_size(Old); _ -> Offset end,
-            Ends = [L || L <- lists:seq(1, byte_size(Bytes) - 1), (At + L) rem ?BLOCK =:= 0],
-            [written(Tree, Ino, At, binary:part(Bytes, 0, L)) || L <- [0 | Ends]]
-                ++ [tree(element(1, step(Op, Model)))];
+            At = write_at(Tree, Ino, Access, Offset),
+            Ends = [L || L <- lists:seq(1, max(byte_size(Bytes) - 1, 0)), (At + L) rem ?BLOCK =:= 0],
+            [written(Tree, Ino, At, binary:part(Bytes, 0, L)) || L <- lists:usort([0, byte_size(Bytes) | Ends])];
         _ ->
             [Tree]
     end;
@@ -170,7 +169,9 @@ progress(#{tree := Tree} = Model, Op) ->
 -doc """
 A lower bound on the blocks Model's tree occupies: one for each inode an
 entry or a handle names, and one for each block of a regular file's nonzero
-bytes past the first.
+bytes past the first. It holds where an inode takes a block and an inode
+holds at most one block of data, as in F2FS; it is no bound for tmpfs or
+for compressed files.
 """.
 -spec space(model()) -> non_neg_integer().
 space(#{tree := #{inodes := Inodes} = Tree, handles := Handles}) ->
@@ -186,7 +187,8 @@ padded(Bytes) ->
 
 -doc """
 Whether an enospc is acceptable from a volume of Capacity blocks with a
-profile's Margin: only when Model's lower bound is within Margin of it.
+profile's Margin: only when the lower bound of Model, the model the
+operation would leave, is within Margin of it.
 """.
 -spec enospc_allowed(model(), non_neg_integer(), non_neg_integer()) -> boolean().
 enospc_allowed(Model, Capacity, Margin) ->
@@ -296,9 +298,7 @@ run({write, Handle, Offset, Bytes}, #{tree := Tree} = Model) ->
     case handle(Model, Handle) of
         {_Ino, read} -> refuse([ebadf]);
         {Ino, Access} ->
-            #{bytes := Old} = inode(Tree, Ino),
-            At = case Access of append -> byte_size(Old); _ -> Offset end,
-            {Model#{tree := written(Tree, Ino, At, Bytes)}, {ok, byte_size(Bytes)}}
+            {Model#{tree := written(Tree, Ino, write_at(Tree, Ino, Access, Offset), Bytes)}, {ok, byte_size(Bytes)}}
     end;
 run({fsync, Handle}, Model) ->
     _ = handle(Model, Handle),
@@ -393,10 +393,14 @@ linkable(Tree, Path) ->
 
 %% A directory is never renamed into a path beneath itself.
 outside(Tree, From, To) ->
-    Inside = lists:prefix(From, To) andalso From =/= To,
-    case Inside andalso each([fun() -> maps:get(kind, inode(Tree, resolve(Tree, From))) end]) of
-        [directory] -> refuse([einval]);
-        _ -> ok
+    case lists:prefix(From, To) andalso From =/= To of
+        true ->
+            case maps:get(kind, inode(Tree, resolve(Tree, From))) of
+                directory -> refuse([einval]);
+                _ -> ok
+            end;
+        false ->
+            ok
     end.
 
 handle(#{handles := Handles}, Handle) ->
@@ -462,6 +466,10 @@ entered(Tree, Parent, Name, Ino) ->
 removed(Tree, Parent, Name) ->
     #{entries := Entries} = Dir = directory(Tree, Parent),
     put(Tree, Parent, Dir#{entries := maps:remove(Name, Entries)}).
+
+%% Where a write through a handle of Access lands: an append at the size.
+write_at(Tree, Ino, append, _Offset) -> byte_size(maps:get(bytes, inode(Tree, Ino)));
+write_at(_Tree, _Ino, _Access, Offset) -> Offset.
 
 %% Tree with Bytes written at At in regular file Ino, a gap before them
 %% read as zeros; writing no bytes changes nothing, past the end included.

@@ -139,7 +139,9 @@ a_commit_during_a_long_write_holds_each_block_prefix_test() ->
     Op = {write, h, ?BLOCK - 1, Bytes},
     Sizes = [S || T <- erx_f2fs_model:acceptable(M, {next, Op}), {[<<"f">>], #{size := S}} <- erx_f2fs_model:listing(T)],
     %% Nothing, one byte to the first boundary, a block more, and all of it.
-    ?assertEqual([3, ?BLOCK, 2 * ?BLOCK, 3 * ?BLOCK - 1], Sizes).
+    ?assertEqual([3, ?BLOCK, 2 * ?BLOCK, 3 * ?BLOCK - 1], Sizes),
+    %% A write of no bytes has one state, the tree as it is.
+    ?assertEqual([erx_f2fs_model:tree(M)], erx_f2fs_model:acceptable(M, {next, {write, h, 9, <<>>}})).
 
 %%% Agreement with the volume
 
@@ -233,6 +235,8 @@ on_volume(remount, #{volume := Volume, device := Device}) ->
     Reply = erx_f2fs_volume:unmount(Volume),
     {Medium, _Journal} = gen_server:call(Device, journal),
     erx_f2fs_volume_tests:stop(Volume),
+    unlink(Device),
+    exit(Device, kill),
     {Volume1, Device1} = erx_f2fs_volume_tests:start_on(Medium, read_write),
     {Reply, #{volume => Volume1, device => Device1, handles => #{}}}.
 
@@ -260,46 +264,64 @@ volume_listing(#{volume := Volume}) ->
     erx_f2fs_model:comparable(erx_f2fs_listing:of_tree(erx_f2fs_volume_tests:volume_reader(Volume))).
 
 %% Ops run on the model and the volume side by side from a fresh medium,
-%% each next op chosen by Next from the volume side's open handles: every
-%% reply the volume gives is one the model answers, and the listings agree
-%% at every fsync, sync and remount and at the end. Label names the run in
-%% a failure.
+%% each next op chosen by Next from the step and the volume side's open
+%% handles: every reply the volume gives is one the model answers, and the
+%% volume's listing equals the model's after every op. Whenever the model
+%% commits, a read-only mount of what the volume wrote lists the durable
+%% tree. Label names the run in a failure.
 agree(Label, Next) ->
-    Side = volume_side(),
-    try agree(Label, Next, erx_f2fs_model:new(), Side, 1)
-    after erx_f2fs_volume_tests:stop(maps:get(volume, Side))
-    end.
+    agree(Label, Next, erx_f2fs_model:new(), volume_side(), 1).
 
-agree(Label, Next, Model, Side, Step) ->
+agree(Label, Next, Model, #{volume := Volume, device := Device} = Side, Step) ->
     case Next(Step, maps:keys(maps:get(handles, Side))) of
         done ->
-            compare(Label, Step, done, Model, Side),
-            erx_f2fs_volume_tests:stop(maps:get(volume, Side));
+            erx_f2fs_volume_tests:stop(Volume),
+            unlink(Device),
+            exit(Device, kill);
         Op ->
             {Model1, Replies} = erx_f2fs_model:step(Op, Model),
             {Reply, Side1} = on_volume(Op, Side),
             ?assert(lists:member(Reply, Replies), {Label, Step, Op, {volume, Reply}, {model, Replies}}),
-            case Op of
-                sync -> compare(Label, Step, Op, Model1, Side1);
-                remount -> compare(Label, Step, Op, Model1, Side1);
-                {fsync, _} -> compare(Label, Step, Op, Model1, Side1);
-                _ -> ok
+            Where = {Label, Step, Op},
+            agreed(Where, erx_f2fs_model:tree(Model1), volume_listing(Side1)),
+            case erx_f2fs_model:durable(Model1) =:= erx_f2fs_model:durable(Model) of
+                true -> ok;
+                false -> agreed(Where, durable_tree(Model1), durable_listing(Side1))
             end,
             agree(Label, Next, Model1, Side1, Step + 1)
     end.
 
-compare(Label, Step, Op, Model, Side) ->
-    ?assertEqual({Label, Step, Op, []},
-                 {Label, Step, Op, erx_f2fs_listing:diff(erx_f2fs_model:listing(erx_f2fs_model:tree(Model)),
-                                                         volume_listing(Side))}).
+agreed(Where, Tree, Listing) ->
+    ?assertEqual({Where, []}, {Where, erx_f2fs_listing:diff(erx_f2fs_model:listing(Tree), Listing)}).
+
+%% The one durable tree of a model that committed between requests.
+durable_tree(Model) ->
+    [Tree] = erx_f2fs_model:durable(Model),
+    Tree.
+
+%% The listing of what the volume side's device holds, through a read-only
+%% volume of its own.
+durable_listing(#{device := Device}) ->
+    {Medium, _Journal} = gen_server:call(Device, journal),
+    {Volume, Reader} = erx_f2fs_volume_tests:start_on(Medium, read_only),
+    Listing = volume_listing(#{volume => Volume}),
+    erx_f2fs_volume_tests:stop(Volume),
+    unlink(Reader),
+    exit(Reader, kill),
+    Listing.
 
 %% A fixed workload as a Next.
 fixed(Ops) ->
     Indexed = maps:from_list(lists:enumerate(Ops)),
     fun(Step, _Open) -> maps:get(Step, Indexed, done) end.
 
+%% Directories made, renamed over empty and non-empty ones and into
+%% themselves, removed and chmodded; files written, linked, renamed over a
+%% link, appended through a second handle, read through a handle across
+%% their unlink, truncated and symlinked. Some operations are refused on
+%% purpose, each with the error the model answers.
 fixed_workloads_agree_with_the_volume_test_() ->
-    D = [<<"d">>], E = [<<"e">>], F = [<<"f">>],
+    D = [<<"d">>], E = [<<"e">>], F = [<<"f">>], G = [<<"g">>],
     Workloads =
         [{"directories", [{mkdir, D, 8#755}, {mkdir, E, 8#755}, {mkdir, E ++ [<<"x">>], 8#700},
                           {rename, D, E}, {rmdir, E}, {rename, E, E ++ [<<"x">>, <<"y">>]},
@@ -307,17 +329,20 @@ fixed_workloads_agree_with_the_volume_test_() ->
                           {chmod, E, 8#711}, remount]},
          {"files", [{create, 1, F, 8#644}, {write, 1, 5, <<"hello">>}, {read, 1, 0, 20},
                     {link, F, D}, {rename, F, D}, {open, 2, D, append}, {write, 2, 0, <<"!">>},
-                    {fsync, 2}, {unlink, D}, {read, 1, 0, 20}, {write, 1, ?BLOCK - 2, binary:copy(<<"z">>, 9000)},
-                    {truncate, D, 1}, {close, 2}, {close, 1}, {symlink, <<"f">>, F}, {link, D, F}, remount]}],
+                    {fsync, 2}, {link, D, G}, {unlink, D}, {read, 1, 0, 20},
+                    {write, 1, ?BLOCK - 2, binary:copy(<<"z">>, 9000)}, {truncate, G, 1}, {read, 2, 0, 1},
+                    {read, 1, 0, 4}, {close, 2}, {close, 1}, {symlink, <<"g">>, F}, {truncate, F, 0},
+                    {open, 3, F, read}, remount]}],
     [{Label, {timeout, 120, fun() -> agree(Label, fixed(Ops)) end}} || {Label, Ops} <- Workloads].
 
-%% A random op over a small pool of names two deep, in the seeded stream.
+%% A random op over a small pool of names two deep, in the seeded stream; a
+%% handle is named by the step that opens it, so a seed replays its workload.
 random_op(Step, _Open) when Step > ?STEPS -> done;
-random_op(_Step, Open) ->
+random_op(Step, Open) ->
     Path = fun() -> [pick([<<"a">>, <<"b">>, <<"c">>]) || _ <- lists:seq(1, rand:uniform(2))] end,
     case rand:uniform(20) of
-        1 -> {create, erlang:unique_integer([positive]), Path(), 8#600 bor rand:uniform(8#77)};
-        2 -> {open, erlang:unique_integer([positive]), Path(), pick([read, write, read_write, append])};
+        1 -> {create, {h, Step}, Path(), 8#600 bor rand:uniform(8#77)};
+        2 -> {open, {h, Step}, Path(), pick([read, write, read_write, append])};
         3 -> case Open of [] -> sync; _ -> {close, pick(Open)} end;
         N when N =< 6 ->
             case Open of
