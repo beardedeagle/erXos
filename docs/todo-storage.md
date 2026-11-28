@@ -241,13 +241,18 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 ## Bugs by subsystem
 
 * [Low] storage, `erx_media_tree_tests:a_removed_stick_answers_eio_test` is flaky: once in three runs of `test/host/erx_media_volume_test.rb` on the host, the last `getattr` on the volume root after the proxy is killed answered `ok` instead of `eio` (line 313), likely a race with the volume ending; make the case wait for the volume's end or have the tree answer from the volume's state.
-* [High] storage, the FAT volume on the Pi 4 USB stick (`erlang/apps/erx_fat`, the media domain): a 1 MiB file
-  write to a FAT32 volume (1048576 sectors, ERXSTICK32) answers `{error, eio}` on its first block and the
-  media domain logs `{supervisor,child_terminated} ... reason: killed`, ending the volume, while a raw 1 MiB
-  write to the same medium completes in 201 ms and reads back exact and no BOT stop or reset is logged.
-  `fsck_msdos -n` finds the volume clean afterwards. Find which process is killed and why (a call deadline
-  of the volume or a supervisor shutdown), then rerun the stickio load. Logs:
-  `~/erxos-history/pi-stick-restart-2026-11-28` (sio.log, sio-dmesg.log, fsck-s1.log).
+* [Medium] storage, the FAT volume on the Pi 4 USB stick is 40 to 60 times slower than its medium, reads
+  as well as writes (`erlang/apps/erx_fat`, `erlang/apps/erx_media/src/erx_media_volume.erl`): on a FAT32
+  volume (1048576 sectors, 4 KiB clusters, ERXSTICK32) the whole stickio load completes and reads back
+  exact, but a 64 MiB file writes in 1 MiB writes at 0.094 MB/s and reads back in 1 MiB reads at 0.089
+  MB/s, and 4 KiB random writes and reads run at 10 and 9.1 a second (median 97 ms and 136 ms), while the
+  raw medium writes 1 MiB in 201 ms (5 MB/s), reads 5.7 MB/s and does 221 random 4 KiB reads a second.
+  Writing FAT plans as runs of contiguous sectors moved the sequential write only from 60-78 KB/s to
+  94 KB/s, so the cost is not the window's per-sector write alone. During the writes the volume process
+  sits in `gen:do_call/4` at about 190k reductions a second and the USB domain's busiest servers at
+  about 34k each: nothing is CPU-bound, so the time goes in request round trips. Find how many window
+  requests one 1 MiB read and one 1 MiB write make, and of what size. Logs:
+  `~/erxos-history/pi-stick-fat32-runs-2026-11-28` (run1/sio.log, run1/proc).
 * [Medium] storage, raw pieces and FAT write runs past the drive grant's `max_request` (`erx_media_raw`, `erx_media_volume`, `erx_media_medium:run_sectors/1`): a raw piece and a FAT volume's write run are each the window's `info` `max_sectors` with no cap, and a write whose call passes the drive grant's `max_request`, 64 KiB, is dropped unanswered by `erx_facet`, so a window naming 128 or more would leave the raw process's request, or the volume's batch, outstanding forever and block the next `eject` or freeze. Latent (virtio names 8, SD 32, USB 64); cap the piece at the largest write the grant takes, derived from `abi/services/drive.txt`, or have the proxy answer an oversized call `e2big`.
 * [Medium] storage, a medium whose table read failed lists no raw file (`erx_media_raw_tree:files/1`, `erx_media_drive:started_raw`): the drive keeps such a medium's supervisor so its sectors stay served, but the tree's copy of which raw files exist matches no `{failed, _}` table, so `data` answers `enoent` on the medium `dd` and `fsck_fat` are for. Have the drive's answer carry the raw file list, derived once, and the tree list exactly that.
 * [Medium] storage, the raw barrier's counters (`erx_media_raw_barrier`): `writers` and `sent` copy what the raw process's opens, queue and current request already hold, so every site that queues or answers a request must feed the barrier its event; a forgotten `answered` hands volumes back early. Make the barrier's test read the derived facts instead.
