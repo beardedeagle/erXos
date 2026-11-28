@@ -670,11 +670,15 @@ landed({Partition, Blocks}, Writes) -> {Partition, maps:merge(Blocks, maps:from_
 
 %% A block device over Medium that also writes and flushes, recording every
 %% write and flush in the order it served them, for the crash states; once
-%% told to fail writes or flushes, it answers each eio and records nothing.
+%% told to fail reads, writes or flushes, it answers each eio and records
+%% nothing.
 recorder(Medium) -> spawn_link(fun() -> recorder_loop(Medium, [], none) end).
 
 recorder_loop(Medium, Journal, Failing) ->
     receive
+        {'$gen_call', From, {read, _Sector, _Count}} when Failing =:= read ->
+            gen_server:reply(From, {error, eio}),
+            recorder_loop(Medium, Journal, Failing);
         {'$gen_call', From, {read, Sector, Count}} ->
             First = Sector * ?SECTOR div ?BLOCK,
             gen_server:reply(From, {ok, << <<(block(Medium, A))/binary>>
@@ -1910,3 +1914,191 @@ an_orphan_checkpointed_between_its_freeing_steps_is_freed_by_the_mount_test_() -
                           {maps:with([orphans], mount_of(After)), counts_on(After)}),
              ?assertEqual([{[<<"keep">>], <<"keep">>}], paths_on(After))
      end}.
+
+%%% Failure paths of orphans and truncates
+
+%% The log no request of erXos's volume writes, in which a crafted state
+%% takes sections.
+-define(COLD_DATA, 2).
+%% A section's blocks on erXos's volumes, one segment a section.
+-define(SECTION_BLOCKS, (1 bsl ?ERX_F2FS_LOG_BLOCKS_PER_SEG)).
+
+%% An orphan whose freeing fails a read stays one for the mount, logged:
+%% no later request tries it again, its blocks and nodes stay counted, and
+%% the unmount's checkpoint lists it, and the next read-write mount frees
+%% it. (A mount whose freeing fails refuses the volume, eintegrity, as
+%% a_crafted_xattr_nid_never_frees_another_files_node_test shows for a
+%% failed check.)
+an_orphan_whose_freeing_fails_a_read_stays_one_for_the_mount_test_() ->
+    {timeout, 600,
+     fun() ->
+             {Medium, A} = made_on(fresh(), fun(Volume, Root) ->
+                                                    {A, H} = file(Volume, Root, <<"a">>),
+                                                    ok = marked(Volume, H, [{B, 16#5a} || B <- sparse_blocks(3)]),
+                                                    A
+                                            end),
+             {Volume, Device} = start_on(Medium, read_write),
+             Root = root_of(Volume),
+             ?assertMatch({ok, A, _}, erx_f2fs:walk(Root, <<"a">>, Volume)),
+             ?assertEqual(ok, erx_f2fs:unlink(Root, <<"a">>, file, Volume)),
+             Held = counts(Volume),
+             ok = gen_server:call(Device, {failing, read}),
+             ok = erx_f2fs:forget(A, Volume),
+             _ = sys:get_state(Volume),
+             ok = gen_server:call(Device, {failing, none}),
+             ?assertEqual(Held, counts(Volume)),
+             %% A request after it, which reads, leaves the orphan as it is.
+             {_B, _} = file(Volume, Root, <<"b">>),
+             ?assertEqual(plus(Held, 1), counts(Volume)),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {After, _Journal} = gen_server:call(Device, journal),
+             Counts = plus(Held, 1),
+             ?assertMatch({#{orphans := [A]}, Counts}, {mount_of(After), counts_on(After)}),
+             {Healthy, HealthyDevice} = start_on(After, read_write),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Healthy)),
+             {Freed, _} = gen_server:call(HealthyDevice, journal),
+             ?assertEqual({#{orphans => []}, plus(counts_on(fresh()), 1)},
+                          {maps:with([orphans], mount_of(Freed)), counts_on(Freed)})
+     end}.
+
+%% Core with one block of file G set in the last block of each section
+%% the cold data log leaves, from file block Block on, until Left free
+%% sections remain, so a mount counts none of those sections free but the
+%% log's own.
+filled(Core, G, Block, Left, Read) ->
+    case length(erx_f2fs_core:free_sections(Core)) > Left of
+        false ->
+            Core;
+        true ->
+            {ok, Addresses, Claimed} = erx_f2fs_core:allocate(Core, ?COLD_DATA, ?SECTION_BLOCKS),
+            Set = Read(fun(Given) ->
+                               erx_f2fs_core:write(Claimed, G, [{Block, lists:last(Addresses)}],
+                                                   (Block + 1) * ?BLOCK, 0, Given)
+                       end),
+            filled(Set, G, Block + 1, Left, Read)
+    end.
+
+%% A read-write mount whose checkpoint lists an orphan, on a volume of
+%% fewer than three free sections, where the room rule leaves no room to free it, mounts
+%% read-only: it refuses every change, writes nothing and keeps the orphan.
+a_mount_with_no_room_to_free_its_orphans_mounts_read_only_test_() ->
+    {timeout, 600,
+     fun() ->
+             {Base, {Root, O, G}} = made_on(fresh(), fun(Volume, Root) ->
+                                                            {O, HO} = file(Volume, Root, <<"o">>),
+                                                            ok = marked(Volume, HO, [{0, 1}]),
+                                                            {G, _} = file(Volume, Root, <<"g">>),
+                                                            {Root, O, G}
+                                                    end),
+             Medium = crafted(Base, fun(Core, Read) ->
+                                            {ok, Unlinked} =
+                                                Read(fun(Given) ->
+                                                             erx_f2fs_core:change(Core, {unlink, Root, <<"o">>}, 0, Given)
+                                                     end),
+                                            filled(Unlinked, G, 0, 2, Read)
+                                    end),
+             ?assertMatch(#{orphans := [O]}, mount_of(Medium)),
+             {Volume, Device} = start_on(Medium, read_write),
+             ?assertEqual({error, erofs},
+                          erx_f2fs:make(root_of(Volume), <<"x">>, {file, 8#644, ?ERX_P9_O_RDWR}, Volume)),
+             ?assertEqual({Medium, []}, gen_server:call(Device, journal)),
+             stop(Volume)
+     end}.
+
+%% A truncate whose later step the room rule refuses answers enospc with
+%% the size already set, which the checkpoint the refusal took commits,
+%% and every node and block past the size still counted; the next
+%% truncate, on a mount with room, frees them.
+a_truncate_the_room_rule_stops_keeps_its_size_and_the_next_frees_the_rest_test_() ->
+    {timeout, 900,
+     fun() ->
+             {Medium, {F, G, Pads}} =
+                 made_on(fresh(), fun(Volume, Root) ->
+                                          {F, H} = file(Volume, Root, <<"f">>),
+                                          ok = marked(Volume, H, [{B, 16#77} || B <- sparse_blocks(66)]),
+                                          {G, _} = file(Volume, Root, <<"g">>),
+                                          {F, G, [element(1, file(Volume, Root, <<"p", (integer_to_binary(I))/binary>>))
+                                               || I <- lists:seq(1, 20)]}
+                                  end),
+             {Volume, Device} = start_on(Medium, read_write),
+             Root = root_of(Volume),
+             {{_Partition, Blocks}, _} = gen_server:call(Device, journal),
+             Read = fun(Call) -> {ok, Value} = given(Call, Blocks, #{}), Value end,
+             %% Three free sections, the others each holding a block of g, and
+             %% dirty blocks one short of the walk's bound: new files' inodes
+             %% and the root's blocks, then committed inodes made dirty, too
+             %% few to leave a section free when a checkpoint rewrites them.
+             %% The size step fits at the bound; the first prune step, which
+             %% dirties the node the size cuts, passes it, so the volume
+             %% checkpoints, which takes one of the three sections for the
+             %% nodes it writes, and the retry finds two.
+             Bound = erx_f2fs_mount:walk_blocks(),
+             ok = made_until(Volume, Root, 1, fun() -> dirty_blocks(Volume) >= Bound - length(Pads) end),
+             Patch = fun(P) -> sys:replace_state(Volume, fun(#{core := Core} = S) -> S#{core := P(Core)} end) end,
+             Patch(fun(Core) -> filled(Core, G, 0, 3, Read) end),
+             Top = lists:sublist(Pads, Bound - 1 - dirty_blocks(Volume)),
+             Patch(fun(Core) -> dirtied(Core, Top, Read) end),
+             ?assertEqual({Bound - 1, 3}, {dirty_blocks(Volume), free_sections(Volume)}),
+             Before = counts(Volume),
+             Size = hd(sparse_blocks(66)) * ?BLOCK,
+             V0 = version(element(1, gen_server:call(Device, journal))),
+             ?assertEqual({error, enospc}, erx_f2fs:setattr({node, F}, #{size => Size}, Volume)),
+             %% The refusal's checkpoint committed the size step.
+             ?assertEqual({V0 + 1, 2}, {version(element(1, gen_server:call(Device, journal))), free_sections(Volume)}),
+             ?assertMatch({ok, #{size := Size}}, erx_f2fs:getattr(F, Volume)),
+             ?assertEqual(Before, counts(Volume)),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {Stopped, _} = gen_server:call(Device, journal),
+             ?assertEqual(Before, counts_on(Stopped)),
+             %% Room made: g removed and freed, as no step of the volume at
+             %% two free sections can.
+             Roomy = crafted(Stopped, fun(Core, CRead) ->
+                                              {ok, Unlinked} =
+                                                  CRead(fun(Given) ->
+                                                                erx_f2fs_core:change(Core, {unlink, Root, <<"g">>}, 0, Given)
+                                                        end),
+                                              reaped_whole(Unlinked, G, CRead)
+                                      end),
+             {Again, AgainDevice} = start_on(Roomy, read_write),
+             Base = counts(Again),
+             ?assertMatch({ok, #{size := Size}}, erx_f2fs:getattr(F, Again)),
+             ?assertEqual(ok, erx_f2fs:setattr({node, F}, #{size => Size - ?BLOCK}, Again)),
+             %% The second direct node, the first indirect node and its 64
+             %% direct nodes, and the 66 marks' blocks go; the first direct
+             %% node, cut by the size, stays.
+             #{valid_block_count := BaseBlocks, valid_node_count := BaseNodes} = Base,
+             Expected = Base#{valid_block_count := BaseBlocks - 66 - 66, valid_node_count := BaseNodes - 66},
+             ?assertEqual(Expected, counts(Again)),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Again)),
+             {After, _} = gen_server:call(AgainDevice, journal),
+             ?assertEqual(Expected, counts_on(After))
+     end}.
+
+%% The dirty nodes and dentry blocks of a running volume's state.
+dirty_blocks(Volume) ->
+    #{dirty := Nodes, dirty_dentries := Dentries} = erx_f2fs_core:view(maps:get(core, sys:get_state(Volume))),
+    map_size(Nodes) + map_size(Dentries).
+
+%% Files q1, q2, ... made in Root until Done() answers true.
+made_until(Volume, Root, I, Done) ->
+    case Done() of
+        true ->
+            ok;
+        false ->
+            file(Volume, Root, <<"q", (integer_to_binary(I))/binary>>),
+            made_until(Volume, Root, I + 1, Done)
+    end.
+
+%% Core with orphan Ino freed by its reap steps.
+reaped_whole(Core, Ino, Read) ->
+    case Read(fun(Given) -> erx_f2fs_core:change(Core, {reap, Ino}, 0, Given) end) of
+        {more, Stepped} -> reaped_whole(Stepped, Ino, Read);
+        {done, Freed} -> Freed
+    end.
+
+%% Core with the committed inodes Nids made dirty, unchanged.
+dirtied(Core, Nids, Read) ->
+    lists:foldl(fun(Nid, C) -> (inode_patch(Nid, fun(Inode) -> Inode end))(C, Read) end, Core, Nids).
+
+%% The free sections of a running volume's state.
+free_sections(Volume) -> length(erx_f2fs_core:free_sections(maps:get(core, sys:get_state(Volume)))).

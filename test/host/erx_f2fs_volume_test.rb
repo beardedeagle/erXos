@@ -183,7 +183,21 @@ class ErxF2fsVolumeTest < Minitest::Test
                      '                                     Dir, 1)',
              replacement: "directory -> linked(edit_area(State3, Nid, 0, fun(_Empty) -> dots(Nid, Dir) end, Blocks),\n" \
                           '                                     Dir, 0)',
-             caught_by: 'counts_return_after_removal_test')
+             caught_by: 'counts_return_after_removal_test'),
+    Seed.new(fault: 'an orphan whose freeing failed tried again after the next request', source: VOLUME,
+             anchor: '                end, {ok, State}, erx_f2fs_core:unheld_orphans(Core) -- maps:get(stuck, State));',
+             replacement: '                end, {ok, State}, erx_f2fs_core:unheld_orphans(Core));',
+             caught_by: 'an_orphan_whose_freeing_fails_a_read_stays_one_for_the_mount_test_'),
+    Seed.new(fault: 'a mount with orphans it has no room to free mounting read-write', source: VOLUME,
+             anchor: "                            read_only_because({orphans_without_room, Left}),\n" \
+                     '                            {ok, State}',
+             replacement: "                            read_only_because({orphans_without_room, Left}),\n" \
+                          '                            checkpoint(Freed)',
+             caught_by: 'a_mount_with_no_room_to_free_its_orphans_mounts_read_only_test_'),
+    Seed.new(fault: "a move's next part run on the state before its first", source: VOLUME,
+             anchor: '        {_Done, State1} -> moved(Next, State1)',
+             replacement: '        {_Done, _State1} -> moved(Next, State)',
+             caught_by: 'a_truncate_the_room_rule_stops_keeps_its_size_and_the_next_frees_the_rest_test_')
   ].freeze
 
   def test_eunit_cases_pass

@@ -919,10 +919,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   inode's nid freed in a mount is never handed out again in it, while a direct or indirect node's
   freed by a truncate may be: the free nid pool's recycling and the freed generations are not built
   ([design-f2fs.md](design-f2fs.md#the-interface)). An orphan whose freeing fails a check or a read
-  stays one for the mount, logged, and the next read-write mount refuses the volume
-  (`eintegrity`); a mount whose orphans the room rule leaves no room to free mounts read-only.
-  Neither path has a test yet. A truncate whose later step the room rule refuses answers `enospc`
-  with the size already set; the nodes left past the size are freed by the next one. A pruning
+  stays one for the mount, logged, and the next read-write mount frees it again and refuses the
+  volume (`eintegrity`) when that freeing fails too, a failed read included, which the
+  interface's errors would answer `eio`; a mount whose orphans the room rule leaves no room to free
+  mounts read-only. A truncate whose later step the room rule refuses answers `enospc` with the
+  size already set; the nodes left past the size are freed by the next one, once the volume has
+  room again. A pruning
   step bounds the nodes it frees but not the summary blocks of the segments their blocks lie in,
   which it reads ([design-f2fs.md](design-f2fs.md#one-process-owns-a-volume)). A Linux inline directory is refused with
   `enotsup`, not converted ([design-f2fs.md](design-f2fs.md#directories)). The free nid scan reads
@@ -971,14 +973,19 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   admits at any length up to the medium's end (docs/design-storage.md, "The boot medium's table"), and grow the
   littlefs volume. It needs its own design first: who may write the table (only the slot writer writes the
   record and slots today), how a power cut midway is recovered, and how littlefs grows in place.
-* [Medium] storage, F2FS read-write volume review residuals: a mount checkpoint that does not fit fails
-  the mount with eio rather than mounting read-only (design-f2fs.md, "Read-write mounts: the mount checkpoint"); writes leave
+* [Medium] storage, F2FS read-write volume review residuals: a mount checkpoint that does not fit would
+  fail the mount with eio rather than mount read-only (design-f2fs.md, "Read-write mounts: the mount
+  checkpoint"), though no volume reaches it yet: it writes into the logs only the nodes its orphans'
+  freeing dirtied, which roomy/1 admits only with three free sections, and replay, which would write
+  more, is not built, so the read-only fallback belongs with replay; writes leave
   the qid version and data_version 0; erx_f2fs_core:roomy/1 is a stand-in for the room rule (dirty
   nodes and dentry blocks within the walk's 512, three free sections in place of need + 2, so a
-  checkpoint from three free sections may commit a state whose next mount checkpoint does not fit),
-  only the write path calls it (every later mutation must adopt its state through it), and no volume
-  case drives its checkpoint-and-retry or a write past the space to enospc, only the core's plan
-  cases; unmount writes an ordinary checkpoint, without UMOUNT or the node summaries,
+  checkpoint from three free sections may commit a state whose next mount checkpoint, once replay
+  writes into the logs, does not fit,
+  and a volume left with fewer than three, as the checkpoint a refused step takes can leave it,
+  refuses every step, an unlink and an orphan's or a truncate's freeing included, so with no cleaner
+  it never regains room by itself), and no volume case drives a write past the space to enospc,
+  only the core's plan cases; unmount writes an ordinary checkpoint, without UMOUNT or the node summaries,
   and the design's `checkpoint(Volume, #{freeze := boolean()})` is not built; the write move's
   allocation and pairing sit in erx_f2fs_volume rather than the pure step; erx_f2fs_plan's `ino/2`
   copies erx_f2fs_core's; the walk
