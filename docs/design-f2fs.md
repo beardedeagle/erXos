@@ -549,8 +549,11 @@ the domain's supervisor, with two kinds of process:
   block requests with the steps waiting on them. It is the data window's
   only client, it runs the checkpoint timer, and it runs the cleaner as
   steps of its own between requests ([Space and the
-  cleaner](#space-and-the-cleaner)). It never makes a synchronous call
-  after its start.
+  cleaner](#space-and-the-cleaner)). It calls no process but its
+  window, and waits for the window's answers under the window's own
+  deadline: the window answers every request within `erx_blk`'s call
+  timeout, `eio` for a device that did not answer, so the volume keeps
+  no timer of its own, as the FAT volume's window proxy does.
 * **The `erx_fs` processes** that run the callback module `erx_f2fs`: one
   grant process per grant, which calls the callbacks itself
   ([design-files.md](design-files.md#serving-the-erx_fs-behaviour)).
