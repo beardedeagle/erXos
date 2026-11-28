@@ -887,10 +887,25 @@ is typed at the board: the benchmark names its boot from the boot's own
 command line before and after its results, writes each result line to
 the console in one write, so no log line lands inside it, ends at a
 deadline of its own if the run stalls, and resets the machine, so the
-board walks on by itself as it does after a benchmark image. How the
-programs' rows, which run in a user's session, reach the board is an
-open question of the design; they are compared with Linux under QEMU.
-This path is designed and not built.
+board walks on by itself as it does after a benchmark image. This path
+is designed and not built.
+
+The programs' rows run in a user's session, which nothing starts from
+the boot's command line, so for them the host types. The same queue
+boots an image of the development system that carries the
+programs and prints its boot's name; once the host has read that name
+and the shell's prompt on the console, it types one short line that
+starts the benchmark with the boot's name as its last argument, in
+pieces small enough for the board's eight-byte receive buffer. A line
+that lost bytes at the board is refused by the console's own rule and
+never runs. A byte lost or changed before it reaches the board cannot be
+seen there, so the program prints back, with its calibration, exactly
+the arguments it was given, and a run whose arguments are not the line
+the host meant is refused whole: a mistyped line costs its run, never
+gives a wrong result. When the run ends, or a deadline passes because
+the line was lost, the host asks the board to reboot, records the run
+as timed out if it did not end, and the board boots the next image.
+This path too is designed and not built.
 
 ## 25.10 What the checks cannot say
 
