@@ -81,6 +81,9 @@ every change since the checkpoint and no summary a commit replaced.
 -include("generated/erx_abi.hrl").
 
 -define(BLOCK_SIZE, (1 bsl ?ERX_F2FS_LOG_BLOCK_SIZE)).
+%% The bytes of an inode's address word.
+-define(WORD, 4).
+
 -define(BLOCKS_PER_SEG, (1 bsl ?ERX_F2FS_LOG_BLOCKS_PER_SEG)).
 %% The nodes the inode names, by their depth above the data: two direct,
 %% two indirect and one double indirect node ([F 53]).
@@ -140,7 +143,7 @@ the block's index times 214 plus the slot, or its inline slot ([F 59]).
                    {data, block_addr | owner} | {file, inline | size | type} | {dir, dot} |
                    {space, no_free_section | full} | {mode, read_only} |
                    {sit, valid_bit | summary} | {file, unmapped} | {dir, entry} |
-                   {refused, enospc | enotsup | emlink} | {orphan, links} |
+                   {refused, enospc | enotsup | emlink | enametoolong} | {orphan, links} |
                    erx_f2fs_codec:failure().
 -type blocks() :: #{non_neg_integer() => binary()}.
 -type result(Value) :: {ok, Value} | {need, [non_neg_integer()]} | {error, failure()}.
@@ -1118,7 +1121,8 @@ committed(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec :
 -doc """
 A change of the namespace (docs/design-f2fs.md, "Operations"), each one
 step that erx_f2fs_request has checked against the view: a new regular
-file or directory Name in directory Dir with permission bits Mode; the
+file, directory or symlink to Target Name in directory Dir with
+permission bits Mode; a hard link Name in Dir to inode Ino; the
 removal of Name from Dir, its inode an orphan when that was its last link
 or it is a directory; the move of Name in Dir to NewName in NewDir,
 replacing what NewName named there; a setattr of inode Ino, its size,
@@ -1127,7 +1131,9 @@ the steps of a walk of a node tree, each answering done or more: a
 truncate's freeing of the slots and nodes of Ino's file blocks from From
 on, and the freeing of orphan Ino.
 """.
--type change() :: {create, non_neg_integer(), binary(), regular | directory, non_neg_integer()} |
+-type change() :: {create, non_neg_integer(), binary(), regular | directory | {symlink, binary()},
+                   non_neg_integer()} |
+                  {link, non_neg_integer(), binary(), non_neg_integer()} |
                   {unlink, non_neg_integer(), binary()} |
                   {rename, non_neg_integer(), binary(), non_neg_integer(), binary()} |
                   {setattr, non_neg_integer(), #{size => non_neg_integer(), mode => non_neg_integer(),
@@ -1144,7 +1150,8 @@ checkpoint. It fails {refused, enospc} when the NAT has no free nid, the
 directory's hash levels no room for the name, the volume's space not the
 new blocks, or the orphan list no room for one more; {refused, enotsup}
 for an inline directory, which erXos does not yet convert; {refused,
-emlink} for a directory at the largest link count; and {orphan, links}
+emlink} for an inode at the largest link count; {refused, enametoolong}
+for a symlink's target that leaves no zero byte in the inline area; and {orphan, links}
 for an orphan whose inode has a link.
 """.
 -spec change(state(), change(), non_neg_integer(), blocks()) -> result({term(), state()}).
@@ -1169,13 +1176,20 @@ made(State0, {create, Dir, Name, Kind, Mode}, Time, Blocks) ->
                                                                   {Dir, Name}, Time)}),
                          Nid, Nid, ?ERX_F2FS_NEW_ADDR, Blocks)),
     State4 = case Kind of
-                 regular -> State3;
                  directory -> linked(edit_area(State3, Nid, 0, fun(_Empty) -> dots(Nid, Dir) end, Blocks),
-                                     Dir, 1)
+                                     Dir, 1);
+                 _RegularOrSymlink -> State3
              end,
     State5 = inserted(State4, Dir, Name, Nid, erx_f2fs_codec:file_type(maps:get(i_mode, inode_of(State4, Nid))),
                       Time, Blocks),
     {{made, Nid, inode_of(State5, Nid)}, State5};
+made(State0, {link, Dir, Name, Ino}, Time, Blocks) ->
+    %% The name's file type is the inode's i_mode's, as the request checked
+    %% it, never an entry's.
+    State1 = linked(dirty_inode(directory_to_change(State0, Dir, Blocks), Ino, Blocks), Ino, 1),
+    Type = erx_f2fs_codec:file_type(maps:get(i_mode, inode_of(State1, Ino))),
+    State2 = inserted(State1, Dir, Name, Ino, Type, Time, Blocks),
+    {ok, changed_inode(State2, Ino, fun(Linked) -> stamped(Linked, [ctime], Time) end)};
 made(State0, {unlink, Dir, Name}, Time, Blocks) ->
     State1 = directory_to_change(State0, Dir, Blocks),
     #{ino := Ino} = Entry = entry(State1, Dir, Name, Blocks),
@@ -1254,10 +1268,10 @@ inode_of(#state{nodes = Nodes}, Ino) ->
 %% State with dirty inode Ino as Change makes it.
 changed_inode(State, Ino, Change) -> put_node(State, Ino, {inode, Change(inode_of(State, Ino))}).
 
-%% State with directory Dir's links moved by Delta, refused at the largest
-%% count a link adds to.
-linked(State, Dir, Delta) ->
-    changed_inode(State, Dir, fun(#{i_links := Links} = Inode) ->
+%% State with dirty inode Ino's links moved by Delta, refused at the
+%% largest count a link adds to.
+linked(State, Ino, Delta) ->
+    changed_inode(State, Ino, fun(#{i_links := Links} = Inode) ->
                                       require(Links + Delta < ?LINK_MAX, {refused, emlink}),
                                       Inode#{i_links := Links + Delta}
                               end).
@@ -1280,7 +1294,8 @@ parented(Inode, _Name) ->
 
 %% A new inode at Nid (docs/design-f2fs.md, "Inodes"): the codec's blank
 %% inode with Kind's mode and links, a directory one dentry block's size
-%% and depth 1 at i_dir_level 0, the times Time, and i_generation the low
+%% and depth 1 at i_dir_level 0, a symlink its target inline ("Operations"),
+%% the times Time, and i_generation the low
 %% 32 bits of the version of the checkpoint that commits it. No nid of
 %% this mount's freed inodes is handed out again, so no two inodes at one
 %% nid share a generation in the mount.
@@ -1288,14 +1303,26 @@ new_inode(#state{volume = #{superblock := Super, checkpoint := #{checkpoint_ver 
           Nid, Kind, Mode, Uid, Gid, Name, Time) ->
     {Type, Links, Size, Depth} = case Kind of
                                      regular -> {?ERX_F2FS_MODE_REG, 1, 0, 0};
-                                     directory -> {?ERX_F2FS_MODE_DIR, 2, ?BLOCK_SIZE, 1}
+                                     directory -> {?ERX_F2FS_MODE_DIR, 2, ?BLOCK_SIZE, 1};
+                                     {symlink, Target} -> {?ERX_F2FS_MODE_LNK, 1, byte_size(Target), 0}
                                  end,
     Inode = (erx_f2fs_codec:blank_inode(Super, Nid))#{i_mode := Type bor (Mode band 8#7777),
                                                        i_uid := Uid, i_gid := Gid, i_links := Links,
                                                        i_size := Size,
                                                        i_current_depth := Depth,
                                                        i_generation := (Version + 1) band 16#ffffffff},
-    parented(stamped(Inode, [atime, mtime, ctime], Time), Name).
+    parented(stamped(bodied(Inode, Kind), [atime, mtime, ctime], Time), Name).
+
+%% A new inode's body: a symlink's target as inline data, which must leave
+%% a zero byte after it in the inline area, the address array's words but
+%% the reserved one ([F 48]); any other kind keeps the blank address array.
+bodied(#{i_inline := Inline, addresses := Addresses} = Inode, {symlink, Target}) ->
+    require(byte_size(Target) < (length(Addresses) - 1) * ?WORD, {refused, enametoolong}),
+    (maps:remove(addresses, Inode))#{i_inline := Inline bor ?ERX_F2FS_INLINE_DATA bor ?ERX_F2FS_DATA_EXIST,
+                                     inline_data => Target};
+bodied(Inode, _Kind) ->
+    Inode.
+
 
 %% A new directory's block 0: "." itself and ".." its parent, in slots 0
 %% and 1 ([F 61]).

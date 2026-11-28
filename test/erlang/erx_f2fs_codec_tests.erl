@@ -1037,13 +1037,25 @@ an_inode_is_written_without_its_extent_test() ->
     ?assertMatch({ok, #{i_ext := #{fofs := 1, blk := 5000, len := 0}}},
                  erx_f2fs_codec:inode(Super, 4, Block)).
 
-%% An inline body is a form erXos only reads, and has no encoder.
-an_inline_inode_has_no_encoder_test() ->
+%% An inline inode a change leaves inline is written back with its inline
+%% area: a file's bytes below its size and zeros after them, whatever the
+%% area held past the size, and an inline directory's area as read, beside
+%% the 50 inline xattr words its flag reserves ([F 48]).
+an_inline_inode_is_written_back_with_its_inline_area_test_() ->
     Super = superblock_fields(),
-    Fields = inline_inode(<<"data">>, #{i_inline => ?ERX_F2FS_EXTRA_ATTR bor ?ERX_F2FS_INLINE_DATA,
-                                        i_size => 4, i_blocks => 1}, 3),
-    {ok, Inode} = erx_f2fs_codec:inode(Super, 4, inode_block(Super, Fields)),
-    ?assertError(function_clause, erx_f2fs_codec:encode_inode(Super, Inode)).
+    Data = ?ERX_F2FS_EXTRA_ATTR bor ?ERX_F2FS_INLINE_DATA bor ?ERX_F2FS_DATA_EXIST,
+    File = inline_inode(<<"data">>, #{i_inline => Data, i_size => 4, i_blocks => 1}, 3),
+    Dentries = inline_inode(<<1, 2, 3, 4, 5, 6, 7, 8>>,
+                            #{i_inline => ?ERX_F2FS_EXTRA_ATTR bor ?ERX_F2FS_INLINE_DENTRY,
+                              i_mode => 8#40755, i_links => 2, i_size => 3488, i_blocks => 1}, 3),
+    Past = inline_inode(<<"dataXYZW">>, #{i_inline => Data, i_size => 4, i_blocks => 1}, 3),
+    Written = fun(Fields) ->
+                      {ok, Inode} = erx_f2fs_codec:inode(Super, 4, inode_block(Super, Fields)),
+                      erx_f2fs_codec:encode_inode(Super, Inode)
+              end,
+    [?_assertEqual(inode_block(Super, File), Written(File)),
+     ?_assertEqual(inode_block(Super, Dentries), Written(Dentries)),
+     ?_assertEqual(inode_block(Super, File), Written(Past))].
 
 %% A node's footer names another nid than its inode's, and carries marks
 %% and a version in every field ([F 43]).

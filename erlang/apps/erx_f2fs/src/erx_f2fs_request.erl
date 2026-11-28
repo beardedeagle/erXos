@@ -51,9 +51,13 @@ goes on with move Then. A step that raises a size over bytes it does not
 write, a setattr of a larger size or a write that starts past the block
 holding the size, first truncates the file to its old size, so an
 extension reads zeros whatever lay past the old size. A write past the
-largest file answers efbig. A write into an inline file, an open or a make
-for appending, a size set on an inline file, a symlink and a hard link
-answer enotsup. An
+largest file answers efbig. A write into an inline file and a size set on
+an inline file answer enotsup. An open or a file make with O_APPEND answers
+a handle that appends: each write through it starts at the size its first
+step reads ("Operations"). A make of a symlink is one change, its target
+inline; a make of a hard link to a node is one change that raises its
+links, refused for a directory (eperm) and for a node with no link left
+(enoent), as erx_ramfs_core's are. An
 open for writing needs the owner's permission bits for its access (eacces),
 and a handle answers only the access it was opened for (ebadf). A make or
 a rename into a removed directory answers enoent.
@@ -91,6 +95,8 @@ one per slot.
 -define(NAME_MAX, ?ERX_F2FS_NAME_LEN_MAX).
 %% The owner's w bit of a mode, which adding or removing a name needs.
 -define(OWNER_WRITE, 8#200).
+%% The mode Linux gives every symlink.
+-define(LINK_MODE, 8#777).
 -define(GETATTR_VALID, (?ERX_P9_GETATTR_MASK_MODE bor ?ERX_P9_GETATTR_MASK_NLINK
                         bor ?ERX_P9_GETATTR_MASK_UID bor ?ERX_P9_GETATTR_MASK_GID
                         bor ?ERX_P9_GETATTR_MASK_ATIME bor ?ERX_P9_GETATTR_MASK_MTIME
@@ -109,11 +115,11 @@ handle.
                  | {readlink, non_neg_integer()} | statfs | {fsync, handle()}
                  | {write | make | setattr | unlink | rename, term()}.
 -doc """
-An open node's handle: its nid and the access it was opened for. A read
-through a handle not opened for reading, and a write through one not
-opened for writing, answer ebadf, as erx_ramfs_core's do.
+An open node's handle: its nid, the access it was opened for and whether
+it appends. A read through a handle not opened for reading, and a write
+through one not opened for writing, answer ebadf, as erx_ramfs_core's do.
 """.
--type handle() :: {non_neg_integer(), read | write | read_write}.
+-type handle() :: {non_neg_integer(), read | write | read_write, Append :: boolean()}.
 -doc "A check of the medium a step broke: the core's, or a readdir past its bound.".
 -type failure() :: erx_f2fs_core:failure() | {dir, blocks | parent}.
 -doc "What a request does next.".
@@ -174,7 +180,7 @@ start({fsync, _Handle}, Volume) ->
 start({write, {Handle, Offset, Bytes}}, #{dirty := _}) ->
     maybe
         {ok, Nid} ?= opened_for(Handle, write),
-        {then, write_step(Nid, Offset, Bytes, false)}
+        {then, write_step(Nid, at(Handle, Offset), Bytes, false)}
     end;
 start({make, {Dir, Name, What}}, #{dirty := _}) ->
     case {made(What), name(Name)} of
@@ -198,7 +204,8 @@ start({rename, {Dir, Name, NewDir, NewName}}, #{dirty := _}) ->
     end;
 start({setattr, {Target, Changes}}, #{dirty := _}) ->
     case Target of
-        {open, {Nid, Access}} when Access =:= read; Access =:= write; Access =:= read_write ->
+        {open, {Nid, Access, Append}} when (Access =:= read orelse Access =:= write orelse
+                                            Access =:= read_write) andalso is_boolean(Append) ->
             {then, step(Nid, fun(I, Volume, Blocks) -> setattr(I, Changes, {open, Access}, Volume, Blocks) end)};
         {node, Nid} when is_integer(Nid) ->
             {then, step(Nid, fun(I, Volume, Blocks) -> setattr(I, Changes, node, Volume, Blocks) end)};
@@ -261,8 +268,8 @@ open_moves(Nid, Inode, Flags, Writable, Volume, Blocks) ->
 %% owner's permission bits decide every open by erx_fs:open_permitted/3,
 %% the rule erx_ramfs_core's opens follow too. An open for writing or
 %% truncation is refused first with eisdir on a directory, then with erofs
-%% on a read-only volume, before that rule; one that passes it and asks to
-%% append answers enotsup.
+%% on a read-only volume, before that rule. A handle opened with O_APPEND
+%% appends.
 opened(Nid, Inode, Flags, Writable) -> opened(Nid, Inode, kind(Inode), Flags, Writable).
 
 opened(_Nid, _Inode, _Kind, Flags, _Writable) when Flags band ?ERX_P9_O_ACCMODE =:= ?ERX_P9_O_ACCMODE ->
@@ -273,14 +280,15 @@ opened(Nid, #{i_mode := Mode}, Kind, Flags, Writable) ->
     Access = access(Flags),
     Truncate = Flags band ?ERX_P9_O_TRUNC =/= 0,
     Writes = Access =/= read orelse Truncate,
-    Appends = Flags band ?ERX_P9_O_APPEND =/= 0,
     case {Writes, Kind, Writable, erx_fs:open_permitted(Mode, Access, Truncate)} of
         {true, directory, _, _} -> {error, eisdir};
         {true, _, false, _} -> {error, erofs};
         {_, _, _, {error, eacces} = Refused} -> Refused;
-        {true, _, _, ok} when Appends -> {error, enotsup};
-        {_, _, _, ok} -> {ok, {Nid, Access}}
+        {_, _, _, ok} -> {ok, handle(Nid, Flags)}
     end.
+
+%% The handle an open or a file make with Flags answers for node Nid.
+handle(Nid, Flags) -> {Nid, access(Flags), Flags band ?ERX_P9_O_APPEND =/= 0}.
 
 %% The access an open's flags ask for.
 access(Flags) ->
@@ -291,8 +299,15 @@ access(Flags) ->
     end.
 
 %% Handle's nid, when it was opened for Need, else ebadf.
-opened_for({Nid, Access}, Need) when Access =:= Need; Access =:= read_write -> {ok, Nid};
+opened_for({Nid, Access, Append}, Need) when (Access =:= Need orelse Access =:= read_write) andalso
+                                             is_boolean(Append) ->
+    {ok, Nid};
 opened_for(_Handle, _Need) -> {reply, {error, ebadf}}.
+
+%% Where a write through Handle starts: the file's end, which its first
+%% step reads, through a handle that appends, else Offset.
+at({_Nid, _Access, true}, _Offset) -> 'end';
+at({_Nid, _Access, false}, Offset) -> Offset.
 
 %% Whether Volume is a read-write volume's view, which holds its dirty
 %% nodes (erx_f2fs_core:view/1).
@@ -306,9 +321,12 @@ write_step(Nid, Offset, Bytes, Raised) ->
     step(Nid, fun(Inode, Volume, Blocks) -> write(Inode, Offset, Bytes, Raised, Volume, Blocks) end).
 
 %% The first step of a write of Bytes at Offset to Inode: the blocks it
-%% covers, at most ?WRITE_BLOCKS of them, merged, each slot checked. A
-%% write that starts past the block holding the size truncates the file to
-%% its old size first.
+%% covers, at most ?WRITE_BLOCKS of them, merged, each slot checked. An
+%% append's offset 'end' is the size as this step reads it. A write that
+%% starts past the block holding the size truncates the file to its old
+%% size first.
+write(#{i_size := Size} = Inode, 'end', Bytes, Raised, Volume, Blocks) ->
+    write(Inode, Size, Bytes, Raised, Volume, Blocks);
 write(_Inode, Offset, <<>>, _Raised, _Volume, _Blocks) ->
     {reply, {ok, 0, Offset}};
 write(#{i_size := Size, footer := #{ino := Ino}} = Inode, Offset, Bytes0, Raised, Volume, Blocks) ->
@@ -459,13 +477,22 @@ of_kind(Inode, Kind, Errno) ->
 %%% The namespace
 
 %% What a make makes: a regular file and the access its handle opens, or a
-%% directory. A device node answers eperm, as erx_ramfs's make does, and a
-%% symlink or a hard link enotsup.
+%% directory, a symlink to its target or a hard link to a node. A device
+%% node answers eperm, as erx_ramfs's make does; a symlink's empty target
+%% enoent and one holding a zero byte einval, as erx_ramfs_core's do, and
+%% one too long for the inline area the core's enametoolong.
 made({file, _Mode, Flags}) when Flags band ?ERX_P9_O_ACCMODE =:= ?ERX_P9_O_ACCMODE -> {error, einval};
 made({file, Mode, Flags}) -> {file, Mode, Flags};
 made({directory, Mode, _Owner}) -> {directory, Mode};
 made({node, _Mode, _Major, _Minor}) -> {error, eperm};
-made(_What) -> {error, enotsup}.
+made({symlink, <<>>}) -> {error, enoent};
+made({symlink, Target}) when is_binary(Target) ->
+    case binary:match(Target, <<0>>) of
+        nomatch -> {symlink, Target};
+        _ -> {error, einval}
+    end;
+made({link, Nid}) when is_integer(Nid) -> {link, Nid};
+made(_What) -> {error, einval}.
 
 %% A make in directory Dir, checked in erx_ramfs_core's order: the
 %% directory, its search bit, the name, then a new name's w bit; a file
@@ -495,14 +522,30 @@ not_removed(#{i_links := 0}) -> {reply, {error, enoent}};
 not_removed(#{}) -> ok.
 
 created(Dir, Name, {file, Mode, Flags}) ->
-    %% A new file is empty, so O_TRUNC asks nothing of it; appending is not served.
-    case Flags band ?ERX_P9_O_APPEND =/= 0 of
-        true -> {reply, {error, enotsup}};
-        false -> {change, {create, Dir, Name, regular, Mode},
-                  fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode), {Nid, access(Flags)}} end}
-    end;
+    %% A new file is empty, so O_TRUNC asks nothing of it.
+    {change, {create, Dir, Name, regular, Mode},
+     fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode), handle(Nid, Flags)} end};
 created(Dir, Name, {directory, Mode}) ->
-    {change, {create, Dir, Name, directory, Mode}, fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode)} end}.
+    {change, {create, Dir, Name, directory, Mode}, fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode)} end};
+created(Dir, Name, {symlink, Target}) ->
+    {change, {create, Dir, Name, {symlink, Target}, ?LINK_MODE},
+     fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode)} end};
+created(Dir, Name, {link, Nid}) ->
+    {then, step(Nid, fun(Inode, _Volume, _Blocks) ->
+                             maybe
+                                 ok ?= linkable(Inode),
+                                 {change, {link, Dir, Name, Nid}, fun(ok) -> {ok, Nid, qid(Inode)} end}
+                             end
+                     end)}.
+
+%% A hard link is to a node that is not a directory (eperm) and still has
+%% a name (enoent), as erx_ramfs_core's and Linux's link answer.
+linkable(Inode) ->
+    case {kind(Inode), Inode} of
+        {directory, _} -> {reply, {error, eperm}};
+        {_, #{i_links := 0}} -> {reply, {error, enoent}};
+        _ -> ok
+    end.
 
 existing(_Ino, {file, _Mode, Flags}) when Flags band ?ERX_P9_O_EXCL =/= 0 ->
     {reply, {error, eexist}};
@@ -519,8 +562,9 @@ existing(Ino, {file, _Mode, Flags}) ->
                                      {reply, Refused}
                              end
                      end)};
-existing(_Ino, {directory, _Mode}) ->
+existing(_Ino, _DirectorySymlinkOrLink) ->
     {reply, {error, eexist}}.
+
 
 unlink_kind(Kind) when Kind =:= file; Kind =:= directory -> ok;
 unlink_kind({node, Nid}) when is_integer(Nid) -> ok;

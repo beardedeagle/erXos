@@ -630,12 +630,13 @@ blank_inode(#{feature := Features}, Nid) ->
             footer => #{nid => Nid, ino => Nid, flag => 0, cp_ver => 0, next_blkaddr => 0}}.
 
 -doc """
-The node block of Inode, an inode of a volume whose superblock is Super,
-in the one form erXos writes: its body is its address array, never inline
-data or dentries (docs/design-f2fs.md, "Scope: features and forms"). The
+The node block of Inode, an inode of a volume whose superblock is Super
+(docs/design-f2fs.md, "Scope: features and forms" and "Directories"). The
 block holds the fields inode/3 answers: the fixed part with i_name padded
 with zeros, i_namelen its length and i_ext's len 0 ([F 44]), the extra
-attributes' i_extra_isize bytes, the addresses, the inline xattr bytes,
+attributes' i_extra_isize bytes, the body, which is the addresses or the
+inline area, its reserved word 0 and then an inline file's bytes with
+zeros to the area's end or an inline directory's area as read, the inline xattr bytes,
 which must be the X words the inode's flags and the volume's features give
 ([F 48]), i_nid and the footer; and, computed last over the whole block,
 footer included, the checksum where [F 50] asks for one. Where it does not
@@ -644,7 +645,7 @@ given.
 """.
 -spec encode_inode(superblock(), inode()) -> binary().
 encode_inode(Super, #{i_name := Name, i_ext := Extent, i_extra_isize := ExtraSize,
-                      i_generation := Generation, addresses := Addresses,
+                      i_generation := Generation,
                       inline_xattr := Xattr, i_nid := Nids,
                       footer := #{ino := Ino} = Footer} = Inode) ->
     %% The layout the reader will find: X from the flags and features, so
@@ -654,8 +655,8 @@ encode_inode(Super, #{i_name := Name, i_ext := Extent, i_extra_isize := ExtraSiz
     Fixed = Inode#{i_name := zeros_to(Name, ?ERX_F2FS_NAME_LEN_MAX),
                    i_namelen := byte_size(Name), i_ext := Extent#{len := 0}},
     <<Extra:ExtraSize/binary, _/binary>> = erx_abi_packed:encode(erx_f2fs_inode_extra, Inode),
-    Words = [Word || <<Word:32/little>> <= <<Extra/binary, (words_bytes(Addresses))/binary,
-                                              Xattr/binary>>],
+    Body = body_bytes(Inode, ?ERX_F2FS_ADDRS_PER_INODE * ?WORD - ExtraSize - XattrBytes),
+    Words = [Word || <<Word:32/little>> <= <<Extra/binary, Body/binary, Xattr/binary>>],
     Block = erx_abi_packed:encode(erx_f2fs_inode_block,
                                   #{inode => Fixed, i_addr => Words, i_nid => Nids,
                                     footer => Footer}),
@@ -696,6 +697,17 @@ encode_dentry_block(#{bitmap := Bitmap, entries := Entries}) ->
     iolist_to_binary([Stored, <<0:(Reserved * 8)>>,
                       Records, <<0:(Left * ?ERX_F2FS_DIR_ENTRY_SIZE * 8)>>,
                       Names, <<0:(Left * ?ERX_F2FS_NAME_SLOT_SIZE * 8)>>]).
+
+%% An inode's body as the Bytes bytes inode_body/4 reads it from: its
+%% address array, or its inline area, the reserved word 0 and the content
+%% with zeros after it, which must fit.
+body_bytes(#{addresses := Addresses}, _Bytes) -> words_bytes(Addresses);
+body_bytes(#{inline_data := Content}, Bytes) -> inline_bytes(Content, Bytes);
+body_bytes(#{inline_dentries := Content}, Bytes) -> inline_bytes(Content, Bytes).
+
+inline_bytes(Content, Bytes) ->
+    Pad = Bytes - ?WORD - byte_size(Content),
+    <<0:(?WORD * 8), Content/binary, 0:(Pad * 8)>>.
 
 %%% The superblock
 

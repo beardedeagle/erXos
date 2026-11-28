@@ -229,7 +229,8 @@ class F2fsOracleGuestTest < Minitest::Test
   # Each image erXos's read-write volume leaves after a workload of the namespace
   # operations (erx_f2fs_volume_tests:oracle_written/1: creates, writes, mkdirs, renames
   # within and across directories, a directory's among them, over a file, unlinks, rmdirs,
-  # a directory's second hash level, an fsync and the unmount) passes fsck.f2fs as Linux's
+  # a directory's second hash level, hard links unlinked and renamed over, symlinks short and
+  # long, appends, an fsync and the unmount) passes fsck.f2fs as Linux's
   # own format of its size does, and Linux's listing of it equals erXos's, compared by
   # oracle_compare/1 as the corpus's listings are.
   def test_linux_reads_what_erxos_wrote
@@ -255,7 +256,7 @@ class F2fsOracleGuestTest < Minitest::Test
       end
       erxos(work, 'oracle_compare', trees, GUEST::HASHED_BYTES.to_s, seconds: 60)
     end
-    assert_equal 5, File.readlines(File.join(trees, 'compared.txt')).size
+    assert_equal 6, File.readlines(File.join(trees, 'compared.txt')).size
     # erXos refuses nothing it wrote itself, so no difference is excused.
     assert_empty File.read(File.join(trees, 'uncompared.txt'))
     differences = File.binread(File.join(trees, 'differences.txt')).lines

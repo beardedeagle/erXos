@@ -902,8 +902,8 @@ read(Structure, Read, Arguments) ->
 %% that has an encoder, read with the arguments it was read with. A
 %% checksum is derived: the encoder computes it over the block it builds,
 %% which holds zeros where a mutated block held bytes no value describes, so
-%% it is left out of the comparison. An inode is written in the form erXos
-%% writes, i_ext with len 0. An encoder that cannot build a value read fails
+%% it is left out of the comparison. An inode is written with i_ext of len
+%% 0, and an inline one with its inline area as read. An encoder that cannot build a value read fails
 %% the round trip too.
 checked_round_trip(Structure, Arguments, Value) ->
     try
@@ -926,7 +926,7 @@ round_trip(sit_block, [_Block, Used], Entries) ->
 round_trip(summary_block, [_Block], #{entries := Entries, entry_type := Type} = Summary) ->
     same(Summary#{journal := erx_f2fs_codec:empty_journal()},
          erx_f2fs_codec:summary_block(erx_f2fs_codec:encode_summary_block(Entries, Type)));
-round_trip(inode, [Super, Nid, _Block], #{addresses := _, i_ext := Extent} = Inode) ->
+round_trip(inode, [Super, Nid, _Block], #{i_ext := Extent} = Inode) ->
     Written = Inode#{i_ext := Extent#{len := 0}},
     same(Written, erx_f2fs_codec:inode(Super, Nid, erx_f2fs_codec:encode_inode(Super, Written)),
          i_inode_checksum);

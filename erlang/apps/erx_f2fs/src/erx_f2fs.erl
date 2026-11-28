@@ -7,7 +7,7 @@ The erx_fs callback module of an F2FS volume (docs/design-f2fs.md, "The
 interface"): every callback of erx_fs, each one call to the volume
 process, erx_f2fs_volume, which answers it, so nothing is kept in the
 grant that calls it. The tree's handle is the volume's pid; a node is a
-nid and a handle its nid and the access it was opened for (erx_f2fs_request:handle()). A read-only volume answers every
+nid and a handle its nid, the access it was opened for and whether it appends (erx_f2fs_request:handle()). A read-only volume answers every
 mutation erofs, a read-write one those it does not offer enotsup; xattr answers enotsup here, as the design
 states for every volume. forget and clunk are casts to the volume, which
 releases the hold the grant placed with the node's walk or the handle's
@@ -63,7 +63,7 @@ readlink(Node, Volume) -> erx_f2fs_volume:call(Volume, {readlink, Node}).
 statfs(Volume) -> erx_f2fs_volume:call(Volume, statfs).
 -doc false.
 -spec clunk(handle(), pid()) -> ok.
-clunk({Nid, _Access}, Volume) -> gen_server:cast(Volume, {clunk, self(), Nid}).
+clunk({Nid, _Access, _Append}, Volume) -> gen_server:cast(Volume, {clunk, self(), Nid}).
 -doc false.
 -spec write(handle(), non_neg_integer(), binary(), pid()) ->
           {ok, non_neg_integer(), non_neg_integer()} | error().
