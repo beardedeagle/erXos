@@ -648,8 +648,25 @@ area_refused(Agent) ->
          ?assertEqual({erx_connection_lost, ?PEER, {map, refused}}, answer()),
          ?assertEqual(undefined, erlang:port_info(Port))
      end || Area <- [?BAD_AREA, {x, 8192, write}]],
-    record(Agent, {erx_connection_up, ?PEER, ?PEER_NODE, x, 12, 13, 9, 4096, 8192, ?BAD_AREA}),
-    ?assertEqual({erx_connection_lost, ?PEER, {map, refused}}, answer()),
+    %% A record whose words are malformed still reaches the driver, the three
+    %% capabilities' one owner: a handle that is no capability value is 0, which names
+    %% none, and any other word that is no non-negative integer is "-", which the driver
+    %% refuses once it has read the three handles, closing those they name. A record
+    %% with a handle of 0 has its label "-" too, so even a peer bell of 0, which the
+    %% driver's open does not use, is refused.
+    [begin
+         record(Agent, list_to_tuple([erx_connection_up, ?PEER, ?PEER_NODE | Words] ++ [?BAD_AREA])),
+         {Command, Port} = opened(),
+         ?assertEqual(Expected, Command),
+         ?assertEqual({erx_connection_lost, ?PEER, {map, refused}}, answer()),
+         ?assertEqual(undefined, erlang:port_info(Port))
+     end || {Words, Expected} <-
+                [{[x, 12, 13, 9, 4096, 8192], "erx_lane 0 12 13 - 4096 8192 7 peer@erxos"},
+                 {[11, 12, -1, 9, 4096, 8192], "erx_lane 11 12 0 - 4096 8192 7 peer@erxos"},
+                 {[11, 12, 0, 9, 4096, 8192], "erx_lane 11 12 0 - 4096 8192 7 peer@erxos"},
+                 {[11, 12, 1 bsl 64, 9, 4096, 8192], "erx_lane 11 12 0 - 4096 8192 7 peer@erxos"},
+                 {[11, 12, 13, bad, 4096, 8192], "erx_lane 11 12 13 - 4096 8192 7 peer@erxos"},
+                 {[11, 12, 13, 9, -4096, <<>>], "erx_lane 11 12 13 9 - - 7 peer@erxos"}]],
     %% Nothing more: no answer, no open, and no accept for net_kernel.
     ?assertEqual(none, silent()),
     ?assertEqual(none, receive {opened, _, _} -> opened; {accept, _, _, _, _} -> accept after 0 -> none end),

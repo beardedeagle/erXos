@@ -922,17 +922,33 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `DOWN`, which ERTS fires (`erts_deliver_port_exit`, `io.c`) before `terminate_port` calls
   the lane driver's stop, so when the exit ran on another scheduler the domain service's
   `Lib:disconnect` can destroy the connection's objects before `lane_stop` has released the
-  answering domain's mappings of them. No driver callback runs in that window. Whether the
-  Fiasco backend's destroy also removes the system domain's mapping was not checked; if it
-  does not, the pages can be reused while still mapped. Make the unmap the signal: the
-  finish (control command 2) or a synchronous close unmaps both sides before it answers.
-* [Low] Runtime, `erx_connections.erl` (`open_introduced/4`): a `connection_up` record's
-  three lane capabilities are taken by the lane driver's open, which closes them on its
-  refusal, but ERTS can refuse `open_port/2` before the driver's open runs, when the
-  runtime's port table is full or it cannot encode the command (a node name the native
-  filename encoding cannot hold), and then nothing closes them: three of the domain's 64
-  handle entries stay taken until it restarts. A fix needs a close that only the agent
-  can call on that refusal, behind a chokepoint like the one the next item asks for.
+  answering domain's mappings of them. No driver callback runs in that window. The Fiasco
+  backend's destroy revokes every mapping before it frees the object
+  (`erx_fiasco_object_end`, `liberx/backend/fiasco/object.c`), so no page is reused while
+  mapped; what the window leaves is that a replacement introduction of the same peer name
+  can start while the old port still holds its three handle entries and its bell's event
+  sink, so a domain near its handle limit or `ERX_EVENT_CONNECTIONS` has the replacement
+  refused. Make the unmap the signal: the finish (control command 2) or a synchronous
+  close unmaps both sides and closes the handles before it answers.
+* [Medium] Runtime, `erx_connections.erl` (`open_introduced/4`): a `connection_up`
+  record's three lane capabilities are taken by the lane driver's open, which closes them
+  on its refusal, but ERTS can refuse `open_port/2` before the driver's open runs
+  (`open_port` in `beam/io.c`), when the runtime's port table is full or it cannot encode
+  the command (a node name the native filename encoding cannot hold), and then nothing
+  closes them: three of the domain's handle entries stay taken until it restarts, and
+  every introduction while the port table stays full takes three more, so a peer that
+  keeps reconnecting exhausts the domain's table. ERTS's full table raises
+  `system_limit`, which no refusal of the driver's open raises, but the encoding refusal
+  raises `badarg` as the driver's does, after which the driver has closed them. A fix
+  needs a close that only the agent can call on ERTS's own refusal, behind a chokepoint
+  like the one the next item asks for, or an open whose refusals all reach the driver.
+* [Low] Runtime, `erx_lane_drv.c` (`lane_open_parse`) and `erx_connections.erl`
+  (`open_introduced/4`): that a malformed `connection_up` still has its lane handles
+  closed rests on the two agreeing on word order: the driver takes the handles only once
+  all three words parse, and its open never uses the peer bell, so the agent writes a bad
+  handle as 0 and then the label as "-". Have the parser take each handle as its word
+  parses and refuse an introduced open with a null handle, so the agent needs only "-",
+  with a host test of the parser.
 * [Low] Runtime, `erx_lane_drv.c` (`lane_start`): any process of a domain can open
   `erx_lane` with handle numbers of its choosing, and the port closes the introduced form's
   three at its end, the boot page's system-connection handles included, and a refused

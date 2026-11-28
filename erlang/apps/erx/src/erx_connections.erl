@@ -668,22 +668,30 @@ area_unmapped(#{domain_pid := DomainPid}, Tag, Held) ->
             Held
     end.
 
-%% The introduced port, opened from the record's words, which must be integers to make
-%% the command; the driver takes the three capabilities once their words parse
-%% (lane_open_parse), and closes them on its refusal. ERTS raises when it refuses the
-%% open, the driver's refusal among them; a refusal before the driver's open, of a full
-%% port table or a command ERTS cannot encode, leaves them (docs/todo-runtime.md).
-open_introduced(#{open := Open}, Peer, PeerNode, Values) ->
-    case lists:all(fun is_integer/1, Values) of
-        true ->
-            Words = [integer_to_list(Word) || Word <- Values ++ [Peer]],
-            Command = lists:flatten(lists:join($\s, ["erx_lane" | Words] ++ [atom_to_list(PeerNode)])),
-            try {ok, Open(Command)}
-            catch error:Reason -> {error, Reason}
-            end;
-        false ->
-            {error, badarg}
+%% The introduced port, opened from the record's words whatever they hold, so that every
+%% record reaches the driver, the three capabilities' one owner. The driver takes the
+%% three handle words once all three parse, and closes what they name on its refusal
+%% (lane_open_parse), so the command always holds three: a handle that is no capability
+%% value is 0, ERX_CAP_NULL, which names none and which caps_close skips. Every later
+%% word that is no non-negative integer is "-", which the driver refuses after reading
+%% the handles, and so is the label of a record with a handle of 0, since the driver's
+%% open needs no peer bell and would otherwise accept one that never rings. ERTS raises
+%% when it refuses the open, the driver's refusal among them; a refusal before the
+%% driver's open leaves them (docs/todo-runtime.md).
+open_introduced(#{open := Open}, Peer, PeerNode, [Side, PeerSide, PeerBell, Label | Rest]) ->
+    Handles = [handle_word(Handle) || Handle <- [Side, PeerSide, PeerBell]],
+    Named = not lists:member("0", Handles),
+    Words = Handles ++ [if Named -> word(Label); true -> "-" end | [word(Word) || Word <- Rest ++ [Peer]]],
+    Command = lists:flatten(lists:join($\s, ["erx_lane" | Words] ++ [atom_to_list(PeerNode)])),
+    try {ok, Open(Command)}
+    catch error:Reason -> {error, Reason}
     end.
+
+handle_word(Handle) when is_integer(Handle), Handle > 0, Handle < 1 bsl 64 -> integer_to_list(Handle);
+handle_word(_) -> "0".
+
+word(Word) when is_integer(Word), Word >= 0 -> integer_to_list(Word);
+word(_) -> "-".
 
 %% erx_dist's owner of an introduced port has its peer's entry up: the agent answers
 %% connection_mapped. A port the agent holds no mapping connection for, one that ended
