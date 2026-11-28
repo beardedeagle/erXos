@@ -75,6 +75,7 @@ module AbiErlangFixture
     AbiManifestFixture.integer(body, 596, 2)
     AbiManifestFixture.integer(body, 600, 2)
     AbiManifestFixture.integer(body, 604, 1)
+    AbiManifestFixture.integer(body, 616, 1) # restart_period_s: a configured domain's period is a second or more
     AbiManifestFixture.span(body, 624, 40, 0)
     AbiManifestFixture.span(body, 632, 40, 0)
     AbiManifestFixture.span(body, 856, 40, 7)
