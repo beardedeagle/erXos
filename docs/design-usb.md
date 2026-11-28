@@ -311,8 +311,10 @@ reference; nothing of it is copied into the tree. The usb.org class
 specifications (HID 1.11, HID Usage Tables 1.5, Mass Storage Bulk-Only
 Transport 1.0, Mass Storage Specification Overview 1.4), QEMU 11.1.3's
 documentation and the Raspberry Pi documentation at the commits listed
-there. The USB 2.0 and 3.x base specifications were not obtained; where a
-statement rests on them alone it is marked unverified. No GPL source was
+there, and the USB 2.0 base specification from usb.org, as
+[References](#references) lists. The USB 3.x base specifications were
+not obtained; where a statement rests on them alone it is marked
+unverified. No GPL source was
 read for this design: not Linux, not QEMU's C, not U-Boot, not Linux's
 device trees. What Linux's BCM2711 bridge driver, its VL805 handling and
 the Pi 4's device trees hold comes from one clean-room **facts record**,
@@ -757,17 +759,20 @@ fixed before any device arrives:
 | transfers in flight | 1 on a control pipe, 4 on an interrupt pipe, 2 on a bulk pipe | the queue blocks' buffers |
 | commands | one in flight per controller; a device's teardown at most one Stop Endpoint per endpoint and one Disable Slot | the controller process |
 | hub notifications | one status transfer posted per hub, and the next posted only when the bus core has handled every port the last one named; per port at most one operation in flight | [Hubs](#hubs) |
-| enumeration | one port at a time between its reset and its device's address; a failed attempt is followed by another, never by a port left `disabled` except at a final verdict, a device none of whose functions is usable, an unsupported speed or an over-current; an attempt starts when the port has settled, at most `usb_port_attempts_max` on a port in any `usb_port_attempt_window_ms`; past them a settled port is held in `settling` until its oldest attempt leaves that window; a hub attached again starts its ports' attempts afresh, which its own port's attempts bound | `usb_port_attempts_max`, `usb_port_attempt_window_ms` |
+| enumeration | one port at a time between its reset and its device's address; a failed attempt is followed by another, never by a port left `disabled` except at a final verdict, which the site that gives the port up states: an unsupported speed, a SuperSpeed hub, a configuration a rule of the claim refuses (`missing_companion`, `duplicate_endpoint`, `too_many_endpoints`), a device none of whose functions is usable, or an over-current; an attempt starts when the port has settled, at most `usb_port_attempts_max` on a port in any `usb_port_attempt_window_ms`; past them a settled port is held in `settling` until its oldest attempt leaves that window; a hub attached again starts its ports' attempts afresh, which its own port's attempts bound | `usb_port_attempts_max`, `usb_port_attempt_window_ms` |
 | function restarts | a function's pipes are reset before each restart, and a function is restarted at most 3 times in any 60 s; an end past them holds the next restart until the oldest end leaves the window, for as long as the device stays, never disabling its port ([design-recovery.md](design-recovery.md#restarts-are-paced)); an end as unusable is final for its function, which is neither restarted nor counted, and once no function of its device is left usable, which is a final verdict, the device is detached and its port disabled until its connection changes ([Failure handling](#failure-handling)) | `usb_function_restarts_max`, `usb_function_restart_window_ms` |
 | controller restarts | the controller process lives at least its hold, 1 s, once its start has returned, so its bus group restarts at most once per hold; `erx_usb_bus_sup`'s intensity is derived from that hold over `usb_bus_restart_window_ms`, so holds alone never exhaust it ([The process tree](#the-process-tree)) | `usb_controller_hold_ms`, `usb_bus_restart_window_ms` |
-| diagnostics | a port's failure is logged once per connection and an over-current change once per enumeration attempt, so at most one line more than the port's attempts; repeats count in the inspection record | the bus core |
+| diagnostics | a port's failure is logged once per attempt, and a function's held restart once per end its window refuses, so both are paced as the attempts and the restarts are; an over-current change is logged once per enumeration attempt; repeats count in the inspection record | the bus core |
 | processes | one per claimed function, one per ready medium's transport, partition and windows | the claim table and the places |
 | input numbers, drives | 8 input numbers; the drives the manifest names, at most 4 | `usb_input_max`, `usb_drives_max` |
 | time | every control transfer 5 s; every command 5 s; every BOT command within the block transport's 28 s | [Failure handling](#failure-handling) |
 
 A device that offers more than a bound is refused with a reason in its
-inspection record and one log line, and costs nothing beyond its slot and
-what its refusal read. These constants live in a new ABI file,
+inspection record and a log line, and costs nothing beyond its slot and
+what its refusal read. A configuration whose functions claim more endpoints
+than `usb_endpoints_max` is a final verdict, its port disabled until its
+connection changes; a descriptor past any other bound is malformed, tried
+again at its port's paced attempts. These constants live in a new ABI file,
 `abi/formats/usb.txt`, with the chapter 9, hub, HID, BOT and SCSI
 constants the stack reads.
 
@@ -1478,7 +1483,29 @@ Each port is in one of these states. A **connection change** reported
 for a port in any state first detaches the port's occupant, if it has
 one, then moves the port to `settling` when its status says connected
 and to `empty` otherwise, as FreeBSD's `uhub_reattach_port` frees the
-old child before it reads the fresh status (`usb_hub.c:625-637`). So a
+old child before it reads the fresh status (`usb_hub.c:625-637`); a port
+that reads connected and holds the address-zero turn, or has a port below
+its hub that does, moves to `disabling` instead, holding the turn, with a
+verdict to retry:
+a device plugged in during the port's reset may have taken that reset
+and sit enabled at address zero, and is disabled before another port's
+reset can put a second device there; the read queued after the change's
+clear then finds the port disabled, and its retry settles whatever is
+connected as any arrival. The disable is sent at once, even while the
+read still shows the port resetting: a hub takes
+ClearPortFeature(PORT_ENABLE) in every state but Powered-off,
+Disconnected and Not Configured, Resetting included, and moves the port
+to Disabled (USB 2.0, 11.5.1.4 and 11.24.2.2), so the disable is never
+lost to the reset and ends its signalling. A port that reads
+disconnected gives the turn back at once: its PORT_CONNECTION reads zero
+only in the Powered-off and Disconnected states (11.24.2.7.1.1), neither
+of which is Resetting, and a Disconnected port carries no traffic
+(11.5.1.3), so no device behind it waits at address zero. Its hub detects
+the disconnect only once the reset has ended, since a port's
+full- and low-speed disconnect timer is held reset outside the Enabled,
+Suspended, Disabled and Restart states (11.5.2.2), so such a read follows
+the reset's end. FreeBSD gives a reset up at the same read
+(`usbd_req_reset_port`, `usb_request.c:828-830`). So a
 disconnect and a reconnect before the status is read never keep the
 first device's reference, places or media; the table's last column lists
 only the other ways out, and its times and counts are limits of
@@ -1493,9 +1520,9 @@ only the other ways out, and its times and counts are limits of
 | `resetting` | port reset issued, holding the turn; deadline `usb_reset_deadline_ms` | reset done with the port enabled: `recovering`; reset done with the port disabled: `disabled`; the deadline or a speed the controller cannot run: `disabling` |
 | `recovering` | FreeBSD's reset recovery, `usb_reset_recovery_ms`, holding the turn | the deadline: `enumerating` |
 | `enumerating` | the device is addressed, read and configured; the turn passes to its Address Device when that is sent, and is released at that command's answer | configured: `running`; any failure: `disabling` |
-| `disabling` | given up while its device may still be enabled: the occupant detached, the port being disabled at its hub; holding the turn if it, or a port below the hub on it, held it when given up | the hub's answer: `disabled` |
+| `disabling` | given up while its device may still be enabled: the occupant detached, the port being disabled at its hub; holding the turn if it, or a port below the hub on it, held it when given up or when its connection changed | the hub's answer: `disabled` |
 | `running` | the device's functions run | the port reported disabled by its hub: detach, `disabled`; a hub whose control pipe fails: `disabling` |
-| `disabled` | the enumeration failed, a reset left the port disabled, its hub reported it disabled while it ran, or a final verdict: a device none of whose functions is usable, a speed the controller cannot run, or an over-current; the port's last failure and its step are kept | short of a final verdict, the port's next attempt once its attempts allow another ([What a device can make the domain spend](#what-a-device-can-make-the-domain-spend)); at a final verdict nothing: the port stays `disabled` until its connection changes |
+| `disabled` | the enumeration failed, a reset left the port disabled, its hub reported it disabled while it ran, a connection change read connected while it held the address-zero turn (`{failed, connection_changed}`), or a final verdict: a device none of whose functions is usable, a speed the controller cannot run, or an over-current; the port's last failure and its step are kept | short of a final verdict, the port's next attempt once its attempts allow another ([What a device can make the domain spend](#what-a-device-can-make-the-domain-spend)); at a final verdict nothing: the port stays `disabled` until its connection changes |
 
 Every port is reset before its device is addressed, a USB 3 root port
 as much as any other, as FreeBSD resets every port in host mode
@@ -3192,7 +3219,7 @@ rests on another layer's timeout:
 | Rung | What it does | Its bound | On failure or past its bound |
 | --- | --- | --- | --- |
 | 1, `cancel` | `reset_pipe` on the pipe whose transfer is still posted; the controller stops the endpoint and answers the posted transfer `stopped` | `usb_bot_recovery_step_ms`, 5 s | rung 3 |
-| 2, reset recovery | the Bulk-Only Mass Storage Reset, then `reset_pipe` on bulk-in, then on bulk-out (BOT 1.0, 5.3.4) | 5 s each step | rung 3 |
+| 2, reset recovery | the Bulk-Only Mass Storage Reset, then `reset_pipe` on bulk-in, then on bulk-out (BOT 1.0, 5.3.4) | 5 s each step; the engine's pace of breaks: `usb_bot_breaks_max` (3) reset recoveries in `usb_bot_break_window_ms` (60 s) | rung 3 on a failed step; past the pace, the reset recovery is held until the oldest break leaves the window ([The pace of breaks](#recovery)) |
 | 3, the port | the function ends as `{shutdown, {reset_port, Rung, Reason}}` and logs the rung that failed, then its engine's last 24 steps by kind, one line each and never a sector's bytes or number, which ends its media; the bus resets the device's port and, when the device comes back the same, starts the function again on it ([Reattach](#reattach)) | the bus's restart bound: `usb_function_restarts_max` (3) ends in `usb_function_restart_window_ms` (60 s) | the next port reset and restart wait until the oldest end leaves the window, paced for as long as the device stays ([design-recovery.md](design-recovery.md#restarts-are-paced)) |
 
 **Rung 1 comes only while a transfer is posted.** A command that hangs
@@ -3262,6 +3289,26 @@ medium mounts afresh, while a clean window goes on. Both hold for a
 recovery succeeded and the device still holds it, and the window ends
 because the recovery broke its promise of the unflushed write.
 
+**The pace of breaks.** Rung 3 bounds an operation's recoveries, and
+the bus bounds the function's ends, but a device that fails once in
+every operation, recovers at rung 2 and then serves the retry would
+never reach either: the retries start afresh for each operation. So
+the BOT core admits every reset recovery by the window rule of
+[design-recovery.md](design-recovery.md#restarts-are-paced)
+(`erx_usb_pace:admit/4`, the rule the bus core paces a function's
+restarts by) over the times of its breaks, which no success clears:
+at most `usb_bot_breaks_max` (3) in any `usb_bot_break_window_ms`
+(60 s), the same pace as the function's restarts. A reset recovery the
+rule refuses is held: the engine waits in a state whose deadline is
+the time the oldest break leaves the window, and then sends the class
+reset. The held operation and the requests queued behind it wait
+meanwhile and fail at their own deadlines, the issue deadline ending
+the medium as it does on any path; nothing gives up, and the device
+keeps its port. The history is the engine's instance's: a new
+instance starts with none, and the bus core paces the instances'
+starts, so replacements add at most three breaks per hold
+([design-recovery.md](design-recovery.md#restarts-are-paced), "Every break is admitted").
+
 **What the BOT function needs from the bus.** One request, made by
 ending with `{shutdown, {reset_port, Rung, Reason}}`: reset this
 device's port and enumerate it again under a fresh reference, carrying
@@ -3296,7 +3343,12 @@ for byte, and its serial-number string when it has one, its functions'
 runs are carried over to the fresh reference: every function not
 already unusable, the one that asked among them, starts again as its
 next instance, its ends still counted, so the restart bound holds
-across the reset. A device that answers any part differently is a new
+across the reset; a function whose restart is held when the port is
+reset stays held until its window admits it; when that time passed
+during the enumeration, the reattach is that restart: the fresh
+configuration counts its end, as the window now admits it, and starts it
+as its next instance, so the bus never resets the port, or the pipes it
+just configured, a second time for the same end. A device that answers any part differently is a new
 device, its functions starting with first runs, so one that comes back
 as another at each reset is bounded by its port's attempts alone, as a
 replug is; one whose
@@ -3712,7 +3764,8 @@ mounts, the same as if the medium had gone after the request.
 | Failure | Detected by | What ends | Recovery |
 | --- | --- | --- | --- |
 | a malformed or oversized descriptor, a STALL or a timeout during enumeration | `erx_usb_desc`, the pipe's answer | the enumeration; the device is detached | the port is enumerated again at its paced attempts; the reason is in the port's inspection record |
-| a device of no claimed class, or past a bound | the claim table, the bounds | nothing: configured with no function, or refused | the inspection record names the reason |
+| a device of no claimed class | the claim table | nothing: configured with no function | the inspection record names the reason |
+| a device that can never work here: a speed the controller cannot run, a SuperSpeed hub, a configuration a rule of the claim refuses (`missing_companion`, `duplicate_endpoint`, `too_many_endpoints`), or a device none of whose functions is usable | the port's reset, the device descriptor, the claim, the functions' ends | the enumeration, or the device, detached | a final verdict: the port is disabled and logged once, and stays so until its connection changes; the inspection record names the reason |
 | a malformed HID report | the fold | nothing: the report is dropped and counted | none needed |
 | a function process crashes, ends on a failed transfer of its HID or hub pipes, or, for HID, on a report descriptor read that timed out or met a controller error | its supervisor link, seen by the bus | the function; its place is freed, an input number with `release` | the bus resets the function's pipes, which answers what its predecessor left posted `stopped`, or for a BOT function its device's port ([Reattach](#reattach)), then restarts it, at most 3 times in 60 s; past that the next restart is held until the oldest end leaves the window, the device kept; only when a pipe's reset fails is the device detached and enumerated again at its port's paced attempts ([design-recovery.md](design-recovery.md#restarts-are-paced)) |
 | an interface its function cannot drive; for HID, no usable report, a descriptor read refused with a stall or otherwise failed than by a timeout or a controller error, with no boot fallback, or no free input number | the function, which ends or fails its start with `{shutdown, {unusable, Reason}}` | that function, for good while its device stays; the device and its port too once none of its functions is left usable | none: it is not restarted and counts toward no restart bound, the device's other functions run on, and the reason is in the device's inspection record; once none is left usable, a final verdict ([design-recovery.md](design-recovery.md#restarts-are-paced)), the device is detached and its port stays `disabled` until its connection changes |

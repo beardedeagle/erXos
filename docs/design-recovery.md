@@ -220,11 +220,10 @@ Past its last in-process rung a ladder does not end; it climbs to
 `new(Rungs)`, `failed(Ladder) -> {Rung, Ladder}`, `succeeded(Ladder)`,
 `rung(Ladder)`. A stack's core holds the ladder value inside its state
 and performs each rung's actions itself. The window rule a pure core
-uses to pace restarts it decides itself, `erx_usb_bus_core:admit/4`
-(admit while fewer than `Max` fell in the last `Window`, otherwise refuse
-until the oldest leaves it, `erx_usb_bus_core.erl:925-934`), moves into
-the same module as `admit/4`, so every stack counts and paces the same
-way. The ladder's count and the admission's history are two values of
+uses to pace restarts it decides itself (admit while fewer than `Max`
+fell in the last `Window`, otherwise refuse until the oldest leaves it)
+is `admit/4` of the same module, so every stack counts and paces the
+same way. The ladder's count and the admission's history are two values of
 the core's state, and nothing that resets one touches the other.
 
 ### Restarts are paced
@@ -250,7 +249,12 @@ whatever ends it, and a crash sooner than that waits out the rest in
 `terminate/2`. So a device that fails at every bring-up restarts its
 driver at most once per hold, and the supervisor above derives its
 intensity from the hold (`erx_net_driver:starts_within/1`), so that
-holds alone never exhaust it. Every driver process follows that rule,
+holds alone never exhaust it. The rule has one implementation,
+`erx_driver_hold`: a driver notes when its start returned
+(`started/0`) and waits out the rest of its hold (`wait/2`), and the
+supervisor above takes its intensity from `starts_within/2`, as
+`erx_net_driver` and the USB controller process (`erx_xhci`) do. Every
+driver process follows that rule,
 and every supervisor above drivers derives its intensity from its
 children's holds. Each driver's hold is a `limit` of its stack's
 `abi/formats` file. Where a pure core restarts a child itself (the USB
@@ -258,7 +262,7 @@ bus core restarting a function, starting an enumeration), it counts
 every start, refused or not, by the window rule and holds a start past
 the window's count until the oldest leaves it, as `attempt/4` already
 does for a port's enumeration attempts
-(`erx_usb_bus_core.erl:915-922`).
+(`erx_usb_bus_core.erl`).
 
 **Every break is admitted.** A device that fails at once, recovers at
 once and then serves one request would clear its count each time and
@@ -658,12 +662,16 @@ The gaps between the code and this model, by stack:
   interrupt transfers have no controller deadline, by design, and each
   class brings its own (`:1145-1146`). Any command not answered by its
   deadline ends the controller process (`:528-536`), and the bus group
-  is `one_for_all` with 3 restarts in 60 s (`erx_usb_bus_sup.erl:49-50`),
-  so one stuck device re-enumerates every device on the controller. A
-  function past 3 ends in 60 s gives up its device's port
-  (`erx_usb_bus_core.erl:615-632`). A port past its enumeration attempts
-  is held until the oldest leaves the window (`:907-922`), which is
-  already the paced retry this model asks for.
+  is `one_for_all`, so one stuck device re-enumerates every device on the
+  controller; the controller lives its hold (`erx_xhci.erl`) and the
+  group's intensity is derived from it (`erx_usb_bus_sup.erl`), as
+  [Restarts are paced](#restarts-are-paced) asks. A function past 3 ends
+  in 60 s holds its next restart until the oldest leaves the window, a
+  port given up is tried again at its paced attempts, and only a final
+  verdict keeps a port off (`erx_usb_bus_core.erl`, `ended/6`,
+  `disabled/2`). The BOT engine paces its breaks by the same window
+  rule. The rule is one function, `erx_usb_pace:admit/4`, which the bus
+  core and the BOT engine share; no `erx_ladder` module holds it.
 * **Storage.** Any failure the SD transfer reports ends the device
   process, and `erx_blk_sup` restarts nothing, so the storage domain ends
   (`erx_blk_sd.erl:30-38`, `erx_blk_sup.erl:16-20`, `:53`), and that

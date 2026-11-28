@@ -19,35 +19,24 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Low] USB, `erlang/apps/erx_usb/src/erx_usb_bot_core.erl`: a flush sends SYNCHRONIZE CACHE even when nothing was
   written since the last one (the raw window flushes before the first write of a boot); FreeBSD's da driver makes
   such a flush a no-op (sys/cam/scsi/scsi_da.c:3478-3490 at 95719d8a, DA_FLAG_DIRTY). Skip it when the medium is clean.
-* [Medium] USB, the final verdict of a device with no usable function (`erlang/apps/erx_usb/src/erx_usb_bus_core.erl:684`): an end as unusable is only recorded; when it was the device's last usable function the bus core does not yet detach the device and disable its port until its connection changes, as design-usb's Failure handling and design-recovery's final verdicts state.
 * [Medium] USB, the reset recovery as a break (`erlang/apps/erx_usb/src/erx_usb_bot.erl`,
   `erlang/apps/erx_blk/src/erx_blk_window.erl`): design-usb.md's Recovery says a reset recovery is a
   break the transport tells the medium's window of, so a window holding an unflushed write ends
   (design-recovery.md, "Promises across a break"); the code keeps the medium and every window across a
   reset recovery that succeeds. Tell the window of the break in the stream of the transport's answers.
-* [Medium] USB, the bus's give-ups (`erlang/apps/erx_usb/src/erx_usb_bus_core.erl`, `ended/6` and
-  `fail_device/3`, the port's `disabled` state; `erlang/apps/erx_usb/src/erx_usb_bus_sup.erl`): the code
-  gives a device's port up past `usb_function_restarts_max` ends in the window and after a failed
-  enumeration until its connection changes, and the bus group ends for good past
-  `usb_bus_restarts_max`, so a stick that keeps failing is dead until replugged and a controller until
-  the domain restarts. design-usb.md follows design-recovery.md ("Restarts are paced"): every one of
-  these is held until the oldest counted event leaves its window and then tried again, for as long as
-  the device stays, and only a final verdict (an unsupported speed, an over-current) keeps a port
-  off. Hold instead of failing in `ended/6`, and retry a failed enumeration at the port's paced
-  attempts. For the bus group, design-usb.md ("The process tree") gives the controller process a hold,
-  `usb_controller_hold_ms` (1 s), which neither `abi/formats/usb.txt` nor the controller process has:
-  add the limit, keep the controller alive for its hold in `terminate/2` as `erx_net_driver` does,
-  derive `erx_usb_bus_sup`'s intensity from it in place of `usb_bus_restarts_max` (then delete that
-  limit), and make the bus group `permanent` under `erx_usb` (`erlang/apps/erx_usb/src/erx_usb.erl`,
-  where it is `transient`). The comment on `usb_function_restarts_max` in `abi/formats/usb.txt` still
-  says an end past the bound detaches the device.
-* [Medium] USB, breaks not admitted (`erlang/apps/erx_usb/src/erx_usb_bus_core.erl`,
-  `erlang/apps/erx_usb/src/erx_usb_bot_core.erl`): design-recovery.md ("Every break is admitted") admits
-  every break, any rung from `protocol_reset` up, by the window rule over the core's history of that
-  device's breaks, which no success clears, so a device that fails, recovers and serves one request in
-  a loop still meets its pace. The USB cores keep no such history: the BOT engine bounds its reset recoveries
-  per operation (`usb_bot_retries`, its `retries` starting at 0 for each, `erx_usb_bot_core.erl:426`),
-  so a device that fails once per operation is reset at every one.
+  The stream as wired does not keep that order: the window calls the transport, and the transport the
+  function, by `gen_server:call`, whose receive takes the reply ahead of a break sent before it, so a
+  flush retried after the reset and answered `ok` would mark the window clean before it saw the break.
+  Each caller takes a break already in its mailbox before the answer it waited on, or the answer carries
+  it; design-recovery.md's "Order needs no tag" is to say which. An unclean window ending with
+  `{shutdown, break}` ends its transport through their link and so only its medium, as a removal does.
+* [Low] USB, the bus core's exploration at `{4, 0, 0}` (`test/erlang/erx_usb_bus_core_tests.erl`): it passes the
+  walk's 1 GB heap cap after about 325 s, so only its replug-during-reset path is checked, as a trace case. Run it
+  to completion on a larger host, or shrink its state, and add it to `?DEPTHS` if it fits.
+* [Low] USB, an over-current as a final verdict (`erlang/apps/erx_usb/src/erx_usb_bus_core.erl`, the verdicts of `give_up/5`):
+  design-usb.md names an over-current among the verdicts that keep a port `disabled` until its connection changes; the core
+  only counts and logs a port's over-current changes (`over_current/4`), so a port the hub cut for an over-current that ends
+  an enumeration is tried again at its paced attempts. Make a port whose status holds `over_current` a final verdict.
 * [Low] USB, `erlang/apps/erx_usb/src/erx_usb_bot_core.erl`: a loose end of the recovery ladder,
   bounded and failing safe. A clear (`reset_pipe` after a failed data phase or CSW) that times out leaves its
   reset running in the controller, so reset recovery's own `reset_pipe in` is answered `{error, resetting}`
@@ -207,6 +196,34 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Medium] USB, the BOT function's test gaps (`erx_usb_bot`, [design-usb.md](design-usb.md#the-bot-engine)): `unit/2` has no host
   test of its own, and the model stick covers no removable medium change, UNIT ATTENTION, READ CAPACITY(16), ILLEGAL REQUEST
   readiness or READ(16).
+* [Medium] USB, the controller's hold covers one child of the bus group (`erlang/apps/erx_usb/src/erx_usb_bus_sup.erl`,
+  `erx_driver_hold:starts_within/2`): the group is `one_for_all` and its intensity (61 in 60 s) assumes only the
+  controller ends it, at least one hold after its start. A crash of the bus process or the functions' supervisor that
+  recurs at every start (a root-port operation answered `{error, halted}` reaching `fail_hub(root, ...)`) has the
+  supervisor kill the controller unheld, so the group restarts back to back until the domain ends. No device input
+  is known to reach it. Make the hold the group's: route the bus core's root failure through the controller as a
+  `{fail, _}`, or derive the intensity for the bus process's ends too.
+* [Medium] USB, the window rule's home (`erlang/apps/erx_usb/src/erx_usb_pace.erl`; design-recovery.md, "One
+  implementation of climbing"): the design puts `admit/4` beside the ladder in the `erx` application so every stack
+  paces the same way; the code has it in the USB-only `erx_usb_pace`, which design-usb.md names. Move it into the
+  `erx` application under the design's name when the ladder module is built, or before a second stack paces.
+* [Medium] USB, the real controller's hold is untested (`erlang/apps/erx_usb/src/erx_xhci.erl`, `terminate/2` and
+  `handle_continue({open, Spec}, C)`): the bus tests and the `starts_within` seed run against
+  `test/erlang/erx_usb_fake_xhci.erl`, which restates the wait; deleting `erx_xhci:terminate/2` or moving the open
+  back into `init/1` fails no test. Drive the real `erx_xhci` under a stub device, or seed its `terminate/2`.
+* [Low] USB, `erx_xhci:terminate(shutdown, _)` (`erlang/apps/erx_usb/src/erx_xhci.erl`): the process does not trap
+  exits, so the supervisor's stop never reaches `terminate/2`; the clause only skips the hold for an end whose reason
+  is `shutdown`, which no path produces. Delete it, and say in the moduledoc why the stop is never held.
+* [Low] USB, `erx_driver_hold:started/0` is taken at the top of `init/1`, not when the start returned as its doc and
+  `erx_net_driver`'s record comment say; the spacing still holds. Correct the wording.
+* [Low] USB, a held restart not yet due when a sibling resets the port (`erx_usb_bus_core`, `next_run/2`, `take/7`):
+  a run held with `By = port` resets the port again when it falls due, ending the sibling's fresh instance uncounted.
+  After a reattach, turn a not-yet-due `{held, At, port, Name}` into a start.
+* [Low] USB, `erx_usb_bus_core` readability: `claimed/1` (a claim's verdict) and `claimed/3` (a claimed function's
+  lookup) share a name; `ended/6` tests a run's state inline instead of by a named predicate; `expire_port/4` on a
+  `{disabled, _, {retry, At}}` port recurses through a made-up `{settling, At}` instead of calling `attempt/4`.
+* [Low] USB, `a_controller_failing_at_every_reset_is_restarted_once_per_hold_test` (`test/erlang/erx_usb_bus_tests.erl`)
+  counts starts over 6.5 holds of wall time (5 to 7 expected) and may flake on a loaded host.
 
 ## Planned features
 
