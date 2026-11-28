@@ -6,7 +6,7 @@
   "ram_first": 1073741824,
   "ram_bytes": 738197504,
   "fiasco_reserve": 46137344,
-  "root_withheld": 2621440,
+  "root_withheld": 1966080,
   "site_leaves_out": ["web", "display", "usb", "pcie", "media"],
   "msi_frame": { "base": 134348800, "first": 80, "count": 64 },
   "units": [

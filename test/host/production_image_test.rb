@@ -1329,11 +1329,13 @@ class ProductionImageTest < Minitest::Test
   # A boot of the development image at 256 MiB (the Apple M3 Max host, HVF, 1 guest CPU,
   # QEMU 11.1.3): its archive, and the pool pages and root image its root reported. It
   # kept 4,321,280 bytes besides the archive and the page index, 2,224,128 besides its
-  # 2 MiB contiguous pool too, for the 1.25 MiB of devices' memory its manifest declares.
+  # 2 MiB contiguous pool too, for the 1.25 MiB of devices' memory its manifest declares,
+  # and 1,589,248 besides the 620 KiB bootstrap held for its kernel and sigma0.
   LOGGED_ARCHIVE = 0x2dfb000
   LOGGED_POOL_PAGES = 46_858
   LOGGED_IMAGE = 0x4dc000
   LOGGED_DMA_MEMORY = 1_310_720
+  LOGGED_LOADED = 0x82000 + 0x19000
   # The machine that boot ran on: 256 MiB, of which Fiasco kept 16 MiB.
   LOGGED_MACHINE = DEVELOPMENT.with(memory_mib: 256)
 
@@ -1342,7 +1344,8 @@ class ProductionImageTest < Minitest::Test
       archive = File.join(directory, 'image.pack')
       File.open(archive, 'wb') { |file| file.truncate(LOGGED_ARCHIVE) }
       built = FakeArchiveBuilt.new(build_id: 'aa', index_hash: 'bb', flags: 1, test_code: false, archive: archive,
-                                   report: { 'manifest' => { 'dma_memory' => LOGGED_DMA_MEMORY, 'boot_pin_rows' => 0 } })
+                                   report: { 'manifest' => { 'dma_memory' => LOGGED_DMA_MEMORY, 'boot_pin_rows' => 0 },
+                                             'archive_room' => { 'loaded_bytes' => LOGGED_LOADED } })
       points = Erx::ProductionImage::Run.checkpoints(built, root: ROOT, watchdog: '1,30,600', cpus: 1,
                                                      manifest_source: PLATFORM.manifest_source(ROOT),
                                                      memory_mib: machine.memory_mib)
@@ -1361,9 +1364,9 @@ class ProductionImageTest < Minitest::Test
            "#{manifest_number(source, 'system_baseline')} units #{source.scan(/^unit /).size} " \
            "pool pages #{LOGGED_POOL_PAGES} image #{LOGGED_IMAGE}\r\n"
     kept_verifier(LOGGED_MACHINE).call(line)
-    short = Erx::Platform.new(name: PLATFORM.name, record: PLATFORM.record.merge('root_withheld' => 2_224_128 - 4096))
+    short = Erx::Platform.new(name: PLATFORM.name, record: PLATFORM.record.merge('root_withheld' => 1_589_248 - 4096))
     error = assert_raises(Erx::Error) { kept_verifier(LOGGED_MACHINE.with(platform: short)).call(line) }
-    assert_match(/the boot kept 6418432 bytes besides the archive, 4096 more than .*root_withheld 2220032 is too small/, error.message)
+    assert_match(/the boot kept 6418432 bytes besides the archive, 4096 more than .*root_withheld 1585152 is too small/, error.message)
     refute_kind_of Erx::Manifest::Invalid, error
     assert_raises(Erx::Error) { kept_verifier(DEVELOPMENT).call(line.sub("pool pages #{LOGGED_POOL_PAGES}", 'pool pages 99999999')) }
   end

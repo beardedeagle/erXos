@@ -103,6 +103,7 @@ module Erx
         room = Manifest::RootStartup.check_archive(archive_bytes: round_page(File.size(temporary)),
                                                    root_memory: checked.report.fetch('root_memory'),
                                                    dma_memory: checked.report.fetch('dma_memory'),
+                                                   loaded_bytes: loaded_bytes(rows),
                                                    **Manifest::RootStartup.archive_machine(platform))
         @checker.run([temporary], runner: @runner, name: 'pack-check', deadline: 300)
         hash = Digest::SHA256.file(temporary).hexdigest
@@ -248,6 +249,16 @@ module Erx
         output.flush
         output.fsync
       end
+    end
+
+    # What bootstrap holds for the kernel and sigma0 this archive carries, their extents
+    # as erx_elf_plan_kernel plans them (ElfPlanner#kernel_extent), read from the very
+    # files the archive packs. Bootstrap refuses an archive without either, so one
+    # that lacks them boots nothing and they count nothing here.
+    def loaded_bytes(rows)
+      paths = %w[boot_kernel_path boot_sigma0_path].map { |name| @codec.fixed_bytes(name) }
+      rows.select { |row| paths.include?(row.fetch('path').b) }
+          .sum { |row| @planner.kernel_extent(row.fetch('snapshot')) }
     end
 
     def round_page(value)

@@ -133,4 +133,12 @@ bool erx_elf_plan_kernel(const uint8_t *, size_t,
     const erx_elf_kernel_views_t *, erx_elf_kernel_plan_t *,
     erx_elf_error_t *);
 
+/*
+ * A kernel plan's page-rounded extent at its link addresses, [start, end):
+ * what bootstrap holds for the image wherever it places it, and what the
+ * packer counts the boot keeping for it. False when the end does not round.
+ */
+bool erx_elf_kernel_extent(const erx_elf_kernel_plan_t *, uint64_t *,
+    uint64_t *);
+
 #endif /* ERX_ELF_PLAN_H */

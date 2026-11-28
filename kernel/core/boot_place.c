@@ -91,8 +91,6 @@ static bool erx_boot_find(const erx_pack_view_t *, const erx_boot_role_t *,
     uint32_t *);
 static bool erx_boot_plan_role(const erx_pack_view_t *, size_t,
     const erx_boot_load_request_t *, erx_boot_work_t *, erx_boot_error_t *);
-static bool erx_boot_extent(const erx_elf_kernel_plan_t *, uint64_t *,
-    uint64_t *);
 static bool erx_boot_choose(const erx_boot_load_request_t *,
     const erx_boot_clear_t *, uint64_t, uint64_t, uint64_t, uint64_t *);
 static bool erx_boot_inside_memory(const erx_boot_load_request_t *, uint64_t,
@@ -220,18 +218,6 @@ erx_boot_plan_role(const erx_pack_view_t *view, size_t slot,
 	return (true);
 }
 
-/* The image's page-rounded extent at its link addresses. */
-static bool
-erx_boot_extent(const erx_elf_kernel_plan_t *plan, uint64_t *start, uint64_t *end)
-{
-	const erx_elf_kernel_load_t *last = &plan->loads[plan->nloads - 1];
-
-	*start = plan->loads[0].address & ~(uint64_t)(ERX_PAGE_SIZE - 1);
-	/* Each load's end was checked; the loads ascend, so the last is highest. */
-	return (erx_boot_round_up(last->address + last->mem_size, ERX_PAGE_SIZE,
-	    end));
-}
-
 /*
  * The first fit, in the order of the memory ranges: the lowest aligned address
  * at or above floor, in the first range that has one, where span bytes lie
@@ -334,7 +320,7 @@ erx_boot_place_fixed(const erx_boot_load_request_t *request, size_t slot,
 	const char *path = erx_boot_roles[slot].path;
 	uint64_t end, start;
 
-	if (!erx_boot_extent(&work->plans[slot], &start, &end))
+	if (!erx_elf_kernel_extent(&work->plans[slot], &start, &end))
 		return (erx_boot_fail(error, "place_extent", path, ERX_BOOT_NO_ENTRY,
 		    0, 0));
 	if (erx_boot_roles[slot].is_kernel)
@@ -365,7 +351,7 @@ erx_boot_place_relocatable(const erx_boot_load_request_t *request,
 	const char *path = erx_boot_roles[slot].path;
 	uint64_t alignment, base, end, offset, origin, start;
 
-	if (!erx_boot_extent(image, &start, &end))
+	if (!erx_elf_kernel_extent(image, &start, &end))
 		return (erx_boot_fail(error, "place_extent", path, ERX_BOOT_NO_ENTRY,
 		    0, 0));
 	alignment = erx_boot_roles[slot].is_kernel ? ERX_BOOT_KERNEL_ALIGN :

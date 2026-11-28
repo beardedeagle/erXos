@@ -191,21 +191,24 @@ module Erx
       #
       #   archive + root_memory <= RAM - fiasco_reserve - boot_kept,
       #
-      # with boot_kept estimated from the platform record, the archive and the devices'
-      # memory the manifest declares (dma_memory in the check's report). The estimate
+      # with boot_kept estimated from the platform record, the archive, the extents
+      # bootstrap holds for Fiasco's kernel and sigma0 (loaded_bytes, which the packer
+      # reads from the archive's own copies with ElfPlanner#kernel_extent) and the
+      # devices' memory the manifest declares (dma_memory in the check's report). The estimate
       # errs high by a few hundred KiB (docs/design-fiasco.md, "The root startup
       # rule"), so an image this refuses fails at boot or comes within that margin of
       # failing. Every figure is in bytes; the platform's come from archive_machine.
       # An archive that fits returns the figures the rule derived (ArchiveRoom), which
       # the packer reports, so no comment has to copy them.
-      def check_archive(archive_bytes:, root_memory:, dma_memory:, ram_bytes:, fiasco_reserve:, root_withheld:)
+      def check_archive(archive_bytes:, root_memory:, dma_memory:, loaded_bytes:, ram_bytes:, fiasco_reserve:,
+                        root_withheld:)
         kept = boot_kept(ram_bytes: ram_bytes, fiasco_reserve: fiasco_reserve, archive_bytes: archive_bytes,
-                         root_withheld: root_withheld, dma_memory: dma_memory)
+                         root_withheld: root_withheld, dma_memory: dma_memory, loaded_bytes: loaded_bytes)
         room = ram_bytes - fiasco_reserve - kept
         short = archive_bytes + root_memory - room
         unless short.positive?
-          return ArchiveRoom.new(archive_bytes: archive_bytes, root_memory: root_memory, kept_bytes: kept,
-                                 archive_max_bytes: room - root_memory)
+          return ArchiveRoom.new(archive_bytes: archive_bytes, root_memory: root_memory, loaded_bytes: loaded_bytes,
+                                 kept_bytes: kept, archive_max_bytes: room - root_memory)
         end
 
         raise Invalid.new("the archive (#{mib(archive_bytes)}) and root_memory (#{mib(root_memory)}) exceed the " \
@@ -215,10 +218,11 @@ module Erx
       end
 
       # What check_archive derived for an archive that fits, in bytes: the archive, the
-      # manifest's root_memory, what the boot keeps besides (boot_kept), and the largest
-      # archive this root_memory leaves room for on the machine. The packer's report
-      # carries it as a hash of those names.
-      ArchiveRoom = Data.define(:archive_bytes, :root_memory, :kept_bytes, :archive_max_bytes) do
+      # manifest's root_memory, the extents of the kernel and sigma0 it carries, what the
+      # boot keeps besides the archive (boot_kept), and the largest archive this
+      # root_memory leaves room for on the machine. The packer's report carries it as a
+      # hash of those names, and the production image suite takes loaded_bytes from it.
+      ArchiveRoom = Data.define(:archive_bytes, :root_memory, :loaded_bytes, :kept_bytes, :archive_max_bytes) do
         def to_h = super.transform_keys(&:to_s)
       end
 
@@ -240,13 +244,15 @@ module Erx
       # estimates, the packer can pass an archive the root refuses, so the production
       # image suite holds its boots to the estimate. A report that leaves the boot keeping
       # less than the page index alone is no measurement, and is refused too. archive_bytes
-      # is the archive in whole pages, as bootstrap reserves it, and dma_memory the
-      # manifest's devices' memory, which sized the boot's contiguous pool. The failure is the
+      # is the archive in whole pages, as bootstrap reserves it, loaded_bytes the extents of
+      # the kernel and sigma0 it carries, and dma_memory the manifest's devices' memory,
+      # which sized the boot's contiguous pool. The failure is the
       # platform record's or the boot's, not the manifest's, so it is a plain Error.
-      def check_boot(archive_bytes:, pool_pages:, image_bytes:, dma_memory:, ram_bytes:, fiasco_reserve:, root_withheld:)
+      def check_boot(archive_bytes:, pool_pages:, image_bytes:, dma_memory:, loaded_bytes:, ram_bytes:,
+                     fiasco_reserve:, root_withheld:)
         kept = ram_bytes - fiasco_reserve - archive_bytes - (pool_pages * PAGE_BYTES) - image_bytes
         estimate = boot_kept(ram_bytes: ram_bytes, fiasco_reserve: fiasco_reserve, archive_bytes: archive_bytes,
-                             root_withheld: root_withheld, dma_memory: dma_memory)
+                             root_withheld: root_withheld, dma_memory: dma_memory, loaded_bytes: loaded_bytes)
         index = page_index_bytes((ram_bytes - fiasco_reserve - archive_bytes) / PAGE_BYTES)
         raise Error, "the root's report leaves the boot #{kept} bytes, less than the #{index} of the page index" if kept < index
         return if kept <= estimate
@@ -272,13 +278,13 @@ module Erx
           root_withheld: withheld }
       end
 
-      # What a boot keeps from RAM less fiasco_reserve besides the archive: the platform
-      # record's root_withheld (Fiasco's and sigma0's images, the device tree, the
-      # handoff page, and the pool's object table, the root's range table and its
-      # thread table), liberx's contiguous pool for the devices' memory the manifest
-      # declares, and the pool's page index.
-      def boot_kept(ram_bytes:, fiasco_reserve:, archive_bytes:, root_withheld:, dma_memory:)
-        root_withheld + contiguous_pool_bytes(dma_memory) +
+      # What a boot keeps from RAM less fiasco_reserve besides the archive: the extents
+      # bootstrap holds for Fiasco's kernel and sigma0 (loaded_bytes), the platform
+      # record's root_withheld (the device tree, the handoff page, and the pool's object
+      # table, the root's range table and its thread table), liberx's contiguous pool for
+      # the devices' memory the manifest declares, and the pool's page index.
+      def boot_kept(ram_bytes:, fiasco_reserve:, archive_bytes:, root_withheld:, dma_memory:, loaded_bytes:)
+        loaded_bytes + root_withheld + contiguous_pool_bytes(dma_memory) +
           page_index_bytes((ram_bytes - fiasco_reserve - archive_bytes) / PAGE_BYTES)
       end
 

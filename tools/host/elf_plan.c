@@ -8,10 +8,12 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "erx/elf_plan.h"
 #include "input.h"
 
+static int erx_plan_kernel(const char *);
 static void erx_print_plan(const erx_elf_plan_t *);
 
 static void
@@ -41,6 +43,40 @@ erx_print_plan(const erx_elf_plan_t *plan)
 	puts("]}");
 }
 
+/*
+ * elf-plan --kernel ELF: the extent bootstrap holds for one of its own
+ * images, the kernel or sigma0, as erx_elf_plan_kernel plans it and
+ * erx_elf_kernel_extent rounds it. The views are bootstrap's to require.
+ */
+static int
+erx_plan_kernel(const char *path)
+{
+	erx_elf_kernel_plan_t plan;
+	erx_elf_error_t error = { 0 };
+	uint8_t *bytes;
+	uint64_t start, end;
+	size_t length;
+	bool accepted;
+
+	bytes = erx_host_input_read(path, &length);
+	if (bytes == NULL) {
+		fputs("cannot read executable within host budget\n", stderr);
+		return (1);
+	}
+	accepted = erx_elf_plan_kernel(bytes, length, NULL, &plan, &error);
+	if (accepted && !erx_elf_kernel_extent(&plan, &start, &end)) {
+		accepted = false;
+		error = (erx_elf_error_t){ .reason = "extent", .offset = 0 };
+	}
+	if (accepted)
+		printf("{\"abi_version\":%u,\"start\":%" PRIu64 ",\"end\":%" PRIu64
+		    "}\n", ERX_ABI_VERSION, start, end);
+	else
+		printf("error %s %" PRIu64 "\n", error.reason, error.offset);
+	free(bytes);
+	return (accepted ? 0 : 1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -52,8 +88,10 @@ main(int argc, char **argv)
 	size_t length;
 	bool accepted;
 
+	if (argc == 3 && strcmp(argv[1], "--kernel") == 0)
+		return (erx_plan_kernel(argv[2]));
 	if (argc != 3) {
-		fputs("usage: elf-plan ELF OUTPUT_BUDGET\n", stderr);
+		fputs("usage: elf-plan ELF OUTPUT_BUDGET | elf-plan --kernel ELF\n", stderr);
 		return (2);
 	}
 	for (const char *cursor = argv[2]; *cursor != '\0'; cursor++) {

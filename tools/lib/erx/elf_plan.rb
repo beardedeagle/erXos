@@ -29,6 +29,28 @@ module Erx
                         source_size: File.size(path), budget: budget)
     end
 
+    # The bytes bootstrap holds for one of its own images, the kernel or sigma0, as
+    # erx_elf_plan_kernel plans it: its page-rounded extent at its link addresses
+    # (erx_elf_kernel_extent), which the boot keeps for it wherever it lands.
+    def kernel_extent(path)
+      record = @helper.run(['--kernel', path], runner: @runner, name: 'elf-plan-kernel', deadline: 30)
+      self.class.decode_extent(File.binread(record.fetch('log')), codec: @codec)
+    end
+
+    def self.decode_extent(bytes, codec:)
+      extent = JsonInput.parse(bytes, max_bytes: 1024, label: 'kernel extent reply')
+      numeric_record(extent, EXTENT_FIELDS, EXTENT_FIELDS)
+      raise Error, 'ELF planner ABI version differs from packer' unless extent.fetch('abi_version') == codec.abi_version
+
+      page = codec.constant('page_size')
+      start, finish = extent.values_at('start', 'end')
+      raise Error, 'invalid kernel extent' unless (start % page).zero? && (finish % page).zero? && finish > start
+
+      finish - start
+    end
+
+    EXTENT_FIELDS = %w[abi_version start end].freeze
+
     def self.decode(bytes, codec:, source_size:, budget:)
       plan = JsonInput.parse(bytes, max_bytes: 32_768, label: 'ELF plan reply')
       numeric_record(plan, FIELDS - ['loads'], FIELDS)

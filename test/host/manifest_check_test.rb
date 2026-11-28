@@ -1057,7 +1057,8 @@ class ManifestCheckTest < Minitest::Test
   # from the development logs (the Apple M3 Max host, HVF, QEMU 11.1.3): each boot's RAM,
   # Fiasco's kernel memory, the archive, root_memory, the root's pool pages and image.
   # Each declared the development manifest's 1.25 MiB of devices' memory, so each took
-  # a 2 MiB contiguous pool.
+  # a 2 MiB contiguous pool, and each booted a kernel without trace rings, which
+  # bootstrap held at 520 KiB, beside sigma0's 100 KiB (BOOT_LOADED).
   # The root's own rule (root.c, root_memory_fits) passed the boot when the pool's pages
   # and the image held root_memory.
   Boot = Data.define(:ram, :reserve, :archive, :root_memory, :pool_pages, :image) do
@@ -1084,15 +1085,17 @@ class ManifestCheckTest < Minitest::Test
   }.freeze
 
   # How far below a boot's own figure the packer may put what the root is given: the
-  # record's root_withheld errs high by 388 KiB, and this leaves a little more.
+  # record's root_withheld errs high by 368 KiB over the largest of these, and this
+  # leaves a little more.
   TOLERANCE = 512 << 10
 
   BOOT_DMA_MEMORY = 1_310_720
+  BOOT_LOADED = 0x82000 + 0x19000
 
   # The record's root_withheld, on the boot's machine, with the boots' devices' memory.
   def machine(boot)
     platform = platform_with { |value| value.merge!('ram_bytes' => boot.ram, 'fiasco_reserve' => boot.reserve) }
-    Erx::Manifest::RootStartup.archive_machine(platform).merge(dma_memory: BOOT_DMA_MEMORY)
+    Erx::Manifest::RootStartup.archive_machine(platform).merge(dma_memory: BOOT_DMA_MEMORY, loaded_bytes: BOOT_LOADED)
   end
 
   def check_archive(boot)
@@ -1104,7 +1107,7 @@ class ManifestCheckTest < Minitest::Test
     refute_predicate boot, :booted?
     error = assert_raises(Erx::Manifest::Invalid) { check_archive(boot) }
     assert_equal 'root_startup', error.field
-    assert_match(/the archive \(47\.69 MiB\) and root_memory \(186\.25 MiB\) exceed the 233\.50 MiB .* by 452 KiB\z/,
+    assert_match(/the archive \(47\.69 MiB\) and root_memory \(186\.25 MiB\) exceed the 233\.52 MiB .* by 432 KiB\z/,
                  error.message)
   end
 
@@ -1142,6 +1145,27 @@ class ManifestCheckTest < Minitest::Test
       short = figures.merge(root_withheld: figures.fetch(:root_withheld) - TOLERANCE)
       assert_raises(Erx::Error, label) { Erx::Manifest::RootStartup.check_boot(**short) }
     end
+  end
+
+  # A boot of the production image (the Apple M3 Max host, HVF, 1 guest CPU, QEMU
+  # 11.1.3) whose kernel carries the trace rings' 2 MiB array: bootstrap held 2.5 MiB
+  # for it and 100 KiB for sigma0, and the manifest's devices' memory took a 16 MiB
+  # pool. The record's root_withheld, unchanged by the kernel, still covers it, because
+  # the packer reads the kernel's extent from the file it packs. The seeded fault is
+  # the same boot counted with the smaller kernel's extent. Its devices' memory here is
+  # a figure that takes the same 16 MiB pool.
+  PRODUCTION_BOOT = Boot.new(ram: 704 * MIB, reserve: 44 * MIB, archive: 0x4a1b000, root_memory: 559_333_376,
+                             pool_pages: 141_335, image: 6_131_712)
+  PRODUCTION_LOADED = 0x280000 + 0x19000
+  PRODUCTION_DMA_MEMORY = 9 * MIB
+
+  def test_a_grown_kernel_is_counted_from_its_file
+    boot = PRODUCTION_BOOT
+    figures = { archive_bytes: boot.archive, pool_pages: boot.pool_pages, image_bytes: boot.image,
+                **machine(boot), dma_memory: PRODUCTION_DMA_MEMORY }
+    assert_nil Erx::Manifest::RootStartup.check_boot(**figures, loaded_bytes: PRODUCTION_LOADED)
+    error = assert_raises(Erx::Error) { Erx::Manifest::RootStartup.check_boot(**figures) }
+    assert_match(/the boot kept 29315072 bytes besides the archive, 1548288 more than/, error.message)
   end
 
   # The pool is the smallest power of two that holds the devices' memory, from 2 MiB to

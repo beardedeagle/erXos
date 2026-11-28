@@ -835,3 +835,18 @@ erx_elf_plan_kernel(const uint8_t *bytes, size_t length,
 	*result = plan;
 	return (true);
 }
+
+bool
+erx_elf_kernel_extent(const erx_elf_kernel_plan_t *plan, uint64_t *start,
+    uint64_t *end)
+{
+	const erx_elf_kernel_load_t *last = &plan->loads[plan->nloads - 1];
+
+	*start = plan->loads[0].address & ~(uint64_t)(ERX_PAGE_SIZE - 1);
+	/* Each load's end was checked; the loads ascend, so the last is highest. */
+	if (__builtin_add_overflow(last->address + last->mem_size,
+	    (uint64_t)ERX_PAGE_SIZE - 1, end))
+		return (false);
+	*end &= ~(uint64_t)(ERX_PAGE_SIZE - 1);
+	return (true);
+}

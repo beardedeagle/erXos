@@ -178,7 +178,7 @@
   "ram_first": 0,
   "ram_bytes": 994050048,
   "fiasco_reserve": 60817408,
-  "root_withheld": 2097152,
+  "root_withheld": 1572864,
   "firmware_requests": [
     {
       "name": "vl805_notify",
