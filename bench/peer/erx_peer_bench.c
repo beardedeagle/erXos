@@ -2631,8 +2631,7 @@ name_given(const char *text)
 {
 	size_t n = 0;
 
-	for (; text[n] != '/* The CPU count a posix run is given, 1 to 256, or 0 for any other argument. */
-'; n++)
+	for (; text[n] != '\0'; n++)
 		if (!((text[n] >= '0' && text[n] <= '9') || (text[n] >= 'a' && text[n] <= 'f')))
 			return (false);
 	return (n == NAME_DIGITS);
