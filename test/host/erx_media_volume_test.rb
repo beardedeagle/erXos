@@ -34,6 +34,7 @@ class ErxMediaVolumeTest < Minitest::Test
   Fault = Data.define(:name, :path, :from, :to, :caught_by)
 
   # Each fault replaces one passage of a module; the case named in caught_by must fail.
+  BOARD_CASE = 'board_workload'
   FAULTS = [
     Fault.new(name: "a run the batch holds in part read from the medium alone", path: FAT_DIR,
               from: '[false, true] -> overlaid(Under(First, Count), Held)', to: '[false, true] -> Under(First, Count)',
@@ -157,7 +158,7 @@ class ErxMediaVolumeTest < Minitest::Test
     Fault.new(name: "a removed file no fid names keeps its chain", path: VOLUME,
               from: "        {error, _} ->\n            released(Node, State)\n",
               to: "        {error, _} ->\n            State\n",
-              caught_by: 'board_workload')
+              caught_by: BOARD_CASE)
   ].freeze
 
   def self.images
@@ -168,7 +169,7 @@ class ErxMediaVolumeTest < Minitest::Test
   end
 
   def test_the_cases_pass
-    output, status = FatVolumes.with_second_opinion('erx_media_volume', root: ROOT) { |second| eunit({}, second: second) }
+    output, status = FatVolumes.with_second_opinion('erx_media_volume', root: ROOT) { |second| eunit({}, board: true, second: second) }
     assert status.success?, output
   end
 
@@ -176,7 +177,8 @@ class ErxMediaVolumeTest < Minitest::Test
     define_method(:"test_seeded_fault_#{index}_is_caught") do
       original = File.read(File.join(ROOT, fault.path))
       assert_equal 1, original.scan(fault.from).size, "#{fault.name}: passage not found once"
-      output, status = eunit({ fault.path => original.sub(fault.from) { fault.to } })
+      output, status = eunit({ fault.path => original.sub(fault.from) { fault.to } },
+                             board: fault.caught_by == BOARD_CASE)
       refute status.success?, "#{fault.name}: the tests passed\n#{output}"
       assert_match(/#{Regexp.escape(fault.caught_by)}\.\.\.(?:(?!erx_media_\w+_tests: ).)*?\*failed\*/m,
                    output, fault.name)
@@ -187,10 +189,14 @@ class ErxMediaVolumeTest < Minitest::Test
 
   # Compiles the applications with the replaced module texts, and the suite, and runs it;
   # second is Erx::FatSecondOpinion's environment, or none.
-  def eunit(replaced, second: { 'ERX_FAT_KEEP' => nil })
+  # The board's workload takes about 20 s, so it runs only where it is the case that must
+  # catch the fault (and in the clean run); ERX_SKIP_BOARD leaves it out of the others.
+  def eunit(replaced, board:, second: { 'ERX_FAT_KEEP' => nil })
     Dir.mktmpdir('erx-media-volume-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      ErlangBuild.capture_eunit({ 'ERX_FAT_IMAGES' => self.class.images, 'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT), **second },
+      env = { 'ERX_FAT_IMAGES' => self.class.images, 'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT), **second }
+      env['ERX_SKIP_BOARD'] = '1' unless board
+      ErlangBuild.capture_eunit(env,
                                 'gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
                                 ErlangBuild.eunit_eval("[#{MODULES.join(', ')}]"),
                                 chdir: work, stdin_data: '')
