@@ -1081,11 +1081,11 @@ through the log service, `erx_syslog`, which takes the kernel's ring with
   first passphrase here, at the UART only
   ([design-system.md](design-system.md#the-vault)). The vault opens
   one of the principal's credential slots with it and gives one of four
-  answers: matched; did not match; limited, once a name, a principal's
-  or not, has had 5 failures in 60 s from local terminals (the UART and
-  the host link) or 5 from network connections, each class counted apart
-  so that a network peer typing wrong passphrases cannot lock a name out
-  at the UART, or a line has had 5;
+  answers: matched; did not match; limited, once a line has had 5
+  failures in 60 s, or a name, a principal's or not, has had 5 from the
+  local terminals (the UART and the host link), network failures never
+  counting against a name, so that a network peer cannot lock a name out
+  at the console;
   or unavailable, when the vault's partition or its sealing backend
   fails, or for an enrolment or a passphrase change on a trial boot,
   which the console reports as such
@@ -4585,7 +4585,7 @@ faults that must make its tests fail where it has any.
   its chosen identifiers, not a proof that a random collision cannot
   occur.
 * **Logins:** the release console's login, the secure-line rule (V6),
-  the failure limit per name, class of terminal and line, and each
+  the failure limit per name at the local terminals and per line, and each
   line's menu (V7). Seeded: a console that grants the system-shell facet
   at a line that is not secure; one that moves a terminal connected at
   another line.

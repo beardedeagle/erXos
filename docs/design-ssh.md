@@ -1126,7 +1126,7 @@ closes, which the log record of each connection shows.
 | version line (`hello_timeout`) | 30 s | idle connections before the version line | the SSH domain |
 | authentication attempts per connection (`max_auth_tries`) | 6, FreeBSD's `MaxAuthTries`, counted as FreeBSD counts them ([Context](#context)) but for two cases recorded in `TODO.md`: an unoffered method as the first request goes free, and a change of user name between requests is not refused | guesses per connection | the SSH domain |
 | outstanding cookies and logins | one row per live connection process, its cookie for at most 120 s, dropped when its process exits; past the grant's `logins`, 128, `cookie` answers `unavailable` | the login facet's memory | the system domain, bounded by the grant |
-| failed logins per name | the vault's 5 in 60 s from network connections | guessing across connections | the vault, on its own grant |
+| failed logins across connections | none per name, so no peer locks root out but under the `tpm` backend, whose lockout all names share; the vault's one network derivation at a time, and its 5 failures in 60 s per terminal | guessing across connections | the vault, on its own grant |
 | channels per connection (`max_channels`) | 10, FreeBSD's `MaxSessions` | ttys and jobs per connection | the session, for each tty or job |
 | a channel's receive window and packet | 64 KiB and 32 KiB | what the SSH domain holds for one channel | the SSH domain |
 | a job's messages in flight | one each way, 32 KiB each | what the line and the channel hold beyond the window | the session and the SSH domain |

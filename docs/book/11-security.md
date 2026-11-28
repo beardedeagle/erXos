@@ -704,8 +704,11 @@ are to log in through is built with its one development operation,
 development manifest holds; its credential operations are declared
 once the vault's checker
 exists. The vault derives for every name alike, under limits of 5
-failures per name and per terminal, each less than a minute after the
-last, and one derivation at a time, so a stranger's name gets the same answer, after the same work,
+failures per terminal, and at the console's UART and host link 5 per
+name, each less than a minute after the last, and one network
+derivation at a time. No network failure counts against a name, so no
+peer can lock root out, except under the `tpm` backend, whose lockout
+all names share. A stranger's name gets the same answer, after the same work,
 as a wrong passphrase
 ([design-login.md](../design-login.md#the-passphrase-check)).
 

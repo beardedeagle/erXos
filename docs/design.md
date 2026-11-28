@@ -1204,7 +1204,8 @@ another domain.
   a board without secure boot; under `tpm`, every guess goes through the
   TPM, at the rate its lockout allows, which no one can reset, since its
   authorization is kept nowhere. Online guessing is bounded by the vault's
-  limits per name and per terminal, and the boot image holds no secret
+  limits per terminal and, at the local terminals, per name, and by its
+  one network derivation at a time. The boot image holds no secret
   ([design-system.md](design-system.md#the-vault)).
 * **Implicit bidirectional reordering** of displayed text is not escaped,
   so right-to-left letters can move neutral characters around them on a

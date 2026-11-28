@@ -269,8 +269,9 @@ in the manifest, which the grant carries and the front end never
 supplies, so each front end's terminals are its own and keep their
 counts across its reconnections and restarts. A lying front end moves
 only its own terminals' counters, or evades them by naming a new peer
-for each attempt; the per-name limit binds whatever it says, and the
-per-terminal limit is only as good as the front end's honesty.
+for each attempt: the per-terminal limit is only as good as the front
+end's honesty, and what binds whatever it says is the network class's
+one derivation at a time.
 
 **L5.** A name that is no principal's, an app's principal, which has no
 credentials, and a principal that has not enrolled all answer a
@@ -344,9 +345,13 @@ passphrase checker and gives back its answer. Every login facet is
 `network`: none of its front ends is a terminal wired to the machine, so
 no browser or SSH client can lock a name out at the UART. The
 checker is the vault ([design-system.md](design-system.md#the-vault)),
-with its limits: 5 failures in 60 s per name in the network class, 5 per
-terminal, one derivation at a time for the network class, each answer
-after the login envelope. Until a
+with its limits for the network class: 5 failures in 60 s per
+terminal, one derivation at a time, each answer after the login
+envelope. No network failure counts against a name, so no network peer
+can lock a name, root's included, out of the network passphrase logins,
+except under the `tpm` backend, whose lockout all names share
+([design-system.md](design-system.md#the-vault)); guessing across
+terminals is bounded by the one derivation at a time. Until a
 checker exists, the interface declares no `login_passphrase` and no front
 end logs anyone in by passphrase; no checker is built before the vault
 ([Risks and open decisions](#risks-and-open-decisions), 1).
@@ -452,7 +457,7 @@ supplies.
 | Answer | When |
 | --- | --- |
 | `no_match` | wrong passphrase, key or signature; unknown, app or unenrolled principal; no outstanding cookie for a key login |
-| `limited` | the checker's per-name or per-terminal limit |
+| `limited` | the checker's per-terminal limit |
 | `unavailable` | no checker, the checker failing, the grant's rows full, the generator failing, a session start or line mint refused |
 | `badarg` | an argument out of bounds, or an owner with a login in progress or done |
 | `busy` | the grant's `in_flight` requests outstanding (the facet behaviour) |
@@ -495,7 +500,7 @@ ran the code it names.
 | secrets (host) | a sentinel passphrase, with the login service seeded to crash holding it: absent from the system log, from a crash dump of the service and from the `'DOWN'` reason a monitor of another front end's facet receives | each of the sensitive flag, the status view and the facet's cut reason removed in turn |
 | grant's methods (QEMU) | the web domain's grant calling `cookie` is refused `eperm` | the web row listing every operation |
 | grant's line (QEMU) | a web grant's login mints `web_line`, the SSH domain's `tty_line` | the line taken from the request |
-| passphrase (QEMU, with a checker) | the right passphrase opens a session; a wrong one and an unknown name answer `no_match`; the sixth failure in 60 s answers `limited` | the checker's answer ignored, so a wrong passphrase opens a session |
+| passphrase (QEMU, with a checker) | the right passphrase opens a session; a wrong one and an unknown name answer `no_match`; the sixth failure in 60 s from one terminal answers `limited`, and a failure from another terminal for the same name still derives | the checker's answer ignored, so a wrong passphrase opens a session |
 | bounds and fuzz (host) | `admit/3` refuses each argument one past its bound and returns on every input of the fuzz target | one bound removed |
 | manifest check (host) | a `login` row on another domain, the Bluetooth domain included, with another `line`, another operation list, or another `max_request` or `in_flight` is refused | the allow-list rule removed; the quantities' rule removed |
 | `root_line` (host) | with a console root session it answers that session's `tty_line` minted for the grantee with the login facet as the opening; with none it answers `unavailable` and keeps no row, so the owner's next call is answered; a second call after a success answers `badarg`; a mint that fails answers `unavailable`, frees the row and leaves the console's session running; in a release manifest a row listing `root_line` is refused, and so is a `login` row granted to a configured domain named `bleuart` | the caller named as the opening, so the line outlives the grant; the failed mint taken as a login's, which stops the console's session; the release rule removed; the holder table keyed by name alone, so the domain named `bleuart` packs |

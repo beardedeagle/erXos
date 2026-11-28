@@ -5084,14 +5084,19 @@ as for any service ([design-domains.md](design-domains.md#facets)).
   ([design-login.md](design-login.md#secrets)). The
   vault answers matched, did not match, `limited` or `unavailable`, and
   nothing else:
-  * **Limits by name and by terminal.** The vault counts failures by
-    the name given, whether or not it is a principal's, in two classes
-    of terminal, and by terminal. It answers `limited`, without a
-    derivation, to a name that has had 5 failures in the last 60 seconds
-    from local terminals (the UART and the host link) or 5 from network
-    connections, and to a terminal that has had
-    5. Each class has its own counter for a name, so a network peer
-    cannot lock a name out at the UART. A counter goes 60 seconds after its last
+  * **Limits by terminal, and by name at the local terminals.** The
+    vault counts failures by terminal, and by the name given, whether or
+    not it is a principal's, at local terminals (the UART and the host
+    link) only. It answers `limited`, without a derivation, to a terminal
+    that has had 5 failures in the last 60 seconds, and to a name that
+    has had 5 from local terminals. No failure from a network connection
+    counts against a name: such a counter would let any network peer
+    lock root out of every network passphrase login. Guessing across
+    network connections is bounded instead by their one derivation at a
+    time (below): all of them together get one guess per derivation of
+    the slot they guess at. Under `tpm` the TPM's lockout still limits
+    every network passphrase login together (The TPM's tries, below),
+    an accepted limit of that backend. A counter goes 60 seconds after its last
     failure, and every failure costs a derivation, so no more counters
     live than derivations fit in a minute.
   * **Two queues.** It runs one derivation at a time for local terminals
@@ -5113,7 +5118,7 @@ as for any service ([design-domains.md](design-domains.md#facets)).
     whose slot has older and cheaper parameters, one whose file is
     refused, and a stranger answer after the same time, and a re-wrap's
     second derivation runs after the answer, as a job of its own in the
-    same queue. Counted by name as every other, such a name is limited as
+    same queue. Counted as every other name is, such a name is limited as
     a principal is, so neither the answer, nor its time, nor the limit
     tells whether a principal exists.
   * **The TPM's tries.** Under `tpm`, each failure for a principal also
