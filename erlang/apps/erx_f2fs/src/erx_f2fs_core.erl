@@ -1188,11 +1188,10 @@ made(State0, {rename, Dir, Name, NewDir, NewName}, Time, Blocks) ->
     Moving = dirty_inode(State1, Ino, Blocks),
     Type = erx_f2fs_codec:file_type(maps:get(i_mode, inode_of(Moving, Ino))),
     State2 = removed(Moving, Dir, Source, Time, Blocks),
-    State3 = case lookup(view(State2), inode_of(State2, NewDir), NewName, Blocks) of
-                 {ok, none} -> State2;
-                 {ok, #{ino := Old} = Target} ->
-                     unnamed(removed(State2, NewDir, Target, Time, Blocks), NewDir, Old, Time, Blocks);
-                 Other -> ok(Other)
+    State3 = case ok(lookup(view(State2), inode_of(State2, NewDir), NewName, Blocks)) of
+                 none -> State2;
+                 #{ino := Old} = Target ->
+                     unnamed(removed(State2, NewDir, Target, Time, Blocks), NewDir, Old, Time, Blocks)
              end,
     State4 = inserted(State3, NewDir, NewName, Ino, Type, Time, Blocks),
     State5 = case Type =:= ?ERX_F2FS_FT_DIR andalso Dir =/= NewDir of
