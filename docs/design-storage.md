@@ -1943,7 +1943,9 @@ designed. It maps the format onto the file protocol as follows:
   A step's writes reach the window as **runs**: the step's sectors of the
   first FAT, data and directories in ascending order, then each copy's,
   each run the longest stretch of contiguous sectors up to the most one
-  request carries (the window's `max_sectors`), written as one request.
+  request carries (the window's `max_sectors`, and no more than half the
+  drive grant's `max_request`, so the call stays within what the window
+  proxy admits), written as one request.
   No flush lies inside a step, so no rule orders its writes and a medium
   may land them in any order and any part; the runs change how many
   requests carry them, not which states a cut can leave. So a sequential
@@ -2104,7 +2106,8 @@ designed. It maps the format onto the file protocol as follows:
   stack are arrays outside the process's heap, sized before the check reads
   a sector, which the bound counts at exactly that size; each pass over
   the FAT reads it in runs of as many sectors as one window request
-  carries (the window's `max_sectors`, 32 KiB over USB), at most 64 KiB,
+  carries (the window's `max_sectors`, 32 KiB over USB), at most half
+  the drive grant's `max_request`, 32 KiB,
   so a medium that costs a round trip a request is not read a sector at
   a time, and builds no list of its sectors or entries; a directory is read within the size the read path admits,
   so the rest of what the check holds is the same for every size of

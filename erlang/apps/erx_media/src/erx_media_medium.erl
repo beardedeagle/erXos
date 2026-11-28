@@ -159,8 +159,17 @@ window(Proxy, Request) ->
 
 -doc """
 The most sectors one window request carries, from the window's answer to `info` (the
-transport's max_sectors); a window that names none is sent a sector a request.
+transport's max_sectors), and never more than a write within the drive grant's
+`max_request` holds (request_sectors/0), since the window proxy drops a call past it
+unanswered; a window that names none is sent a sector a request.
 """.
 -spec run_sectors(term()) -> pos_integer().
-run_sectors({ok, #{max_sectors := Max}}) when is_integer(Max), Max >= 1 -> Max;
+run_sectors({ok, #{max_sectors := Max}}) when is_integer(Max), Max >= 1 -> min(Max, request_sectors());
 run_sectors(_Answer) -> 1.
+
+%% The sectors of half the drive grant's max_request (abi/services/drive.txt). The
+%% other half is left to the write's call envelope, its caller's pid and alias, whose
+%% node names are atoms of at most 255 characters, and its sector number: about 2 KiB.
+request_sectors() ->
+    #{max_request := MaxRequest} = maps:get(drive, ?ERX_DRIVE_GRANTS),
+    MaxRequest div 2 div ?ERX_VIRTIO_BLK_SECTOR_SIZE.

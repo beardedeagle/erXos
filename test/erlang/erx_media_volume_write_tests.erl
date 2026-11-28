@@ -10,6 +10,7 @@
 
 -module(erx_media_volume_write_tests).
 -include_lib("eunit/include/eunit.hrl").
+-include("generated/erx_abi.hrl").
 
 %% fsimg's reading of an image, which erx_media_tree_tests shares.
 -export([extracted/1, unreadable/1]).
@@ -144,6 +145,35 @@ sequential_mib(Name) ->
     flushed_between_steps(Log),
     ?assertMatch({0, _}, erx_fat_alloc_tests:verify(Medium)),
     ?assertEqual({<<"mib.bin">>, Mib}, lists:keyfind(<<"mib.bin">>, 1, extracted(Medium))).
+
+%% A window whose `info` names as many sectors as the drive grant's max_request holds
+%% bytes (?ERX_DRIVE_GRANTS), and drops a call past max_request unanswered, as the
+%% window proxy's admission path does: the volume's runs stay within one request of
+%% max_request, so every write of a 256 KiB file and its fsync are answered and
+%% land, where a run of the window's max_sectors would leave the volume waiting.
+runs_stay_within_the_drive_grant_s_max_request_test_() ->
+    {timeout, 60, fun runs_within_max_request/0}.
+
+runs_within_max_request() ->
+    Base = image("fat32.img"),
+    #{max_request := MaxRequest} = maps:get(drive, ?ERX_DRIVE_GRANTS),
+    Proxy = erx_ram_window:start(Base, #{max_sectors => MaxRequest div ?SECTOR, max_request => MaxRequest}),
+    Pid = volume(Proxy, Base),
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    {ok, file, Path} = erx_media_volume:create(Pid, Root, <<"runs.bin">>),
+    Data = << <<(I rem 249)>> || I <- lists:seq(1, 4 * 65536) >>,
+    Writes = fun() ->
+                     [{ok, 65536} = erx_media_volume:write(Pid, Path, N * 65536, binary:copy(binary:part(Data, N * 65536, 65536)))
+                      || N <- lists:seq(0, 3)],
+                     erx_media_volume:fsync(Pid)
+             end,
+    %% A dropped call leaves the volume waiting for good, so the writes get a deadline.
+    {Writer, Ref} = spawn_monitor(fun() -> exit({written, Writes()}) end),
+    ?assertEqual({written, ok}, receive {'DOWN', Ref, process, Writer, Why} -> Why after 20000 -> exit(Writer, kill), unanswered end),
+    finish(Pid),
+    {Medium, _, _Log} = ram_final(Proxy),
+    ?assertMatch({0, _}, erx_fat_alloc_tests:verify(Medium)),
+    ?assertEqual({<<"runs.bin">>, Data}, lists:keyfind(<<"runs.bin">>, 1, extracted(Medium))).
 
 %% ---------------------------------------------------------------------------
 %% Cuts and refusals

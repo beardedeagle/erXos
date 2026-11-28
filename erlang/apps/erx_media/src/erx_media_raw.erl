@@ -22,7 +22,7 @@ volume the table lists, each placed by erx_media_table:place/3.
   as the close of every open made through it.
 * **Requests.** Reads and writes are waiting requests whose keeper this process is,
   checked by plan/3 and sent to the window as pieces of the most sectors one window
-  request carries, as the window's `info` names it, one request at a time, in arrival order. A request is begun when its first piece is
+  request carries (erx_media_medium:run_sectors/1), one request at a time, in arrival order. A request is begun when its first piece is
   sent; one flushed before that is answered `eintr` by its set. An fsync is the window's
   flush.
 * **The barrier.** Whatever the raw process holds returns behind the barrier alone

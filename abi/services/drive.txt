@@ -16,6 +16,8 @@
 # period_ns are the share of the serving domain's grant the media domain's requests may
 # spend; max_heap_size, 1 MiB on a 64-bit runtime, holds in_flight requests of
 # max_request and their replies, and the facet and its proxy each run with it.
+# A volume's or raw process's request carries at most half of max_request in sectors
+# (erx_media_medium:run_sectors/1), the other half left to its call's envelope.
 service drive 23
   served_as message
   served_by drive
