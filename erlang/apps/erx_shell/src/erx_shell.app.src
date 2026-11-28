@@ -18,9 +18,11 @@
 %% erx_bt_client, a library: btpair reads the pairing window through its erx_bt_pair;
 %% and erx_fat and erx_media, whose pure functions newfs_msdos runs as its plan's
 %% verdict (docs/design-newfs-msdos.md), and which a session's release only loads.
-%% Every session release ships it. The system release does not, and there the shell
-%% refuses btpair before it starts, since the system domain holds no `bluetooth`
-%% facet. Only
+%% Every session release ships it. The system release does not, nor erx_fat and
+%% erx_media, and the app template's release ships neither of those two: a command
+%% declares each of these libraries it calls with -erx_needs_apps
+%% (tools/lib/erx/command_needs.rb), so where its release lacks one the shell refuses
+%% it before it starts (erx_shell_namespace). Only
 %% application:start/1 starts it: ensure_all_started would start each optional
 %% application it can load, the domain service among them.
 {application, erx_shell,

@@ -323,6 +323,11 @@ The command's release loads `erx_fat` and `erx_media` without starting
 them, as the session script loads ssh's applications
 (`tools/lib/erx/release_files.rb`, the `session` script), so their pure
 functions run in the session's domain and no drive process starts there.
+The command declares both with `-erx_needs_apps([erx_fat, erx_media])`,
+so in a release without them, the system release's and the app
+template's, the shell refuses it before it starts: `newfs_msdos: not
+available in this release: needs erx_fat, erx_media`
+([design-shell.md](design-shell.md#interfaces)).
 
 Everything else is built on the plan:
 

@@ -68,18 +68,20 @@ module Erx
     # Every application a release only loads; it starts each other one it holds
     # (started?).
     LOADED = [*LOAD_ONLY, *DOMAIN_ONLY, *DOMAIN_IMAGE_ONLY].freeze
-    # The applications of LOADED a script starts all the same, by the script's name. The
-    # bt script starts crypto, which erx_bt requires, so that it can start erx_bt before
-    # init's ready report: erx_bt's start names the mint of ble, which the report ends
-    # (docs/design-bluetooth.md, "The Bluetooth domain"). crypto runs no process, so its
-    # start only marks it started.
-    SCRIPT_STARTS = { 'bt' => %w[crypto].freeze }.freeze
-    # The applications a script only loads, by the script's name, beyond LOADED. The
-    # session script loads erx_fat and erx_media, which the media and storage scripts
-    # start, so newfs_msdos runs their pure functions as its plan's verdict
-    # (docs/design-newfs-msdos.md, "A plan, and the readers' verdict on it") and no drive
-    # process or FAT server starts in a session.
-    SCRIPT_LOADS = { 'session' => %w[erx_fat erx_media].freeze }.freeze
+    # The start types a script gives against LOADED, by the script's name and then the
+    # application's: :start for one of LOADED it starts all the same, :load for one beyond
+    # LOADED it only loads. The bt script starts crypto, which erx_bt requires, so that it
+    # can start erx_bt before init's ready report: erx_bt's start names the mint of ble,
+    # which the report ends (docs/design-bluetooth.md, "The Bluetooth domain"); crypto
+    # runs no process, so its start only marks it started. The session script only loads
+    # erx_fat and erx_media, which the media and storage scripts start, so newfs_msdos
+    # runs their pure functions as its plan's verdict (docs/design-newfs-msdos.md, "A
+    # plan, and the readers' verdict on it") and no drive process or FAT server starts in
+    # a session.
+    SCRIPT_START_TYPES = {
+      'bt' => { 'crypto' => :start }.freeze,
+      'session' => { 'erx_fat' => :load, 'erx_media' => :load }.freeze
+    }.freeze
 
     NAME = 'erxos'
     BOOT_DEADLINE = 120
@@ -151,7 +153,7 @@ module Erx
     #   daemon in its own session (docs/design-ssh.md, "Stages", stage 1) and fetch over
     #   HTTPS (docs/design-crypto.md, "Releases"), and no session runs ssh's supervisors
     #   unasked; and FAT's read core, erx_fat, and the drives' readers, erx_media, which
-    #   it only loads too (SCRIPT_LOADS), for newfs_msdos's verdict on a plan
+    #   it only loads too (SCRIPT_START_TYPES), for newfs_msdos's verdict on a plan
     #   (docs/design-newfs-msdos.md). A session template's arguments set the base's network client's `grant`
     #   key when it is granted the network. It also starts the client side of the display
     #   (DomainStartup::DISPLAY_CLIENT): a session template may hold a display's grant
@@ -205,7 +207,7 @@ module Erx
     #   (UsbBoot).
     # * bt, the Bluetooth domain's (docs/design-bluetooth.md, "The Bluetooth domain"): the
     #   Bluetooth stack, erx_bt, so no other domain parses what a controller writes, and
-    #   crypto, which its Security Manager calls, both started (SCRIPT_STARTS), so that
+    #   crypto, which its Security Manager calls, both started (SCRIPT_START_TYPES), so that
     #   erx_bt names the mint of ble before init's ready report; the row's -eval starts
     #   the rest of the stack. QEMU virt's Bluetooth suite's manifest names it (BtDomain),
     #   and the Raspberry Pi 4's development manifest for its Bluetooth domain.
@@ -278,14 +280,15 @@ module Erx
       def started = applications.select { |application| ReleaseFiles.started?(application, script: name) }
     end
 
-    # Whether the boot script named script starts an application it holds: every one but
-    # those it only loads (LOADED and its SCRIPT_LOADS), unless the script starts it all
-    # the same (SCRIPT_STARTS). release_entry writes each start type by it and
-    # DomainBoot#started reports by it, so what the checked context records a script
-    # starts is what the script's release file says.
-    def self.started?(application, script:) =
-      ![*LOADED, *SCRIPT_LOADS.fetch(script, [])].include?(application) ||
-      SCRIPT_STARTS.fetch(script, []).include?(application)
+    # Whether the boot script named script starts an application it holds: by the
+    # script's own start type for it (SCRIPT_START_TYPES), else every one but LOADED's.
+    # release_entry writes each start type by it and DomainBoot#started reports by it, so
+    # what the checked context records a script starts is what the script's release file
+    # says.
+    def self.started?(application, script:)
+      type = SCRIPT_START_TYPES.fetch(script, {}).fetch(application) { LOADED.include?(application) ? :load : :start }
+      type == :start
+    end
     # Every application a test image's domain boot script may take, in release order.
     TEST_APPLICATIONS = [*APPLICATIONS, *ErlangApps::TEST_ONLY].freeze
 
@@ -578,7 +581,7 @@ module Erx
 
     # An application's term in the release file of the boot script named script: its name
     # and version, and the start type load for one the script does not start (started?),
-    # DOMAIN_ONLY's and DOMAIN_IMAGE_ONLY's among them but for SCRIPT_STARTS; the others
+    # DOMAIN_ONLY's and DOMAIN_IMAGE_ONLY's among them but as SCRIPT_START_TYPES says; the others
     # take systools' default, permanent.
     def release_entry(application, script:)
       term = "#{application},\"#{version(application)}\""

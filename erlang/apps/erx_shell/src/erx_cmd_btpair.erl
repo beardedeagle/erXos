@@ -37,7 +37,8 @@ that fails, or whose answer is lost, is reported and not retried.
 Authority. The command needs the `bluetooth` tree, so a session whose
 template grants none refuses it with the shell's `no_facet` before it
 starts. It starts nothing of the Bluetooth stack: erx_bt_client, which
-holds erx_bt_pair, is a library.
+holds erx_bt_pair, is a library, which it declares with `-erx_needs_apps`,
+so a release without it, the system release, refuses it before its facet.
 
 parse/1 and outcome/2 decide; window/3 is the effect over an opened file.
 """.
@@ -46,6 +47,7 @@ parse/1 and outcome/2 decide; window/3 is the effect over an opened file.
 -erx_command(btpair).
 -erx_usage("btpair display | nodisplay").
 -erx_needs([bluetooth]).
+-erx_needs_apps([erx_bt_client]).
 
 -export([run/2]).
 -export([parse/1, outcome/2, window/3]).

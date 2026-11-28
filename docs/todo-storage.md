@@ -767,11 +767,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   moved onto `abi/formats/fat.txt`; erXos's two test images beside fsimg's for every suite that reads
   `ERX_FAT_IMAGES`; FreeBSD's `fsck_msdosfs -n` in the oracle guest at the milestone gate; and the
   `usb` QEMU case. The command, its verdict and its host tests are built.
-* [Low] shell, `newfs_msdos` outside a session (`erx_cmd_newfs_msdos`): the system release and
-  the app template's release ship erx_shell but neither erx_fat nor erx_media, so the command is
-  listed there and ends `internal fault` (before any open) instead of being refused, against
-  `tools/lib/erx/command_needs.rb`'s rule that a command never runs to crash on a module its
-  release lacks. Extend the shell's refusal (`-erx_needs`) to a command's library applications.
 * [Low] storage, the FAT-size figure in `newfs_msdos`'s refusal (`erx_cmd_newfs_msdos:message/2`)
   restates `erx_fat`'s FAT-size rule to print "which need N"; have admission's `fat_size` refusal
   carry the needed count.

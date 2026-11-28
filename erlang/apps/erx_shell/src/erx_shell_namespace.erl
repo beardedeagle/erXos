@@ -17,19 +17,24 @@ a program command from `/bin` (erx_shell_program:find/1) (the
 evaluator's functions and its own builtins come before all of these and
 never reach the namespace).
 
-build/1 is the pure core: it takes each module's attributes and exports
+build/2 is the pure core: it takes each module's attributes and exports
 and checks them, so a module whose metadata is malformed or that does
 not export run/2 is left out with a problem naming it, never half
-entered. from_applications/1 reads the metadata of an application's
-modules, loading them but running no command body.
+entered. Each entry keeps the facets its `-erx_needs` declares and, of
+the library applications its `-erx_needs_apps` declares, those the
+release does not ship, for which the runner refuses it before it runs
+(tools/lib/erx/command_needs.rb derives which a command must declare).
+from_applications/1 reads the metadata of an application's modules,
+loading them but running no command body, with the applications the
+release ships.
 """.
 
--export([build/1, from_applications/1, lookup/2, whatis/2, commands/1]).
+-export([build/1, build/2, from_applications/1, lookup/2, whatis/2, commands/1]).
 
 -export_type([table/0, entry/0, command/0, problem/0]).
 
 -type entry() :: #{name := binary(), module := module(), usage := binary(),
-                   needs := [atom()]}.
+                   needs := [atom()], absent := [atom()]}.
 -type command() :: {builtin, cd | jobs | fg | bg | kill} | {erlang, entry()} | {conflict, [module()]}.
 -type table() :: #{binary() => command()}.
 -type problem() :: {module(), malformed_metadata | no_run}.
@@ -39,16 +44,25 @@ modules, loading them but running no command body.
                     <<"fg">> => {builtin, fg}, <<"bg">> => {builtin, bg},
                     <<"kill">> => {builtin, kill}}).
 
--doc """
-The table of the given modules, each with its attributes and exports, and
-the problems of those left out.
-""".
+-doc "The table of build/2 where every declared application ships.".
 -spec build([{module(), [{atom(), term()}], [{atom(), arity()}]}]) ->
           {table(), [problem()]}.
 build(Modules) ->
+    build(Modules, [App || {_Module, Attributes, _Exports} <- Modules,
+                           App <- lists:append(proplists:get_all_values(erx_needs_apps, Attributes)),
+                           is_atom(App)]).
+
+-doc """
+The table of the given modules, each with its attributes and exports, in a
+release that ships the applications Shipped, and the problems of the
+modules left out.
+""".
+-spec build([{module(), [{atom(), term()}], [{atom(), arity()}]}],
+            [atom()]) -> {table(), [problem()]}.
+build(Modules, Shipped) ->
     {Entries, Problems} =
         lists:foldl(fun({Module, Attributes, Exports}, {Found, Bad}) ->
-                            case entry(Module, Attributes, Exports) of
+                            case entry(Module, Attributes, Exports, Shipped) of
                                 none -> {Found, Bad};
                                 {ok, Entry} -> {[Entry | Found], Bad};
                                 {error, Problem} -> {Found, [{Module, Problem} | Bad]}
@@ -60,35 +74,35 @@ build(Modules) ->
     {maps:merge(Erlang, ?BUILTINS), lists:reverse(Problems)}.
 
 %% A module's entry, `none` when it declares no command.
-entry(Module, Attributes, Exports) ->
+entry(Module, Attributes, Exports, Shipped) ->
     case proplists:get_all_values(erx_command, Attributes) of
         [] -> none;
-        Names -> checked_entry(Module, Names, Attributes, Exports)
+        Names -> checked_entry(Module, Names, Attributes, Exports, Shipped)
     end.
 
-checked_entry(Module, Names, Attributes, Exports) ->
+checked_entry(Module, Names, Attributes, Exports, Shipped) ->
     Usage = proplists:get_all_values(erx_usage, Attributes),
     Needs = lists:append(proplists:get_all_values(erx_needs, Attributes)),
+    Apps = lists:append(proplists:get_all_values(erx_needs_apps, Attributes)),
+    Atoms = fun(List) -> lists:all(fun is_atom/1, List) end,
     %% The compiler keeps `-erx_command(ps).` as {erx_command, [ps]}, and a
     %% string or a list attribute as written.
     case {Names, Usage} of
         {[[Name]], [Line]} when is_atom(Name), is_list(Line) ->
-            checked_entry(Module, Name, Line, Needs, Exports);
+            case io_lib:printable_latin1_list(Line) andalso Atoms(Needs) andalso Atoms(Apps) of
+                false -> {error, malformed_metadata};
+                true -> exported_entry(Module, Name, Line, Needs, Apps, Exports, Shipped)
+            end;
         _ ->
             {error, malformed_metadata}
     end.
 
-checked_entry(Module, Name, Line, Needs, Exports) ->
-    Atoms = fun(List) -> lists:all(fun is_atom/1, List) end,
-    case io_lib:printable_latin1_list(Line) andalso Atoms(Needs) of
-        false ->
-            {error, malformed_metadata};
-        true ->
-            case lists:member({run, 2}, Exports) of
-                false -> {error, no_run};
-                true -> {ok, #{name => atom_to_binary(Name), module => Module,
-                               usage => list_to_binary(Line), needs => Needs}}
-            end
+exported_entry(Module, Name, Line, Needs, Apps, Exports, Shipped) ->
+    case lists:member({run, 2}, Exports) of
+        false -> {error, no_run};
+        true -> {ok, #{name => atom_to_binary(Name), module => Module,
+                       usage => list_to_binary(Line), needs => Needs,
+                       absent => Apps -- Shipped}}
     end.
 
 -doc """
@@ -99,7 +113,10 @@ their loaded metadata, with the problems of the modules left out.
 from_applications(Applications) ->
     Modules = lists:append([modules(Application) || Application <- Applications]),
     build([{Module, Module:module_info(attributes), Module:module_info(exports)}
-           || Module <- Modules, code:ensure_loaded(Module) =:= {module, Module}]).
+           || Module <- Modules, code:ensure_loaded(Module) =:= {module, Module}],
+          %% The release ships what its boot script loads: every application
+          %% of it, started or not.
+          [App || {App, _Description, _Vsn} <- application:loaded_applications()]).
 
 modules(Application) ->
     _ = application:load(Application),

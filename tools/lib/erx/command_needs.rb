@@ -40,9 +40,18 @@ module Erx
   # application: like the other text rules it catches a slip. It is no boundary either:
   # a session's authority rests on its domain, whose release ships no service module
   # and whose sends to the system domain's registered names are dropped.
+  #
+  # A library application a release may lack is a need of the same kind: a command that
+  # names a module of an application its own application lists in optional_applications,
+  # a module no service's sources hold, declares the application with -erx_needs_apps,
+  # so the shell refuses the command, naming the applications, in a release that does not
+  # ship them (erx_shell_namespace), as the system release and the app template's ship
+  # erx_shell without newfs_msdos's erx_fat and erx_media. The optional applications are
+  # the .app.src's own, the one list of what a release with the shell may leave out.
   module CommandNeeds
     SHELL = 'erlang/apps/erx_shell/src'
     SCOPE = %w[erlang/apps/*/src/*.erl].freeze
+    APPLICATION_FILE = 'erlang/apps/*/src/*.app.src'
     GLOB_FLAGS = File::FNM_PATHNAME | File::FNM_EXTGLOB
     Service = Data.define(:sources, :modules, :functions)
     SERVICES = {
@@ -57,14 +66,24 @@ module Erx
     COMMAND = /^-erx_command\s*\(/
     # -erx_needs([a, b]) or -erx_needs(a), as the compiler keeps either.
     NEEDS = /^-erx_needs\s*\(\s*\[?(?<names>[^\])]*)\]?\s*\)/
+    # -erx_needs_apps([a, b]), in either of the same forms.
+    NEEDS_APPS = /^-erx_needs_apps\s*\(\s*\[?(?<names>[^\])]*)\]?\s*\)/
+    # An application file's optional_applications.
+    OPTIONAL = /\{\s*optional_applications\s*,\s*\[(?<names>[^\]]*)\]\s*\}/
+    # An application's module, erlang/apps/<application>/src/<module>.erl.
+    APP_MODULE = %r{\Aerlang/apps/(?<application>[^/]+)/src/(?<module>[^/]+)\.erl\z}
     ATOM = /(?<![A-Za-z0-9_@?])(?<atom>[a-z][A-Za-z0-9_@]*)(?![A-Za-z0-9_@])/
     CALL = /(?<![A-Za-z0-9_@?])(?<module>[a-z][A-Za-z0-9_@]*)\s*:\s*(?<function>[a-z][A-Za-z0-9_@]*)/
     # Where a module names a service: the service's facet, the line and the name.
     Reach = Data.define(:facet, :line, :name)
+    # Where a command names a module of an optional application: the application, the
+    # line and the module.
+    Use = Data.define(:application, :line, :name)
     # Each service's facet by the names that reach it: its sources' modules as
     # atoms, the OTP names as Module or Module:Function before a call, and its tree's
-    # mount point as the start of a path.
-    Names = Data.define(:atoms, :calls, :points)
+    # mount point as the start of a path; and each application by its modules that no
+    # service holds, with each application's optional applications by its name.
+    Names = Data.define(:atoms, :calls, :points, :libraries, :optional)
     # A plain string literal, or one of the sigils ~, ~b and ~s with double quotes,
     # that holds an absolute path.
     PATH_LITERAL = %r{\A(?:~[bs]?)?"(?<path>/[^"\\]*)"\z}
@@ -81,8 +100,9 @@ module Erx
 
     def covers?(path) = SCOPE.any? { |glob| File.fnmatch?(glob, path, GLOB_FLAGS) }
 
-    # Whether the check reads path: a module it checks, or one of a service's.
-    def reads?(path) = covers?(path) || !service_of(path).nil?
+    # Whether the check reads path: a module it checks, an application file, or a
+    # service's module.
+    def reads?(path) = covers?(path) || File.fnmatch?(APPLICATION_FILE, path, GLOB_FLAGS) || !service_of(path).nil?
 
     # The facet of the service whose sources hold the module at path, nil for none.
     def service_of(path)
@@ -104,30 +124,88 @@ module Erx
         if skeleton.match?(COMMAND)
           undeclared(path, code, skeleton, names)
         elsif File.dirname(path) == SHELL
-          reaches(code, skeleton, names).map do |reach|
-            Violation.new(path: path, line: reach.line,
-                          detail: "names #{reach.name}, of the #{reach.facet} service, and is no command")
-          end
+          helper(path, code, skeleton, names)
         else
           []
         end
       end
     end
 
+    # Every service and optional application a module of erx_shell that is no command
+    # names: only a command's declaration lets the shell refuse it where one is missing.
+    def helper(path, code, skeleton, names)
+      facets = reaches(code, skeleton, names).map do |reach|
+        Violation.new(path: path, line: reach.line,
+                      detail: "names #{reach.name}, of the #{reach.facet} service, and is no command")
+      end
+      libraries = uses(skeleton, names, names.optional.fetch(owner_of(path), [])).map do |use|
+        Violation.new(path: path, line: use.line,
+                      detail: "names #{use.name}, of #{owner_of(path)}'s optional #{use.application}, and is no command")
+      end
+      facets + libraries
+    end
+
+    # The application whose src/ holds the module at path.
+    def owner_of(path) = APP_MODULE.match(path)[:application]
+
     def names_of(files)
       atoms = files.keys.filter_map { |path| service_of(path)&.then { |facet| [File.basename(path, '.erl'), facet] } }
       calls = SERVICES.flat_map { |facet, service| [*service.modules, *service.functions].map { |name| [name, facet] } }
       ns = files[NsPlaces::SOURCE]
       points = ns ? NsPlaces.points(ns).slice(*SERVICES.keys).invert : {}
-      Names.new(atoms: atoms.to_h, calls: calls.to_h, points: points)
+      libraries = files.keys.filter_map do |path|
+        found = APP_MODULE.match(path)
+        found && service_of(path).nil? ? [found[:module], found[:application]] : nil
+      end
+      Names.new(atoms: atoms.to_h, calls: calls.to_h, points: points, libraries: libraries.to_h,
+                optional: optional_of(files))
     end
 
-    # The first reach of each service whose facet the command does not declare.
+    # Each application's optional applications, by its name, from the application files
+    # among files.
+    def optional_of(files)
+      files.filter_map do |path, text|
+        next unless File.fnmatch?(APPLICATION_FILE, path, GLOB_FLAGS)
+
+        [File.basename(path, '.app.src'), names_in(text[OPTIONAL, :names].to_s)]
+      end.to_h
+    end
+
+    # The first reach of each service whose facet the command does not declare,
+    # and the first use of each optional application it does not declare.
     def undeclared(path, code, skeleton, names)
-      declared = skeleton.to_enum(:scan, NEEDS).flat_map { Regexp.last_match[:names].split(',').map(&:strip) }
-      reaches(code, skeleton, names).reject { |reach| declared.include?(reach.facet) }.uniq(&:facet).map do |reach|
+      declared = declared(skeleton, NEEDS)
+      facets = reaches(code, skeleton, names).reject { |reach| declared.include?(reach.facet) }.uniq(&:facet).map do |reach|
         Violation.new(path: path, line: reach.line,
                       detail: "names #{reach.name}, of the #{reach.facet} service, without -erx_needs([#{reach.facet}])")
+      end
+      facets + undeclared_libraries(path, skeleton, names)
+    end
+
+    # The first use of each optional application of its own application's that the
+    # command names without declaring it.
+    def undeclared_libraries(path, skeleton, names)
+      owner = owner_of(path)
+      declared = declared(skeleton, NEEDS_APPS)
+      missing = uses(skeleton, names, names.optional.fetch(owner, [])).reject { |use| declared.include?(use.application) }
+      missing.uniq(&:application).map do |use|
+        Violation.new(path: path, line: use.line,
+                      detail: "names #{use.name}, of #{owner}'s optional #{use.application}, " \
+                              "without -erx_needs_apps([#{use.application}])")
+      end
+    end
+
+    # The names a declaration of pattern's form lists, over every such declaration.
+    def declared(skeleton, pattern) = skeleton.to_enum(:scan, pattern).flat_map { names_in(Regexp.last_match[:names]) }
+
+    def names_in(list) = list.split(',').map(&:strip).reject(&:empty?)
+
+    # Every place the skeleton names a module of one of optional's applications, in line
+    # order.
+    def uses(skeleton, names, optional)
+      matches(skeleton, ATOM).filter_map do |found, line|
+        application = names.libraries[found[:atom]]
+        Use.new(application: application, line: line, name: found[:atom]) if optional.include?(application)
       end
     end
 

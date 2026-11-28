@@ -215,7 +215,11 @@ those names resolve to nothing.
 
 An Erlang command declares the services it needs, as `ping` does with
 `-erx_needs([net])`. One run without them fails with `no_facet`
-before it starts. The shell and every command it runs there hold the
+before it starts. A command that calls a library a release may leave
+out declares it too, as `newfs_msdos` does with
+`-erx_needs_apps([erx_fat, erx_media])`, and in a release without it
+the shell refuses the command before it starts: `newfs_msdos: not
+available in this release: needs erx_fat, erx_media`. The shell and every command it runs there hold the
 session's authority and nothing more; none has authority of its own.
 
 The escape hatch is Erlang itself. `erl` runs the Erlang shell above

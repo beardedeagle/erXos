@@ -18,6 +18,7 @@ class ErxCmdNewfsMsdosTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   COMMAND = 'erlang/apps/erx_shell/src/erx_cmd_newfs_msdos.erl'
   FORMAT = 'erlang/apps/erx_fat/src/erx_fat_format.erl'
+  RUNNER = 'erlang/apps/erx_shell/src/erx_shell_runner.erl'
   APPLICATIONS = %w[erx erx_files erx_fat erx_media erx_shell].freeze
   TESTS = %w[erx_cmd_newfs_msdos_tests erx_media_volume_write_tests erx_media_volume_tests erx_fat_alloc_tests]
           .map { |name| "test/erlang/#{name}.erl" }.freeze
@@ -60,7 +61,11 @@ class ErxCmdNewfsMsdosTest < Minitest::Test
     Fault.new(name: "-C keeping the file's old bytes", file: COMMAND,
               from: "    case file:position(Fd, 0) of\n        {ok, 0} ->\n            case file:truncate(Fd) of",
               to: "    case file:position(Fd, 0) of\n        {ok, 0} ->\n            case ok of",
-              caught_by: 'c_creates_the_file_at_its_size_test')
+              caught_by: 'c_creates_the_file_at_its_size_test'),
+    Fault.new(name: 'the shell running a command whose applications the release lacks', file: RUNNER,
+              from: 'case {Absent, [Need || Need <- Needs, not is_map_key(Need, Facets)]} of',
+              to: 'case {[], [Need || Need <- Needs, not is_map_key(Need, Facets)]} of',
+              caught_by: 'the_shell_refuses_it_where_the_release_lacks_the_readers_test')
   ].freeze
 
   def test_the_cases_pass_and_the_images_get_second_opinions

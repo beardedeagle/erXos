@@ -346,7 +346,7 @@ class ReleaseFilesTest < Minitest::Test
 
   # newfs_msdos, a command of every session's shell, runs FAT's read core and the
   # drives' readers as its plan's verdict (docs/design-newfs-msdos.md), so the session
-  # script carries erx_fat and erx_media but only loads them (SCRIPT_LOADS): no drive
+  # script carries erx_fat and erx_media but only loads them (SCRIPT_START_TYPES): no drive
   # process or FAT server starts in a session, while the media script starts both.
   def test_the_session_script_only_loads_the_fat_core_and_the_drives_readers
     domain_entries(Erx::ReleaseFiles.domain([Erx::ProductionImage.domain_boot('session')]))

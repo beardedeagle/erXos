@@ -4,7 +4,8 @@
 %% newfs_msdos (docs/design-newfs-msdos.md, "Host tests"): the command line, the
 %% readers' verdict and the effect, run through run/3 over a fake file whose every
 %% effect is logged, and through run/2 over host files, which the FAT server's volume
-%% process then mounts and fills. With ERX_NEWFS_OUT set, the images are left there for
+%% process then mounts and fills, and through the shell, which refuses it in a release
+%% without the readers. With ERX_NEWFS_OUT set, the images are left there for
 %% the second opinions (fsimg's verify and macOS's fsck_msdos) of
 %% test/host/erx_cmd_newfs_msdos_test.rb.
 -module(erx_cmd_newfs_msdos_tests).
@@ -225,8 +226,42 @@ format_then_mount(Name, Size, Options, Type, Label) ->
     finish(Again).
 
 %% ---------------------------------------------------------------------------
+%% Through the shell
+%% ---------------------------------------------------------------------------
+
+%% The system release and the app template's ship erx_shell without FAT's read core
+%% and the drives' readers, so there the shell refuses the command before it runs,
+%% naming both; a session's release ships them, and there it runs. A release ships
+%% what its boot script loads, here the application specifications loaded by hand,
+%% since the host build writes no application files.
+the_shell_refuses_it_where_the_release_lacks_the_readers_test() ->
+    Shell = {application, erx_shell, [{modules, [erx_cmd_newfs_msdos]}]},
+    Readers = [{application, Name, []} || Name <- [erx_fat, erx_media]],
+    try
+        ok = application:load(Shell),
+        {Without, []} = erx_shell_namespace:from_applications([erx_shell]),
+        ?assertEqual({<<"not_available">>, <<>>,
+                      <<"newfs_msdos: not available in this release: needs erx_fat, erx_media\n">>},
+                     through_shell(<<"newfs_msdos -N image">>, Without)),
+        [ok = application:load(Spec) || Spec <- Readers],
+        {With, []} = erx_shell_namespace:from_applications([erx_shell]),
+        ?assertMatch({<<"usage">>, <<>>, <<"usage: newfs_msdos ", _/binary>>},
+                     through_shell(<<"newfs_msdos">>, With))
+    after
+        [application:unload(Name) || Name <- [erx_shell, erx_fat, erx_media]]
+    end.
+
+%% ---------------------------------------------------------------------------
 %% Helpers
 %% ---------------------------------------------------------------------------
+
+%% A line run by the shell over Table, with no facets: its status, standard output
+%% and error.
+through_shell(Source, Table) ->
+    State = erx_shell_runner:state(#{cwd => <<"/">>, fds => #{0 => null, 1 => sink(out), 2 => sink(err)},
+                                     table => Table, facets => fun() -> #{} end}),
+    {ok, Done} = erx_shell_eval:run_source(Source, erx_shell_eval:new(#{}, erx_shell_runner:runner(), State)),
+    {erx_shell_eval:status(Done), shown(out), shown(err)}.
 
 options(Options) -> Options#{time => {315532800, 0}}.
 

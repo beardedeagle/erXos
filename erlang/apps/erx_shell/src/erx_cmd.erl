@@ -18,8 +18,10 @@ run(Args, Ctx) -> ok | {error, usage} | {error, Reason}.
 ```
 
 `-erx_command` names it in the command namespace (erx_shell_namespace),
-`-erx_usage` is the line a usage error prints and `-erx_needs`, when
-present, the facets the shell checks before it runs the command. run/2
+`-erx_usage` is the line a usage error prints, `-erx_needs`, when
+present, the facets the shell checks before it runs the command, and
+`-erx_needs_apps` the library applications, of those a release may
+leave out, whose absence the shell refuses it for. run/2
 gets its arguments as binaries and the context; it returns `ok`,
 `{error, usage}`, whose usage line the shell prints, `{error, {reported,
 Reason}}` once it has printed its own diagnostics, or `{error, Reason}`,

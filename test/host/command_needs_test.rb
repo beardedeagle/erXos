@@ -17,15 +17,15 @@ class CommandNeedsTest < Minitest::Test
   STACK = { 'erlang/apps/erx_net/src/erx_net.erl' => "-module(erx_net).\n", Erx::NsPlaces::SOURCE => NS }.freeze
 
   def tree
-    paths = Dir.glob('erlang/apps/**/*.erl', base: ROOT).select { |path| Erx::CommandNeeds.reads?(path) }
+    paths = Dir.glob('erlang/apps/**/*.{erl,app.src}', base: ROOT).select { |path| Erx::CommandNeeds.reads?(path) }
     paths.to_h { |path| [path, File.binread(File.join(ROOT, path))] }
   end
 
   def found(files) = Erx::CommandNeeds.violations(STACK.merge(files)).map { |violation| [violation.path, violation.line] }
 
-  def command(body, needs: nil)
+  def command(body, needs: nil, apps: nil)
     ["-module(erx_cmd_seeded).\n-erx_command(seeded).\n-erx_usage(\"seeded\").\n",
-     needs && "-erx_needs([#{needs}]).\n", body].join
+     needs && "-erx_needs([#{needs}]).\n", apps && "-erx_needs_apps([#{apps}]).\n", body].join
   end
 
   def test_the_tree_passes_and_its_network_commands_declare_net
@@ -127,5 +127,36 @@ class CommandNeedsTest < Minitest::Test
     other = "%% erx_svc_client:command(<<\"start\">>, L, 0)\n" \
             "run(_, _) -> erx_svc_client:command(<<\"bluetooth\">>, <<>>, 0), erx_svc_client:command(N, <<>>, 0).\n"
     assert_empty found(path => command(other))
+  end
+
+  # The seed of the library rule: newfs_msdos without its -erx_needs_apps, which a
+  # release without FAT's read core and the drives' readers would then run to crash.
+  def test_newfs_msdos_without_its_library_declaration_fails
+    files = tree
+    newfs = 'erlang/apps/erx_shell/src/erx_cmd_newfs_msdos.erl'
+    seeded = files.fetch(newfs).sub(/^-erx_needs_apps\(\[erx_fat, erx_media\]\)\.\n/, '')
+    refute_equal files.fetch(newfs), seeded
+    violations = Erx::CommandNeeds.violations(files.merge(newfs => seeded))
+    assert_equal [newfs, newfs], violations.map(&:path)
+    assert_match(/names erx_fat_format, of erx_shell's optional erx_fat, without -erx_needs_apps\(\[erx_fat\]\)/,
+                 violations.first.to_s)
+  end
+
+  # A module of an application that the command's own application lists as optional
+  # counts, unless it is a service's, which its facet covers; a module of a required
+  # application does not, and neither does a module of an optional one where the
+  # command's application file is not read. A module of erx_shell that is no command
+  # names none.
+  def test_a_module_of_an_optional_application_counts
+    app = { 'erlang/apps/erx_shell/src/erx_shell.app.src' =>
+              "{application, erx_shell,\n [{applications, [erx, erx_fat]},\n  {optional_applications, [erx_fat]}]}.\n",
+            'erlang/apps/erx_fat/src/erx_fat_format.erl' => '', 'erlang/apps/erx/src/erx_bytes.erl' => '' }
+    path = 'erlang/apps/erx_shell/src/erx_cmd_seeded.erl'
+    assert_equal [[path, 4]], found(app.merge(path => command("run(_, _) -> erx_fat_format:layout(1).\n")))
+    assert_empty found(app.merge(path => command("run(_, _) -> erx_fat_format:layout(1).\n", apps: 'erx_fat')))
+    assert_empty found(app.merge(path => command("run(_, _) -> erx_bytes:f().\n")))
+    assert_empty found(path => command("run(_, _) -> erx_fat_format:layout(1).\n"))
+    helper = 'erlang/apps/erx_shell/src/seeded.erl'
+    assert_equal [[helper, 2]], found(app.merge(helper => "-module(seeded).\nf() -> erx_fat_format:layout(1).\n"))
   end
 end

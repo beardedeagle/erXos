@@ -34,6 +34,7 @@ MESSAGE` on standard error, status 1.
 -behaviour(erx_cmd).
 -erx_command(newfs_msdos).
 -erx_usage("newfs_msdos [ -options ] special [disktype]").
+-erx_needs_apps([erx_fat, erx_media]).
 
 -export([run/2, run/3, plan/2, message/2]).
 -export_type([io/0, plan/0, refusal/0]).

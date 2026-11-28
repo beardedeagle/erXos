@@ -588,12 +588,18 @@ to the corpus and follow rc
   build every body through one constructor that does it
   (`erlang/apps/erx_shell/src/erx_shell_eval.erl`).
 * [Medium] shell, the command catalog is read at run time: `erx_shell_namespace:from_applications/1`
-  loads the shell application's modules and reads their `-erx_command`, `-erx_usage` and
-  `-erx_needs` attributes each time `erx_shell:run/2` starts, where the design has a generated,
+  loads the shell application's modules and reads their `-erx_command`, `-erx_usage`,
+  `-erx_needs` and `-erx_needs_apps` attributes each time `erx_shell:run/2` starts, where the design has a generated,
   checked catalog bound to each module's blob hash and republished around code replacement
   ([design-generation.md](design-generation.md#configuration-and-command-catalogs)). A module
   with malformed metadata is left out with a problem that `run/2` drops unshown; the generator
-  should refuse it at build time (`erlang/apps/erx_shell/src/erx_shell_namespace.erl`).
+  should refuse it at build time (`erlang/apps/erx_shell/src/erx_shell_namespace.erl`). The
+  catalog should also derive each command's library applications from its imports and record
+  per release which are absent, deleting `-erx_needs_apps` and its text rule in
+  `tools/lib/erx/command_needs.rb`, which now checks a hand-written declaration.
+* [Low] shell, a command its release cannot run is still listed: `whatis` and the `/bin` export
+  (`erx_shell_namespace:commands/1`) show `newfs_msdos` in the system and app template releases,
+  which refuse it as not available; leave out entries whose `absent` is not empty.
 * [Low] shell, the terminal's table measures a value by its characters (`string:length/1`), so an
   East Asian wide character, which takes two columns, misaligns the rest of its row; measure display
   width from the terminal tables (`erlang/apps/erx_shell/src/erx_render.erl`).

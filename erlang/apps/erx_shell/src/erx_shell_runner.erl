@@ -239,19 +239,23 @@ program(Name, Image, Args, Vars, #{cwd := Cwd} = S) ->
 
 %%% Erlang commands
 
-command(#{name := Name, module := Module, usage := Usage, needs := Needs},
+command(#{name := Name, module := Module, usage := Usage, needs := Needs, absent := Absent},
         Args, Vars, #{cwd := Cwd, facets := Read} = S) ->
     Facets = Read(),
     Ctx0 = #{name => Name, cwd => Cwd, env => Vars,
             stdin => stream(0, S), stdout => stream(1, S), stderr => stream(2, S),
             facets => Facets},
     Ctx = maps:merge(Ctx0, maps:merge(maps:with([run_shell, size], S), job_control(S))),
-    case [Need || Need <- Needs, not is_map_key(Need, Facets)] of
-        [] ->
-            outcome(isolated(fun() -> invoke(Module, Args, Ctx) end), Usage, Ctx);
-        _Missing ->
+    case {Absent, [Need || Need <- Needs, not is_map_key(Need, Facets)]} of
+        {[_ | _], _} ->
+            safe_say(Ctx, [Name, <<": not available in this release: needs ">>,
+                           lists:join(<<", ">>, [atom_to_binary(App) || App <- Absent]), $\n]),
+            <<"not_available">>;
+        {[], [_ | _]} ->
             safe_say(Ctx, [Name, <<": no_facet\n">>]),
-            <<"no_facet">>
+            <<"no_facet">>;
+        {[], []} ->
+            outcome(isolated(fun() -> invoke(Module, Args, Ctx) end), Usage, Ctx)
     end.
 
 %% The job table a command's stop/1 asks, wherever in the line it runs: a

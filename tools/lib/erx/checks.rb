@@ -508,8 +508,9 @@ module Erx
     end
 
     # A command that names a module of a service of the system domain, or a path under
-    # its tree's mount point, declares the service's facet, and erx_shell's other
-    # modules name none (CommandNeeds).
+    # its tree's mount point, declares the service's facet, one that names a module of
+    # an optional library application declares the application, and erx_shell's other
+    # modules name neither (CommandNeeds).
     def check_command_needs(listed)
       sources = listed.select { |relative| CommandNeeds.reads?(relative) && File.file?(File.join(@root, relative)) }
       violations = CommandNeeds.violations(sources.to_h { |relative| [relative, File.binread(File.join(@root, relative))] })
