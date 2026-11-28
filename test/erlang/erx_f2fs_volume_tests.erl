@@ -28,6 +28,8 @@
 -define(CHUNK, 65536).
 -define(FOLD_BYTES, (1 bsl 20)).
 -define(TYPE_MASK, 8#170000).
+%% The checkpoint timer's period in the timer's cases, in milliseconds.
+-define(TIMER_PERIOD, 50).
 
 %%% The device and the window
 
@@ -855,6 +857,78 @@ landings(Writes, Medium) ->
            end,
     [[], Writes] ++ [Writes -- [W] || W <- Writes] ++ [[Torn(W) | Writes -- [W]] || W <- Writes] ++
         [[W || W <- Writes, rand:uniform(2) =:= 1] || _ <- lists:seq(1, 4)].
+
+%%% The checkpoint timer
+
+%% A write no fsync commits is in a checkpoint the timer takes within its
+%% period, and so is a second one made after that checkpoint; once the
+%% epoch is clean the timer writes nothing more ("What is durable when").
+an_unsynced_write_is_in_the_checkpoint_the_timer_takes_test_() ->
+    {timeout, 120,
+     fun() ->
+             {Medium, Path, _Mounted, _File} = writable_file(fun any_size/1),
+             V0 = version(Medium),
+             Old = file_on(Medium, Path),
+             {Volume, Device} = start_timed(Medium, ?TIMER_PERIOD),
+             {ok, Handle} = erx_f2fs:open(node(Volume, Path), ?ERX_P9_O_RDWR, Volume),
+             First = binary:copy(<<16#5a>>, 1000),
+             ?assertEqual({ok, 1000, 0}, erx_f2fs:write(Handle, 0, First, Volume)),
+             After1 = checkpointed(Device, V0 + 2),
+             ?assertEqual(overwritten(Old, 0, First), file_on(After1, Path)),
+             Second = binary:copy(<<16#a5>>, 1000),
+             ?assertEqual({ok, 1000, ?BLOCK}, erx_f2fs:write(Handle, ?BLOCK, Second, Volume)),
+             After2 = checkpointed(Device, V0 + 3),
+             ?assertEqual(overwritten(overwritten(Old, 0, First), ?BLOCK, Second), file_on(After2, Path)),
+             ?assertEqual([], idle_writes(Volume, Device)),
+             stop(Volume)
+     end}.
+
+%% A volume that mounts read-write and is then left idle writes nothing
+%% after its mount checkpoint, however many periods pass.
+an_idle_clean_volume_writes_nothing_test_() ->
+    {timeout, 120,
+     fun() ->
+             {Medium, _Path, _Mounted, _File} = writable_file(fun any_size/1),
+             {Volume, Device} = start_timed(Medium, ?TIMER_PERIOD),
+             {Mounted, _Journal} = gen_server:call(Device, journal),
+             ?assertEqual(version(Medium) + 1, version(Mounted)),
+             ?assertEqual([], idle_writes(Volume, Device)),
+             stop(Volume)
+     end}.
+
+%% A read-write volume over Medium whose checkpoint timer runs every
+%% Period milliseconds, and its device.
+start_timed(Medium, Period) ->
+    Device = recorder(Medium),
+    {ok, Volume} = erx_f2fs_volume:start_link(window_on(Medium, Device),
+                                              #{allowance => ?ALLOWANCE, mode => read_write, period => Period}),
+    {Volume, Device}.
+
+%% The medium once Device's checkpoint version reaches Version, polled
+%% once a timer period for at most 200 periods.
+checkpointed(Device, Version) -> checkpointed(Device, Version, 200).
+
+checkpointed(Device, Version, Polls) ->
+    {Medium, _Journal} = gen_server:call(Device, journal),
+    case version(Medium) of
+        V when V >= Version ->
+            ?assertEqual(Version, V),
+            Medium;
+        V when Polls =:= 0 ->
+            error({no_checkpoint, Version, V});
+        _ ->
+            timer:sleep(?TIMER_PERIOD),
+            checkpointed(Device, Version, Polls - 1)
+    end.
+
+%% What Device records while Volume sits idle for ten timer periods; a
+%% call to the volume after them sees any timer message handled first.
+idle_writes(Volume, Device) ->
+    {_Medium, Before} = gen_server:call(Device, journal),
+    timer:sleep(10 * ?TIMER_PERIOD),
+    _ = sys:get_state(Volume),
+    {_Medium1, After} = gen_server:call(Device, journal),
+    lists:nthtail(length(Before), After).
 
 %%% What a write refuses, cuts and ends
 
