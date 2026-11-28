@@ -28,14 +28,19 @@ log line lands inside it, whatever another writer of the line left unfinished en
 there, and the line ends before the next writer's bytes. The readers skip the empty
 lines this makes.
 
+`announce/0` is a typed set's start (docs/design-bench.md, "The program rows on the
+board"): it writes the same naming line, or the same refusal, in one write, and
+returns. It starts no work, keeps no deadline and asks for no reset: the walk types
+the run at root's command shell and ends the boot.
+
 This is test code: only a test image carries it, and the kernel refuses a test image
 in any build but a development one.
 """.
 
--export([main/0]).
+-export([main/0, announce/0]).
 
 -ifdef(TEST).
--export([run/1, driver_lines/2, naming/1]).
+-export([run/1, announce/1, driver_lines/2, naming/1]).
 -endif.
 
 -define(NAME_DIGITS, 32).
@@ -56,13 +61,26 @@ main() ->
           plan => fun erx_bench_plan:plan/0,
           work => fun work/2}).
 
+-doc "Names the boot as the command line names it, for a typed set's walk.".
+-spec announce() -> ok.
+announce() ->
+    announce(#{argument => init:get_argument(erx_bench_boot), write => fun erx_console:write/1}).
+
+%% The naming line with its effects given, as run/1's: one write and nothing else.
+announce(#{argument := Argument, write := Write}) ->
+    Text = case name(Argument) of
+               {ok, Name} -> naming(Name);
+               error -> ?NO_NAME
+           end,
+    line(Write, Text).
+
 %% The boot with its effects given: argument is init:get_argument/1's answer, write the
 %% console's write, machine erx_machine's request, plan the function that answers the
 %% plan's map and work the function of the plan and the line writer that answers the
 %% guest's lines. The reset is asked however the boot ends, a failure of this process
 %% included.
 run(#{argument := Argument, write := Write, machine := Machine, plan := Plan, work := Work}) ->
-    Line = fun(Text) -> Write([<<"\n">>, Text, <<"\n">>]) end,
+    Line = fun(Text) -> line(Write, Text) end,
     try
         case name(Argument) of
             {ok, Name} -> boot(naming(Name), Line, Plan(), Work);
@@ -71,6 +89,11 @@ run(#{argument := Argument, write := Write, machine := Machine, plan := Plan, wo
     after
         Machine(reset, <<"root">>)
     end,
+    ok.
+
+%% Text as one line in one write that opens and ends with a newline.
+line(Write, Text) ->
+    Write([<<"\n">>, Text, <<"\n">>]),
     ok.
 
 name({ok, [[Value]]}) when length(Value) =:= ?NAME_DIGITS ->

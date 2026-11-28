@@ -167,4 +167,29 @@ class SystemBenchTest < Minitest::Test
       assert Erx::Manifest.admit(source: source, codec: codec, context: context, planner: ManifestContextFixture.accepting_planner), board
     end
   end
+
+  # A typed entry's steps (docs/design-bench.md, "The program rows on the board"): the
+  # line typed and the words the judge holds the run to have one source.
+  def test_a_typed_entrys_steps_and_asked_words_have_one_source
+    name = Erx::BenchLineFuzz::BOARD_NAMES.first
+    steps = Erx::SystemBench.steps('posix', cpus: 4, boot_name: name)
+    assert_equal [Erx::SystemBench::Step.new(after: :session, line: "erx_peer_bench posix 4 #{name}\r")], steps
+    asked = Erx::SystemBench.typed_asked('posix', cpus: 4, boot_name: name)
+    assert_equal steps.first.line.chomp("\r").split.drop(1), asked.arguments
+    assert_equal [[0, 3]], asked.pairs
+    erl = Erx::SystemBench.steps('erl-rate', cpus: 4, boot_name: name).map { |step| [step.after, step.line] }
+    assert_equal [[:session, "erl\r"], [:erlang, "erx_erl_bench:main([\"erl-rate\",\"#{name}\"]).\r"]], erl
+    %w[posix erl erl-rate].each do |benchmark|
+      Erx::SystemBench.steps(benchmark, cpus: 4, boot_name: name).each { |step| assert_operator step.line.bytesize, :<=, 71 }
+    end
+    [name.upcase, name[1..], "#{name} x", nil].each do |bad|
+      assert_raises(Erx::Error) { Erx::SystemBench.steps('posix', cpus: 4, boot_name: bad) }
+    end
+    assert_raises(Erx::Error) { Erx::SystemBench.steps('blk', cpus: 4, boot_name: name) }
+  end
+
+  def test_a_typed_set_starts_only_the_announcement
+    assert_equal %w[erx.arg=-pa erx.arg=/test/bench erx.arg=-run erx.arg=erx_bench_boot erx.arg=announce],
+                 Erx::SystemBench.start_words(Erx::SystemBench::TYPED_START_WORDS)
+  end
 end

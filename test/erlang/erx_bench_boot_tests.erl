@@ -52,6 +52,28 @@ a_value_that_is_no_name_starts_no_work_and_resets_test_() ->
      || Argument <- [{ok, [[lists:sublist(?NAME, 31)]]}, {ok, [[string:uppercase(?NAME)]]},
                      {ok, [[?NAME], [?NAME]]}, {ok, [[?NAME, ?NAME]]}, error]].
 
+%% A typed set's start writes the naming line, or the refusal, in one write and asks the
+%% machine nothing: the walk ends the boot.
+announce(Argument) ->
+    Case = self(),
+    erx_bench_boot:announce(#{argument => Argument,
+                              write => fun(Bytes) -> Case ! {write, iolist_to_binary(Bytes)}, ok end,
+                              machine => fun(End, Principal) -> Case ! {machine, End, Principal}, ok end,
+                              plan => fun() -> #{deadline_ms => 60000} end,
+                              work => fun(_, _) -> Case ! work_started, [] end}).
+
+%% Every message the stand-ins sent within a short wait.
+sent() ->
+    receive Message -> [Message | sent()] after 200 -> [] end.
+
+announce_writes_the_naming_line_once_and_asks_no_reset_test() ->
+    ok = announce({ok, [[?NAME]]}),
+    ?assertEqual([line(?NAMING)], sent()).
+
+announce_of_no_name_writes_the_refusal_test() ->
+    ok = announce({ok, [[lists:sublist(?NAME, 31)]]}),
+    ?assertEqual([line(<<"erx: bench: no boot name">>)], sent()).
+
 a_work_that_never_answers_meets_the_deadline_test() ->
     Work = fun(_, _) -> receive never -> [] end end,
     ok = boot({ok, [[?NAME]]}, Work, 1000),

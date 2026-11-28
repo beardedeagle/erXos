@@ -574,7 +574,7 @@ ERLANG
     # Answers the image (ProductionImage's built image) and each program as
     # NativeRoot#build_task_receipted gives it, by name.
     def test_image(root:, runner:, compiler:, linker:, machine:, fiasco:, build:, programs:, manifest_source:,
-                   domains: [], flags: [])
+                   domains: [], flags: [], added: nil)
       runtime = NativeRuntime.new(root: root, runner: runner, compiler: compiler, linker: linker, fiasco: fiasco,
                                   platform: machine.platform)
       directory = ProductionImage.clear_directory(root: root, path: File.join(build, 'image'))
@@ -591,8 +591,10 @@ ERLANG
       end
       codec = ABI::Codec.new(ABI::Generator.plan(root: root).schema)
       added = ProductionImage::Added.new(
-        entries: linked.map { |name, program| ProductionImage.program_entry(name, program, codec: codec) }.freeze,
-        inputs: linked.values.flat_map { |program| program.fetch(:inputs) }.uniq.freeze, imports: {}.freeze
+        entries: [*linked.map { |name, program| ProductionImage.program_entry(name, program, codec: codec) },
+                  *added&.entries].freeze,
+        inputs: [*linked.values.flat_map { |program| program.fetch(:inputs) }, *added&.inputs].uniq.freeze,
+        imports: {}.freeze
       )
       built = ProductionImage.new(root: root, runner: runner, compiler: compiler, linker: linker, machine: machine,
                                   fiasco: fiasco, runtime: runtime)

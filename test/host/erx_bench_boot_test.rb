@@ -21,10 +21,13 @@ class ErxBenchBootTest < Minitest::Test
   RESET = 'Machine(reset, <<"root">>)'
   WHOLE = 'Write([<<"\n">>, Text, <<"\n">>])'
   DEADLINE = 'after Deadline ->'
+  ANNOUNCED = 'announce(#{argument := Argument, write := Write}) ->'
   NAMED = 'a_named_boot_writes_each_line_whole_and_resets_as_root_test'
   SEEDS = {
     'the reset asked as off' => [RESET, 'Machine(off, <<"root">>)', NAMED],
     'a line written in two calls' => [WHOLE, 'Write([<<"\n">>, Text]), Write(<<"\n">>)', NAMED],
+    'announce built on the boot path' => [ANNOUNCED, "announce(Map) -> _ = fun announce_old/1, run(Map).\nannounce_old(\#{argument := Argument, write := Write}) ->",
+                                           'announce_writes_the_naming_line_once_and_asks_no_reset_test'],
     "the deadline's timer not started" => [DEADLINE, 'after max(Deadline, infinity) ->', 'a_work_that_never_answers_meets_the_deadline_test']
   }.freeze
 

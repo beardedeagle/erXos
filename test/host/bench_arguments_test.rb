@@ -85,7 +85,6 @@ class BenchArgumentsTest < Minitest::Test
 
   def test_a_peer_run_is_asked_the_words_of_its_line
     assert_equal %w[posix 4], Erx::PeerBench.asked('posix', cpus: 4, clock: 'counter').arguments
-    assert_equal ['posix', '4', NAME], Erx::PeerBench.asked('posix', cpus: 4, clock: 'counter', boot_name: NAME).arguments
     assert_equal %w[wake], Erx::PeerBench.asked('wake', cpus: 4, clock: 'counter').arguments
   end
 end

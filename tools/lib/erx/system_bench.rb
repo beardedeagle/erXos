@@ -19,6 +19,8 @@ require_relative 'production_image'
 require_relative 'runner'
 require_relative 'runtime'
 require_relative 'blk_bench'
+require_relative 'peer_bench'
+require_relative 'posix_bench'
 
 module Erx
   # The system set (docs/design-bench.md, "The system set"): a benchmark that needs the
@@ -39,6 +41,18 @@ module Erx
     STARTER = 'erx_bench_boot'
     PLAN = 'erx_bench_plan'
     START_WORDS = ['-pa', GUEST_PATH, '-run', STARTER, 'main'].freeze
+    # A typed set's image only names its boot; the walk types the run at root's command
+    # shell (docs/design-bench.md, "The program rows on the board").
+    TYPED_START_WORDS = ['-pa', GUEST_PATH, '-run', STARTER, 'announce'].freeze
+    # The typed benchmarks this tree builds: rate joins when erx_peer_bench runs it, and
+    # erl and erl-rate when bench/erx_erl_bench.erl exists; steps already knows all four.
+    TYPED = %w[posix].freeze
+    # A step a typed entry's walk types: line, ending with a carriage return, once it has
+    # read the banner after names, the session's command shell's or the Erlang shell's.
+    Step = Data.define(:after, :line)
+    STEP_BANNERS = %i[session erlang].freeze
+    RUN_LINE_BYTES = 70
+    BOOT_NAME = /\A[0-9a-f]{32}\z/
     REFUSED = 'a system set runs test code, which only a development test image carries'
     # A benchmark the system set runs: the module that owns its cells (asked, arguments,
     # its driver prefix and its deadline), its guests under bench/ in load order, and the
@@ -54,6 +68,43 @@ module Erx
 
     def declarations = { BlkBench::BENCHMARK => Declared.new(owner: BlkBench, guests: BlkBench::MODULES, node: BlkBench::NODE_NAME) }.freeze
 
+    def typed?(name) = TYPED.include?(name)
+
+    # The words a typed entry's run is given, the QEMU boot's (PeerBench.arguments) with
+    # the entry's name last: the one source of the line typed and of what the judge holds
+    # the run's CLOCK line to.
+    def typed_arguments(name, cpus:, boot_name:)
+      raise Error, "bench: #{boot_name.inspect} is not a boot's name" unless BOOT_NAME.match?(boot_name.to_s)
+
+      case name
+      in 'posix' | 'rate' then [*PeerBench.arguments(name, cpus: cpus), boot_name]
+      in 'erl' | 'erl-rate' then [name, boot_name]
+      else raise Error, "bench: #{name} is not a typed benchmark"
+      end
+    end
+
+    # What a typed entry of name asks of its boot: the run's cells and its words.
+    def typed_asked(name, cpus:, boot_name:)
+      PeerBench.asked(name, cpus: cpus, clock: 'counter')
+               .with(arguments: typed_arguments(name, cpus: cpus, boot_name: boot_name))
+    end
+
+    # A typed entry's steps, a pure function of the benchmark, the board's CPU count and
+    # the queue's own name for the entry, never bytes read from the board.
+    def steps(name, cpus:, boot_name:)
+      words = typed_arguments(name, cpus: cpus, boot_name: boot_name)
+      lines = if name.start_with?('erl')
+                [[:session, 'erl'], [:erlang, "erx_erl_bench:main(#{JSON.generate(words)})."]]
+              else
+                [[:session, [PosixBench::PROGRAM, *words].join(' ')]]
+              end
+      lines.map do |after, text|
+        raise Error, "bench: #{name}'s run line is longer than #{RUN_LINE_BYTES} bytes" if text.bytesize > RUN_LINE_BYTES
+
+        Step.new(after: after, line: "#{text}\r")
+      end.freeze
+    end
+
     # What a system set of name asks of its boots.
     def asked(name) = declared(name).owner.asked
 
@@ -61,7 +112,7 @@ module Erx
     def deadline_seconds(name) = declared(name).owner::ERPC_SECONDS
 
     # The start words as the set's kernel command line carries them.
-    def start_words = START_WORDS.map { |word| "#{NativeBench::NAME_WORD}#{word}" }.freeze
+    def start_words(words = START_WORDS) = words.map { |word| "#{NativeBench::NAME_WORD}#{word}" }.freeze
 
     # erx_bench_plan's source for name at what asked asks: one function that returns the
     # plan's data, ASCII and generated, never checked in.
@@ -103,7 +154,8 @@ module Erx
 
     class Sets
       def initialize(root:, platform:, runner: Runner.new(owner_root: root, log_dir: File.join(root, 'build/logs')),
-                     compiler: ENV.fetch('ERX_CLANG', ''), linker: ENV.fetch('ERX_LLD', ''), kernel_words: [])
+                     compiler: ENV.fetch('ERX_CLANG', ''), linker: ENV.fetch('ERX_LLD', ''), kernel_words: [],
+                     start_words: SystemBench.start_words)
         raise Error, "bench: #{platform.name} boots no boot partition" unless BootPartition.boot_partition_medium?(platform)
 
         @root = File.expand_path(root)
@@ -111,7 +163,7 @@ module Erx
         @runner = runner
         @compiler = compiler
         @linker = linker
-        @words = [*KernelWords.bench(kernel_words), *SystemBench.start_words].freeze
+        @words = [*KernelWords.bench(kernel_words), *start_words].freeze
       end
 
       def call(name, jobs: 4)
@@ -138,12 +190,16 @@ module Erx
         File.write(plan, SystemBench.plan_source(name))
         sources = [*[STARTER, *SystemBench.declared(name).guests].map { |module_name| File.join(@root, 'bench', "#{module_name}.erl") }, plan]
         codec = ABI::Codec.new(ABI::Generator.plan(root: @root).schema)
-        entries = sources.map { |source| entry(compile(code, source), source, codec) }
-        added = ProductionImage::Added.new(entries: entries.map(&:first), inputs: entries.flat_map(&:last), imports: {})
+        added = entries(code, sources, codec)
         machine = ProductionImage::Machine.development(@platform)
         ProductionImage.new(root: @root, runner: @runner, compiler: @compiler, linker: @linker, machine: machine, fiasco: fiasco)
                        .build_test_image(directory: ProductionImage.clear_directory(root: @root, path: File.join(build, 'image')),
                                          added: added)
+      end
+
+      def entries(code, sources, codec)
+        entries = sources.map { |source| entry(compile(code, source), source, codec) }
+        ProductionImage::Added.new(entries: entries.map(&:first), inputs: entries.flat_map(&:last), imports: {})
       end
 
       def entry(beam, source, codec)
@@ -168,6 +224,30 @@ module Erx
       end
 
       def reference(path) = { 'path' => path.delete_prefix("#{@root}/"), 'sha256' => Digest::SHA256.file(path).hexdigest }
+    end
+
+    # A typed set: the posix image of docs/design-bench.md, "How erXos runs the program",
+    # built through PosixBench for the board's platform with erx_bench_boot added under
+    # GUEST_PATH, laid out as a system set is, its line starting only announce/0. One set
+    # serves every typed benchmark; the walk types the one it runs.
+    class TypedSets < Sets
+      def initialize(**options) = super(**options, start_words: SystemBench.start_words(TYPED_START_WORDS))
+
+      def call(name, jobs: 4)
+        raise Error, "bench: #{name} is not a typed benchmark" unless SystemBench.typed?(name)
+
+        build = File.join(@root, 'build', "typed-bench-#{@platform.name}")
+        code = OutputDirectory.prepare(root: @root, path: ProductionImage.clear_directory(root: @root, path: File.join(build, 'code')))
+        added = entries(code, [File.join(@root, 'bench', "#{STARTER}.erl")], ABI::Codec.new(ABI::Generator.plan(root: @root).schema))
+        built = PosixBench.build(root: @root, runner: @runner, compiler: @compiler, linker: @linker, platform: @platform,
+                                 accel: 'native', added: added)
+        directory = OutputDirectory.fresh(root: @root, path: File.join(@root, NativeBench::BoardSets::DIRECTORY, 'typed'))
+        set = BootPartition.lay_out_set(root: @root, runner: @runner, platform: @platform, build_kind: BuildKind::DEVELOPMENT,
+                                        bootable: built.fetch(:built).single, directory: directory, compiler: @compiler,
+                                        linker: @linker, kernel_words: @words)
+        Laid.new(set: set, image: built.fetch(:built), deadline_seconds: PeerBench.run_deadline('native'), root_flags: nil,
+                 image_beams: { STARTER => Digest::SHA256.file(File.join(code, "#{STARTER}.beam")).hexdigest })
+      end
     end
   end
 end

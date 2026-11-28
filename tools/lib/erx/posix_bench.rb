@@ -81,14 +81,15 @@ module Erx
     # Builds the image under OUTPUT on platform for runs under accel, with Fiasco as last
     # built. Answers the built image, its machine and manifest, and the program's flags,
     # SHA-256 and compiler (PeerBench.compiler_version, as Linux's record names it).
-    def build(root:, runner:, compiler:, linker:, platform:, accel:, seeded: [])
+    def build(root:, runner:, compiler:, linker:, platform:, accel:, seeded: [], added: nil)
       named = PeerBench.compiler_version(runner, compiler)
       on = machine(platform)
       source = manifest(platform.manifest_source(root))
       built, programs = Programs.test_image(root: root, runner: runner, compiler: compiler, linker: linker, machine: on,
                                             fiasco: Fiasco.new(root: root, runner: runner, compiler: compiler),
                                             build: File.join(root, OUTPUT), programs: { PROGRAM => PeerBench::SOURCE },
-                                            manifest_source: source, flags: flags(accel: accel, seeded: seeded))
+                                            manifest_source: source, flags: flags(accel: accel, seeded: seeded),
+                                            added: added)
       { built: built, machine: on, manifest: source, flags: flags(accel: accel, seeded: seeded),
         program_sha256: Digest::SHA256.file(programs.fetch(PROGRAM).fetch(:program)).hexdigest,
         compiler: named }.freeze
