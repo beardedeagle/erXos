@@ -68,6 +68,14 @@ goes to the document of the subsystem its component pointer names.
 
 ## Bugs by subsystem
 
+* [High] bench, the `blk` system set under QEMU `raspi4b` TCG (`bench/erx_bench_boot.erl`,
+  `tools/erx bench blk --platform raspi4b`): the system domain's ERTS ends the machine with
+  `eheap_alloc: Cannot allocate 212907632 bytes of memory (of type "heap")` at 928 s uptime,
+  about 890 s after the benchmark stopped `erx_lfs_sup`, before any answer line; the same set
+  under the release watchdog defaults missed a pet at 405 s instead. Which system-domain
+  process grows a 200 MiB heap is not yet read; the shell-driven run of the same benchmark
+  finished in 345 s. Logs: `~/erxos-history/bench/blk-2026-11-28/qemu-raspi4b-tcg-system-oom-serial.log.gz`
+  and `qemu-raspi4b-tcg-pet-missed-serial.log.gz` beside it.
 * [Runtime](docs/todo-runtime.md#bugs-by-subsystem): ERTS and OTP, musl and the C library seam, the device NIF, time, tracing, crypto and the runtime build.
   187 items (2 High, 91 Medium, 94 Low).
 * [erXos's kernel](docs/todo-kernel.md#bugs-by-subsystem): erXos's own kernel (Phase 2, Track K): the C17 cores, the chokepoint checks, the scheduler and the kernel ABI generator.
