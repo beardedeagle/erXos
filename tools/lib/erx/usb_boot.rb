@@ -105,7 +105,12 @@ module Erx
                       restart: { 'restarted' => '-restart-domain', 'described' => '-restart-described',
                                  'followed' => '-restart-followed' },
                       second: { 'typed' => '-restart-second-key' } }.freeze
-    SIDE_CELLS = [*[*STAGES, *STICK_STAGES, *HOST_STAGES].map { |stage| "-#{stage}" },
+    # The off boot's cells: the off line's stages, then those the harness reads after the
+    # machine has powered off.
+    OFF_STAGES = %w[off_mounted off_written].freeze
+    OFF_HOST_STAGES = %w[off_ended off_froze off_clean off_verified off_extracted].freeze
+    OFF_SIDES = OFF_STAGES.to_h { |stage| [stage, "-#{stage}"] }.freeze
+    SIDE_CELLS = [*[*STAGES, *STICK_STAGES, *HOST_STAGES, *OFF_STAGES, *OFF_HOST_STAGES].map { |stage| "-#{stage}" },
                   *RESTART_SIDES.values.flat_map(&:values)].freeze
     # The stick boot's cells, by the stage of its answers each is.
     STAGE_SIDES = [*STAGES, *STICK_STAGES].to_h { |stage| [stage, "-#{stage}"] }.freeze
@@ -125,18 +130,26 @@ module Erx
       WRITE_SECTORS = 4
       WRITE_TEXT = 'erxos usb write!'
       VOLUME_START = 2048
-      # 40 MiB, which FAT32 of 512-byte clusters fills with at least FAT32's minimum of
-      # 65,525 clusters (FatVolume::FAT32_MIN), a little over 32 MiB with the FATs.
-      VOLUME_SECTORS = 81_920
-      SECTORS = VOLUME_START + VOLUME_SECTORS
       FILE = 'hello.txt'
       FILE_TEXT = "erxos usb stick file\n"
-      # The MBR type of a FAT32 volume addressed by LBA.
-      FAT32_LBA = 0x0c
       # The unit save_sparse skips: a run of this many zero bytes is left a hole.
       ZERO_RUN = 65_536
-      # The clean bit of FAT32's entry 1, which fsimg's volumes and the FAT server's share.
-      CLEAN_BIT = 0x0800_0000
+
+      # A stick's one volume: fsimg's format and cluster size for it, its sectors, its MBR
+      # type (addressed by LBA), and the clean bit of FAT entry 1 with the entry's pack
+      # directive, the bit the volume clears at its first change and sets again only at
+      # its finish (erx_fat_alloc).
+      Layout = Data.define(:format, :cluster, :sectors, :mbr_type, :entry, :clean_bit) do
+        def entry_bytes = [0].pack(entry).bytesize
+        def image_sectors = VOLUME_START + sectors
+      end
+      # 40 MiB, which FAT32 of 512-byte clusters fills with at least FAT32's minimum of
+      # 65,525 clusters (FatVolume::FAT32_MIN), a little over 32 MiB with the FATs, the
+      # format real sticks carry; the clean bit is bit 27 of the entry's 32.
+      FAT32 = Layout.new(format: 'fat32', cluster: 512, sectors: 81_920, mbr_type: 0x0c, entry: 'V', clean_bit: 1 << 27)
+      # Every boot's stick is FAT32.
+      VOLUME_SECTORS = FAT32.sectors
+      SECTORS = FAT32.image_sectors
 
       module_function
 
@@ -146,39 +159,40 @@ module Erx
         (line * ((SECTOR / line.bytesize) + 1)).byteslice(0, SECTOR)
       end
 
-      # Sector 0: the MBR, its one entry the volume's, with no CHS address. Pure.
-      def mbr
-        entry = [0, 0, 0, 0, FAT32_LBA, 0, 0, 0, VOLUME_START, VOLUME_SECTORS].pack('C8V2')
+      # Sector 0: the MBR, its one entry layout's volume, with no CHS address. Pure.
+      def mbr(layout: FAT32)
+        entry = [0, 0, 0, 0, layout.mbr_type, 0, 0, 0, VOLUME_START, layout.sectors].pack('C8V2')
         ("\0" * 446) + entry + ("\0" * 48) + "\x55\xAA".b
       end
 
       # The first READ sectors: the MBR, then a line a sector. Pure.
-      def head = [mbr, *(1...READ).map { |number| sector(number) }].join.b
+      def head(layout: FAT32) = [mbr(layout: layout), *(1...READ).map { |number| sector(number) }].join.b
 
       # The whole image around the volume's bytes, as the harness writes it. Pure.
-      def image(volume)
-        raise Error, "the stick's volume is #{volume.bytesize} bytes, not #{VOLUME_SECTORS * SECTOR}" unless
-          volume.bytesize == VOLUME_SECTORS * SECTOR
+      def image(volume, layout: FAT32)
+        raise Error, "the stick's volume is #{volume.bytesize} bytes, not #{layout.sectors * SECTOR}" unless
+          volume.bytesize == layout.sectors * SECTOR
 
-        head.ljust(VOLUME_START * SECTOR, "\0") + volume.b
+        head(layout: layout).ljust(VOLUME_START * SECTOR, "\0") + volume.b
       end
 
-      # What fsimg is given to create the volume file: a FAT32 volume of VOLUME_SECTORS
-      # sectors in 512-byte clusters, labelled ERXOS. Pure.
-      def format_arguments(volume)
-        ['cW', '-f', volume, '-F', 'fat32', '-s', (VOLUME_SECTORS * SECTOR).to_s, '-L', 'ERXOS',
-         '-o', 'cluster=512', *FatVolume::FSIMG_EPOCH]
+      # What fsimg is given to create a layout volume file: layout's format, sectors and
+      # cluster size, labelled ERXOS. Pure.
+      def format_arguments(volume, layout: FAT32)
+        ['cW', '-f', volume, '-F', layout.format, '-s', (layout.sectors * SECTOR).to_s, '-L', 'ERXOS',
+         '-o', "cluster=#{layout.cluster}", *FatVolume::FSIMG_EPOCH]
       end
 
-      # Writes the image at path; the volume's tree and its image lie beside it.
-      def write(path, root:, runner:)
+      # Writes the image of a layout volume at path; the volume's tree and its image lie
+      # beside it.
+      def write(path, root:, runner:, layout: FAT32)
         tree = File.join(File.dirname(path), 'stick-tree')
         volume = File.join(File.dirname(path), 'stick-volume.img')
         FileUtils.mkdir_p(tree)
         File.binwrite(File.join(tree, FILE), FILE_TEXT)
-        runner.run([Fsimg.checked(root: root, runner: runner), *format_arguments(volume), '-C', tree, '.'],
+        runner.run([Fsimg.checked(root: root, runner: runner), *format_arguments(volume, layout: layout), '-C', tree, '.'],
                    name: 'usb-stick-volume', deadline: 60)
-        save_sparse(path, image(BoundedFile.read(volume, maximum: VOLUME_SECTORS * SECTOR)))
+        save_sparse(path, image(BoundedFile.read(volume, maximum: layout.sectors * SECTOR), layout: layout))
       end
 
       # Writes bytes at path, seeking over each ZERO_RUN-byte run of zeros so the file
@@ -208,29 +222,32 @@ module Erx
       # the third line wrote it. Pure.
       def persisted?(bytes) = bytes.b.byteslice(WRITE_SECTOR * SECTOR, WRITE_SECTORS * SECTOR) == written
 
-      # Whether every FAT copy of the image's FAT32 volume holds the clean bit, bit 27 of
-      # FAT entry 1, which the volume clears at its first change and sets again only at its
-      # finish (erx_media_volume). Pure.
-      def clean?(bytes)
-        volume = bytes.b.byteslice(VOLUME_START * SECTOR, VOLUME_SECTORS * SECTOR)
-        return false unless volume&.bytesize == VOLUME_SECTORS * SECTOR
+      # Whether every FAT copy of the image's layout volume holds layout's clean bit in FAT
+      # entry 1, which the volume clears at its first change and sets again only at its
+      # finish (erx_media_volume). A FAT's size is the BPB's 16-bit count, or, where that
+      # is 0, as on FAT32, its 32-bit one. Pure.
+      def clean?(bytes, layout: FAT32)
+        volume = bytes.b.byteslice(VOLUME_START * SECTOR, layout.sectors * SECTOR)
+        return false unless volume&.bytesize == layout.sectors * SECTOR
 
-        reserved, copies, fat16_sectors, fat_sectors = volume.unpack('@14v C @22v @36V')
-        entries = (0...copies).map { |copy| ((reserved + (copy * fat_sectors)) * SECTOR) + 4 }
-        reserved.positive? && copies.positive? && fat16_sectors.zero? && fat_sectors.positive? && entries.all? do |at|
-          at + 4 <= volume.bytesize && (volume.byteslice(at, 4).unpack1('V') & CLEAN_BIT) != 0
+        reserved, copies, short_sectors, long_sectors = volume.unpack('@14v C @22v @36V')
+        fat_sectors = short_sectors.zero? ? long_sectors : short_sectors
+        width = layout.entry_bytes
+        entries = (0...copies).map { |copy| ((reserved + (copy * fat_sectors)) * SECTOR) + width }
+        reserved.positive? && copies.positive? && entries.all? do |at|
+          at + width <= volume.bytesize && (volume.byteslice(at, width).unpack1(layout.entry) & layout.clean_bit) != 0
         end
       end
 
-      # The effect step after a boot: fsimg verifies the volume inside the image at path,
-      # sliced at VOLUME_START, and extracts it into stick-extracted beside it; the host's
-      # BSD checker gives its opinion of the volume, cut out as stick-after.img beside it.
-      # Returns whether it verified, the tree it extracted (tree_of), or nil when the
-      # extraction failed, and the checker's verdict (FatSecondOpinion.check), which the
-      # harness notes and which passes or fails nothing.
-      def check(path, root:, runner:)
+      # The effect step after a boot: fsimg verifies the layout volume inside the image at
+      # path, sliced at VOLUME_START, and extracts it into stick-extracted beside it; the
+      # host's BSD checker gives its opinion of the volume, cut out as stick-after.img
+      # beside it. Returns whether it verified, the tree it extracted (tree_of), or nil
+      # when the extraction failed, and the checker's verdict (FatSecondOpinion.check),
+      # which the harness notes and which passes or fails nothing.
+      def check(path, root:, runner:, layout: FAT32)
         fsimg = Fsimg.checked(root: root, runner: runner)
-        slice = ['-f', path, "--offset=#{VOLUME_START * SECTOR}", "--length=#{VOLUME_SECTORS * SECTOR}"]
+        slice = ['-f', path, "--offset=#{VOLUME_START * SECTOR}", "--length=#{layout.sectors * SECTOR}"]
         verified = succeeded { runner.run([fsimg, 'W', '-d', *slice], name: 'usb-stick-verify', deadline: 60) }
         into = File.join(File.dirname(path), 'stick-extracted')
         FileUtils.rm_rf(into)
@@ -239,7 +256,7 @@ module Erx
           runner.run([fsimg, 'x', '-E', *slice, '-C', into], name: 'usb-stick-extract', deadline: 60)
         end
         after = File.join(File.dirname(path), 'stick-after.img')
-        save_sparse(after, BoundedFile.read(path, maximum: SECTORS * SECTOR).byteslice(VOLUME_START * SECTOR, VOLUME_SECTORS * SECTOR) || '')
+        save_sparse(after, BoundedFile.read(path, maximum: layout.image_sectors * SECTOR).byteslice(VOLUME_START * SECTOR, layout.sectors * SECTOR) || '')
         { verified: verified, tree: extracted ? tree_of(into) : nil, second: FatSecondOpinion.check(after) }
       end
 
@@ -479,11 +496,11 @@ MEDIA_BODY = [
     ].join(',').freeze
 
     # The body of the fun the fourth line runs first, in root's session: RC_STEPS in
-    # order, each line through erx_shell_script:run/2, the command shell's own evaluator,
-    # with its output collected from a terminal descriptor (RtRc); a step's stage passes
-    # when its output holds (RtHolds).
-    def self.rc_body(volume: STICK_VOLUME)
-      steps = RC_STEPS.each_with_index.map { |step, index| [step, "RtS#{index}"] }
+    # order, or the steps given, each line through erx_shell_script:run/2, the command
+    # shell's own evaluator, with its output collected from a terminal descriptor (RtRc);
+    # a step's stage passes when its output holds (RtHolds).
+    def self.rc_body(volume: STICK_VOLUME, steps: RC_STEPS)
+      steps = steps.each_with_index.map { |step, index| [step, "RtS#{index}"] }
       [
         # RtRc(Line): how Line ended and what it wrote to descriptors 1 and 2, a terminal
         # that holds no size, so ls writes the width FreeBSD's default gives.
@@ -555,6 +572,52 @@ MEDIA_BODY = [
       'EjOut=iolist_to_binary(io_lib:format("~0kP",[EjAnswer,40]))',
       'binary:part(EjOut,0,min(byte_size(EjOut),1000))'
     ].join(',').freeze
+
+    # The off boot's stick and what its lines leave on it. Root's session writes OFF_FILE
+    # with OFF_STEPS and nothing syncs it; then the system's shell runs `halt`
+    # (OFF_HALT), the machine's ordered end, whose freeze finishes every mounted volume
+    # (docs/design-system.md, "Shutting down", step 2; docs/design-drives.md, "The ordered
+    # end"). The host reads the volume back (off_host_passed): only that finish leaves
+    # the file on it and the clean bit set.
+    OFF_STICK = Stick::FAT32
+    OFF_FILE = 'off.txt'
+    OFF_TEXT = "written before the off\n"
+    OFF_STEPS = [RcStep.new(stage: 'off_written', template: "echo #{OFF_TEXT.chomp} > %<v>s/#{OFF_FILE} && cat %<v>s/#{OFF_FILE}",
+                            exact: OFF_TEXT, has: [], lacks: [])].freeze
+    OFF_TREE = { Stick::FILE => Stick::FILE_TEXT.b, OFF_FILE => OFF_TEXT.b }.freeze
+
+    # The body of the fun the off line runs first, in root's session: whether the stick's
+    # volume serves Stick::FILE within 50 s, polled every 200 ms, as the medium's path
+    # from the stick to the session takes a while after the boot.
+    def self.mounted_body(volume: STICK_VOLUME) = [
+      "MtUntil=fun MtU(0)->false;MtU(MtK)->case file:read_file(#{chars("#{volume}/#{Stick::FILE}")}) of " \
+      "{ok,<<#{Stick::FILE_TEXT.bytes.join(',')}>>}->true;_->timer:sleep(200),MtU(MtK-1) end end",
+      'MtAnswer={[{off_mounted,MtUntil(250)}],[]}',
+      'MtText=iolist_to_binary(io_lib:format("~0kP",[MtAnswer,40]))',
+      'binary:part(MtText,0,min(byte_size(MtText),1000))'
+    ].join(',').freeze
+
+    # The system's shell's `halt`, typed at the system domain's Erlang shell and run by the
+    # command shell's own evaluator, as the system's command shell runs it: a write of
+    # `off` to /svc/machine/ctl, which reaches the coordinator (erx_cmd_reboot,
+    # erx_machine_fs). It never returns: the end ends the shell too.
+    OFF_HALT = 'erx_shell_script:run(<<"halt">>,#{fds=>#{0=>null,1=>{tty,fun(_)->ok end},2=>{tty,fun(_)->ok end}}}).' \
+               "\r"
+
+    # The host stages of the off boot, from the image's bytes, the console's text and
+    # Stick.check's answer: the end logged as root's power-off and no crash frame
+    # (off_ended), the media service's durability facet frozen (off_froze), and the volume
+    # clean, verified and holding OFF_TREE exactly. Pure.
+    def self.off_host_passed(image:, console:, checked:)
+      { 'off_ended' => console.b.match?(SessionDomain::MACHINE_END_LOG.fetch('halt')) &&
+                       CrashFrame.read(console.b).status == :absent,
+        'off_froze' => console.b.match?(OFF_FROZE),
+        'off_clean' => Stick.clean?(image, layout: OFF_STICK), 'off_verified' => checked.fetch(:verified),
+        'off_extracted' => checked.fetch(:tree) == OFF_TREE }.filter_map { |stage, passed| stage if passed }
+    end
+    # The coordinator's line for the media service's durability facet that froze
+    # (erx_machine:outcome/2).
+    OFF_FROZE = /durability froze/n
 
     # text, UTF-8, as an Erlang string written as the list of its characters' code
     # points, which Erlang reads as that string whatever the text holds. Pure.
@@ -648,6 +711,12 @@ MEDIA_BODY = [
     # The line printing, tagged tag, each call's answer.
     private_class_method def self.calls_line(tag, calls) =
       "io:format(\"~0kp~n\",[{#{tag},#{calls.map { |node, body| "UbAt(#{node},fun()->#{body} end)" }.join(',')}}]).\r".freeze
+
+    # The off line's calls, both in root's session: the wait for the volume, then the
+    # write with no sync.
+    OFF_CALLS = [[ROOT_NODE, mounted_body], [ROOT_NODE, rc_body(steps: OFF_STEPS)]].freeze
+    OFF_SECONDS = (OFF_CALLS.size * AT_SECONDS) + 10
+    def self.off_line = calls_line('usb_off', OFF_CALLS)
 
     # The fifth binds UbBots, the functions running before the stick is unplugged, which
     # the sixth waits on.
@@ -761,19 +830,36 @@ MEDIA_BODY = [
          verify: answer('usb_retyped', sides: RESTART_SIDES.fetch(:second), side: side, note: note) }.freeze].freeze
     end
 
-    # The two boots of each cell: the stick's, whose USB domain is never restarted, and the
-    # restart cell's, which allows it one restart. Each names its directories' suffix, its
-    # manifest's restarts, its checkpoints and whether the harness reads the stick back.
-    Boot = Data.define(:suffix, :restarts, :checkpoints, :reads_stick)
-    BOOTS = [Boot.new(suffix: '', restarts: 0, checkpoints: method(:checkpoints), reads_stick: true),
-             Boot.new(suffix: '-restart', restarts: 1, checkpoints: method(:restart_checkpoints), reads_stick: false)].freeze
+    # The off boot's checkpoints: first_key's, then the off line, after whose answer the
+    # system's shell's `halt` is typed, and the machine's end: its console line, within
+    # SessionDomain's deadline for it, once the guest powers off. The off line's stages are
+    # reported through side as OFF_SIDES names them, and its text through note.
+    def self.off_checkpoints(points, socket:, side:, note:)
+      [*first_key(points, socket: socket, sides: {}, side: side, note: note, next_line: off_line),
+       { name: 'usb-off', pattern: /\A#{PcieDomain::PROMPT}\{usb_off,/n, seconds: OFF_SECONDS,
+         verify: answer('usb_off', sides: OFF_SIDES, side: side, note: note), type: OFF_HALT }.freeze,
+       SessionDomain.machine_end_point('halt')].freeze
+    end
+
+    # The three boots of each cell: the stick's, whose USB domain is never restarted; the
+    # restart cell's, which allows it one restart; and the off boot's, the stick's manifest
+    # over a FAT32 stick. Each names its directories' suffix, its manifest from
+    # manifest_source's text, its checkpoints, its stick's layout and the host stages it
+    # reads back after the boot (host_passed, off_host_passed), or nil for none.
+    Boot = Data.define(:suffix, :manifest, :checkpoints, :stick, :host)
+    BOOTS = [Boot.new(suffix: '', manifest: ->(source) { manifest(source) }, checkpoints: method(:checkpoints),
+                      stick: Stick::FAT32, host: method(:host_passed)),
+             Boot.new(suffix: '-restart', manifest: ->(source) { manifest(source, restarts: 1) },
+                      checkpoints: method(:restart_checkpoints), stick: Stick::FAT32, host: nil),
+             Boot.new(suffix: '-off', manifest: ->(source) { manifest(source) }, checkpoints: method(:off_checkpoints),
+                      stick: OFF_STICK, host: method(:off_host_passed))].freeze
 
     # Boots each of BOOTS under HVF at each CPU count. Returns { "<accel>-<n>cpu" =>
     # 'passed', and each side cell's "<accel>-<n>cpu-<side>" => 'passed' or 'failed' }.
     class Run
       def initialize(root:, runner: Runner.new(owner_root: root, log_dir: File.join(root, 'build/logs')),
                      compiler: ENV.fetch('ERX_CLANG', ''), linker: ENV.fetch('ERX_LLD', ''), qemu: 'qemu-system-aarch64',
-                     platform: Platform.development(root))
+                     platform: Platform.development(root), boots: BOOTS)
         @root = File.expand_path(root)
         @runner = runner
         @compiler = compiler
@@ -782,20 +868,22 @@ MEDIA_BODY = [
         @machine = MediumBoot.machine(platform)
         @xhci = PcieDomain.xhci(platform)
         source = UsbBoot.manifest_source(@root, platform: platform)
-        @manifests = BOOTS.to_h { |kind| [kind, UsbBoot.manifest(source, restarts: kind.restarts)] }
+        @boots = boots
+        @manifests = boots.to_h { |kind| [kind, kind.manifest.call(source)] }
         @notes = []
       end
 
       # What each boot's answers said.
       def notes = @notes.dup.freeze
 
-      # Packs each boot's image once, then boots them at each CPU count.
+      # Packs each manifest's image once, then boots each boot at each CPU count.
       def call(cpus:, jobs: 4, build: true, placement: QemuCells::HERE)
         fiasco = Fiasco.new(root: @root, runner: @runner, compiler: @compiler)
         fiasco.build(jobs: jobs) if build
-        images = BOOTS.to_h { |kind| [kind, image(kind, fiasco)] }
+        packed = {}
+        images = @boots.to_h { |kind| [kind, packed[@manifests.fetch(kind)] ||= image(kind, fiasco)] }
         booted = placement.each(accels: [QemuCells::LOCAL_ACCELERATOR], cpus: cpus) do |accel, count, remote|
-          passed = BOOTS.flat_map { |kind| boot(kind, images.fetch(kind), accel: accel, count: count, remote: remote) }
+          passed = @boots.flat_map { |kind| boot(kind, images.fetch(kind), accel: accel, count: count, remote: remote) }
           ["#{accel}-#{count}cpu", SIDE_CELLS.to_h { |side| [side, passed.include?(side) ? 'passed' : 'failed'] }]
         end
         booted.flat_map { |cell, sides| [[cell, 'passed'], *sides.map { |side, status| ["#{cell}#{side}", status] }] }.to_h
@@ -819,7 +907,7 @@ MEDIA_BODY = [
         boot = OutputDirectory.prepare(root: @root, path: path, mode: 0o700)
         socket = File.join(boot, 'qmp.sock')
         stick = File.join(boot, 'stick.img')
-        Stick.write(stick, root: @root, runner: @runner)
+        Stick.write(stick, root: @root, runner: @runner, layout: kind.stick)
         pcie = QemuPlan::Pcie.new(qmp_socket: socket, functions: { @xhci.slot => 'qemu-xhci' },
                                   usb: ['usb-kbd', QemuPlan::Disk.new(path: stick)])
         passed = []
@@ -831,14 +919,14 @@ MEDIA_BODY = [
                  memory_mib: @machine.memory_mib, directory: boot, pcie: pcie,
                  checkpoints: kind.checkpoints.call(points, socket: socket, side: ->(side) { passed << side },
                                                             note: ->(text) { @notes << "#{cell}: #{text}" }))
-        return passed unless kind.reads_stick
+        return passed unless kind.host
 
-        checked = Stick.check(stick, root: @root, runner: @runner)
+        checked = Stick.check(stick, root: @root, runner: @runner, layout: kind.stick)
         @notes << "#{cell}: stick volume: #{checked.fetch(:second)&.summary || FatSecondOpinion::UNAVAILABLE}"
-        passed + UsbBoot.host_passed(image: BoundedFile.read(stick, maximum: Stick::SECTORS * Stick::SECTOR),
-                                     console: BoundedFile.read(Qemu.serial_log(boot), maximum: MAX_CONSOLE_BYTES),
-                                     checked: checked)
-                        .map { |stage| "-#{stage}" }
+        passed + kind.host.call(image: BoundedFile.read(stick, maximum: kind.stick.image_sectors * Stick::SECTOR),
+                                console: BoundedFile.read(Qemu.serial_log(boot), maximum: MAX_CONSOLE_BYTES),
+                                checked: checked)
+                       .map { |stage| "-#{stage}" }
       end
     end
   end

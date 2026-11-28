@@ -133,8 +133,8 @@ class UsbBootTest < Minitest::Test
     assert_equal ['logged_served'], Erx::UsbBoot.host_passed(image: STICK.image(volume_bytes), console: ENDED + SERVED, checked: UNCHECKED)
   end
 
-  # A FAT32 volume as Stick.write makes it, holding files, each path with its bytes.
-  def fat_volume(files)
+  # A layout volume as Stick.write makes it, holding files, each path with its bytes.
+  def fat_volume(files, layout: STICK::FAT32)
     tree = File.join(@directory, 'tree')
     files.each do |name, bytes|
       FileUtils.mkdir_p(File.dirname(File.join(tree, name)))
@@ -142,17 +142,52 @@ class UsbBootTest < Minitest::Test
     end
     volume = File.join(@directory, 'volume.img')
     runner = Erx::Runner.new(owner_root: @directory, log_dir: File.join(@directory, 'logs'))
-    runner.run([Erx::Fsimg.checked(root: ROOT, runner: runner), *STICK.format_arguments(volume), '-C', tree, '.'],
+    runner.run([Erx::Fsimg.checked(root: ROOT, runner: runner), *STICK.format_arguments(volume, layout: layout), '-C', tree, '.'],
                name: 'usb-test-volume', deadline: 60)
     File.binread(volume)
   end
 
-  # image with the clean bit of the volume's FAT copy cleared.
-  def dirtied(image, copy:)
+  # image with the clean bit of the layout volume's FAT copy cleared: the bit is in the
+  # last byte of FAT entry 1, whose FAT's size is the BPB's 16-bit count or, on FAT32,
+  # its 32-bit one.
+  def dirtied(image, copy:, layout: STICK::FAT32)
     start = STICK::VOLUME_START * 512
-    reserved, fat_sectors = image.unpack("@#{start + 14}v @#{start + 36}V")
-    entry = start + ((reserved + (copy * fat_sectors)) * 512) + 7
-    image.dup.tap { |bytes| bytes.setbyte(entry, bytes.getbyte(entry) & 0xf7) }
+    reserved, short, long = image.unpack("@#{start + 14}v @#{start + 22}v @#{start + 36}V")
+    width = layout.entry_bytes
+    entry = start + ((reserved + (copy * (short.zero? ? long : short))) * 512) + width + width - 1
+    image.dup.tap { |bytes| bytes.setbyte(entry, bytes.getbyte(entry) & ~(layout.clean_bit >> (8 * (width - 1)))) }
+  end
+
+  # Seeded: the off boot's host stages over a FAT32 stick holding OFF_TREE, its MBR entry
+  # the FAT32 type: each passes only with its own evidence, the end logged as root's
+  # power-off with no crash frame, the durability facet's freeze logged, the clean bit,
+  # bit 27, in every FAT copy, fsimg's word and OFF_TREE exactly.
+  def test_the_off_stages_need_the_end_the_freeze_and_a_clean_fat32_volume
+    layout = Erx::UsbBoot::OFF_STICK
+    image = STICK.image(fat_volume(Erx::UsbBoot::OFF_TREE, layout: layout), layout: layout)
+    assert_equal [0x0c, STICK::VOLUME_START, layout.sectors], image.byteslice(446 + 4, 12).unpack('Cx3V2')
+    console = "1.0 notice durability froze\r\n2.0 critical powered off by root\r\nerx: end off\r\n"
+    after = { verified: true, tree: Erx::UsbBoot::OFF_TREE }
+    passed = ->(bytes, text, checked) { Erx::UsbBoot.off_host_passed(image: bytes, console: text, checked: checked) }
+    assert_equal %w[off_ended off_froze off_clean off_verified off_extracted], passed.call(image, console, after)
+    assert_equal %w[off_froze off_clean off_verified off_extracted],
+                 passed.call(image, console.sub('powered off', 'rebooted'), after)
+    assert_equal %w[off_ended off_clean off_verified off_extracted],
+                 passed.call(image, console.sub('durability froze', 'durability did not freeze: eio'), after)
+    assert_equal %w[off_ended off_froze off_verified off_extracted], passed.call(dirtied(image, copy: 1, layout: layout), console, after)
+    assert_equal %w[off_ended off_froze off_clean off_verified],
+                 passed.call(image, console, after.merge(tree: { STICK::FILE => STICK::FILE_TEXT.b }))
+    assert_equal %w[off_ended off_froze off_clean], passed.call(image, console, UNCHECKED)
+  end
+
+  # Stick.check reads a FAT32 stick at its own length: the volume fsimg wrote verifies and
+  # extracts as written.
+  def test_check_verifies_and_extracts_a_fat32_volume
+    runner = Erx::Runner.new(owner_root: @directory, log_dir: File.join(@directory, 'logs'))
+    layout = Erx::UsbBoot::OFF_STICK
+    stick = File.join(@directory, 'stick.img')
+    File.binwrite(stick, STICK.image(fat_volume(Erx::UsbBoot::OFF_TREE, layout: layout), layout: layout))
+    assert_equal({ verified: true, tree: Erx::UsbBoot::OFF_TREE }, STICK.check(stick, root: ROOT, runner: runner, layout: layout))
   end
 
   # The volume fsimg makes from Stick's arguments is FAT32 as a real stick's is: the clusters
@@ -179,7 +214,7 @@ class UsbBootTest < Minitest::Test
   # Seeded: clean passes only when every FAT copy holds the clean bit, verified only on
   # fsimg's word, and extracted only for TREE_AFTER exactly.
   def test_the_finish_stages_need_every_clean_bit_fsimg_s_word_and_the_tree_after
-    image = STICK.image(fat_volume('hello.txt' => "hello\n"))
+    image = STICK.image(fat_volume({ 'hello.txt' => "hello\n" }))
     after = { verified: true, tree: Erx::UsbBoot::TREE_AFTER }
     assert_equal %w[clean verified extracted], Erx::UsbBoot.host_passed(image: image, console: '', checked: after)
     second_copy = dirtied(image, copy: 1)
@@ -213,6 +248,7 @@ class UsbBootTest < Minitest::Test
     assert_includes body, "<<#{'echo hello > a"b/hello.txt && cat a"b/hello.txt'.bytes.join(',')}>>"
     assert_operator Erx::UsbBoot.written_line.bytesize, :<, Erx::ABI::Generated.constant('tty_max_input')
     assert_operator Erx::UsbBoot.stick_line.bytesize, :<, Erx::ABI::Generated.constant('tty_max_input')
+    assert_operator Erx::UsbBoot.off_line.bytesize, :<, Erx::ABI::Generated.constant('tty_max_input')
   end
 
   # The stick's answer, the USB domain's text and then the media domain's, names its stages
@@ -224,20 +260,25 @@ class UsbBootTest < Minitest::Test
     assert_equal ['unplugged'], Erx::UsbBoot.passed('{usb_gone,<<"{[{unplugged,true}],[]}">>}', tag: 'usb_gone')
   end
 
-  # Only the restart cell's boot allows the USB domain a restart; the stick's keeps none.
+  # Only the restart cell's boot allows the USB domain a restart; the stick's and the off
+  # boot's keep none and are one manifest, so one image serves both.
   def test_only_the_restart_boot_allows_the_usb_domain_a_restart
     source = Erx::UsbBoot.manifest_source(ROOT, platform: PLATFORM)
-    stick, restart = [0, 1].map { |restarts| Erx::UsbBoot.manifest(source, restarts: restarts) }
-    assert_equal [0, 1], Erx::UsbBoot::BOOTS.map(&:restarts).sort
+    stick, restart, off = Erx::UsbBoot::BOOTS.map { |boot| boot.manifest.call(source) }
+    assert_equal %w[-restart -off], Erx::UsbBoot::BOOTS.drop(1).map(&:suffix)
     assert_equal ["  restarts 0\n"], stick.lines - restart.lines
     assert_equal ["  restarts 1\n"], restart.lines - stick.lines
+    assert_equal stick, off
   end
 
-  # Both boots keep the development manifest's session template and the media facet it
-  # is granted, so the console's login starts root's session with /media mounted.
+  # Every boot keeps the development manifest's session template and the media facet it
+  # is granted, so the console's login starts root's session with /media mounted, and the
+  # media service's durability facet, granted the system domain, which the off boot's end
+  # freezes.
   def test_both_boots_keep_root_s_session_and_its_media_facet
     source = Erx::UsbBoot.manifest_source(ROOT, platform: PLATFORM)
-    [0, 1].map { |restarts| Erx::UsbBoot.manifest(source, restarts: restarts) }.each do |manifest|
+    Erx::UsbBoot::BOOTS.map { |boot| boot.manifest.call(source) }.each do |manifest|
+      assert_includes manifest, "facet durability\n  grantee system\n  service @service.durability\n"
       assert_equal 1, manifest.scan(/^session system$/).size
       assert_includes manifest, "facet media\n  grantee @session.system\n  service @service.media\n"
     end
@@ -248,7 +289,7 @@ class UsbBootTest < Minitest::Test
   # the Erlang shell the lines are typed at.
   def test_each_boot_goes_from_root_s_session_to_the_system_s_erlang_shell
     shell = { name: 'release-shell', pattern: /y/n, seconds: 30 }.freeze
-    [Erx::UsbBoot.method(:checkpoints), Erx::UsbBoot.method(:restart_checkpoints)].each do |checkpoints|
+    Erx::UsbBoot::BOOTS.map(&:checkpoints).each do |checkpoints|
       points = checkpoints.call([shell], socket: @socket, side: ->(_) {}, note: ->(_) {})
       assert_equal %w[release-shell root_1-shell menu system-shell erlang-shell usb-enum],
                    points.first(6).map { |point| point.fetch(:name) }
@@ -280,6 +321,19 @@ class UsbBootTest < Minitest::Test
                                        note: ->(text) { notes << text }).call(line)
     assert_equal %w[-restart-domain -restart-described], cells
     assert_equal 1, notes.length
+  end
+
+  # The off boot types the off line after the key's answer, the system shell's halt after
+  # the off line's, whose stages are its cells, and ends at the machine's power-off line.
+  def test_the_off_boot_ends_at_the_machine_s_power_off
+    cells = []
+    points = Erx::UsbBoot.off_checkpoints([{ name: 'release-shell' }], socket: @socket, side: ->(cell) { cells << cell },
+                                                                       note: ->(_) {})
+    assert_equal %w[usb-typed usb-off end-halt], points.map { |point| point[:name] }.last(3)
+    assert_equal [Erx::UsbBoot.off_line, Erx::UsbBoot::OFF_HALT], points.last(3).first(2).map { |point| point.fetch(:type) }
+    assert_match points.last.fetch(:pattern), "erx: end off\r\n"
+    points[-2].fetch(:verify).call('{usb_off,<<"{[{off_mounted,true}],[]}">>,<<"{[{off_written,false}],[]}">>}')
+    assert_equal ['-off_mounted'], cells
   end
 
   # The restart boot ends at the second key's answer, whose typed stage is the second key's
