@@ -74,7 +74,7 @@ every change since the checkpoint and no summary a commit replaced.
 -export([nat/2, inode/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
 -export([state/2, allocate/3, set_slot/5, set_node/5, put_node/3, put_dentries/3, logs/1,
          free_sections/1, roomy/1, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
-         change/4]).
+         change/4, max_size/1, hold/4, release/4, release_grant/2, unheld_orphans/1]).
 -export_type([nat/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, state/0, node_value/0,
               epoch/0, change/0]).
 
@@ -103,9 +103,11 @@ every change since the checkpoint and no summary a commit replaced.
 
 %% nid_cursor is the lowest nid the free nid scan has not passed, and freed
 %% each nid whose inode was freed in this mount, with that inode's
-%% i_generation; no nid of freed is handed out again in the mount.
+%% i_generation; no nid of freed is handed out again in the mount. holds
+%% maps {Grant, Nid} to {Walked, Opens}, the holds Grant places on node
+%% Nid: whether its walks hold it and how many of its opens do.
 -record(state, {volume, logs, free, summaries, sit_dirty, nodes, dentries, counts, orphans,
-                allocated, nid_cursor = 0, freed = #{}}).
+                allocated, nid_cursor = 0, freed = #{}, holds = #{}}).
 
 -doc "The NAT journal's entries by nid, read only by this module.".
 -opaque nat() :: #{non_neg_integer() => erx_f2fs_codec:nat_entry()}.
@@ -138,7 +140,7 @@ the block's index times 214 plus the slot, or its inline slot ([F 59]).
                    {data, block_addr | owner} | {file, inline | size | type} | {dir, dot} |
                    {space, no_free_section | full} | {mode, read_only} |
                    {sit, valid_bit | summary} | {file, unmapped} | {dir, entry} |
-                   {refused, enospc | enotsup | emlink} |
+                   {refused, enospc | enotsup | emlink} | {orphan, links} |
                    erx_f2fs_codec:failure().
 -type blocks() :: #{non_neg_integer() => binary()}.
 -type result(Value) :: {ok, Value} | {need, [non_neg_integer()]} | {error, failure()}.
@@ -829,9 +831,13 @@ roomy(#state{free = Free, nodes = Nodes, dentries = Dentries}) ->
     length(Free) >= ?CHECKPOINT_SECTIONS andalso
         map_size(Nodes) + map_size(Dentries) =< erx_f2fs_mount:walk_blocks().
 
--doc "Whether State holds a change for the next checkpoint: a dirty node or dentry block.".
+-doc """
+Whether State holds a change for the next checkpoint: a dirty node or
+dentry block, or a NAT entry the epoch changed, as a freed node's.
+""".
 -spec changed(state()) -> boolean().
-changed(#state{nodes = Nodes, dentries = Dentries}) -> map_size(Nodes) + map_size(Dentries) > 0.
+changed(#state{nodes = Nodes, dentries = Dentries, volume = #{nat := Nat}}) ->
+    map_size(Nodes) + map_size(Dentries) + map_size(Nat) > 0.
 
 -doc "State with node Nid's value Value dirty, to be written by the next checkpoint.".
 -spec put_node(state(), non_neg_integer(), node_value()) -> state().
@@ -1029,15 +1035,17 @@ State with file blocks Placed of regular file Ino, each {Block, Address}
 a block written at Address of the warm data log, set in its slot
 (docs/design-f2fs.md, "Operations"): the node holding the slot made
 dirty, from the medium when it was clean, then set_slot/5; and the
-inode's size raised to at least Size, its mtime and ctime Time, in
-nanoseconds. A block past the largest a file addresses fails {file,
-unmapped}, and a slot no node holds gets its nodes made: the step that
-claimed the blocks checked each slot first, so only a bug reaches either. A
+inode's size raised to at least Size, or set to S for {exactly, S}, as a
+truncate's rewrite of the block holding its new size sets it, its mtime
+and ctime Time, in nanoseconds. A slot no node holds gets the nodes on
+its path made; a block past the largest a file addresses fails {file,
+unmapped}, which the step that claimed the blocks refused first. A
 write that would take valid_block_count past the space the volume offers
 fails {space, full} (docs/design-f2fs.md, "The space a volume offers").
 """.
--spec write(state(), non_neg_integer(), [{non_neg_integer(), non_neg_integer()}], non_neg_integer(),
-            non_neg_integer(), blocks()) -> result(state()).
+-spec write(state(), non_neg_integer(), [{non_neg_integer(), non_neg_integer()}],
+            non_neg_integer() | {exactly, non_neg_integer()}, non_neg_integer(), blocks()) ->
+          result(state()).
 write(State0, Ino, Placed, Size, Time, Blocks) ->
     run(fun() ->
                 State = lists:foldl(fun({Block, Address}, S) -> place_block(S, Ino, Block, Address, Blocks) end,
@@ -1045,7 +1053,11 @@ write(State0, Ino, Placed, Size, Time, Blocks) ->
                 {inode, #{i_size := Old} = Inode} = maps:get(Ino, State#state.nodes),
                 Seconds = Time div 1000000000,
                 Nanos = Time rem 1000000000,
-                within_space(State0, put_node(State, Ino, {inode, Inode#{i_size := max(Old, Size),
+                New = case Size of
+                          {exactly, Exact} -> Exact;
+                          _ -> max(Old, Size)
+                      end,
+                within_space(State0, put_node(State, Ino, {inode, Inode#{i_size := New,
                                                                          i_mtime := Seconds,
                                                                          i_mtime_nsec := Nanos,
                                                                          i_ctime := Seconds,
@@ -1107,24 +1119,33 @@ committed(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec :
 A change of the namespace (docs/design-f2fs.md, "Operations"), each one
 step that erx_f2fs_request has checked against the view: a new regular
 file or directory Name in directory Dir with permission bits Mode; the
-removal of Name from Dir, its inode freed when that was its last link or
-it is a directory; and the move of Name in Dir to NewName in NewDir,
-replacing what NewName named there.
+removal of Name from Dir, its inode an orphan when that was its last link
+or it is a directory; the move of Name in Dir to NewName in NewDir,
+replacing what NewName named there; a setattr of inode Ino, its size,
+permission bits, atime and mtime, now or nanoseconds, and its ctime; and
+the steps of a walk of a node tree, each answering done or more: a
+truncate's freeing of the slots and nodes of Ino's file blocks from From
+on, and the freeing of orphan Ino.
 """.
 -type change() :: {create, non_neg_integer(), binary(), regular | directory, non_neg_integer()} |
                   {unlink, non_neg_integer(), binary()} |
-                  {rename, non_neg_integer(), binary(), non_neg_integer(), binary()}.
+                  {rename, non_neg_integer(), binary(), non_neg_integer(), binary()} |
+                  {setattr, non_neg_integer(), #{size => non_neg_integer(), mode => non_neg_integer(),
+                                                 atime => now | non_neg_integer(),
+                                                 mtime => now | non_neg_integer()}} |
+                  {prune, non_neg_integer(), non_neg_integer()} | {reap, non_neg_integer()}.
 
 -doc """
 State with Change made at Time, in nanoseconds (docs/design-f2fs.md,
 "Directories" and "Operations"): {ok, {Answer, State1}}, Answer a create's
-{made, Nid, Inode} or ok. Every node it changes is dirty and every dentry
-block it changes dirty, written by the next checkpoint. It fails
-{refused, enospc} when the NAT has no free nid, the directory's hash
-levels no room for the name, or the volume's space not the new blocks;
-{refused, enotsup} for an inline directory, which erXos does not yet
-convert, and for an inode whose freeing takes more than ?FREE_NODES
-nodes; and {refused, emlink} for a directory at the largest link count.
+{made, Nid, Inode}, a step's done or more, or ok. Every node it changes is
+dirty and every dentry block it changes dirty, written by the next
+checkpoint. It fails {refused, enospc} when the NAT has no free nid, the
+directory's hash levels no room for the name, the volume's space not the
+new blocks, or the orphan list no room for one more; {refused, enotsup}
+for an inline directory, which erXos does not yet convert; {refused,
+emlink} for a directory at the largest link count; and {orphan, links}
+for an orphan whose inode has a link.
 """.
 -spec change(state(), change(), non_neg_integer(), blocks()) -> result({term(), state()}).
 change(State, Change, Time, Blocks) ->
@@ -1181,7 +1202,35 @@ made(State0, {rename, Dir, Name, NewDir, NewName}, Time, Blocks) ->
                                              Blocks), Dir, -1), NewDir, 1);
                  false -> State4
              end,
-    {ok, changed_inode(State5, Ino, fun(Moved) -> parented(stamped(Moved, [ctime], Time), {NewDir, NewName}) end)}.
+    {ok, changed_inode(State5, Ino, fun(Moved) -> parented(stamped(Moved, [ctime], Time), {NewDir, NewName}) end)};
+made(State0, {setattr, Ino, Changes}, Time, Blocks) ->
+    {ok, changed_inode(dirty_inode(State0, Ino, Blocks), Ino, fun(Inode) -> attributed(Inode, Changes, Time) end)};
+made(State0, {prune, Ino, From}, _Time, Blocks) ->
+    pruned(dirty_inode(State0, Ino, Blocks), Ino, From, Blocks);
+made(State, {reap, Ino}, _Time, Blocks) ->
+    reaped(State, Ino, Blocks).
+
+%% Inode with a setattr's Changes made at Time: its size, which also sets
+%% mtime, its permission bits, atime and mtime, now or the nanoseconds
+%% given, and ctime Time.
+attributed(#{i_mode := Mode} = Inode, Changes, Time) ->
+    Sized = case Changes of
+                #{size := Size} -> stamped(Inode#{i_size := Size}, [mtime], Time);
+                #{} -> Inode
+            end,
+    Moded = case Changes of
+                #{mode := Bits} -> Sized#{i_mode := (Mode band bnot 8#7777) bor (Bits band 8#7777)};
+                #{} -> Sized
+            end,
+    Timed = lists:foldl(fun(Field, I) ->
+                                case Changes of
+                                    #{Field := now} -> stamped(I, [Field], Time);
+                                    #{Field := Nanos} -> stamped(I, [Field], {Nanos div 1000000000,
+                                                                              Nanos rem 1000000000});
+                                    #{} -> I
+                                end
+                        end, Moded, [atime, mtime]),
+    stamped(Timed, [ctime], Time).
 
 %% The entry Name of directory Dir as State holds it; the request found it.
 entry(State, Dir, Name, Blocks) ->
@@ -1474,34 +1523,51 @@ first_free_nid(#state{freed = Freed} = State, Super, Nid, Capacity, Blocks) ->
 %%% Freeing
 
 %% State after inode Ino loses the name its entry in Dir gave it: a
-%% directory is freed, its parent losing the link its ".." gave; another
-%% inode loses a link, its ctime Time, and is freed at its last.
+%% directory, and another inode at its last link, keeps no link and becomes
+%% an orphan, a directory's parent losing the link its ".." gave; another
+%% inode loses a link. Each takes ctime Time. An orphan is freed by reap
+%% steps once no grant holds it (docs/design-f2fs.md, "The interface").
 unnamed(State0, Dir, Ino, Time, Blocks) ->
     State = dirty_inode(State0, Ino, Blocks),
     case inode_of(State, Ino) of
-        #{i_mode := Mode} when Mode band ?ERX_F2FS_MODE_TYPE_MASK =:= ?ERX_F2FS_MODE_DIR ->
-            linked(freed(State, Ino, Blocks), Dir, -1);
-        #{i_links := 1} ->
-            freed(State, Ino, Blocks);
+        #{i_mode := Mode} = Inode when Mode band ?ERX_F2FS_MODE_TYPE_MASK =:= ?ERX_F2FS_MODE_DIR ->
+            linked(orphaned(State, Ino, Inode, Time), Dir, -1);
+        #{i_links := 1} = Inode ->
+            orphaned(State, Ino, Inode, Time);
         #{i_links := Links} = Inode ->
             put_node(State, Ino, {inode, stamped(Inode#{i_links := Links - 1}, [ctime], Time)})
     end.
 
-%% State with dirty inode Ino freed (docs/design-f2fs.md, "Allocation"):
-%% every slot of its address array and its direct nodes given up, then its
-%% nodes, its xattr node and the inode itself, through set_node/5; at most
-%% ?FREE_NODES nodes below the inode, the bound of one step.
-freed(State0, Ino, Blocks) ->
-    #{i_xattr_nid := Xattr, i_generation := Generation} = Inode = inode_of(State0, Ino),
-    Nodes = nodes_below(view(State0), Inode, Blocks),
-    State1 = released(State0, Ino, maps:get(addresses, Inode, []), Blocks),
-    State2 = lists:foldl(fun({Nid, direct, Addresses}, S) -> released(S, Nid, Addresses, Blocks);
-                            ({_Nid, indirect, _Nids}, S) -> S
-                         end, State1, Nodes),
-    require(Xattr =:= 0 orelse xattr_node(view(State0), Xattr, Ino, Blocks), {nat, owner}),
-    State3 = lists:foldl(fun(Nid, S) -> ok(set_node(S, Nid, Ino, ?ERX_F2FS_NULL_ADDR, Blocks)) end, State2,
-                         [Nid || {Nid, _Kind, _Body} <- Nodes] ++ [Xattr || Xattr =/= 0] ++ [Ino]),
-    State3#state{freed = (State3#state.freed)#{Ino => Generation}}.
+%% State with Ino an orphan of no link; refused when the orphan list is
+%% full, at the bound Linux keeps: the orphan blocks that fit the pack's
+%% segment beside its header, payload and summaries ([R 74]).
+orphaned(#state{orphans = Orphans, volume = #{superblock := #{cp_payload := Payload}}} = State,
+         Ino, Inode, Time) ->
+    require(length(Orphans) < (?BLOCKS_PER_SEG - 8 - Payload) * ?ERX_F2FS_ORPHANS_PER_BLOCK,
+            {refused, enospc}),
+    put_node(State#state{orphans = Orphans ++ [Ino]}, Ino,
+             {inode, stamped(Inode#{i_links := 0}, [ctime], Time)}).
+
+%% One step of the freeing of orphan Ino (docs/design-f2fs.md, "Orphan
+%% cleanup" and "The interface"): its file blocks pruned from the first,
+%% then, once no node is left below it, its xattr node and the inode itself
+%% freed through set_node/5, the orphan gone and its nid among the freed.
+%% An orphan that keeps a link, or is the root, fails {orphan, links}.
+reaped(#state{volume = #{superblock := #{root_ino := Root}}} = State0, Ino, Blocks) ->
+    require(Ino =/= Root, {orphan, links}),
+    State1 = dirty_inode(State0, Ino, Blocks),
+    #{i_links := Links, i_xattr_nid := Xattr, i_generation := Generation} = inode_of(State1, Ino),
+    require(Links =:= 0, {orphan, links}),
+    require(Xattr =:= 0 orelse xattr_node(view(State1), Xattr, Ino, Blocks), {nat, owner}),
+    case pruned(State1, Ino, 0, Blocks) of
+        {more, State2} ->
+            {more, State2};
+        {done, State2} ->
+            State3 = lists:foldl(fun(Nid, S) -> ok(set_node(S, Nid, Ino, ?ERX_F2FS_NULL_ADDR, Blocks)) end,
+                                 State2, [Xattr || Xattr =/= 0] ++ [Ino]),
+            {done, State3#state{orphans = lists:delete(Ino, State3#state.orphans),
+                                freed = (State3#state.freed)#{Ino => Generation}}}
+    end.
 
 %% Whether node Xattr is inode Ino's: its NAT entry is Ino's and its footer
 %% names Xattr and Ino, so freeing it never frees another file's node.
@@ -1509,40 +1575,168 @@ xattr_node(View, Xattr, Ino, Blocks) ->
     #{nid := Nid, ino := Owner} = ok(erx_f2fs_codec:node_footer(node_block(View, Xattr, Ino, Blocks))),
     Nid =:= Xattr andalso Owner =:= Ino.
 
-%% State with the slots Addresses of node Owner given up: a NEW_ADDR slot's
-%% count, and a real block's valid bit and count when its summary names
-%% the slot; a block it does not name stays its owner's ([F 46]).
-released(State, Owner, Addresses, Blocks) ->
+%% One step of the truncation of dirty inode Ino's file blocks from file
+%% block From on (docs/design-f2fs.md, "Operations"): the address array's
+%% slots from From cleared, then the five node trees in order, a node that
+%% lies wholly at or past From freed once its children are and unlinked
+%% from its parent, so the tree a checkpoint between two steps commits
+%% names no freed node, and a node From cuts keeping its slots and children
+%% before From. A step frees at most ?FREE_NODES nodes: {done, State} when
+%% nothing past From is left, else {more, State}. An inline inode holds no
+%% slot.
+pruned(State0, Ino, From, Blocks) ->
+    case inode_of(State0, Ino) of
+        #{addresses := Addresses, i_nid := Nids} ->
+            Past = lists:nthtail(min(From, length(Addresses)), lists:enumerate(0, Addresses)),
+            State1 = cleared(State0, Ino, Past, Blocks),
+            Trees = lists:zip3(lists:seq(0, length(Nids) - 1), Nids, ?TREE_DEPTHS),
+            pruned_trees(State1, Ino, From, Trees, length(Addresses), 1, ?FREE_NODES, Blocks);
+        #{} ->
+            {done, State0}
+    end.
+
+%% The trees from the one whose first file block is First and whose node
+%% offset is Offset, with Budget nodes left to free in the step.
+pruned_trees(State, _Ino, _From, [], _First, _Offset, _Budget, _Blocks) ->
+    {done, State};
+pruned_trees(State0, Ino, From, [{Tree, Nid, Depth} | Trees], First, Offset, Budget0, Blocks) ->
+    Pruned = case Nid =/= 0 andalso First + span(Depth) > From of
+                 true -> pruned_node(State0, Ino, {inode, Tree}, Nid, Depth, Offset, First, From, Budget0, Blocks);
+                 false -> {kept, State0, Budget0}
+             end,
+    case Pruned of
+        {stopped, State} ->
+            {more, State};
+        {_Left, State, Budget} ->
+            pruned_trees(State, Ino, From, Trees, First + span(Depth), Offset + tree_nodes(Depth), Budget, Blocks)
+    end.
+
+%% Node Nid at Depth and node offset Offset, whose span starts at file block
+%% First, linked from Parent, pruned from From with Budget nodes left to
+%% free: {gone, State, Budget1} when it was freed, {kept, State, Budget1}
+%% when it keeps slots before From, or {stopped, State} when the budget ran
+%% out first.
+pruned_node(State, _Ino, _Parent, _Nid, 1, _Offset, First, From, 0, _Blocks) when First >= From ->
+    {stopped, State};
+pruned_node(State, Ino, Parent, Nid, 1, Offset, First, From, Budget, Blocks) when First >= From ->
+    {Addresses, _} = node(direct_node, view(State), Ino, Nid, Offset, Blocks, #{}),
+    Released = released(State, Ino, Nid, tuple_to_list(Addresses), Blocks),
+    {gone, unlinked(ok(set_node(Released, Nid, Ino, ?ERX_F2FS_NULL_ADDR, Blocks)), Ino, Parent, Blocks),
+     Budget - 1};
+pruned_node(State, Ino, _Parent, Nid, 1, Offset, First, From, Budget, Blocks) ->
+    {Addresses, _} = node(direct_node, view(State), Ino, Nid, Offset, Blocks, #{}),
+    Past = lists:nthtail(From - First, lists:enumerate(0, tuple_to_list(Addresses))),
+    case [Slot || {_Index, Address} = Slot <- Past, Address =/= ?ERX_F2FS_NULL_ADDR] of
+        [] -> {kept, State, Budget};
+        Held -> {kept, cleared(dirty_node(State, direct, Ino, Nid, Offset, Blocks), Nid, Held, Blocks), Budget}
+    end;
+pruned_node(State0, Ino, Parent, Nid, Depth, Offset, First, From, Budget0, Blocks) ->
+    {Children, _} = node(indirect_node, view(State0), Ino, Nid, Offset, Blocks, #{}),
+    Span = span(Depth - 1),
+    Below = [{K, Child} || {K, Child} <- lists:enumerate(0, tuple_to_list(Children)), Child =/= 0,
+                           First + (K + 1) * Span > From],
+    case pruned_children(State0, Ino, {Nid, Offset}, Below, Depth - 1, First, From, Budget0, Blocks) of
+        {stopped, _State} = Stopped ->
+            Stopped;
+        {State, 0} when First >= From ->
+            {stopped, State};
+        {State, Budget} when First >= From ->
+            {gone, unlinked(ok(set_node(State, Nid, Ino, ?ERX_F2FS_NULL_ADDR, Blocks)), Ino, Parent, Blocks),
+             Budget - 1};
+        {State, Budget} ->
+            {kept, State, Budget}
+    end.
+
+%% The children Below, {K, Nid} each, of indirect node Above at node offset
+%% AboveOffset, whose span starts at First, each at Depth.
+pruned_children(State, _Ino, _Above, [], _Depth, _First, _From, Budget, _Blocks) ->
+    {State, Budget};
+pruned_children(State0, Ino, {Above, AboveOffset} = Parent, [{K, Child} | Below], Depth, First, From,
+                Budget0, Blocks) ->
+    case pruned_node(State0, Ino, {Above, AboveOffset, K}, Child, Depth,
+                     AboveOffset + 1 + K * tree_nodes(Depth), First + K * span(Depth), From, Budget0, Blocks) of
+        {stopped, _State} = Stopped -> Stopped;
+        {_Left, State, Budget} -> pruned_children(State, Ino, Parent, Below, Depth, First, From, Budget, Blocks)
+    end.
+
+%% State with a freed node's link cleared in its parent: the inode's node
+%% id Tree, or slot K of the indirect node Above at node offset AboveOffset.
+unlinked(State, Ino, {inode, Tree}, _Blocks) ->
+    changed_inode(State, Ino, fun(#{i_nid := Nids} = Inode) -> Inode#{i_nid := replace(Nids, Tree, 0)} end);
+unlinked(State0, Ino, {Above, AboveOffset, K}, Blocks) ->
+    State = dirty_node(State0, indirect, Ino, Above, AboveOffset, Blocks),
+    {indirect, Nids, Footer} = maps:get(Above, State#state.nodes),
+    put_node(State, Above, {indirect, replace(Nids, K, 0), Footer}).
+
+%% State with the slots Slots, {Index, Address} each, of dirty node Owner
+%% cleared through set_slot/5, and any dirty dentry block of a cleared
+%% slot dropped, so no checkpoint places it again.
+cleared(State, Owner, Slots, Blocks) ->
+    lists:foldl(fun({Index, Address}, #state{dentries = Dentries} = S) ->
+                        Dropped = S#state{dentries = maps:remove({Owner, Index}, Dentries)},
+                        case Address of
+                            ?ERX_F2FS_NULL_ADDR -> Dropped;
+                            _ -> ok(set_slot(Dropped, Owner, Index, ?ERX_F2FS_NULL_ADDR, Blocks))
+                        end
+                end, State, Slots).
+
+%% State with the slots Addresses of node Owner, freed with it, given up:
+%% each takes one from inode Ino's i_blocks, and a NEW_ADDR slot, or a real
+%% block whose summary names the slot, one from valid_block_count, the
+%% block's valid bit cleared; a block the summary does not name stays its
+%% owner's ([F 46]).
+released(State, Ino, Owner, Addresses, Blocks) ->
     lists:foldl(fun({_Index, ?ERX_F2FS_NULL_ADDR}, S) -> S;
-                   ({_Index, ?ERX_F2FS_NEW_ADDR}, S) -> count(S, none, 0, [{valid_block_count, -1}]);
+                   ({_Index, ?ERX_F2FS_NEW_ADDR}, S) -> count(S, Ino, -1, [{valid_block_count, -1}]);
                    ({Index, Address}, S) ->
                         case confirms(S, Address, Owner, Index, Blocks) of
-                            true -> count(unmark(S, Address), none, 0, [{valid_block_count, -1}]);
-                            false -> S
+                            true -> count(unmark(S, Address), Ino, -1, [{valid_block_count, -1}]);
+                            false -> count(S, Ino, -1, [])
                         end
                 end, State, lists:enumerate(0, Addresses)).
 
-%% The nodes below Inode, {Nid, Kind, Body} each, in tree order; refused
-%% past ?FREE_NODES of them.
-nodes_below(View, #{i_nid := Nids, footer := #{ino := Ino}}, Blocks) ->
-    {_Offset, Found} = lists:foldl(fun({Nid, Depth}, {Offset, Acc}) ->
-                                           {Offset + tree_nodes(Depth),
-                                            below(View, Ino, Nid, Depth, Offset, Blocks, Acc)}
-                                   end, {1, []}, lists:zip(Nids, ?TREE_DEPTHS)),
-    lists:reverse(Found);
-nodes_below(_View, #{}, _Blocks) ->
-    [].
+%%% Sizes and holds
 
-below(_View, _Ino, 0, _Depth, _Offset, _Blocks, Acc) ->
-    Acc;
-below(_View, _Ino, _Nid, _Depth, _Offset, _Blocks, Acc) when length(Acc) >= ?FREE_NODES ->
-    fail({refused, enotsup});
-below(View, Ino, Nid, 1, Offset, Blocks, Acc) ->
-    {Addresses, _} = node(direct_node, View, Ino, Nid, Offset, Blocks, #{}),
-    [{Nid, direct, tuple_to_list(Addresses)} | Acc];
-below(View, Ino, Nid, Depth, Offset, Blocks, Acc) ->
-    {Children, _} = node(indirect_node, View, Ino, Nid, Offset, Blocks, #{}),
-    lists:foldl(fun({K, Child}, A) ->
-                        below(View, Ino, Child, Depth - 1, Offset + 1 + K * tree_nodes(Depth - 1), Blocks, A)
-                end, [{Nid, indirect, tuple_to_list(Children)} | Acc],
-                lists:enumerate(0, tuple_to_list(Children))).
+-doc """
+The bytes regular file Inode holds at most: its address array's blocks
+and the spans of its five node trees ([F 53]); none for an inline file.
+""".
+-spec max_size(erx_f2fs_codec:inode()) -> non_neg_integer().
+max_size(#{addresses := Addresses}) -> (length(Addresses) + lists:sum([span(D) || D <- ?TREE_DEPTHS])) * ?BLOCK_SIZE;
+max_size(#{}) -> 0.
+
+-doc """
+State with node Nid held by Grant (docs/design-f2fs.md, "The interface"):
+by its walks, once however often it walks the node, until it forgets it,
+or by one of its opens, until that open's clunk.
+""".
+-spec hold(state(), term(), non_neg_integer(), walk | open) -> state().
+hold(#state{holds = Holds} = State, Grant, Nid, Kind) ->
+    {Walked, Opens} = maps:get({Grant, Nid}, Holds, {false, 0}),
+    State#state{holds = Holds#{{Grant, Nid} => case Kind of
+                                                   walk -> {true, Opens};
+                                                   open -> {Walked, Opens + 1}
+                                               end}}.
+
+-doc "State with the hold of Kind that Grant placed on Nid released; a hold it does not have changes nothing.".
+-spec release(state(), term(), non_neg_integer(), walk | open) -> state().
+release(#state{holds = Holds} = State, Grant, Nid, Kind) ->
+    case {Kind, maps:get({Grant, Nid}, Holds, {false, 0})} of
+        {walk, {_, 0}} -> State#state{holds = maps:remove({Grant, Nid}, Holds)};
+        {walk, {_, Opens}} -> State#state{holds = Holds#{{Grant, Nid} := {false, Opens}}};
+        {open, {false, Opens}} when Opens =< 1 -> State#state{holds = maps:remove({Grant, Nid}, Holds)};
+        {open, {Walked, Opens}} -> State#state{holds = Holds#{{Grant, Nid} => {Walked, max(Opens - 1, 0)}}}
+    end.
+
+-doc "State with every hold Grant placed released, as at its end.".
+-spec release_grant(state(), term()) -> state().
+release_grant(#state{holds = Holds} = State, Grant) ->
+    State#state{holds = maps:filter(fun({G, _Nid}, _Held) -> G =/= Grant end, Holds)}.
+
+-doc "The orphans no grant holds, in the order they became orphans, whose freeing may run.".
+-spec unheld_orphans(state()) -> [non_neg_integer()].
+unheld_orphans(#state{orphans = []}) ->
+    [];
+unheld_orphans(#state{orphans = Orphans, holds = Holds}) ->
+    Held = #{Nid => true || {_Grant, Nid} := _Held <- Holds},
+    [Ino || Ino <- Orphans, not is_map_key(Ino, Held)].

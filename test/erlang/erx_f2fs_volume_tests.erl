@@ -427,7 +427,9 @@ moved({then, Step}, Volume, Blocks) ->
 moved({reply, Reply}, _Volume, _Blocks) ->
     Reply;
 moved({failed, _Nid, _Failure} = Failed, _Volume, _Blocks) ->
-    Failed.
+    Failed;
+moved(Move, _Volume, _Blocks) ->
+    {move, Move}.
 
 given(Step, Blocks, Given) ->
     case Step(Given) of
@@ -500,12 +502,14 @@ oracle_images([Directory]) ->
 %% erXos's read-write volume leaves after each workload of the namespace
 %% operations, for the F2FS oracle guest to check and list.
 oracle_written([Directory]) ->
-    lists:foreach(fun({Name, Workload}) ->
-                          {{Partition, Blocks} = After, Expected} = made_on(fresh(), Workload),
+    Made = fun(Workload) -> fun() -> made_on(fresh(), Workload) end end,
+    lists:foreach(fun({Name, Make}) ->
+                          {{Partition, Blocks} = After, Expected} = Make(),
                           Expected = paths_on(After),
                           ok = file:write_file(filename:join(Directory, Name ++ ".img"), image(Partition, Blocks))
-                  end, [{"namespace", fun namespace_workload/2}, {"names", fun names_workload/2},
-                        {"levels", fun levels_workload/2}]).
+                  end, [{"namespace", Made(fun namespace_workload/2)}, {"names", Made(fun names_workload/2)},
+                        {"levels", Made(fun levels_workload/2)}, {"truncate", Made(fun truncate_workload/2)},
+                        {"orphan", fun() -> {Mid, _A} = orphan_between_steps(), {Mid, paths_on(Mid)} end}]).
 
 %% oracle_compare([Directory, HashedBytes]) compares, for each image
 %% Directory holds as NAME.img that erx_f2fs_mount mounts, Linux's listing
@@ -602,19 +606,36 @@ recorder_loop(Medium, Journal, Failing) ->
     end.
 
 %% A volume over Medium in Mode, and its device.
-start_on({Partition, _} = Medium, Mode) ->
+start_on(Medium, Mode) ->
     Device = recorder(Medium),
-    {ok, Window} = erx_blk_window:start_link({data, 0, Partition * ?BLOCK div ?SECTOR}, Device, 64),
-    {ok, Volume} = erx_f2fs_volume:start_link(Window, #{allowance => ?ALLOWANCE, mode => Mode}),
+    {ok, Volume} = erx_f2fs_volume:start_link(window_on(Medium, Device),
+                                              #{allowance => ?ALLOWANCE, mode => Mode}),
     {Volume, Device}.
 
-%% Medium's checkpoint version, as a mount reads it.
-version({Partition, _} = Medium) -> version(Medium, erx_f2fs_mount:mount(Partition, ?ALLOWANCE, #{}), #{}).
+%% A window over Medium, through its own device or Device.
+window_on(Medium) -> window_on(Medium, recorder(Medium)).
 
-version(_Medium, {ok, #{checkpoint := #{checkpoint_ver := Version}}}, _Given) -> Version;
-version({Partition, _} = Medium, {need, Addresses}, Given) ->
+window_on({Partition, _}, Device) ->
+    {ok, Window} = erx_blk_window:start_link({data, 0, Partition * ?BLOCK div ?SECTOR}, Device, 64),
+    Window.
+
+%% Medium's checkpoint version, as a mount reads it.
+version(Medium) ->
+    #{checkpoint := #{checkpoint_ver := Version}} = mount_of(Medium),
+    Version.
+
+%% Medium's mount, erx_f2fs_mount's answer.
+mount_of({Partition, _} = Medium) -> mount_of(Medium, erx_f2fs_mount:mount(Partition, ?ALLOWANCE, #{}), #{}).
+
+mount_of(_Medium, {ok, Mounted}, _Given) -> Mounted;
+mount_of({Partition, _} = Medium, {need, Addresses}, Given) ->
     Given1 = maps:merge(Given, maps:from_list([{A, block(Medium, A)} || A <- Addresses])),
-    version(Medium, erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given1), Given1).
+    mount_of(Medium, erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given1), Given1).
+
+%% The counts Medium's checkpoint commits.
+counts_on(Medium) ->
+    #{checkpoint := Header} = mount_of(Medium),
+    maps:with([valid_block_count, valid_node_count, valid_inode_count], Header).
 
 %% A file's bytes through a volume's handle, read to its end.
 contents(Volume, Handle) -> contents(Volume, Handle, 0, <<>>).
@@ -834,25 +855,39 @@ writes_read_back_across_checkpoints_test_() ->
 %% A write needs a node to hold each block's slot, and blocks of the file's
 %% own: one reaching a block no node holds, from it or from the block
 %% before, and one into inline data answer enotsup.
-a_write_refuses_a_slot_no_node_holds_and_inline_data_test() ->
+a_write_makes_the_nodes_a_slot_needs_and_refuses_inline_data_test() ->
     {Ino, Block, File} = erx_f2fs_core_tests:fixture_unmapped_file(),
-    ?assertEqual({error, enotsup}, requested(writable(File), {write, {{Ino, read_write}, Block * ?BLOCK, <<"x">>}})),
-    ?assertEqual({error, enotsup}, requested(writable(File), {write, {{Ino, read_write}, Block * ?BLOCK - 1, <<"xy">>}})),
+    ?assertMatch({move, {write, Ino, [{Block, _}], _, _}},
+                 requested(writable(File), {write, {{Ino, read_write}, Block * ?BLOCK, <<"x">>}})),
+    ?assertMatch({move, {write, Ino, [{_, _}, {Block, _}], _, _}},
+                 requested(writable(File), {write, {{Ino, read_write}, Block * ?BLOCK - 1, <<"xy">>}})),
     {InlineIno, Inline} = erx_f2fs_core_tests:fixture_inline_file(),
     ?assertEqual({error, enotsup}, requested(writable(Inline), {write, {{InlineIno, read_write}, 0, <<"x">>}})).
 
-%% A read-write volume opens no file to append or truncate, and refuses a
-%% write that starts past the block holding the size, which would leave
-%% blocks between that no write cleared.
-a_read_write_volume_refuses_appends_truncation_and_gaps_test() ->
-    {Medium, Path, _Mounted, {_Nid, Size}} = writable_file(fun any_size/1),
+%% A read-write volume opens no file to append; a write that starts past
+%% the block holding the size reads zeros between, whatever the medium held
+%% past the size; an open with O_TRUNC empties the file.
+a_read_write_volume_refuses_appends_and_fills_gaps_with_zeros_test() ->
+    {{Partition, Blocks} = Clean, Path, Mounted, {Nid, Size}} =
+        writable_file(fun(S) -> S rem ?BLOCK > 0 andalso S rem ?BLOCK < ?BLOCK - 200 end),
+    {ok, Inode} = direct(image(Partition, Blocks), fun(B) -> erx_f2fs_core:inode(Mounted, Nid, B) end),
+    {ok, {_, _, Tail}} = direct(image(Partition, Blocks),
+                                fun(B) -> erx_f2fs_core:slot(Mounted, Inode, Size div ?BLOCK, B) end),
+    Kept = Size rem ?BLOCK,
+    Medium = landed(Clean, [{Tail, <<(binary:part(block(Clean, Tail), 0, Kept))/binary,
+                                     (binary:copy(<<16#5a>>, ?BLOCK - Kept))/binary>>}]),
+    Old = file_on(Medium, Path),
     {Volume, _Device} = start_on(Medium, read_write),
     File = node(Volume, Path),
     [?assertEqual({error, enotsup}, erx_f2fs:open(File, Flags, Volume))
-     || Flags <- [?ERX_P9_O_RDWR bor ?ERX_P9_O_APPEND, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND,
-                  ?ERX_P9_O_RDWR bor ?ERX_P9_O_TRUNC, ?ERX_P9_O_TRUNC]],
+     || Flags <- [?ERX_P9_O_RDWR bor ?ERX_P9_O_APPEND, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND]],
     {ok, Handle} = erx_f2fs:open(File, ?ERX_P9_O_RDWR, Volume),
-    ?assertEqual({error, enotsup}, erx_f2fs:write(Handle, (Size div ?BLOCK + 1) * ?BLOCK, <<"x">>, Volume)),
+    At = (Size div ?BLOCK + 2) * ?BLOCK + 10,
+    ?assertEqual({ok, 1, At}, erx_f2fs:write(Handle, At, <<"x">>, Volume)),
+    ?assertEqual(overwritten(Old, At, <<"x">>), contents(Volume, Handle)),
+    ?assertMatch({ok, {File, read_write}}, erx_f2fs:open(File, ?ERX_P9_O_RDWR bor ?ERX_P9_O_TRUNC, Volume)),
+    ?assertEqual(<<>>, contents(Volume, Handle)),
+    ?assertMatch({ok, #{size := 0}}, erx_f2fs:getattr(File, Volume)),
     stop(Volume).
 
 %% The bytes of the size's block past the size read as zeros, whatever the
@@ -1087,11 +1122,14 @@ namespace_refusals_test() ->
     ?assertEqual({error, eisdir}, Make(Root, <<"d">>, {file, 8#644, 0})),
     ?assertEqual({error, eperm}, Make(Root, <<"dev">>, {node, 8#644, 1, 2})),
     ?assertEqual({error, enotsup}, Make(Root, <<"l">>, {symlink, <<"f">>})),
-    %% A truncating make of an existing file, and any appending make, answer
-    %% as the open of a file does; a truncating make of a new name creates it.
+    %% A truncating make of an existing file truncates it and an appending
+    %% make answers enotsup, as the open of a file does; a truncating make
+    %% of a new name creates it.
+    {ok, 3, 0} = erx_f2fs:write({F, read_write}, 0, <<"fff">>, Volume),
+    ?assertMatch({ok, F, _, {F, read_write}}, Make(D, <<"f">>, {file, 8#644, ?ERX_P9_O_RDWR bor ?ERX_P9_O_TRUNC})),
+    ?assertMatch({ok, #{size := 0}}, erx_f2fs:getattr(F, Volume)),
     [?assertEqual({error, enotsup}, Make(Dir, Name, {file, 8#644, Flags}))
-     || {Dir, Name, Flags} <- [{D, <<"f">>, ?ERX_P9_O_RDWR bor ?ERX_P9_O_TRUNC},
-                               {D, <<"f">>, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND},
+     || {Dir, Name, Flags} <- [{D, <<"f">>, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND},
                                {Root, <<"t">>, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND}]],
     ?assertEqual({error, enoent}, erx_f2fs:walk(Root, <<"t">>, Volume)),
     ?assertMatch({ok, T, _, {T, write}}, Make(Root, <<"t">>, {file, 8#644, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_TRUNC})),
@@ -1135,13 +1173,14 @@ counts_return_after_removal_test() ->
     ?assertEqual(2, Links(Root)),
     D = directory(Volume, Root, <<"d">>),
     ?assertEqual({3, 2}, {Links(Root), Links(D)}),
-    {_F, H} = file(Volume, D, <<"f">>),
+    {F, H} = file(Volume, D, <<"f">>),
     ?assertEqual({ok, 4096, 0}, erx_f2fs:write(H, 0, binary:copy(<<1>>, 4096), Volume)),
     #{valid_node_count := N, valid_inode_count := I, valid_block_count := B} = Counts(),
     ?assertEqual(maps:get(valid_node_count, Before) + 2, N),
     ?assertEqual(maps:get(valid_inode_count, Before) + 2, I),
     ?assertEqual(maps:get(valid_block_count, Before) + 4, B),
     ?assertEqual(ok, erx_f2fs:fsync(H, Volume)),
+    [ok = erx_f2fs:Release(Held, Volume) || {Release, Held} <- [{clunk, H}, {forget, F}, {forget, D}]],
     ?assertEqual(ok, erx_f2fs:unlink(D, <<"f">>, file, Volume)),
     ?assertEqual(ok, erx_f2fs:unlink(Root, <<"d">>, directory, Volume)),
     ?assertEqual(Before, Counts()),
@@ -1155,6 +1194,8 @@ a_freed_nid_is_not_handed_out_again_test() ->
     Root = root_of(Volume),
     {F, Handle} = file(Volume, Root, <<"f">>),
     ?assertEqual(ok, erx_f2fs:unlink(Root, <<"f">>, file, Volume)),
+    ?assertEqual({ok, <<>>}, erx_f2fs:read(Handle, 0, 1, Volume)),
+    [ok = erx_f2fs:Release(Held, Volume) || {Release, Held} <- [{clunk, Handle}, {forget, F}]],
     {G, _} = file(Volume, Root, <<"g">>),
     ?assertNotEqual(F, G),
     ?assertEqual({error, eio}, erx_f2fs:read(Handle, 0, 1, Volume)),
@@ -1258,12 +1299,20 @@ a_crafted_xattr_nid_never_frees_another_files_node_test() ->
                                       end),
     {Volume, Device} = start_on(crafted(Base, inode_patch(F, fun(I) -> I#{i_xattr_nid := G} end)), read_write),
     Root = root_of(Volume),
-    ?assertEqual({error, eio}, erx_f2fs:unlink(Root, <<"f">>, file, Volume)),
-    Expected = [{[<<"f">>], <<>>}, {[<<"g">>], <<"ggg">>}],
+    %% The unlink takes the name; the orphan's freeing fails its check and
+    %% leaves it an orphan, so g's node is never freed, and a read-write
+    %% mount of what the unmount leaves refuses the orphan.
+    ?assertEqual(ok, erx_f2fs:unlink(Root, <<"f">>, file, Volume)),
+    Expected = [{[<<"g">>], <<"ggg">>}],
     ?assertEqual(Expected, paths(Volume, Root)),
     ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
     {After, _Journal} = gen_server:call(Device, journal),
-    ?assertEqual(Expected, paths_on(After)).
+    ?assertEqual(Expected, paths_on(After)),
+    ?assertMatch(#{orphans := [F]}, mount_of(After)),
+    process_flag(trap_exit, true),
+    ?assertEqual({error, eintegrity}, erx_f2fs_volume:start_link(window_on(After), #{allowance => ?ALLOWANCE,
+                                                                                  mode => read_write})),
+    process_flag(trap_exit, false).
 
 %% A rename takes the moved inode's kind from its i_mode, not from its
 %% entry's file type (review M3): on a crafted image whose root names
@@ -1307,3 +1356,352 @@ a_rename_takes_the_kind_from_the_inode_test() ->
     {ok, Dirents} = erx_f2fs:readdir(Handle, 0, 64, Volume),
     ?assertMatch([{_, _, ?ERX_P9_DT_DIR, <<"e">>}], [Dirent || {_, _, _, <<"e">>} = Dirent <- Dirents]),
     stop(Volume).
+
+%%% Holds, orphans and truncates
+
+%% The counts a running volume's state holds.
+counts(Volume) ->
+    #{counts := Counts} = erx_f2fs_core:view(maps:get(core, sys:get_state(Volume))),
+    Counts.
+
+%% Counts with Delta added to each.
+plus(Counts, Delta) -> maps:map(fun(_Name, Count) -> Count + Delta end, Counts).
+
+%% Done() once it answers true, polled for at most two seconds.
+wait_until(Done) -> wait_until(Done, 200).
+
+wait_until(Done, 0) -> ?assert(Done());
+wait_until(Done, Tries) ->
+    case Done() of
+        true -> ok;
+        false -> timer:sleep(10), wait_until(Done, Tries - 1)
+    end.
+
+%% The bytes of file block Block through Handle, up to the size.
+block_at(Volume, Handle, Block) ->
+    {ok, Bytes} = erx_f2fs:read(Handle, Block * ?BLOCK, ?BLOCK, Volume),
+    Bytes.
+
+%% A file unlinked while its handle holds it, and one replaced by a rename
+%% while another grant's handle holds it, stay readable through their
+%% handles with no link, and the first is an orphan of the checkpoint an
+%% fsync writes; each is freed once its last hold goes, by a clunk and a
+%% forget or by the grant's end, and the counts and the medium the unmount
+%% leaves show nothing of either.
+an_unlinked_file_stays_readable_until_its_last_hold_goes_test() ->
+    {Volume, Device} = start_on(fresh(), read_write),
+    Root = root_of(Volume),
+    Before = counts(Volume),
+    {A, Handle} = file(Volume, Root, <<"a">>),
+    Bytes = binary:copy(<<"held">>, 3000),
+    ?assertEqual({ok, byte_size(Bytes), 0}, erx_f2fs:write(Handle, 0, Bytes, Volume)),
+    ?assertEqual(ok, erx_f2fs:unlink(Root, <<"a">>, file, Volume)),
+    ?assertEqual({error, enoent}, erx_f2fs:walk(Root, <<"a">>, Volume)),
+    ?assertEqual(Bytes, contents(Volume, Handle)),
+    ?assertMatch({ok, #{nlink := 0}}, erx_f2fs:getattr(A, Volume)),
+    ?assertEqual(ok, erx_f2fs:fsync(Handle, Volume)),
+    {Synced, _} = gen_server:call(Device, journal),
+    ?assertMatch(#{orphans := [A]}, mount_of(Synced)),
+    Test = self(),
+    Grant = spawn_link(fun() ->
+                               {N, H} = file(Volume, Root, <<"b">>),
+                               {ok, 4, 0} = erx_f2fs:write(H, 0, <<"bbbb">>, Volume),
+                               Test ! {made, N, H},
+                               receive stop -> ok end
+                       end),
+    {B, BHandle} = receive {made, N, H} -> {N, H} end,
+    {_C, _CHandle} = file(Volume, Root, <<"c">>),
+    ?assertEqual(ok, erx_f2fs:rename(Root, <<"c">>, Root, <<"b">>, Volume)),
+    ?assertEqual(<<"bbbb">>, contents(Volume, BHandle)),
+    Down = monitor(process, Grant),
+    unlink(Grant),
+    Grant ! stop,
+    receive {'DOWN', Down, process, Grant, _} -> ok end,
+    wait_until(fun() -> erx_f2fs:getattr(B, Volume) =:= {error, eio} end),
+    ?assertEqual(Bytes, contents(Volume, Handle)),
+    ok = erx_f2fs:clunk(Handle, Volume),
+    ?assertEqual(Bytes, contents(Volume, Handle)),
+    ok = erx_f2fs:forget(A, Volume),
+    ?assertEqual({error, eio}, erx_f2fs:read(Handle, 0, 1, Volume)),
+    Expected = plus(Before, 1),
+    ?assertEqual(Expected, counts(Volume)),
+    ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+    {After, _Journal} = gen_server:call(Device, journal),
+    ?assertMatch({#{orphans := []}, Expected}, {mount_of(After), counts_on(After)}),
+    ?assertEqual([{[<<"b">>], <<>>}], paths_on(After)).
+
+%% A removed directory a walk still holds takes no new name.
+a_removed_directory_takes_no_name_test() ->
+    {Volume, _Device} = start_on(fresh(), read_write),
+    Root = root_of(Volume),
+    D = directory(Volume, Root, <<"d">>),
+    {_F, _} = file(Volume, Root, <<"f">>),
+    ?assertEqual(ok, erx_f2fs:unlink(Root, <<"d">>, directory, Volume)),
+    ?assertEqual({error, enoent}, erx_f2fs:make(D, <<"x">>, {file, 8#644, ?ERX_P9_O_RDWR}, Volume)),
+    ?assertEqual({error, enoent}, erx_f2fs:rename(Root, <<"f">>, D, <<"f">>, Volume)),
+    ?assertMatch({ok, #{nlink := 0}}, erx_f2fs:getattr(D, Volume)),
+    stop(Volume).
+
+%% The marks a workload writes: a block of byte K at file block Block for
+%% each {Block, K}.
+marked(Volume, Handle, Marks) ->
+    [?assertEqual({ok, ?BLOCK, Block * ?BLOCK},
+                  erx_f2fs:write(Handle, Block * ?BLOCK, binary:copy(<<K>>, ?BLOCK), Volume))
+     || {Block, K} <- Marks],
+    ok.
+
+%% The file blocks of a sparse file whose node trees take Nodes direct
+%% nodes, each block in a direct node of its own: past every inode's
+%% address array and within the first direct node's span, then a node's
+%% span on.
+sparse_blocks(Nodes) -> [1000 + K * 1018 || K <- lists:seq(0, Nodes - 1)].
+
+%% Truncates free the slots and nodes past the size they set, across the
+%% address array and the direct, indirect and double indirect trees, a
+%% node cut by the size keeping what lies before it; the block holding a
+%% size inside it is rewritten with zeros past the size; a size raised by
+%% setattr, or by a write past the block holding it, reads zeros past the
+%% old size; i_blocks and the counts follow each step. Every crash state of
+%% the checkpoints between mounts at one of them, with the size and the
+%% marks of that checkpoint.
+truncates_free_what_lies_past_the_size_and_survive_every_cut_test_() ->
+    {timeout, 1800,
+     fun() ->
+             Medium = fresh(),
+             V0 = version(Medium),
+             {Volume, Device} = start_on(Medium, read_write),
+             Root = root_of(Volume),
+             {F, Handle} = file(Volume, Root, <<"f">>),
+             Fresh = counts(Volume),
+             Marks = [{0, 1}, {5, 2}, {1000, 3}, {2500, 4}, {3500, 5}, {600000, 6}, {1020000, 7},
+                      {1500000, 8}, {2100000, 9}],
+             ok = marked(Volume, Handle, Marks),
+             Size = fun() -> {ok, #{size := S}} = erx_f2fs:getattr(F, Volume), S end,
+             IBlocks = fun() -> {ok, #{blocks := Bs}} = erx_f2fs:getattr(F, Volume), Bs div (?BLOCK div 512) end,
+             Read = fun(Block) -> block_at(Volume, Handle, Block) end,
+             ?assertEqual(2100001 * ?BLOCK, Size()),
+             [?assertEqual(binary:copy(<<K>>, ?BLOCK), Read(Block)) || {Block, K} <- Marks],
+             ?assertEqual(<<0:(?BLOCK * 8)>>, Read(7)),
+             %% Nine data blocks; nodes: the inode, two direct, two indirect
+             %% and the double indirect trees' nodes on the marks' paths.
+             Nodes = 1 + 2 + (1 + 3) + (1 + 1) + (1 + 1 + 1),
+             #{valid_block_count := FreshBlocks, valid_node_count := FreshNodes} = Fresh,
+             ?assertEqual(Fresh#{valid_block_count := FreshBlocks + 9 + Nodes - 1,
+                                 valid_node_count := FreshNodes + Nodes - 1}, counts(Volume)),
+             ?assertEqual(9 + Nodes, IBlocks()),
+             ?assertEqual(ok, erx_f2fs:fsync(Handle, Volume)),
+             Setattr = fun(Changes) -> erx_f2fs:setattr({node, F}, Changes, Volume) end,
+             Step = fun(NewSize, Data, Freed) ->
+                            Counts = counts(Volume),
+                            I0 = IBlocks(),
+                            ?assertEqual(ok, Setattr(#{size => NewSize})),
+                            ?assertEqual(NewSize, Size()),
+                            ?assertEqual(I0 - Data - Freed, IBlocks()),
+                            ?assertEqual(Counts#{valid_block_count := maps:get(valid_block_count, Counts) - Data - Freed,
+                                                 valid_node_count := maps:get(valid_node_count, Counts) - Freed},
+                                         counts(Volume))
+                    end,
+             %% Inside indirect tree 1: the double indirect tree, indirect
+             %% tree 2 and the mark past the cut in tree 1 go.
+             Step(1000000 * ?BLOCK + 7, 3, 3 + 2 + 1),
+             [?assertEqual(binary:copy(<<K>>, ?BLOCK), Read(Block)) || {Block, K} <- Marks, Block < 1000000],
+             ?assertEqual(<<>>, Read(1500000)),
+             ?assertEqual(ok, erx_f2fs:fsync(Handle, Volume)),
+             %% Inside the second direct tree: indirect tree 1 goes whole.
+             Step(2600 * ?BLOCK + 10, 2, 3),
+             %% Inside a mapped block: its bytes past the size are zeroed,
+             %% and the second direct tree goes.
+             Step(1000 * ?BLOCK + 100, 1, 1),
+             ?assertEqual(binary:copy(<<3>>, 100), Read(1000)),
+             %% Raised by setattr, then by a write past the size's block.
+             ?assertEqual(ok, Setattr(#{size => 5000 * ?BLOCK})),
+             ?assertEqual(<<(binary:copy(<<3>>, 100))/binary, 0:((?BLOCK - 100) * 8)>>, Read(1000)),
+             ?assertEqual(<<0:(?BLOCK * 8)>>, Read(3000)),
+             ?assertEqual({ok, 4, 7000 * ?BLOCK + 1}, erx_f2fs:write(Handle, 7000 * ?BLOCK + 1, <<"tail">>, Volume)),
+             ?assertEqual(<<0:(?BLOCK * 8)>>, Read(4999)),
+             ?assertEqual(<<0, "tail">>, Read(7000)),
+             ?assertEqual(ok, erx_f2fs:fsync(Handle, Volume)),
+             %% Emptied by an open with O_TRUNC: only the inode is left.
+             ?assertMatch({ok, _}, erx_f2fs:open(F, ?ERX_P9_O_RDWR bor ?ERX_P9_O_TRUNC, Volume)),
+             ?assertEqual({0, 1, Fresh}, {Size(), IBlocks(), counts(Volume)}),
+             %% A setattr of the mode and the times, kept by the checkpoint.
+             ?assertEqual(ok, Setattr(#{mode => 8#600, atime => 1234567890123456789, mtime => now})),
+             ?assertMatch({ok, #{mode := 8#100600, atime_sec := 1234567890, atime_nsec := 123456789}},
+                          erx_f2fs:getattr(F, Volume)),
+             ?assertEqual({error, einval}, Setattr(#{atime => -1})),
+             ?assertEqual({error, eperm}, Setattr(#{uid => 7})),
+             ?assertEqual({error, einval}, erx_f2fs:setattr({open, {F, read}}, #{size => 0}, Volume)),
+             ?assertEqual({error, eisdir}, erx_f2fs:setattr({node, Root}, #{size => 0}, Volume)),
+             ?assertEqual({error, efbig}, Setattr(#{size => 1 bsl 50})),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {After, Journal} = gen_server:call(Device, journal),
+             ?assertEqual({V0 + 5, Fresh}, {version(After), counts_on(After)}),
+             {V2, _} = start_on(After, read_only),
+             ?assertMatch({ok, #{mode := 8#100600, size := 0, atime_sec := 1234567890}},
+                          erx_f2fs:getattr(node(V2, [<<"f">>]), V2)),
+             stop(V2),
+             %% What each checkpoint commits: the size and the marks read.
+             Committed = #{V0 => absent, V0 + 1 => absent, V0 + 2 => {2100001 * ?BLOCK, Marks},
+                           V0 + 3 => {1000000 * ?BLOCK + 7, [M || {B, _} = M <- Marks, B < 1000000]},
+                           V0 + 4 => {7000 * ?BLOCK + 5, [{0, 1}, {5, 2}]}, V0 + 5 => {0, []}},
+             cuts(Medium, Journal, fun(Crashed) -> committed_file(Crashed, Committed) end)
+     end}.
+
+%% Crashed's file f as the checkpoint it mounts at committed it, by
+%% version in Committed: absent, or its size and its marks, {Block, K}
+%% each.
+committed_file(Crashed, Committed) ->
+    V = version(Crashed),
+    {RO, _} = start_on(Crashed, read_only),
+    Root = root_of(RO),
+    case maps:get(V, Committed) of
+        absent ->
+            ?assertEqual({V, {error, enoent}}, {V, erx_f2fs:walk(Root, <<"f">>, RO)});
+        {Size, Kept} ->
+            {ok, Node, _} = erx_f2fs:walk(Root, <<"f">>, RO),
+            {ok, H} = erx_f2fs:open(Node, 0, RO),
+            ?assertMatch({V, {ok, #{size := Size}}}, {V, erx_f2fs:getattr(Node, RO)}),
+            [?assertEqual({V, binary:copy(<<K>>, ?BLOCK)}, {V, block_at(RO, H, B)}) || {B, K} <- Kept]
+    end,
+    stop(RO).
+
+%% A file of more nodes than one step frees, removed while a handle holds
+%% it: every crash state of the volume's writes mounts at one of its
+%% checkpoints, the one an fsync wrote while the handle held the file
+%% listing it as an orphan, and a read-write mount frees that orphan in
+%% steps before its mount checkpoint, so its counts return to the fresh
+%% volume's and the orphan list is empty.
+an_orphan_is_freed_by_the_mount_after_every_cut_test_() ->
+    {timeout, 1800,
+     fun() ->
+             Medium = fresh(),
+             V0 = version(Medium),
+             Fresh = counts_on(Medium),
+             {Volume, Device} = start_on(Medium, read_write),
+             Root = root_of(Volume),
+             {A, Handle} = file(Volume, Root, <<"a">>),
+             Marks = [{Block, 16#a5} || Block <- sparse_blocks(66)],
+             ok = marked(Volume, Handle, Marks),
+             ?assertEqual(ok, erx_f2fs:fsync(Handle, Volume)),
+             Written = counts(Volume),
+             ?assertEqual(ok, erx_f2fs:unlink(Root, <<"a">>, file, Volume)),
+             ?assertEqual(ok, erx_f2fs:fsync(Handle, Volume)),
+             [?assertEqual(binary:copy(<<K>>, ?BLOCK), block_at(Volume, Handle, B)) || {B, K} <- Marks],
+             ok = erx_f2fs:clunk(Handle, Volume),
+             ok = erx_f2fs:forget(A, Volume),
+             ?assertEqual(Fresh, counts(Volume)),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {After, Journal} = gen_server:call(Device, journal),
+             ?assertEqual(V0 + 4, version(After)),
+             cuts(Medium, Journal, fun(Crashed) ->
+                                           #{checkpoint := #{checkpoint_ver := V}, orphans := Orphans} =
+                                               mount_of(Crashed),
+                                           ?assertEqual({V, V =:= V0 + 3}, {V, Orphans =:= [A]}),
+                                           {RW, D} = start_on(Crashed, read_write),
+                                           Names = case V of
+                                                       _ when V =:= V0 + 2 -> [<<"a">>];
+                                                       _ -> []
+                                                   end,
+                                           ?assertEqual({V, {ok, Names}}, {V, listed(RW, root_of(RW))}),
+                                           ok = erx_f2fs_volume:unmount(RW),
+                                           {Mounted, _} = gen_server:call(D, journal),
+                                           Counts = case V of
+                                                        _ when V =:= V0 + 2 -> Written;
+                                                        _ -> Fresh
+                                                    end,
+                                           ?assertMatch({V, #{orphans := []}, Counts},
+                                                        {V, mount_of(Mounted), counts_on(Mounted)})
+                                   end)
+     end}.
+
+%% Files truncated within a block and raised by setattr, through a handle
+%% and through the node; one whose indirect node a truncate cuts away and
+%% that a write past a gap extends; one emptied by O_TRUNC; and one removed
+%% while its handle holds it, checkpointed so, then released: the paths.
+truncate_workload(Volume, Root) ->
+    {F1, H1} = file(Volume, Root, <<"t1">>),
+    ok = marked(Volume, H1, [{0, 1}, {1, 2}, {2, 3}]),
+    ?assertEqual(ok, erx_f2fs:setattr({open, H1}, #{size => 5000}, Volume)),
+    ?assertEqual(ok, erx_f2fs:setattr({node, F1}, #{size => 20000}, Volume)),
+    {_F2, H2} = file(Volume, Root, <<"t2">>),
+    ok = marked(Volume, H2, [{0, 4}, {3500, 5}]),
+    ?assertEqual(ok, erx_f2fs:setattr({open, H2}, #{size => 2600 * ?BLOCK + 10}, Volume)),
+    ?assertEqual({ok, 1, 2700 * ?BLOCK}, erx_f2fs:write(H2, 2700 * ?BLOCK, <<"z">>, Volume)),
+    {F3, H3} = file(Volume, Root, <<"t3">>),
+    ok = marked(Volume, H3, [{0, 6}]),
+    ?assertMatch({ok, _}, erx_f2fs:open(F3, ?ERX_P9_O_RDWR bor ?ERX_P9_O_TRUNC, Volume)),
+    {F4, H4} = file(Volume, Root, <<"gone">>),
+    ok = marked(Volume, H4, [{0, 7}, {1000, 8}]),
+    ?assertEqual(ok, erx_f2fs:unlink(Root, <<"gone">>, file, Volume)),
+    ?assertEqual(ok, erx_f2fs:fsync(H4, Volume)),
+    ok = erx_f2fs:clunk(H4, Volume),
+    ok = erx_f2fs:forget(F4, Volume),
+    {_F5, H5} = file(Volume, Root, <<"t4">>),
+    ok = marked(Volume, H5, [{0, 9}]),
+    ?assertEqual(ok, erx_f2fs:setattr({open, H5}, #{size => 1}, Volume)),
+    Paths = paths(Volume, Root),
+    T1 = <<(binary:copy(<<1>>, ?BLOCK))/binary, (binary:copy(<<2>>, 5000 - ?BLOCK))/binary, 0:(15000 * 8)>>,
+    ?assertMatch([{[<<"t1">>], T1}, {[<<"t2">>], _}, {[<<"t3">>], <<>>}, {[<<"t4">>], <<9>>}], Paths),
+    [_, {_, T2}, _, _] = Paths,
+    ?assertEqual({2700 * ?BLOCK + 1, binary:copy(<<4>>, ?BLOCK), <<"z">>},
+                 {byte_size(T2), binary:part(T2, 0, ?BLOCK), binary:part(T2, 2700 * ?BLOCK, 1)}),
+    ?assertEqual(<<0:((2700 - 1) * ?BLOCK * 8)>>, binary:part(T2, ?BLOCK, (2700 - 1) * ?BLOCK)),
+    Paths.
+
+the_truncate_workload_reads_back_after_unmount_test_() ->
+    {timeout, 600,
+     fun() ->
+             {{Partition, Blocks} = After, Expected} = made_on(fresh(), fun truncate_workload/2),
+             ?assertEqual(Expected, paths_on(After)),
+             ?assertMatch(#{orphans := []}, mount_of(After)),
+             %% The block holding t4's size of one byte holds zeros past it
+             %% on the medium, not the bytes the file held there.
+             {ok, Mounted} = mounted(image(Partition, Blocks)),
+             #{stat := Stat} = core_reader(image(Partition, Blocks), Mounted),
+             {ok, #{inode := Nid}} = Stat([<<"t4">>]),
+             {ok, Inode} = direct(image(Partition, Blocks), fun(B) -> erx_f2fs_core:inode(Mounted, Nid, B) end),
+             {ok, {_, _, Address}} = direct(image(Partition, Blocks), fun(B) -> erx_f2fs_core:slot(Mounted, Inode, 0, B) end),
+             ?assertEqual(<<9, 0:((?BLOCK - 1) * 8)>>, block(After, Address))
+     end}.
+
+%% A medium with a file of more nodes than one step frees, removed, and
+%% checkpointed after the first of its freeing steps, beside a file kept:
+%% the medium and the removed file's nid.
+orphan_between_steps() ->
+    {Medium, {Root, A}} = made_on(fresh(), fun(Volume, Root) ->
+                                                    {A, H} = file(Volume, Root, <<"a">>),
+                                                    ok = marked(Volume, H, [{B, 16#3c} || B <- sparse_blocks(66)]),
+                                                    {_K, HK} = file(Volume, Root, <<"keep">>),
+                                                    {ok, 4, 0} = erx_f2fs:write(HK, 0, <<"keep">>, Volume),
+                                                    {Root, A}
+                                            end),
+    Step = fun(Core, Change, Read) ->
+                   Read(fun(Given) -> erx_f2fs_core:change(Core, Change, 0, Given) end)
+           end,
+    Mid = crafted(Medium, fun(Core, Read) ->
+                                  {ok, Unlinked} = Step(Core, {unlink, Root, <<"a">>}, Read),
+                                  {more, Stepped} = Step(Unlinked, {reap, A}, Read),
+                                  Stepped
+                          end),
+    {Mid, A}.
+
+%% A file of more nodes than one step frees, removed and checkpointed
+%% between its freeing steps, is an orphan of that checkpoint, which lists
+%% nothing of it, and a read-write mount frees the rest of it.
+an_orphan_checkpointed_between_its_freeing_steps_is_freed_by_the_mount_test_() ->
+    {timeout, 600,
+     fun() ->
+             {Mid, A} = orphan_between_steps(),
+             ?assertMatch(#{orphans := [A]}, mount_of(Mid)),
+             ?assertEqual([{[<<"keep">>], <<"keep">>}], paths_on(Mid)),
+             {Volume, Device} = start_on(Mid, read_write),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {After, _Journal} = gen_server:call(Device, journal),
+             %% What is left is the kept file: its inode and its one block.
+             #{valid_block_count := Blocks, valid_node_count := Nodes, valid_inode_count := Inodes} =
+                 counts_on(fresh()),
+             ?assertEqual({#{orphans => []}, #{valid_block_count => Blocks + 2, valid_node_count => Nodes + 1,
+                                               valid_inode_count => Inodes + 1}},
+                          {maps:with([orphans], mount_of(After)), counts_on(After)}),
+             ?assertEqual([{[<<"keep">>], <<"keep">>}], paths_on(After))
+     end}.

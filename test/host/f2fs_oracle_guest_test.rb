@@ -255,7 +255,7 @@ class F2fsOracleGuestTest < Minitest::Test
       end
       erxos(work, 'oracle_compare', trees, GUEST::HASHED_BYTES.to_s, seconds: 60)
     end
-    assert_equal 3, File.readlines(File.join(trees, 'compared.txt')).size
+    assert_equal 5, File.readlines(File.join(trees, 'compared.txt')).size
     # erXos refuses nothing it wrote itself, so no difference is excused.
     assert_empty File.read(File.join(trees, 'uncompared.txt'))
     differences = File.binread(File.join(trees, 'differences.txt')).lines

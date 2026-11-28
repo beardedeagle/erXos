@@ -9,11 +9,13 @@ process, erx_f2fs_volume, which answers it, so nothing is kept in the
 grant that calls it. The tree's handle is the volume's pid; a node is a
 nid and a handle its nid and the access it was opened for (erx_f2fs_request:handle()). A read-only volume answers every
 mutation erofs, a read-write one those it does not offer enotsup; xattr answers enotsup here, as the design
-states for every volume. clunk has nothing to release.
+states for every volume. forget and clunk are casts to the volume, which
+releases the hold the grant placed with the node's walk or the handle's
+open ("Holds"), after the grant's earlier calls.
 """.
 -behaviour(erx_fs).
 
--export([init/1, root/1, walk/3, getattr/2, open/3, read/4, readdir/4, readlink/2, statfs/1,
+-export([init/1, root/1, walk/3, forget/2, getattr/2, open/3, read/4, readdir/4, readlink/2, statfs/1,
          clunk/2, write/4, make/4, setattr/3, unlink/4, rename/5, fsync/2, xattr/3]).
 
 %% The tree littlefs serves, which F2FS replaces.
@@ -39,6 +41,9 @@ root(Volume) ->
 -spec walk(nid(), binary(), pid()) -> {ok, nid(), erx_fs:qid()} | error().
 walk(Dir, Name, Volume) -> erx_f2fs_volume:call(Volume, {walk, Dir, Name}).
 -doc false.
+-spec forget(nid(), pid()) -> ok.
+forget(Node, Volume) -> gen_server:cast(Volume, {forget, self(), Node}).
+-doc false.
 -spec getattr(nid(), pid()) -> {ok, erx_fs:attr()} | error().
 getattr(Node, Volume) -> erx_f2fs_volume:call(Volume, {getattr, Node}).
 -doc false.
@@ -58,7 +63,7 @@ readlink(Node, Volume) -> erx_f2fs_volume:call(Volume, {readlink, Node}).
 statfs(Volume) -> erx_f2fs_volume:call(Volume, statfs).
 -doc false.
 -spec clunk(handle(), pid()) -> ok.
-clunk(_Handle, _Volume) -> ok.
+clunk({Nid, _Access}, Volume) -> gen_server:cast(Volume, {clunk, self(), Nid}).
 -doc false.
 -spec write(handle(), non_neg_integer(), binary(), pid()) ->
           {ok, non_neg_integer(), non_neg_integer()} | error().

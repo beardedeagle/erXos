@@ -593,8 +593,8 @@ the only effects.
 | Module | Owns |
 | --- | --- |
 | `erx_f2fs_codec` | every on-disk record's decoder and encoder over the generated layouts, the CRC, the dentry hash, the bitmaps' bit orders; the only module that reads or builds block bytes |
-| `erx_f2fs_mount` | choosing the superblock copy and the checkpoint pack, the mount checks, loading the SIT, the chain walk, orphan cleanup and replay; answers the initial state |
-| `erx_f2fs_core` | the volume state and every operation on it: lookup, create, write, truncate, link, unlink, rename, setattr, readdir, holds; the NAT's one lookup and the node tree's reads; the allocator, the room rule and the one slot-setting function |
+| `erx_f2fs_mount` | choosing the superblock copy and the checkpoint pack, the mount checks, loading the SIT, the chain walk and replay; answers the initial state, with the checkpoint's orphans |
+| `erx_f2fs_core` | the volume state and every operation on it: lookup, create, write, truncate, link, unlink, rename, setattr, readdir, holds, and the freeing of orphans, the steps orphan cleanup runs too; the NAT's one lookup and the node tree's reads; the allocator, the room rule and the one slot-setting function |
 | `erx_f2fs_request` | each request of the callback module as steps over `erx_f2fs_core`, the answer each step gives and every errno; the volume process runs the steps |
 | `erx_f2fs_plan` | the checkpoint plan, the mount checkpoint's copies, the `fsync` record plan and the decision between record and checkpoint, and `need/1`, the free sections the next checkpoint takes |
 | `erx_f2fs_clean` | victim choice and the move step |
@@ -1322,8 +1322,12 @@ admits as the walk grows it ([Mount](#mount)).
 When the checkpoint has `ORPHAN_PRESENT`, every listed inode is loaded,
 must have no link, and has its blocks, nodes and xattr node freed through
 `set_slot` and `set_node`, in memory, before replay, as Linux orders it
-([R 75]). An orphan whose inode is not an inode, or has links, fails the
-mount.
+([R 75]). The freeing is the one an orphan's last hold starts
+([The interface](#the-interface)): steps of at most 64 nodes, a node's
+children before it, each unlinked from its parent as it goes, so a checkpoint the
+room rule forces between two steps still lists the orphan. An orphan
+whose inode is not an inode, or has links, or whose freeing fails a check,
+fails the mount.
 
 ### Replay
 

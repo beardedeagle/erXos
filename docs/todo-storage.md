@@ -910,19 +910,22 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   on a device with GB_CL_EN that matches no row of FreeBSD's TRIM exclusions (`mmc.c:115-130`), after its
   board probe shows sectors outside a discarded range unchanged ([design-storage.md](design-storage.md)).
 * [High] storage, F2FS's read-write volume beyond its first operations: erx_f2fs_volume mounts
-  read-write, writes the mount checkpoint, checkpoints at each fsync and at unmount, writes into a
-  file's blocks below the block that holds its size, and creates regular files and directories,
-  unlinks, removes directories and renames, each change adopted through the room rule. A write past
-  the block that holds the size (the truncate that raises a size), inline files, an open asking for
-  O_TRUNC or O_APPEND, a create asking for O_APPEND, symlinks,
-  hard links and setattr answer `enotsup` until their packages land
-  ([design-f2fs.md](design-f2fs.md#operations)). Holds are not kept, so an unlinked file is freed at
-  once even while open and its handle then reads `eio`, and a nid freed in a mount is never handed
-  out again in it: the free nid pool's recycling and the freed generations wait for holds and
-  orphans ([design-f2fs.md](design-f2fs.md#the-interface)). A Linux inline directory is refused with
-  `enotsup`, not converted ([design-f2fs.md](design-f2fs.md#directories)), and an inode whose freeing
-  takes more than 64 nodes below it is refused with `enotsup` until the stepwise freeing with orphans
-  lands with truncate. The free nid scan reads the NAT one block per step from a cursor. The room
+  read-write, writes the mount checkpoint, checkpoints at each fsync and at unmount, writes anywhere
+  in a file, truncates and raises sizes, keeps holds and orphans, and creates regular files and
+  directories, unlinks, removes directories, renames and sets attributes, each change adopted
+  through the room rule. Inline files, an open or a create asking for O_APPEND, symlinks and hard
+  links answer `enotsup` until their packages land ([design-f2fs.md](design-f2fs.md#operations)). An
+  inode's nid freed in a mount is never handed out again in it, while a direct or indirect node's
+  freed by a truncate may be: the free nid pool's recycling and the freed generations are not built
+  ([design-f2fs.md](design-f2fs.md#the-interface)). An orphan whose freeing fails a check or a read
+  stays one for the mount, logged, and the next read-write mount refuses the volume
+  (`eintegrity`); a mount whose orphans the room rule leaves no room to free mounts read-only.
+  Neither path has a test yet. A truncate whose later step the room rule refuses answers `enospc`
+  with the size already set; the nodes left past the size are freed by the next one. A pruning
+  step bounds the nodes it frees but not the summary blocks of the segments their blocks lie in,
+  which it reads ([design-f2fs.md](design-f2fs.md#one-process-owns-a-volume)). A Linux inline directory is refused with
+  `enotsup`, not converted ([design-f2fs.md](design-f2fs.md#directories)). The free nid scan reads
+  the NAT one block per step from a cursor. The room
   rule's charge is not kept, so the walk's 512-block bound is a constant in erx_f2fs_mount rather than
   derived from it ([design-f2fs.md](design-f2fs.md#the-room-rule)). The walk does not apply the
   inode-checksum rule, which only replay needs.

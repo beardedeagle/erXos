@@ -36,15 +36,27 @@ file's size and zeros at and past it, the size once they are set and the
 write's answer, naming the bytes they take, so a write may be short. The
 volume claims the blocks, sets them in their slots and writes them
 (erx_f2fs_volume). An fsync answers the move checkpoint. A make of a
-regular file or a directory, an unlink and a rename are checked here in
-erx_f2fs_core's order, the errno each refusal answers included, and
+regular file or a directory, an unlink, a rename and a setattr are checked
+here in erx_f2fs_core's order, the errno each refusal answers included, and
 answer the move {change, Change, Answer}: the volume makes Change on its
-state (erx_f2fs_core:change/4) and answers Answer of its result. A write into an inline file, one that starts past the block
-holding the size (which needs the truncate that raises a size) or one
-whose slot no node holds, an open for truncation or for appending, a
-symlink, a hard link and setattr answer enotsup. An open for writing needs the owner's
-permission bits for its access (eacces), and a handle answers only the
-access it was opened for (ebadf).
+state (erx_f2fs_core:change/4) and answers Answer of its result.
+
+A truncate, by an open or a make with O_TRUNC or by a setattr of the size,
+is the moves of "Operations": {and_then, First, Next}, First a write move
+that rewrites the block holding the new size with zeros past it and sets
+the size exactly, or a setattr change of the size when no slot holds that
+block, and Next {steps, Change, Then}, which the volume makes again while
+it answers more, here the prune of the slots and nodes past the size, then
+goes on with move Then. A step that raises a size over bytes it does not
+write, a setattr of a larger size or a write that starts past the block
+holding the size, first truncates the file to its old size, so an
+extension reads zeros whatever lay past the old size. A write past the
+largest file answers efbig. A write into an inline file, an open or a make
+for appending, a size set on an inline file, a symlink and a hard link
+answer enotsup. An
+open for writing needs the owner's permission bits for its access (eacces),
+and a handle answers only the access it was opened for (ebadf). A make or
+a rename into a removed directory answers enoent.
 
 A readdir's entry offset is the position past the entry's first slot,
 where the next call resumes ("Directories"); "." is listed with the
@@ -107,8 +119,9 @@ opened for writing, answer ebadf, as erx_ramfs_core's do.
 -doc "What a request does next.".
 -type move() :: {reply, term()} | {then, step()} | {failed, non_neg_integer(), failure()} |
                 checkpoint | {change, erx_f2fs_core:change(), fun((term()) -> term())} |
-                {write, non_neg_integer(), [{non_neg_integer(), binary()}], non_neg_integer(),
-                 {ok, pos_integer(), non_neg_integer()}}.
+                {write, non_neg_integer(), [{non_neg_integer(), binary()}],
+                 non_neg_integer() | {exactly, non_neg_integer()}, term()} |
+                {and_then, move(), move()} | {steps, erx_f2fs_core:change(), move()}.
 -doc "One step of a request, over the volume and the blocks read so far.".
 -type step() :: fun((erx_f2fs_core:volume(), #{non_neg_integer() => binary()}) ->
                         move() | {need, [non_neg_integer()]}).
@@ -126,7 +139,7 @@ start({getattr, Nid}, _Volume) ->
     {then, step(Nid, fun(Inode, _, _) -> {reply, {ok, attr(Inode)}} end)};
 start({open, Nid, Flags}, Volume) ->
     Writable = writable(Volume),
-    {then, step(Nid, fun(Inode, _, _) -> {reply, opened(Nid, Inode, Flags, Writable)} end)};
+    {then, step(Nid, fun(Inode, View, Blocks) -> open_moves(Nid, Inode, Flags, Writable, View, Blocks) end)};
 start({read, Handle, Offset, Count}, _Volume) ->
     maybe
         {ok, Nid} ?= opened_for(Handle, read),
@@ -161,7 +174,7 @@ start({fsync, _Handle}, Volume) ->
 start({write, {Handle, Offset, Bytes}}, #{dirty := _}) ->
     maybe
         {ok, Nid} ?= opened_for(Handle, write),
-        {then, step(Nid, fun(Inode, Volume, Blocks) -> write(Inode, Offset, Bytes, Volume, Blocks) end)}
+        {then, write_step(Nid, Offset, Bytes, false)}
     end;
 start({make, {Dir, Name, What}}, #{dirty := _}) ->
     case {made(What), name(Name)} of
@@ -183,8 +196,15 @@ start({rename, {Dir, Name, NewDir, NewName}}, #{dirty := _}) ->
         {{error, _} = Refused, _} -> {reply, Refused};
         {_, Refused} -> {reply, Refused}
     end;
-start({Mutation, _Arguments}, #{dirty := _}) when Mutation =:= setattr ->
-    {reply, {error, enotsup}};
+start({setattr, {Target, Changes}}, #{dirty := _}) ->
+    case Target of
+        {open, {Nid, Access}} when Access =:= read; Access =:= write; Access =:= read_write ->
+            {then, step(Nid, fun(I, Volume, Blocks) -> setattr(I, Changes, {open, Access}, Volume, Blocks) end)};
+        {node, Nid} when is_integer(Nid) ->
+            {then, step(Nid, fun(I, Volume, Blocks) -> setattr(I, Changes, node, Volume, Blocks) end)};
+        _ ->
+            {reply, {error, einval}}
+    end;
 start({Mutation, _Arguments}, _Volume)
   when Mutation =:= write; Mutation =:= make; Mutation =:= setattr; Mutation =:= unlink;
        Mutation =:= rename ->
@@ -228,12 +248,21 @@ walk(#{i_mode := Mode} = Dir, Name, Volume, Blocks) ->
         Other -> Other
     end.
 
+%% An open's moves: its answer, after the truncate O_TRUNC asks for.
+open_moves(Nid, Inode, Flags, Writable, Volume, Blocks) ->
+    case opened(Nid, Inode, Flags, Writable) of
+        {ok, _Handle} = Opened when Flags band ?ERX_P9_O_TRUNC =/= 0 ->
+            truncated(Inode, 0, {reply, Opened}, Volume, Blocks);
+        Answer ->
+            {reply, Answer}
+    end.
+
 %% An open's handle, the node's nid and the access it was opened for. The
 %% owner's permission bits decide every open by erx_fs:open_permitted/3,
 %% the rule erx_ramfs_core's opens follow too. An open for writing or
 %% truncation is refused first with eisdir on a directory, then with erofs
 %% on a read-only volume, before that rule; one that passes it and asks to
-%% truncate or append answers enotsup.
+%% append answers enotsup.
 opened(Nid, Inode, Flags, Writable) -> opened(Nid, Inode, kind(Inode), Flags, Writable).
 
 opened(_Nid, _Inode, _Kind, Flags, _Writable) when Flags band ?ERX_P9_O_ACCMODE =:= ?ERX_P9_O_ACCMODE ->
@@ -244,18 +273,14 @@ opened(Nid, #{i_mode := Mode}, Kind, Flags, Writable) ->
     Access = access(Flags),
     Truncate = Flags band ?ERX_P9_O_TRUNC =/= 0,
     Writes = Access =/= read orelse Truncate,
-    Reshapes = truncates_or_appends(Flags),
+    Appends = Flags band ?ERX_P9_O_APPEND =/= 0,
     case {Writes, Kind, Writable, erx_fs:open_permitted(Mode, Access, Truncate)} of
         {true, directory, _, _} -> {error, eisdir};
         {true, _, false, _} -> {error, erofs};
         {_, _, _, {error, eacces} = Refused} -> Refused;
-        {true, _, _, ok} when Reshapes -> {error, enotsup};
+        {true, _, _, ok} when Appends -> {error, enotsup};
         {_, _, _, ok} -> {ok, {Nid, Access}}
     end.
-
-%% Whether an open's or a create's flags ask to truncate or append, which
-%% a read-write volume does not offer yet.
-truncates_or_appends(Flags) -> Flags band (?ERX_P9_O_TRUNC bor ?ERX_P9_O_APPEND) =/= 0.
 
 %% The access an open's flags ask for.
 access(Flags) ->
@@ -275,19 +300,28 @@ writable(Volume) -> is_map_key(dirty, Volume).
 
 %%% write
 
+%% A write's step over node Nid; Raised once the file was truncated to its
+%% old size for a write that starts past the block holding it.
+write_step(Nid, Offset, Bytes, Raised) ->
+    step(Nid, fun(Inode, Volume, Blocks) -> write(Inode, Offset, Bytes, Raised, Volume, Blocks) end).
+
 %% The first step of a write of Bytes at Offset to Inode: the blocks it
-%% covers, at most ?WRITE_BLOCKS of them, merged, each slot checked to be
-%% held by a node.
-write(_Inode, Offset, <<>>, _Volume, _Blocks) ->
+%% covers, at most ?WRITE_BLOCKS of them, merged, each slot checked. A
+%% write that starts past the block holding the size truncates the file to
+%% its old size first.
+write(_Inode, Offset, <<>>, _Raised, _Volume, _Blocks) ->
     {reply, {ok, 0, Offset}};
-write(#{i_size := Size, footer := #{ino := Ino}} = Inode, Offset, Bytes0, Volume, Blocks) ->
+write(#{i_size := Size, footer := #{ino := Ino}} = Inode, Offset, Bytes0, Raised, Volume, Blocks) ->
     First = Offset div ?BLOCK_SIZE,
     Bytes = binary:part(Bytes0, 0, min(byte_size(Bytes0), (First + ?WRITE_BLOCKS) * ?BLOCK_SIZE - Offset)),
     End = Offset + byte_size(Bytes),
     Last = (End - 1) div ?BLOCK_SIZE,
     maybe
         ok ?= readable(kind(Inode)),
-        ok ?= supported(not is_map_key(inline_data, Inode) andalso First =< Size div ?BLOCK_SIZE),
+        ok ?= supported(not is_map_key(inline_data, Inode)),
+        ok ?= fits(End, Inode),
+        false ?= not Raised andalso First > Size div ?BLOCK_SIZE andalso
+                     truncated(Inode, Size, {then, write_step(Ino, Offset, Bytes0, true)}, Volume, Blocks),
         ok ?= mapped(Volume, Inode, lists:seq(First, Last), Blocks),
         {ok, Head} ?= old_block(Volume, Inode, First, Blocks),
         {ok, Tail} ?= old_block(Volume, Inode, Last, Blocks),
@@ -303,14 +337,97 @@ write(#{i_size := Size, footer := #{ino := Ino}} = Inode, Offset, Bytes0, Volume
 supported(true) -> ok;
 supported(false) -> {reply, {error, enotsup}}.
 
-%% ok when a node holds the slot of each of Range's blocks.
+%% ok when a file of Inode's reaches End bytes, else efbig.
+fits(End, Inode) ->
+    case End =< erx_f2fs_core:max_size(Inode) of
+        true -> ok;
+        false -> {reply, {error, efbig}}
+    end.
+
+%% ok when each of Range's slots passes the core's checks; a slot no node
+%% holds yet has its nodes made by the write (erx_f2fs_core:write/6).
 mapped(_Volume, _Inode, [], _Blocks) ->
     ok;
 mapped(Volume, Inode, [Block | Range], Blocks) ->
     case erx_f2fs_core:slot(Volume, Inode, Block, Blocks) of
-        {ok, none} -> {reply, {error, enotsup}};
         {ok, _Slot} -> mapped(Volume, Inode, Range, Blocks);
         Other -> Other
+    end.
+
+%%% truncate and setattr
+
+%% The moves of a truncate of regular file Inode to Size, then Next
+%% (docs/design-f2fs.md, "Operations"): its first sets the size and, when
+%% Size falls inside a block a slot holds, rewrites that block with zeros
+%% from Size on, as a write does; the steps after it free the slots and
+%% nodes past the size, at most 64 nodes a step. An inline file answers
+%% enotsup.
+truncated(#{footer := #{ino := Ino}} = Inode, Size, Next, Volume, Blocks) ->
+    maybe
+        ok ?= supported(not is_map_key(inline_data, Inode)),
+        {ok, First} ?= sized(Inode, Size, Volume, Blocks),
+        {and_then, First, {steps, {prune, Ino, (Size + ?BLOCK_SIZE - 1) div ?BLOCK_SIZE}, Next}}
+    end.
+
+%% A truncate's first move: the block holding Size rewritten with its bytes
+%% below Size and zeros past it, the size set exactly, when Size falls
+%% inside a block a slot holds; else a setattr of the size alone.
+sized(#{footer := #{ino := Ino}} = Inode, Size, Volume, Blocks) ->
+    Block = Size div ?BLOCK_SIZE,
+    Kept = Size rem ?BLOCK_SIZE,
+    Resized = {ok, {change, {setattr, Ino, #{size => Size}}, fun(ok) -> ok end}},
+    Slot = case Kept of
+               0 -> {ok, boundary};
+               _ -> erx_f2fs_core:slot(Volume, Inode, Block, Blocks)
+           end,
+    case Slot of
+        {ok, {_Nid, _Index, Address}} when Address =/= ?ERX_F2FS_NULL_ADDR ->
+            maybe
+                {ok, Old} ?= old_block(Volume, Inode, Block, Blocks),
+                Zeroed = <<(binary:part(Old, 0, Kept))/binary, 0:((?BLOCK_SIZE - Kept) * 8)>>,
+                {ok, {write, Ino, [{Block, Zeroed}], {exactly, Size}, ok}}
+            end;
+        {ok, _BoundaryOrHole} ->
+            Resized;
+        Other ->
+            Other
+    end.
+
+%% A setattr of Changes on Inode, reached through Via, checked by the rule
+%% erx_ramfs_core's setattrs follow too (erx_fs:setattr_permitted/5), then
+%% the times F2FS can hold; a size below the old one truncates the file, and
+%% one above it truncates the file to its old size and then raises it, so
+%% the bytes it adds read as zeros. A size of an inline file answers enotsup.
+setattr(#{i_mode := Mode, i_size := Old, footer := #{ino := Ino}} = Inode, Changes, Via, Volume, Blocks) ->
+    maybe
+        ok ?= supported(not (is_map(Changes) andalso is_map_key(size, Changes) andalso
+                             is_map_key(inline_data, Inode))),
+        ok ?= refused(erx_fs:setattr_permitted(Changes, setattr_kind(kind(Inode)), Mode, Via,
+                                               erx_f2fs_core:max_size(Inode))),
+        ok ?= refused(times(Changes)),
+        Rest = maps:with([mode, atime, mtime], Changes),
+        Done = fun(More) -> {change, {setattr, Ino, maps:merge(Rest, More)}, fun(ok) -> ok end} end,
+        case Changes of
+            #{size := Size} when Size < Old -> truncated(Inode, Size, Done(#{}), Volume, Blocks);
+            #{size := Size} when Size > Old -> truncated(Inode, Old, Done(#{size => Size}), Volume, Blocks);
+            #{size := Size} -> Done(#{size => Size});
+            #{} -> Done(#{})
+        end
+    end.
+
+refused(ok) -> ok;
+refused({error, _} = Refused) -> {reply, Refused}.
+
+setattr_kind(regular) -> file;
+setattr_kind(directory) -> directory;
+setattr_kind(_Kind) -> other.
+
+%% ok when each time Changes sets fits an inode's seconds and nanoseconds.
+times(Changes) ->
+    case [T || Field <- [atime, mtime], #{Field := T} <- [Changes], T =/= now,
+               not (T >= 0 andalso T div 1000000000 < 1 bsl 64)] of
+        [] -> ok;
+        _ -> {error, einval}
     end.
 
 %% File block Block's bytes below the size, zeros at and past it.
@@ -359,6 +476,7 @@ make(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Made, Volume, Blocks)
     maybe
         ok ?= of_kind(D, directory, enotdir),
         ok ?= searchable(Mode),
+        ok ?= not_removed(D),
         {ok, Found} ?= erx_f2fs_core:lookup(Volume, D, Name, Blocks),
         case Found of
             none ->
@@ -370,6 +488,11 @@ make(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Made, Volume, Blocks)
                 existing(Ino, Made)
         end
     end.
+
+%% ok unless directory Dir was removed and is an orphan of no link, which
+%% takes no new name (enoent), as erx_ramfs_core's removed directory does.
+not_removed(#{i_links := 0}) -> {reply, {error, enoent}};
+not_removed(#{}) -> ok.
 
 created(Dir, Name, {file, Mode, Flags}) ->
     %% A new file is empty, so O_TRUNC asks nothing of it; appending is not served.
@@ -384,11 +507,16 @@ created(Dir, Name, {directory, Mode}) ->
 existing(_Ino, {file, _Mode, Flags}) when Flags band ?ERX_P9_O_EXCL =/= 0 ->
     {reply, {error, eexist}};
 existing(Ino, {file, _Mode, Flags}) ->
-    {then, step(Ino, fun(Inode, _, _) ->
+    {then, step(Ino, fun(Inode, Volume, Blocks) ->
                              case kind(Inode) =/= directory andalso opened(Ino, Inode, Flags, true) of
-                                 false -> {reply, {error, eisdir}};
-                                 {ok, Handle} -> {reply, {ok, Ino, qid(Inode), Handle}};
-                                 Refused -> {reply, Refused}
+                                 false ->
+                                     {reply, {error, eisdir}};
+                                 {ok, Handle} when Flags band ?ERX_P9_O_TRUNC =/= 0 ->
+                                     truncated(Inode, 0, {reply, {ok, Ino, qid(Inode), Handle}}, Volume, Blocks);
+                                 {ok, Handle} ->
+                                     {reply, {ok, Ino, qid(Inode), Handle}};
+                                 Refused ->
+                                     {reply, Refused}
                              end
                      end)};
 existing(_Ino, {directory, _Mode}) ->
@@ -436,6 +564,7 @@ rename(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, NewDir, NewName, Vo
         {ok, #{i_mode := NewMode} = ND} ?= erx_f2fs_core:inode(Volume, NewDir, Blocks),
         ok ?= of_kind(ND, directory, enotdir),
         ok ?= searchable(NewMode),
+        ok ?= not_removed(ND),
         {ok, #{ino := Ino}} ?= erx_f2fs_core:lookup(Volume, D, Name, Blocks),
         {ok, #{i_mode := MovedMode} = Moved} ?= erx_f2fs_core:inode(Volume, Ino, Blocks),
         {ok, Target} ?= erx_f2fs_core:lookup(Volume, ND, NewName, Blocks),

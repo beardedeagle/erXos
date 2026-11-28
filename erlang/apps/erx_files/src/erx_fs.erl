@@ -50,7 +50,7 @@ reaches the client as `eio`.
 -export([start_link/3, start_link/4, start_mounted/4, start_mounted/5, reserve_words/2]).
 -export([init/2, loop/2, drain/1, format_status/1]).
 -export([handle_tree/1]).
--export([open_permitted/3, search_permitted/1]).
+-export([open_permitted/3, search_permitted/1, setattr_permitted/5]).
 
 -include("erx_fs_waits.hrl").
 
@@ -365,6 +365,59 @@ search_permitted(Mode) ->
         0 -> {error, eacces};
         _ -> ok
     end.
+
+-doc """
+Whether a setattr of Changes applies to a node of Kind and Mode, reached
+through Via, a handle's access or the node alone, in a tree whose largest
+file holds MaxSize bytes: the rule erx_ramfs_core's and erx_f2fs's
+setattrs share, in Linux's order. Changes holds only mode, uid, gid, size,
+atime and mtime, each an integer, a time also now (einval); an owner or
+group but 0, the domain's one user, answers eperm. A size is refused
+when negative (einval), for a directory (eisdir) or any node but a
+regular file (einval), through a handle opened only to read (einval), as
+ftruncate does, through the node alone without the owner's w bit
+(eacces), as truncate does, and past MaxSize (efbig).
+""".
+-spec setattr_permitted(Changes :: term(), file | directory | other, Mode :: non_neg_integer(),
+                        {open, read | write | read_write} | node, MaxSize :: non_neg_integer()) ->
+          ok | {error, einval | eperm | eisdir | eacces | efbig}.
+setattr_permitted(Changes, Kind, Mode, Via, MaxSize) ->
+    maybe
+        ok ?= valid_changes(Changes),
+        ok ?= own_owner(Changes),
+        size_settable(Changes, Kind, Mode, Via, MaxSize)
+    end.
+
+valid_changes(Changes) when is_map(Changes) ->
+    Valid = fun(Key, V) when Key =:= mode; Key =:= uid; Key =:= gid; Key =:= size -> is_integer(V);
+               (Key, V) when Key =:= atime; Key =:= mtime -> V =:= now orelse is_integer(V);
+               (_Key, _V) -> false
+            end,
+    case maps:fold(fun(K, V, Ok) -> Ok andalso Valid(K, V) end, true, Changes) of
+        true -> ok;
+        false -> {error, einval}
+    end;
+valid_changes(_Changes) ->
+    {error, einval}.
+
+own_owner(Changes) ->
+    case maps:get(uid, Changes, 0) =:= 0 andalso maps:get(gid, Changes, 0) =:= 0 of
+        true -> ok;
+        false -> {error, eperm}
+    end.
+
+size_settable(#{size := Size}, Kind, Mode, Via, MaxSize) ->
+    if
+        Size < 0 -> {error, einval};
+        Kind =:= directory -> {error, eisdir};
+        Kind =/= file -> {error, einval};
+        Via =:= {open, read} -> {error, einval};
+        Via =:= node, Mode band ?OWNER_WRITE =:= 0 -> {error, eacces};
+        Size > MaxSize -> {error, efbig};
+        true -> ok
+    end;
+size_settable(#{}, _Kind, _Mode, _Via, _MaxSize) ->
+    ok.
 
 -doc """
 What proc_lib's crash report shows of a grant that crashes: its reason's name alone. The

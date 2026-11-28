@@ -44,6 +44,23 @@ whatever it held at that address, so no read and no plan takes a block
 older than the medium's. A write or flush the window refuses ends the
 volume with eio: until the last flush, the medium holds the committed
 checkpoint whole, and the restart mounts it.
+
+A read-write volume keeps the holds of "The interface" in its core state:
+a walk's or a make's answer holds the node for the grant that called,
+the process the call came from, until the grant's forget, and an open's
+or a file make's handle holds it until its clunk; both arrive as casts,
+after the grant's earlier calls, and a grant's end, seen by a monitor,
+releases all it held. An inode that loses its last name stays an orphan
+while anything holds it, so its handles go on reading it. After every
+request, release and end, each orphan no grant holds is freed by reap
+steps, each stored as a change is, so a checkpoint may fall between
+them and list the orphan; one whose freeing fails a check stays an
+orphan, logged, for the next mount. The mount frees every orphan its
+checkpoint lists before the mount checkpoint, and refuses the volume,
+eintegrity, when one fails ("Orphan cleanup"). A move of several moves,
+{and_then, First, Next}, runs First and, unless it answered an error,
+Next; {steps, Change, Next} makes Change while it answers more, each
+step stored, then runs Next.
 """.
 -behaviour(gen_server).
 
@@ -101,7 +118,8 @@ init({Window, Allowance, Mode}) ->
         {ok, #{sectors := Sectors, max_sectors := MaxSectors, role := Role}}
           when MaxSectors >= ?SECTORS_PER_BLOCK ->
             Effects = #{window => Window, max_blocks => MaxSectors div ?SECTORS_PER_BLOCK,
-                        cache => #{blocks => #{}, order => queue:new(), limit => ?CACHE_BLOCKS}},
+                        cache => #{blocks => #{}, order => queue:new(), limit => ?CACHE_BLOCKS},
+                        monitors => #{}, stuck => []},
             Partition = Sectors div ?SECTORS_PER_BLOCK,
             Mount = fun(Blocks) -> erx_f2fs_mount:mount(Partition, Allowance, Blocks) end,
             case need_loop(Mount, #{}, [], Effects) of
@@ -139,9 +157,23 @@ mounted(State, false, _Blocks) ->
 mounted(#{volume := Volume} = State, true, Blocks) ->
     case need_loop(fun(Given) -> erx_f2fs_core:state(Volume, Given) end, Blocks, [], State) of
         {{ok, Core}, _Blocks, _Read} ->
-            case checkpoint(State#{core => Core}) of
-                {ok, Committed} -> {ok, Committed};
-                {error, eio} -> {error, eio}
+            case reaped(State#{core => Core}) of
+                {ok, #{stuck := [], core := Reaped} = Freed} ->
+                    case erx_f2fs_core:unheld_orphans(Reaped) of
+                        [] ->
+                            case checkpoint(Freed) of
+                                {ok, Committed} -> {ok, Committed};
+                                {error, eio} -> {error, eio}
+                            end;
+                        Left ->
+                            read_only_because({orphans_without_room, Left}),
+                            {ok, State}
+                    end;
+                {ok, #{stuck := Stuck}} ->
+                    logger:error("f2fs: the checkpoint's orphans ~w failed their freeing", [Stuck]),
+                    {error, eintegrity};
+                {ended, _State} ->
+                    {error, eio}
             end;
         {{error, Failure}, _Blocks, _Read} ->
             read_only_because(Failure),
@@ -179,25 +211,95 @@ handle_call(unmount, _From, #{core := _} = State) ->
     end;
 handle_call(unmount, _From, State) ->
     {stop, normal, ok, State};
-handle_call(Request, _From, State) ->
+handle_call(Request, {Grant, _Tag}, State) ->
     case moved(erx_f2fs_request:start(Request, reader(State)), State) of
-        {ended, Reply, State1} -> {stop, eio, Reply, State1};
-        {Reply, State1} -> {reply, Reply, State1}
+        {ended, Reply, State1} ->
+            {stop, eio, Reply, State1};
+        {Reply, State1} ->
+            case reaped(held(placed(Request, Reply), Grant, State1)) of
+                {ok, State2} -> {reply, Reply, State2};
+                {ended, State2} -> {stop, eio, Reply, State2}
+            end
     end.
+
+%% The holds a request's answer places, {Nid, walk | open} each: a walk's
+%% and a make's node, an open's and a file make's handle.
+placed({walk, _Dir, _Name}, {ok, Nid, _Qid}) -> [{Nid, walk}];
+placed({make, _Make}, {ok, Nid, _Qid}) -> [{Nid, walk}];
+placed({make, _Make}, {ok, Nid, _Qid, _Handle}) -> [{Nid, walk}, {Nid, open}];
+placed({open, Nid, _Flags}, {ok, _Handle}) -> [{Nid, open}];
+placed(_Request, _Reply) -> [].
+
+%% State with Holds placed for Grant, watched by a monitor; a read-only
+%% volume keeps none, as nothing on it loses a name.
+held([], _Grant, State) ->
+    State;
+held(Holds, Grant, #{core := Core, monitors := Monitors} = State) ->
+    Held = lists:foldl(fun({Nid, Kind}, C) -> erx_f2fs_core:hold(C, Grant, Nid, Kind) end, Core, Holds),
+    Watched = case Monitors of
+                  #{Grant := _} -> Monitors;
+                  #{} -> Monitors#{Grant => monitor(process, Grant)}
+              end,
+    State#{core := Held, monitors := Watched};
+held(_Holds, _Grant, State) ->
+    State.
 
 %% What a request reads: a read-write volume's view of its state, else the
 %% mounted volume.
 reader(#{core := Core}) -> erx_f2fs_core:view(Core);
 reader(#{volume := Volume}) -> Volume.
 
+%% A grant's forget of a node and clunk of a handle release their holds.
 -doc false.
+handle_cast({Release, Grant, Nid}, #{core := Core} = State)
+  when (Release =:= forget orelse Release =:= clunk), is_pid(Grant), is_integer(Nid) ->
+    Kind = case Release of
+               forget -> walk;
+               clunk -> open
+           end,
+    after_release(State#{core := erx_f2fs_core:release(Core, Grant, Nid, Kind)});
 handle_cast(_Request, State) ->
     {noreply, State}.
 
-%% The window's late answers and stray messages are dropped.
+%% A grant's end releases its holds; the window's late answers and stray
+%% messages are dropped.
 -doc false.
+handle_info({'DOWN', Monitor, process, Grant, _Why}, #{core := Core, monitors := Monitors} = State)
+  when map_get(Grant, Monitors) =:= Monitor ->
+    after_release(State#{core := erx_f2fs_core:release_grant(Core, Grant),
+                         monitors := maps:remove(Grant, Monitors)});
 handle_info(_Message, State) ->
     {noreply, State}.
+
+after_release(State) ->
+    case reaped(State) of
+        {ok, State1} -> {noreply, State1};
+        {ended, State1} -> {stop, eio, State1}
+    end.
+
+%% Every orphan no grant holds freed by reap steps: {ok, State}, or {ended,
+%% State} when a checkpoint between the steps failed. An orphan whose
+%% freeing failed a check or a read, eio, joins the stuck ones, logged,
+%% which no request tries again; one the room rule refuses, enospc, stays
+%% unheld and is tried again after the next request.
+reaped(#{core := Core} = State) ->
+    lists:foldl(fun(Ino, {ok, #{stuck := Stuck} = S}) ->
+                        case moved({steps, {reap, Ino}, {reply, ok}}, S) of
+                            {ok, S1} ->
+                                {ok, S1};
+                            {{error, eio}, S1} ->
+                                logger:error("f2fs: orphan ~b stays one: its freeing failed", [Ino]),
+                                {ok, S1#{stuck := [Ino | Stuck]}};
+                            {{error, _Refused}, S1} ->
+                                {ok, S1};
+                            {ended, _Reply, S1} ->
+                                {ended, S1}
+                        end;
+                   (_Ino, Ended) ->
+                        Ended
+                end, {ok, State}, erx_f2fs_core:unheld_orphans(Core) -- maps:get(stuck, State));
+reaped(State) ->
+    {ok, State}.
 
 %% A request's moves to its answer, each step run through the need loop
 %% and the cache trimmed after it.
@@ -215,6 +317,18 @@ moved({write, _Ino, _Placed, _Size, _Reply} = Write, State) ->
     stored(fun(S) -> tried(Write, S) end, State, first);
 moved({change, Change, Answer}, State) ->
     stored(fun(S) -> applied(Change, Answer, S) end, State, first);
+moved({and_then, First, Next}, State) ->
+    case moved(First, State) of
+        {{error, _}, _State1} = Refused -> Refused;
+        {ended, _Reply, _State1} = Ended -> Ended;
+        {_Done, State1} -> moved(Next, State1)
+    end;
+moved({steps, Change, Next} = Steps, State) ->
+    case stored(fun(S) -> applied(Change, fun(Made) -> Made end, S) end, State, first) of
+        {more, State1} -> moved(Steps, State1);
+        {done, State1} -> moved(Next, State1);
+        Other -> Other
+    end;
 moved({then, Step}, #{cache := #{blocks := Cached} = Cache} = State) ->
     Reader = reader(State),
     {Move, Blocks, Read} = need_loop(fun(Given) -> Step(Reader, Given) end, Cached, [], State),
@@ -279,6 +393,7 @@ tried({write, Ino, Placed, Size, Reply}, #{core := Core, cache := #{blocks := Ca
             case Answer of
                 {ok, Written} -> {ok, Written, lists:zip(Addresses, Bytes), Reply, State1};
                 {error, {space, full}} -> {{error, enospc}, State1};
+                {error, {refused, Errno}} -> {{error, Errno}, State1};
                 {unread, _Runs} -> {{error, eio}, State1};
                 {error, Failure} ->
                     logger:error("f2fs: setting a write's slots failed: ~0p", [Failure]),
@@ -301,7 +416,7 @@ applied(Change, Answer, #{core := Core, cache := #{blocks := Cached} = Cache} = 
         {error, {refused, Errno}} -> {{error, Errno}, State1};
         {unread, _Runs} -> {{error, eio}, State1};
         {error, Failure} ->
-            logger:error("f2fs: a change of the namespace failed a check: ~0p", [Failure]),
+            logger:error("f2fs: a change failed a check: ~0p", [Failure]),
             {{error, eio}, State1}
     end.
 

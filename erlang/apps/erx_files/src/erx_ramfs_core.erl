@@ -434,9 +434,7 @@ readlink(Ino, Tree) ->
 setattr(Target, Changes, Stamp, Now, Tree) ->
     maybe
         {ok, Ino, N, Via} ?= setattr_target(Target, Tree),
-        ok ?= valid_changes(Changes),
-        ok ?= own_owner(Changes),
-        ok ?= size_settable(Changes, N, Via),
+        ok ?= erx_fs:setattr_permitted(Changes, setattr_kind(kind(N)), N#node.mode, Via, ?MAX_SIZE),
         {N1, Charge} = case Changes of
                            #{size := Size} -> resize(N, Size, Stamp, Now);
                            #{} -> {N, 0}
@@ -674,43 +672,10 @@ setattr_target({node, Ino}, Tree) ->
 setattr_target(_Target, _Tree) ->
     {error, einval}.
 
-valid_changes(Changes) when is_map(Changes) ->
-    Valid = fun(mode, V) -> is_integer(V);
-               (uid, V) -> is_integer(V);
-               (gid, V) -> is_integer(V);
-               (size, V) -> is_integer(V);
-               (atime, V) -> V =:= now orelse is_integer(V);
-               (mtime, V) -> V =:= now orelse is_integer(V);
-               (_Key, _V) -> false
-            end,
-    case maps:fold(fun(K, V, Ok) -> Ok andalso Valid(K, V) end, true, Changes) of
-        true -> ok;
-        false -> {error, einval}
-    end;
-valid_changes(_Changes) ->
-    {error, einval}.
-
-own_owner(Changes) ->
-    case maps:get(uid, Changes, 0) =:= 0 andalso maps:get(gid, Changes, 0) =:= 0 of
-        true -> ok;
-        false -> {error, eperm}
-    end.
-
-%% Linux's truncate and ftruncate: a negative size, then the kind, then the
-%% access, then a size past tmpfs's largest file.
-size_settable(#{size := Size}, N, Via) ->
-    Kind = kind(N),
-    if
-        Size < 0 -> {error, einval};
-        Kind =:= directory -> {error, eisdir};
-        Kind =/= file -> {error, einval};
-        Via =:= {open, read} -> {error, einval};
-        Via =:= node, N#node.mode band ?W =:= 0 -> {error, eacces};
-        Size > ?MAX_SIZE -> {error, efbig};
-        true -> ok
-    end;
-size_settable(#{}, _N, _Via) ->
-    ok.
+%% A node's kind as erx_fs:setattr_permitted/5 takes it.
+setattr_kind(file) -> file;
+setattr_kind(directory) -> directory;
+setattr_kind(_Kind) -> other.
 
 time_change(Field, Changes, Old, Now) ->
     case maps:get(Field, Changes, Old) of
