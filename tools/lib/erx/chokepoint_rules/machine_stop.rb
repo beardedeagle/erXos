@@ -4,7 +4,7 @@
 
 module Erx
   module ChokepointRules
-    declare_group(none: 'it has no private header and no state: pure decisions of the stop and of the readable-RAM map, ' \
+    declare_group(none: 'it has no private header and no state: pure decisions of the stop, ' \
                         'which include/erx/core/machine_stop.h declares for each kernel\'s glue')
   end
 end

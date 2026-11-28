@@ -517,7 +517,7 @@ module Erx
       # the seam header that declares it, so a core and the Fiasco glue share
       # the ABI type itself instead of a copy of it. A seam also declares
       # every type its layouts' fields hold, so only the roots are listed.
-      SEAM_TYPES = { 'ram_class' => 'abi_stop.h', 'erx_machine_stop_slot' => 'abi_stop.h',
+      SEAM_TYPES = { 'erx_machine_stop_slot' => 'abi_stop.h',
                      'erx_debug_anchor' => 'abi_stop.h', 'erx_fault' => 'abi_crash.h',
                      'erx_crash_cpu' => 'abi_crash.h' }.freeze
 

@@ -9,16 +9,13 @@ require 'tmpdir'
 require 'fileutils'
 require_relative '../fixtures/generated_tree'
 
-# Judges the stop's core, kernel/core/machine_stop.c, and the Fiasco fork's descriptor
-# table, kernel/core/kip_ram.c (docs/design-debugger.md, "The stop", "Readable RAM",
-# "On Fiasco"), through test/fixtures/machine_stop_driver.c: the stop's machine explored
-# over every interleaving for one to four CPUs, the claim and the census clock on their
-# own, the design's named boot maps, random maps judged page by page, and every
-# descriptor type. Each seeded fault the design names must turn a check's line to FAIL.
+# Judges the stop's core, kernel/core/machine_stop.c (docs/design-debugger.md, "The
+# stop"), through test/fixtures/machine_stop_driver.c: the stop's machine explored over
+# every interleaving for one to four CPUs, and the claim and the census clock on their
+# own. Each seeded fault the design names must turn a check's line to FAIL.
 class MachineStopTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   STOP = 'kernel/core/machine_stop.c'
-  KIP = 'kernel/core/kip_ram.c'
   DRIVER = 'test/fixtures/machine_stop_driver.c'
 
   # name => [source, original, replacement, the check whose line must fail]
@@ -40,20 +37,6 @@ class MachineStopTest < Minitest::Test
       [STOP, 'return (now_ns < since_ns || now_ns - since_ns >= CENSUS_NS);', 'return ((void)since_ns, (void)now_ns, false);',
        'stop 2 cpus'],
     'the leader asks itself' => [STOP, 'leader.asked = loaded & ~cpu_bit(leader.cpu);', 'leader.asked = loaded;', 'stop 1 cpus'],
-    'the subtraction skipped' =>
-      [STOP, "\tdefault:\n\t\treturn (RAM_KIND_EXCLUDED);\n", "\tdefault:\n\t\treturn (RAM_KIND_IGNORED);\n",
-       'ram an interior exclusion splits its bank, rounded outward'],
-    'a 17th range dropped without a refusal' =>
-      [STOP, "\t\treturn (ERX_RAM_MAP_TOO_MANY);\n", "\t\treturn (ERX_RAM_MAP_OK);\n", 'ram 17 ranges are refused'],
-    'an exclusion rounded inward' =>
-      [STOP, "\t\t*end = last / ERX_PAGE_SIZE + 1;\n", "\t\t*end = last / ERX_PAGE_SIZE;\n", 'ram random maps'],
-    'a used entry not checked' =>
-      [STOP, '&& !map_holds(map, first, end))', '&& false)', 'ram used memory past a bank is refused'],
-    'Reserved_mmio read as used' =>
-      [KIP, 'KIP_SUB_TYPE(lo) == KIP_RESERVED_KERNEL || KIP_SUB_TYPE(lo) == KIP_RESERVED_HEAP',
-       'KIP_SUB_TYPE(lo) != 3', 'kip table'],
-    'a virtual descriptor read as RAM' =>
-      [KIP, "if ((lo & KIP_VIRTUAL) != 0)\n\t\treturn (ERX_RAM_CLASS_IGNORED);\n", '', 'kip table'],
     'the census keeps published states only when complete' =>
       [STOP, "\tif ((leader->published & cpu_bit(cpu)) != 0 && erx_machine_stop_published(published))\n",
        "\tif (leader->complete && (leader->published & cpu_bit(cpu)) != 0 && erx_machine_stop_published(published))\n",
@@ -63,9 +46,7 @@ class MachineStopTest < Minitest::Test
        'erx_machine_stop_published(published)', 'census clock'],
     'a census asked at the last clock reading never runs out' =>
       [STOP, 'return (now_ns < since_ns || now_ns - since_ns >= CENSUS_NS);',
-       'return (since_ns < 2 * CENSUS_NS && (now_ns < since_ns || now_ns - since_ns >= CENSUS_NS));', 'stop 2 cpus'],
-    'the whole address space cut to a length an entry holds' =>
-      [KIP, '(end < start || end - start == UINT64_MAX)', 'end < start', 'kip table']
+       'return (since_ns < 2 * CENSUS_NS && (now_ns < since_ns || now_ns - since_ns >= CENSUS_NS));', 'stop 2 cpus']
   }.freeze
 
   # A mutant may leave a parameter or helper unused.
@@ -79,7 +60,7 @@ class MachineStopTest < Minitest::Test
 
   def teardown = FileUtils.remove_entry(@directory)
 
-  def build(sources: { STOP => File.join(ROOT, STOP), KIP => File.join(ROOT, KIP) }, name: 'driver', extra: [])
+  def build(sources: { STOP => File.join(ROOT, STOP) }, name: 'driver', extra: [])
     output = File.join(@directory, name.gsub(/[^A-Za-z0-9]+/, '-'))
     log, status = Open3.capture2e(ENV.fetch('ERX_CLANG', 'clang'), '-std=c17', '-Wall', '-Wextra', '-Werror', '-pedantic', '-O2', '-g',
                                   *@flags, *extra, *Erx::Generated.include_flags(root: ROOT), '-I', File.join(ROOT, 'include'), '-I', ROOT,
@@ -106,7 +87,7 @@ class MachineStopTest < Minitest::Test
       assert_equal 1, text.scan(original).size, "the mutant #{name} no longer applies"
       mutant = File.join(@directory, "#{name.gsub(/[^A-Za-z0-9]+/, '-')}.c")
       File.write(mutant, text.sub(original, replacement))
-      sources = { STOP => File.join(ROOT, STOP), KIP => File.join(ROOT, KIP) }.merge(source => mutant)
+      sources = { STOP => File.join(ROOT, STOP) }.merge(source => mutant)
       results = run_checks(build(sources: sources, name: name, extra: MUTANT_FLAGS))
       assert results.key?(check), "the driver printed no line for #{check}"
       refute_equal 'ok', results[check], "the mutant #{name} survived #{check}"

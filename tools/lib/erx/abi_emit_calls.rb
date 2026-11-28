@@ -624,8 +624,8 @@ module Erx
 
       # What the stop core's seam (include/erx/core/machine_stop.h) needs of
       # the ABI: the CPU limit, the census bound, the readable-RAM map's
-      # capacity and page size, the stop states and RAM classes with their
-      # types, which stop states carry registers and each state's name, and the layouts of the stop
+      # capacity and page size, the stop states with their
+      # type, which stop states carry registers and each state's name, and the layouts of the stop
       # slot and the debug anchor with everything they hold, the readable-RAM
       # map among them (CEmitter.seam_layout). Spelled as include/erx/abi.h spells each, so
       # a file that includes both redefines nothing differently, and valid C

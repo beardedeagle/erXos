@@ -7,7 +7,6 @@
 #define ERX_CORE_MACHINE_STOP_H
 
 #include <stdbool.h>
-#include <stddef.h>
 #include <stdint.h>
 
 #include "erx/core/abi_stop.h"
@@ -177,35 +176,6 @@ bool	erx_machine_stop_published(erx_stop_cpu_state_t state);
  */
 erx_stop_cpu_state_t	erx_machine_stop_final(const erx_stop_leader_t *leader, uint32_t cpu,
 			    erx_stop_cpu_state_t published);
-
-/* One entry of a kernel's boot memory map, classified by that kernel's table. */
-typedef struct erx_ram_entry {
-	uint64_t		base;
-	uint64_t		length;
-	erx_ram_class_t		ram_class;
-} erx_ram_entry_t;
-
-typedef enum erx_ram_map_status {
-	ERX_RAM_MAP_OK = 0,
-	ERX_RAM_MAP_OVERFLOW,		/* an entry's or a range's end passes the address space */
-	ERX_RAM_MAP_TOO_MANY,		/* more ranges than ERX_DEBUG_RAM_RANGES */
-	ERX_RAM_MAP_USED_OUTSIDE,	/* a used entry does not lie whole in one range */
-} erx_ram_map_status_t;
-
-/*
- * The readable-RAM map of a boot map (docs/design-debugger.md, "Readable RAM"): the
- * union of `ram` entries rounded inward to pages, less the union of `excluded` entries
- * rounded outward. `ignored` entries take no part, and a class outside the enum counts
- * as `excluded`. A map that overflows, needs more ranges than the anchor holds, or
- * leaves out part of a `used` entry, rounded outward, is refused, never cut: the
- * status says why and the map has no ranges. The map is the anchor's own `ram`
- * (erx_ram_map_t of abi/kernel.txt), so the glue builds it in place.
- */
-erx_ram_map_status_t	erx_machine_stop_ram_map(const erx_ram_entry_t *entries, size_t nentries,
-			    erx_ram_map_t *map);
-
-/* The boot line's words for a refusal; NULL for ERX_RAM_MAP_OK. */
-const char	*erx_machine_stop_ram_map_reason(erx_ram_map_status_t status);
 
 #ifdef __cplusplus
 }

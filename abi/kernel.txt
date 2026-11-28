@@ -43,13 +43,6 @@ limit boot_tree_max u32 1048576
 # map holds at most.
 limit stop_census_ms u32 100
 limit debug_ram_ranges u32 16
-# What one entry of a kernel's boot memory map says about physical memory
-# (docs/design-debugger.md, "Readable RAM").
-enum ram_class u32
-  value ram 1
-  value used 2
-  value excluded 3
-  value ignored 4
 # One range of the readable-RAM map: whole pages from base, length bytes long.
 layout erx_ram_range wire_le 8 16
   field base u64 0
