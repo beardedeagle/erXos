@@ -606,6 +606,64 @@ entry(Offset, Chain, ClusterBytes) ->
     write([{Index, <<Before/binary, Name/binary, (First bsr 16):16/little, Times/binary, (First band 16#ffff):16/little,
                      (length(Chain) * ClusterBytes):32/little, After/binary>>}]).
 
+%% A file of fsimg's volumes grown by a run longer than a FAT sector's entries, so
+%% that its chain crosses into another FAT sector, then removed (Keep 0) or cut to
+%% its first cluster (Keep 1). Every subset of each release step's writes, each a
+%% sector of one FAT, laid over the image as the step found it, passes the ownership
+%% check: a medium may land a step's sectors in any order and any part, and no cut
+%% may leave an allocated entry that links to a free cluster. The release ends with
+%% the file's clusters past Keep free and fsimg's verify passing the finished volume.
+a_release_cut_anywhere_passes_the_ownership_check_test_() ->
+    {timeout, 300, fun() -> [cut_release(Name, Keep) || Name <- ["fat16.img", "fat32.img"], Keep <- [0, 1]] end}.
+
+cut_release(Name, Keep) ->
+    {ok, Base} = file:read_file(filename:join(os:getenv("ERX_FAT_IMAGES"), Name)),
+    use(Base),
+    {ok, Fat} = erx_fat:mount(reader(), byte_size(Base) div ?SECTOR),
+    L = #{type := Type} = erx_fat:layout(Fat),
+    #{cluster_bytes := ClusterBytes} = erx_fat:info(Fat),
+    [{Offset, First} | _] = lists:sort([{O, F} || O := F <- entries(Base), F =/= 0]),
+    Old = walk(L, First),
+    A = erx_fat_alloc:new(L),
+    {ok, Dirty} = erx_fat_alloc:dirty(A),
+    apply_plan(Dirty),
+    {ok, Run, A1} = erx_fat_alloc:grow(A, First, ?SECTOR * 8 div Type + 2),
+    Chain = Old ++ Run,
+    A2 = committed(A1),
+    entry(Offset, Chain, ClusterBytes),
+    ?assertEqual(Chain, walk(L, First)),
+    ?assertEqual(ok, erx_fat:check(Fat)),
+    {ok, A3} = erx_fat_alloc:shrink(A2, First, Keep),
+    entry(Offset, lists:sublist(Chain, Keep), ClusterBytes),
+    finished(released(Fat, A3)),
+    ?assertEqual([], [C || C <- lists:nthtail(Keep, Chain), value(L, C) =/= 0]),
+    ?assertEqual(ok, erx_fat:check(Fat)),
+    ?assertMatch({0, _}, verify(flat())).
+
+%% A committed until nothing waits, each release step's every cut checked.
+released(Fat, A) ->
+    {ok, Plan, A1} = erx_fat_alloc:commit(A),
+    [begin
+         Writes = plan_writes(Images),
+         Step =:= release andalso cuts_pass(Fat, Writes),
+         write(Writes)
+     end || {Step, Images} <- Plan],
+    case erx_fat_alloc:held(A1) of 0 -> A1; _ -> released(Fat, A1) end.
+
+%% Every subset of Writes laid over the image as it is passes the ownership check.
+cuts_pass(Fat, Writes) ->
+    ?assert(length(Writes) =< 12, {writes, length(Writes)}),
+    Image = get(image),
+    [begin
+         put(image, Image),
+         write(Landed),
+         ?assertEqual({ok, [Sector || {Sector, _} <- Landed]}, {erx_fat:check(Fat), [Sector || {Sector, _} <- Landed]})
+     end || Landed <- subsets(Writes)],
+    put(image, Image).
+
+subsets([]) -> [[]];
+subsets([Write | Rest]) -> [Pick || Subset <- subsets(Rest), Pick <- [Subset, [Write | Subset]]].
+
 seeded_entries_are_found_test() ->
     [begin
          {ok, Base} = file:read_file(filename:join(os:getenv("ERX_FAT_IMAGES"), Name)),
