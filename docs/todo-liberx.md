@@ -505,8 +505,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the machine's end is only its last step. design-system.md "Shutting down" also has
   `erx_dom_end_begin` with its ending record and absolute deadline, which the fault thread
   enforces; no domain created or restarted once the end has begun; the vault's quiesce and
-  the storage freeze (the durability facet's checkpoint and freeze, which `erx_lfs` does not serve), with
-  the end chosen from their outcomes. The coordinator's one entry,
+  the storage services' freeze (`erx_lfs` serves no durability facet; the coordinator's step 2
+  asks every durability facet the system domain holds, the media domain's alone so far, and logs
+  each outcome), with a trial chosen from their outcomes. The coordinator's one entry,
   `erx_machine:request/2`, takes `reboot` and `halt` from the system shell and from a
   session's `/svc/machine/ctl`, writes the one log line and answers a second request `busy`, but
   it keeps the accepted request in its own state in place of the ending record and then asks

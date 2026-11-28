@@ -56,8 +56,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      finish, the drive's `eject` through `ctl`, and `erx_media_sup:freeze/0`, which finishes every
      mounted volume of every drive); the freezing checkpoint around that freeze: `erx_fs` closing
      mutation admission at every `media` grant and letting each finish the writes it admitted, then
-     calling the freeze, and answering every later write `erofs`, reached through the durability
-     facet below; the drive grants of design-drives.md's "How the grant reaches the media domain":
+     calling the freeze, and answering every later write `erofs` (the durability facet, built, calls
+     `erx_media_sup:freeze/0` directly, which closes the mount counter first, so a medium put in
+     afterwards mounts as `idle failed erofs`, but a finished volume answers later requests `eio`
+     where design-drives.md's "The ordered end" says `erofs`); the drive grants of design-drives.md's "How the grant reaches the media domain":
      `abi/services/drive.txt`, one operation `window` and the five quantities design-drives.md
      gives, marked `served_by drive` (a value the closed set of `tools/lib/erx/abi_contracts.rb`
      gains, whose quantity rule it meets); the domain service's grant for each drive window row and
@@ -77,10 +79,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      `max_connections` for each pair of media and serving domain, however many drives it carries;
      with the host tests and QEMU cases those sections' tables name;
      the release check that `erx_media` lies only in the media domain's release, which names
-     no `erx_storage` or `erx_blk`, and in a release build no `erx_lfs`; the ordered end's step 2 freezing the media
-     service; the shell's `mount` and `umount` forms ([todo-shell.md](todo-shell.md)). The media
-     domain's durability facet to the system domain in the facet table, which `check_drive_domains`'
-     list then admits, lands here too. QEMU virt's and the Raspberry Pi 4's development manifests
+     no `erx_storage` or `erx_blk`, and in a release build no `erx_lfs`; the shell's `mount` and `umount` forms ([todo-shell.md](todo-shell.md)). The media
+     QEMU virt's and the Raspberry Pi 4's development manifests
      each name a media domain, the service `media`, root's session's `media` facet (rights `rw`)
      and the drive `disk0` on the xhci row, so their USB domains serve a stick as `disk0`. The quotas count no system connection
      (`life_connections` in `liberx/system/dom_life.c`), so at rest the media domain's

@@ -14,7 +14,8 @@
 > generator; reproducible images.
 > **Designed:** a typed login at the console; the manifest's partial
 > boot; a watchdog pet that waits on the services' answers; the
-> ordered end's deadline, the vault's quiesce and the storage freeze;
+> ordered end's deadline, the vault's quiesce and the storage services'
+> freeze (the media service's freeze is built);
 > the reset count and the rescue configuration; the trial request; a
 > release that refuses to boot on a weak seed; signed slots; the
 > Raspberry Pi 5.
@@ -766,8 +767,12 @@ ahead regardless, logging that durability is
 incomplete.
 
 The ending record, its deadline, the vault's quiesce and the storage
-freeze are designed and not built; the coordinator keeps the accepted
-request in its own state. The reset count, whose passing
+services' freeze are designed and not built; the coordinator keeps the
+accepted request in its own state. Its freeze is built for the media
+service: before init's stop it asks every durability facet the system
+domain holds for a freezing checkpoint, all at once, waits at most 5
+seconds and logs each answer, so a stick's FAT volumes are finished,
+with every acknowledged write on the medium, by `off` and `reset`. The reset count, whose passing
 three boots the rescue configuration, is designed and not built too
 ([chapter 16](16-storage.md#1664-hangs-faults-and-the-reset-count)).
 
