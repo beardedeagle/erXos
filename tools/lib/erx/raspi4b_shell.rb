@@ -199,6 +199,14 @@ module Erx
     # as a Regexp into an /x pattern, it keeps its own flags, so its spaces stay literal.
     def self.end_line_head(name) = /erx_domain: configured domain #{Regexp.escape(name)} \(domain \d+\) ended, /n
 
+    # The words the harness gives a TCG boot (docs/design-fiasco.md, "The watchdog"). The
+    # model runs only under TCG, and its loader path takes no command line of QEMU's.
+    MODEL_WORDS = ProductionImage::Run::COMMAND_LINES.fetch('tcg')
+    # The /chosen/bootargs of a model tree that carries an entry's command line: the TCG
+    # words, then the entry's line as the board's firmware passes its cmdline.txt, which
+    # keeps the release watchdog's defaults on the board.
+    def self.model_line(line) = "#{MODEL_WORDS} #{line}"
+
     # The system domain's line for configured domain NAME ended by a memory fault and
     # restarted.
     def self.memory_fault_restart(name)
@@ -345,8 +353,8 @@ module Erx
     # for its data partition. Nothing is typed; the transcript waits for the banner, the
     # set's identity, the starter's first naming line and its done or deadline form, and
     # the starter's reset ends QEMU. Returns the serial log's path, the CPU count, QEMU's
-    # version, the booted image's SHA-256, the boot name and command line, and the
-    # checkpoint timeout that ended the boot early, or nil.
+    # version, the booted image's SHA-256, the boot name, the command line the model's tree
+    # carried (model_line) and the checkpoint timeout that ended the boot early, or nil.
     def system_set_boot(laid, name:, jobs: 4, build: true)
       inputs = build ? build_inputs(jobs: jobs) : located_inputs
       card = File.join(OutputDirectory.prepare(root: @root, path: File.join(@root, STUB_DIRECTORY)), BootPartition::IMAGE)
@@ -365,7 +373,7 @@ module Erx
       end
       report = BenchGuest.read_report(File.join(directory, 'report.json'))
       { serial: report.fetch('serial_log') { raise Error, 'QEMU wrote no report of the boot' }, cpus: CPUS, qemu_version: report['qemu_version'],
-        image_sha256: report['image_sha256'], name: name, command_line: line, timed_out: timed_out }.freeze
+        image_sha256: report['image_sha256'], name: name, command_line: self.class.model_line(line), timed_out: timed_out }.freeze
     end
 
     # A system set's transcript: the test image's banner, the set's identity, the first
@@ -595,12 +603,12 @@ module Erx
       path
     end
 
-    # A copy of the model's tree whose /chosen/bootargs is line, as the firmware writes an
-    # entry's cmdline.txt there; QEMU's loader path takes no command line of its own.
+    # A copy of the model's tree whose /chosen/bootargs is line behind the TCG words
+    # (model_line), as the firmware writes an entry's cmdline.txt there.
     def named_tree(model, line)
       path = File.join(OutputDirectory.prepare(root: @root, path: File.join(@root, STUB_DIRECTORY)), 'bench-named.dtb')
       FileUtils.cp(model, path)
-      @runner.run(['fdtput', '-p', '-t', 's', path, '/chosen', 'bootargs', line], name: 'raspi4b-bench-bootargs', deadline: 30)
+      @runner.run(['fdtput', '-p', '-t', 's', path, '/chosen', 'bootargs', self.class.model_line(line)], name: 'raspi4b-bench-bootargs', deadline: 30)
       path
     end
 

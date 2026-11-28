@@ -1655,7 +1655,11 @@ byte it writes.
 medium, and `raspi4b` under TCG, with the card on EMMC2's bus, each
 image a test image carrying `erx_bench_boot`, each command line holding
 the start words and `erx.arg=-erx_bench_boot erx.arg=` with thirty-two
-zeros, as a native boot's does. The transcript waits for the `done` or
+zeros, as a native boot's does. `raspi4b`'s, which the model's tree
+carries, starts with the words the harness gives every TCG boot,
+`erx.watchdog=1,30,600` ([design-fiasco.md](design-fiasco.md#the-watchdog));
+the entry's `cmdline.txt`, which the board boots, keeps the release
+defaults. The transcript waits for the `done` or
 `deadline` form, as `NativeBench.checkpoints` waits for a bench root's,
 and the module's reset ends QEMU under `-no-reboot`. Nothing is typed,
 and `bench blk`'s `--print-input` and `--import` go: a board's `blk`
