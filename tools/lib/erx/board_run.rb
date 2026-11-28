@@ -40,7 +40,8 @@ module Erx
   # A typed walk (docs/design-bench.md, "The program rows on the board") also does the
   # walk's acts (BoardWalk::Act), each once: it types each step on the console, and asks
   # for the reboot at each entry's end over ssh, run as a child while the console's read
-  # goes on and woken by ssh's end, typing CONSOLE_REBOOT when ssh fails.
+  # goes on and woken by ssh's end. When that ssh fails, or cannot be started, the walk
+  # decides whether to type CONSOLE_REBOOT (BoardWalk::RebootFailed).
   #
   # Every byte of the board's that the run shows, from the console or from ssh, reaches
   # the output only through LineEscape; a boot name only selects an entry the host made.
@@ -92,11 +93,15 @@ module Erx
     # The ssh calls of a run: `ssh -o BatchMode=yes ... -T -- DEST reboot` and the read of
     # /proc/sensors/status, each an argument vector, never a shell line, within
     # DEADLINE_SECONDS. BatchMode makes ssh fail at once where it would ask for a password,
-    # which no one at the run answers. identity, a path, is handed to ssh as -i FILE -o
+    # which no one at the run answers; ConnectTimeout and ServerAliveInterval make it fail
+    # well within the deadline on a board that does not answer, or stops answering as it
+    # resets. identity, a path, is handed to ssh as -i FILE -o
     # IdentitiesOnly=yes and never opened here; without it ssh uses the developer's own
     # configuration.
     class Ssh
       DEADLINE_SECONDS = 30
+      CONNECT_SECONDS = 10
+      ALIVE_SECONDS = 5
       # How long a reboot's ssh, whose output has ended, is given to be reaped.
       REAP_SECONDS = 2
       SENSORS = '/proc/sensors/status'
@@ -110,13 +115,20 @@ module Erx
       # `reboot` with success while the board stays up, and nothing else, since SshHardening
       # forwards nothing of the user's. The residual is in TODO.md's security residuals.
       SSH = [*%w[ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-                 -o GlobalKnownHostsFile=/dev/null -T], *SshHardening::OPTIONS].freeze
+                 -o GlobalKnownHostsFile=/dev/null], '-o', "ConnectTimeout=#{CONNECT_SECONDS}",
+             '-o', "ServerAliveInterval=#{ALIVE_SECONDS}", '-T', *SshHardening::OPTIONS].freeze
 
       # A reboot asked over ssh, running: io, ssh's output, ends when it exits; until_at is
-      # its deadline on the run's clock.
+      # its deadline on the run's clock. A reboot whose ssh could not be started has neither
+      # io nor waiter, and has failed at once.
       Reboot = Data.define(:io, :waiter, :until_at) do
+        # Whether ssh has exited or its deadline has passed at now.
+        def over?(now) = io.nil? || io.closed? || now >= until_at
+
         # Whether ssh ran the reboot: reaped once its output ended, stopped otherwise.
         def finish
+          return false if waiter.nil?
+
           io.close unless io.closed?
           return waiter.value.success? if waiter.join(REAP_SECONDS)
 
@@ -141,6 +153,8 @@ module Erx
         stdin, output, waiter = @start.call(*reboot_argv)
         stdin.close
         Reboot.new(io: output, waiter: waiter, until_at: at + @deadline)
+      rescue SystemCallError
+        Reboot.new(io: nil, waiter: nil, until_at: at)
       end
 
       # Whether ssh ran the reboot.
@@ -154,7 +168,8 @@ module Erx
 
       private
 
-      # [whether argv succeeded within the deadline, its standard output's first bytes].
+      # [whether argv succeeded within the deadline, its standard output's first bytes]; an
+      # ssh that cannot be started has failed.
       def run(argv)
         @spawn.call(*argv) do |stdin, stdout, stderr, waiter|
           stdin.close
@@ -166,6 +181,8 @@ module Erx
         ensure
           CodeSsh.stop(waiter) if waiter&.alive?
         end
+      rescue SystemCallError
+        [false, ''.b]
       end
 
       # The stream's first SENSOR_BYTES + 1 bytes; the rest is read and dropped.
@@ -272,8 +289,7 @@ module Erx
 
       until state.ended?
         events = console.read([state.deadline, @rebooting&.until_at].compact.min, wake: @rebooting&.io)
-        state = settled(plan, state, console)
-        events.each do |event|
+        [*events, *answered].each do |event|
           state = BoardWalk.step(plan, state, event)
           state, acted = act(plan, state, console, acted)
           break if state.ended?
@@ -290,8 +306,9 @@ module Erx
 
     def closed(plan, state) = BoardWalk.step(plan, state, BoardWalk::Stop.new(ending: 'console_closed', at: @clock.call))
 
-    # Does the state's act if it is one not yet done: types a step, or starts the reboot's
-    # ssh, ending one still outstanding; [the state, the last act's number done].
+    # Does the state's act if it is one not yet done: types a step, starts the reboot's
+    # ssh, ending one still outstanding, or types the console's reboot; [the state, the
+    # last act's number done]. A console that cannot be written closes the walk.
     def act(plan, state, console, acted)
       act = state.act
       return [state, acted] if act.nil? || act.number <= acted
@@ -302,22 +319,22 @@ module Erx
         @rebooting&.finish
         @rebooting = @shell.start_reboot(at: @clock.call)
         [state, act.number]
+      in :console_reboot
+        typed = console.type(CONSOLE_REBOOT)
+        say(typed ? 'bench: ssh could not ask the board to reboot; the walk typed reboot on its console' :
+                    'bench: ssh could not ask the board to reboot, and the console could not be written')
+        [typed ? state : closed(plan, state), act.number]
       end
     end
 
-    # Once the outstanding reboot's ssh has ended, or its deadline passed: reaps it, and
-    # when it failed types CONSOLE_REBOOT; a console that cannot be written closes the walk.
-    def settled(plan, state, console)
-      return state unless @rebooting && (@rebooting.io.closed? || @clock.call >= @rebooting.until_at)
+    # The outstanding reboot's events: once its ssh has ended or its deadline has passed it
+    # is reaped, and a failure is BoardWalk's RebootFailed, for the walk to decide on.
+    def answered
+      return [] unless @rebooting&.over?(@clock.call)
 
       succeeded = @rebooting.finish
       @rebooting = nil
-      return state if succeeded || state.ended?
-
-      typed = console.type(CONSOLE_REBOOT)
-      say(typed ? 'bench: ssh could not ask the board to reboot; the walk typed reboot on its console' :
-                  'bench: ssh could not ask the board to reboot, and the console could not be written')
-      typed ? state : closed(plan, state)
+      succeeded ? [] : [BoardWalk::RebootFailed.new(at: @clock.call)]
     end
 
     # Asks the board to reboot over ssh, or, when ssh cannot, by typing reboot on the

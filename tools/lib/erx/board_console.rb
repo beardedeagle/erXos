@@ -98,11 +98,16 @@ module Erx
       io.iflush
     end
 
+    # The wait of a read: the IOs of ios ready within seconds, or nil.
+    SELECT = ->(ios, seconds) { IO.select(ios, nil, nil, seconds)&.first }
+
     # classify turns a line into what the walk keeps of it (BoardLog.classify, or L4Re's
     # run's L4ReBoard.classify), or nil for a line it does not keep; pause sleeps between
-    # the pieces type writes.
+    # the pieces type writes; wait is a read's wait (SELECT), which a test drives with its
+    # clock.
     def initialize(io, log:, clock:, line_bytes: BenchMeasurement::LINE_BYTES, classify: BoardLog.method(:classify),
-                   pause: Kernel.method(:sleep))
+                   pause: Kernel.method(:sleep), wait: SELECT)
+      @wait = wait
       @io = io
       @pause = pause
       @classify = classify
@@ -120,8 +125,8 @@ module Erx
     # too, in the same read as the console: what it gives is dropped, and at its end it is
     # closed, which tells the run ssh has exited however busy or quiet the console is.
     def read(until_at, wake: nil)
-      wait = until_at - @clock.call
-      ready = wait.positive? ? IO.select([@io, (wake unless wake&.closed?)].compact, nil, nil, wait)&.first : nil
+      seconds = until_at - @clock.call
+      ready = seconds.positive? ? @wait.call([@io, (wake unless wake&.closed?)].compact, seconds) : nil
       return [BoardWalk::Quiet.new(at: @clock.call)] unless ready
       woken(wake) if ready.include?(wake)
       return [] unless ready.include?(@io)

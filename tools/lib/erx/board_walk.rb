@@ -30,7 +30,10 @@ module Erx
   # form. What the run must do, type a line or ask for the reboot, is the state's act,
   # numbered, so the run does each act once. Lines naming the typed entry the walk has just
   # ended, read before the next banner, are that boot's tail: counted to it, read as
-  # nothing.
+  # nothing, and so are lines naming no entry, a name changed on its way. When the reboot's
+  # ssh fails, the run says so with a RebootFailed event, and the walk asks for the
+  # console's reboot only if no banner came since the reboot was asked: a banner shows
+  # the board has booted again, and a reboot typed then would end the next entry's boot.
   #
   # Each boot's bytes are held to the byte limit as BoardLog later slices them: a boot's own
   # bytes run to its last naming line, or the end line after it, and the bytes after that go
@@ -61,8 +64,11 @@ module Erx
     Bytes = Data.define(:bytes, :at)
     Quiet = Data.define(:at)
     Stop = Data.define(:ending, :at)
-    # What the run must do for the walk: type text (kind :type) or ask the board to reboot
-    # (:reboot, text nil). number counts the walk's acts from 1, so the run does each once.
+    # The reboot's ssh failed, read at at.
+    RebootFailed = Data.define(:at)
+    # What the run must do for the walk: type text (kind :type), ask the board to reboot over
+    # ssh (:reboot, text nil), or type the console's reboot request (:console_reboot, text
+    # nil). number counts the walk's acts from 1, so the run does each once.
     Act = Data.define(:number, :kind, :text)
 
     # phase is :waiting for the entry at position (the boot deadline), :running the entry
@@ -75,9 +81,11 @@ module Erx
     # running entry waits for (:session or :erlang, the banner its next step is typed after;
     # :run, the run's first naming line; :done, its done form), typed the steps typed of
     # it, session whether the boot's session banner came since its banner, act the latest
-    # act, and tail the position of the ended entry whose boot is still the board's.
+    # act, tail the position of the ended entry whose boot is still the board's, and
+    # unanswered whether a reboot was asked and no banner, nor the next entry's first naming
+    # line, has come since.
     State = Data.define(:phase, :position, :outcomes, :deadline, :bytes, :pending, :open, :seen, :ending, :returned,
-                        :wait, :typed, :session, :act, :tail) do
+                        :wait, :typed, :session, :act, :tail, :unanswered) do
       def ended? = phase == :ended
     end
 
@@ -87,7 +95,7 @@ module Erx
     def start(plan, at:)
       State.new(phase: :waiting, position: 0, outcomes: Array.new(plan.names.size).freeze,
                 deadline: at + plan.deadlines.boot_seconds, bytes: 0, pending: 0, open: false, seen: nil, ending: nil,
-                returned: nil, wait: nil, typed: 0, session: false, act: nil, tail: nil)
+                returned: nil, wait: nil, typed: 0, session: false, act: nil, tail: nil, unanswered: false)
     end
 
     # The state after event. A typed entry's deadline passing times it out and the walk
@@ -103,6 +111,7 @@ module Erx
       case event
       in Stop(ending:) then finish(state, ending)
       in Quiet then state
+      in RebootFailed then state.unanswered ? state.with(act: act(state, :console_reboot), unanswered: false) : state
       in Bytes(bytes:) then limited(plan, state.with(pending: state.pending + bytes)) || state.with(pending: state.pending + bytes)
       in Line(kept:, bytes:, at:)
         counted = count(plan, state, kept, bytes)
@@ -176,6 +185,7 @@ module Erx
 
     def banner(plan, state, kept)
       identity = identity(kept)
+      state = state.with(unanswered: false)
       case state.phase
       in :waiting then state.with(seen: identity, session: false, tail: nil)
       in :returning then finish(state, 'returned', returned: returned(plan, identity))
@@ -185,9 +195,10 @@ module Erx
 
     # A line naming the entry at index (nil for a name of no entry), with its form. While a
     # typed entry runs, a name of no entry is its run's, changed on its way; a line naming
-    # the tail's entry is its boot's; both are read as nothing.
+    # the tail's entry, or no entry while the tail is set, is the tail's boot's; each is
+    # read as nothing.
     def named(plan, state, index, form, at)
-      return state if index && index == state.tail
+      return state if state.tail && (index.nil? || index == state.tail)
       return state if index.nil? && state.phase == :running && plan.typed?(state.position)
       return finish(state, 'booted_again') if index.nil? || index < state.position || !state.outcomes[index].nil?
       return running_named(plan, state, form, at) if index == state.position && state.phase == :running
@@ -196,7 +207,7 @@ module Erx
       outcomes[state.position] = 'ended_unseen' if state.phase == :running
       ((state.phase == :running ? state.position + 1 : state.position)...index).each { |skipped| outcomes[skipped] = 'not_run' }
       begun = state.with(phase: :running, position: index, outcomes: outcomes.freeze, deadline: at + plan.deadlines.end_seconds,
-                         seen: nil, tail: nil)
+                         seen: nil, tail: nil, unanswered: false)
       return typed_begun(plan, begun, at) if plan.typed?(index)
 
       form ? ended(plan, begun, at) : begun
@@ -246,7 +257,7 @@ module Erx
     def ended(plan, state, at, outcome: 'ended')
       outcomes = state.outcomes.dup
       outcomes[state.position] = outcome
-      after = plan.typed?(state.position) ? state.with(act: act(state, :reboot), wait: nil, session: false, tail: state.position) : state
+      after = plan.typed?(state.position) ? state.with(act: act(state, :reboot), wait: nil, session: false, tail: state.position, unanswered: true) : state
       if state.position == plan.names.size - 1
         after.with(phase: :returning, outcomes: outcomes.freeze, deadline: at + plan.deadlines.return_seconds)
       else

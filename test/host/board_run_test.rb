@@ -265,7 +265,8 @@ class BoardRunTest < Minitest::Test
   def test_ssh_runs_an_argument_vector_in_batch_mode_without_checking_the_host_key_and_refuses_a_destination_it_could_take_as_an_option
     ssh = Erx::BoardRun::Ssh.new('root@board')
     options = %w[-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-                 -o GlobalKnownHostsFile=/dev/null -T -a -x -o ClearAllForwardings=yes -o ControlMaster=no
+                 -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -T -a -x
+                 -o ClearAllForwardings=yes -o ControlMaster=no
                  -o ControlPath=none --]
     assert_equal [['ssh', *options, 'root@board', 'reboot'],
                   ['ssh', *options, 'root@board', 'cat', '/proc/sensors/status']],
@@ -275,6 +276,16 @@ class BoardRunTest < Minitest::Test
       assert_includes argv, 'ClearAllForwardings=yes'
     end
     assert_raises(Erx::Error) { Erx::BoardRun::Ssh.new('-oProxyCommand=sh') }
+  end
+
+  # --ssh-identity's file reaches ssh only as -i FILE with IdentitiesOnly, before the
+  # destination, in both calls; without it neither is there.
+  def test_an_ssh_identity_is_only_a_path_in_the_argument_vector
+    ssh = Erx::BoardRun::Ssh.new('root@board', identity: '/keys/board id')
+    [ssh.reboot_argv, ssh.sensors_argv].each do |argv|
+      assert_equal ['-i', '/keys/board id', '-o', 'IdentitiesOnly=yes', '--', 'root@board'], argv[argv.index('-i'), 6]
+    end
+    refute_includes Erx::BoardRun::Ssh.new('root@board').reboot_argv, '-i'
   end
 
   def test_a_sensors_answer_larger_than_a_reading_is_no_reading
