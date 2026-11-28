@@ -244,13 +244,18 @@ opened(Nid, #{i_mode := Mode}, Kind, Flags, Writable) ->
     Access = access(Flags),
     Truncate = Flags band ?ERX_P9_O_TRUNC =/= 0,
     Writes = Access =/= read orelse Truncate,
+    Reshapes = truncates_or_appends(Flags),
     case {Writes, Kind, Writable, erx_fs:open_permitted(Mode, Access, Truncate)} of
         {true, directory, _, _} -> {error, eisdir};
         {true, _, false, _} -> {error, erofs};
         {_, _, _, {error, eacces} = Refused} -> Refused;
-        {true, _, _, ok} when Flags band (?ERX_P9_O_TRUNC bor ?ERX_P9_O_APPEND) =/= 0 -> {error, enotsup};
+        {true, _, _, ok} when Reshapes -> {error, enotsup};
         {_, _, _, ok} -> {ok, {Nid, Access}}
     end.
+
+%% Whether an open's or a create's flags ask to truncate or append, which
+%% a read-write volume does not offer yet.
+truncates_or_appends(Flags) -> Flags band (?ERX_P9_O_TRUNC bor ?ERX_P9_O_APPEND) =/= 0.
 
 %% The access an open's flags ask for.
 access(Flags) ->
@@ -366,11 +371,12 @@ make(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Made, Volume, Blocks)
         end
     end.
 
-created(_Dir, _Name, {file, _Mode, Flags}) when Flags band (?ERX_P9_O_TRUNC bor ?ERX_P9_O_APPEND) =/= 0 ->
-    {reply, {error, enotsup}};
 created(Dir, Name, {file, Mode, Flags}) ->
-    {change, {create, Dir, Name, regular, Mode},
-     fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode), {Nid, access(Flags)}} end};
+    case truncates_or_appends(Flags) of
+        true -> {reply, {error, enotsup}};
+        false -> {change, {create, Dir, Name, regular, Mode},
+                  fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode), {Nid, access(Flags)}} end}
+    end;
 created(Dir, Name, {directory, Mode}) ->
     {change, {create, Dir, Name, directory, Mode}, fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode)} end}.
 

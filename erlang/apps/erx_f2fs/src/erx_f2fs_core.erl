@@ -1385,25 +1385,34 @@ edit_area(State0, Dir, Block, Edit, Blocks) ->
 %% created when its parent names none ([F 53]).
 held_slot(State, Ino, Block, Blocks) ->
     #{addresses := Addresses, i_nid := Nids} = inode_of(State, Ino),
-    case Block < length(Addresses) orelse place(Block - length(Addresses)) of
-        true -> {State, Ino, Block, lists:nth(Block + 1, Addresses)};
-        none -> fail({file, unmapped});
-        {Tree, Path} -> held_under(State, Ino, {inode, Tree}, lists:nth(Tree + 1, Nids), Path, Blocks)
+    case Block < length(Addresses) of
+        true ->
+            {State, Ino, Block, lists:nth(Block + 1, Addresses)};
+        false ->
+            case place(Block - length(Addresses)) of
+                none -> fail({file, unmapped});
+                {Tree, Path} -> held_under(State, Ino, {inode, Tree}, lists:nth(Tree + 1, Nids), Path, Blocks)
+            end
     end.
 
-held_under(State0, Ino, Parent, Child, [{Offset, Index} | Path], Blocks) ->
-    Kind = case Path of
-               [] -> direct;
-               _ -> indirect
-           end,
+%% Down Path from Child, linked from Parent, to the direct node, made dirty:
+%% a missing node is made, and an indirect node is read, made dirty only
+%% when the child it links is missing and is made below it.
+held_under(State0, Ino, Parent, Child, [{Offset, Index}], Blocks) ->
     {State, Nid} = case Child of
-                       0 -> created_node(State0, Ino, Parent, Kind, Offset, Blocks);
-                       _ -> {dirty_node(State0, Kind, Ino, Child, Offset, Blocks), Child}
+                       0 -> created_node(State0, Ino, Parent, direct, Offset, Blocks);
+                       _ -> {dirty_node(State0, direct, Ino, Child, Offset, Blocks), Child}
                    end,
-    case maps:get(Nid, State#state.nodes) of
-        {direct, Addresses, _Footer} -> {State, Nid, Index, lists:nth(Index + 1, Addresses)};
-        {indirect, Nids, _Footer} -> held_under(State, Ino, {Nid, Index}, lists:nth(Index + 1, Nids), Path,
-                                                Blocks)
+    {direct, Addresses, _Footer} = maps:get(Nid, State#state.nodes),
+    {State, Nid, Index, lists:nth(Index + 1, Addresses)};
+held_under(State0, Ino, Parent, 0, [{Offset, Index} | Path], Blocks) ->
+    {State, Nid} = created_node(State0, Ino, Parent, indirect, Offset, Blocks),
+    held_under(State, Ino, {Nid, Index}, 0, Path, Blocks);
+held_under(State, Ino, _Parent, Nid, [{Offset, Index} | Path], Blocks) ->
+    {Nids, _Decoded} = node(indirect_node, view(State), Ino, Nid, Offset, Blocks, #{}),
+    case element(Index + 1, Nids) of
+        0 -> held_under(dirty_node(State, indirect, Ino, Nid, Offset, Blocks), Ino, {Nid, Index}, 0, Path, Blocks);
+        Child -> held_under(State, Ino, {Nid, Index}, Child, Path, Blocks)
     end.
 
 %% A new node of inode Ino at node offset Offset, empty, linked from Parent:

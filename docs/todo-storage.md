@@ -913,8 +913,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   read-write, writes the mount checkpoint, checkpoints at each fsync and at unmount, writes into a
   file's blocks below the block that holds its size, and creates regular files and directories,
   unlinks, removes directories and renames, each change adopted through the room rule. A write past
-  the block that holds the size (the truncate that raises a size), inline files, an open for
-  truncation, symlinks, hard links and setattr answer `enotsup` until their packages land
+  the block that holds the size (the truncate that raises a size), inline files, an open or a create
+  asking for O_TRUNC or O_APPEND (so `fopen("w")` and a shell's `>` fail even on a new name), symlinks,
+  hard links and setattr answer `enotsup` until their packages land
   ([design-f2fs.md](design-f2fs.md#operations)). Holds are not kept, so an unlinked file is freed at
   once even while open and its handle then reads `eio`, and a nid freed in a mount is never handed
   out again in it: the free nid pool's recycling and the freed generations wait for holds and

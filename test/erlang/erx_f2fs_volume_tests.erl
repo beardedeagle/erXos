@@ -501,7 +501,8 @@ oracle_images([Directory]) ->
 %% operations, for the F2FS oracle guest to check and list.
 oracle_written([Directory]) ->
     lists:foreach(fun({Name, Workload}) ->
-                          {{Partition, Blocks}, _Expected} = made_on(fresh(), Workload),
+                          {{Partition, Blocks} = After, Expected} = made_on(fresh(), Workload),
+                          Expected = paths_on(After),
                           ok = file:write_file(filename:join(Directory, Name ++ ".img"), image(Partition, Blocks))
                   end, [{"namespace", fun namespace_workload/2}, {"names", fun names_workload/2},
                         {"levels", fun levels_workload/2}]).
@@ -1208,6 +1209,8 @@ far_node(Volume, Dir) ->
 a_crafted_node_id_never_holds_another_nodes_slot_test_() ->
     {timeout, 300,
      fun() ->
+             %% Both direct trees name Nid, so a far name reaches it whichever
+             %% tree its block falls in.
              Far = fun(Inode, Nid) -> Inode#{i_dir_level := 10, i_nid := [Nid, Nid, 0, 0, 0]} end,
              {Base, {D, E, F}} = made_on(fresh(), fun(Volume, Root) ->
                                                           {directory(Volume, Root, <<"d">>),
@@ -1270,6 +1273,7 @@ a_rename_takes_the_kind_from_the_inode_test() ->
                                                      directory(Volume, Root, <<"o">>)}
                                             end),
     Retyped = fun(Core0, Read) ->
+                      %% The root dirty, as the owner of the dentry block's slot must be.
                       Core = (inode_patch(Root, fun(I) -> I end))(Core0, Read),
                       View = erx_f2fs_core:view(Core),
                       RootInode = Read(fun(Given) -> erx_f2fs_core:inode(View, Root, Given) end),
