@@ -13,7 +13,8 @@ events:
 * the makes create the objects with the session's budget and keep the
   server's own capability to each, as a NIF resource this process owns,
   under the name the step gave it; a make that fails closes what the
-  step made, keeps the old records and answers `enomem`;
+  step made, keeps the old records, logs the make and the status that
+  refused it, and answers the errno that status names (`errno/1`);
 * `store_wends`, `free_lock` and `close` are one NIF call each;
 * a report to a session process is applied to the process's end, which
   this process made and keeps, and then sent to the process as
@@ -89,10 +90,11 @@ start_link(Opts) ->
 
 -doc """
 A pipe whose two ends the calling process holds: `{ok, Read, Write}`, or
-`{error, enfile}` at the session's quota and `{error, enomem}` when the
-objects cannot be made.
+`{error, enfile}` at the session's quota or a count limit, `{error,
+enomem}` when the session's budget refuses the objects and `{error, eio}`
+for any other refusal of them.
 """.
--spec pipe() -> {ok, term(), term()} | {error, enfile | enomem}.
+-spec pipe() -> {ok, term(), term()} | {error, enfile | enomem | eio}.
 pipe() ->
     gen_server:call(?MODULE, {pipe, {process, self()}, []}).
 
@@ -101,10 +103,11 @@ An end for the process `Child` of the same kind as `End`, an end the
 calling process holds, as a child inherits one: `{ok, ChildEnd}`, which
 only `Child` may use and which the caller hands to it, or `{error,
 ebadf}` for an end the caller does not hold, `{error, enfile}` at the
-session's quota and `{error, enomem}` when the objects cannot be made
-or `Child` has exited.
+session's quota or a count limit, `{error, enomem}` when the session's
+budget refuses the objects or `Child` has exited, and `{error, eio}` for
+any other refusal of them.
 """.
--spec inherit(term(), pid()) -> {ok, term()} | {error, ebadf | enfile | enomem}.
+-spec inherit(term(), pid()) -> {ok, term()} | {error, ebadf | enfile | enomem | eio}.
 inherit(End, Child) when is_pid(Child), node(Child) =:= node() ->
     gen_server:call(?MODULE, {inherit, {process, self()}, End, {process, Child}}).
 
@@ -266,11 +269,20 @@ run(Event, To, #srv{pipes = Pipes} = S) ->
         {ok, S1} ->
             {S2, Later} = perform(Rest, To, S1#srv{pipes = Next}, []),
             lists:foldl(fun(E, Acc) -> run(E, none, Acc) end, S2, Later);
-        {error, Made} ->
+        {error, Make, Status, Made} ->
             lists:foreach(fun(Obj) -> (S#srv.nif):close(Obj) end, Made),
-            reply(To, {error, enomem}),
+            logger:warning(#{pipe_make => Make, status => Status}),
+            reply(To, {error, errno(Status)}),
             S
     end.
+
+%% The errno of a make's refusal (docs/design-pipes.md, "Making a pipe"):
+%% the session's budget is enomem, a count limit of the session (its
+%% capability table, its event table) enfile, and any other status eio,
+%% which names no cause the caller could act on.
+errno(nomem) -> enomem;
+errno(limit) -> enfile;
+errno(_Status) -> eio.
 
 is_make(Action) ->
     lists:member(element(1, Action), [make_lock, make_lane, make_bell]).
@@ -282,8 +294,8 @@ make_all([Make | Rest], #srv{nif = Nif, objects = Objects} = S, Made) ->
         {ok, Named} ->
             make_all(Rest, S#srv{objects = maps:merge(Objects, maps:from_list(Named))},
                      [Obj || {_, Obj} <- Named] ++ Made);
-        {error, _} ->
-            {error, Made}
+        {error, Status} ->
+            {error, element(1, Make), Status, Made}
     end.
 
 make(Nif, {make_lock, {lock, Pipe} = Lock}) ->

@@ -33,20 +33,21 @@ on_load() ->
 -doc """
 Pipe `Pipe`'s lock page: `{ok, Lock}`, `{error, einval}` for a number
 not above every number a make_lock has taken while the runtime runs, or
-`{error, enomem}`.
+`{error, Status}`, Status the ABI name of the status that refused the
+page (`nomem`, `limit`), or `{status, N}` for a value no status holds.
 """.
 make_lock(_Pipe) -> erlang:nif_error(undef).
 
 -doc "The highest pipe number a make_lock has taken, 0 for none.".
 pipes_made() -> erlang:nif_error(undef).
 
--doc "A lane of a data area of Size bytes: `{ok, Ring, RPage}` or `{error, enomem}`.".
+-doc "A lane of a data area of Size bytes: `{ok, Ring, RPage}` or `{error, Status}`, as make_lock.".
 make_lane(_Size) -> erlang:nif_error(undef).
 
 -doc """
 End `End`'s doorbell: for a process `Pid`, one whose ring sends it
 `{erx_pipe_ready, Pipe, End}`; for `{program, _}`, one made unbound, for
-the program's port driver to bind.
+the program's port driver to bind; `{error, Status}` as make_lock.
 """.
 make_bell(_Holder, _Pipe, _End) -> erlang:nif_error(undef).
 

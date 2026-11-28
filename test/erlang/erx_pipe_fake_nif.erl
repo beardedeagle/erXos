@@ -25,7 +25,11 @@ owner(Program, Owner) ->
     #{owners := Owners} = State = persistent_term:get(?MODULE),
     persistent_term:put(?MODULE, State#{owners => Owners#{Program => Owner}}).
 
--doc "Makes the calls named in Calls fail with enomem.".
+-doc """
+Makes the calls in Calls fail: `{Name, Reason}` answers `{error,
+Reason}`; a bare Name answers as the NIF does when memory is short,
+`nomem` (the ABI status) for a make and `enomem` for any other call.
+""".
 fail(Calls) ->
     persistent_term:put(?MODULE, (persistent_term:get(?MODULE))#{fail => Calls}).
 
@@ -103,10 +107,14 @@ hand_drop(Number) ->
 answer(Name, Call, Ok) ->
     #{test := Test, fail := Fail} = persistent_term:get(?MODULE),
     Test ! {nif, Call},
-    case lists:member(Name, Fail) of
-        true -> {error, enomem};
-        false -> Ok()
+    case [Reason || {N, Reason} <- [failure(F) || F <- Fail], N =:= Name] of
+        [Reason | _] -> {error, Reason};
+        [] -> Ok()
     end.
+
+failure({_Name, _Reason} = Failure) -> Failure;
+failure(Name) when Name =:= make_lock; Name =:= make_lane; Name =:= make_bell -> {Name, nomem};
+failure(Name) -> {Name, enomem}.
 
 obj(Kind) ->
     {obj, Kind, erlang:unique_integer([positive, monotonic])}.

@@ -29,6 +29,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <time.h>
 
 #include "liberx/backend/api.h"
@@ -45,6 +46,8 @@
 static atomic_uint_fast64_t next_cap = CAP_BASE;
 static atomic_bool cap_closed[CAP_SLOTS];
 static atomic_uint_fast32_t next_label = 1;
+/* The status the next memory or doorbell create answers, set by refuse/1. */
+static atomic_int refuse_next = ERX_OK;
 /*
  * The hand-offs the stand-in driver has taken and not yet released, each in
  * slot number % HARNESS_SLOTS; a case holds a few at once, and a take into a
@@ -63,9 +66,13 @@ cap_new(void)
 int
 erx_mem_create(uint64_t budget, uint64_t size, uint32_t flags, uint64_t *mem)
 {
+	int refused = atomic_exchange(&refuse_next, ERX_OK);
+
 	(void)budget;
 	(void)size;
 	(void)flags;
+	if (refused != ERX_OK)
+		return (refused);
 	*mem = cap_new();
 	return (ERX_OK);
 }
@@ -74,11 +81,15 @@ int
 erx_irq_create(uint64_t budget, uint64_t resource, uint32_t kind, uint64_t selector, uint64_t *irq,
     erx_msi_message_t *message)
 {
+	int refused = atomic_exchange(&refuse_next, ERX_OK);
+
 	(void)message;
 	(void)budget;
 	(void)resource;
 	(void)kind;
 	(void)selector;
+	if (refused != ERX_OK)
+		return (refused);
 	*irq = cap_new();
 	return (ERX_OK);
 }
@@ -241,6 +252,34 @@ erx_pipe_harness_closed(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	if (!enif_get_uint64(env, argv[0], &cap) || cap < CAP_BASE || cap - CAP_BASE >= CAP_SLOTS)
 		return (enif_make_badarg(env));
 	return (enif_make_atom(env, atomic_load(&cap_closed[cap - CAP_BASE]) ? "true" : "false"));
+}
+
+/*
+ * refuse(Status) -> ok: the next memory or doorbell create answers Status,
+ * nomem, limit or stale, as the backend refuses a create.
+ */
+ERL_NIF_TERM
+erx_pipe_harness_refuse(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+	static const struct {
+		const char *name;
+		int status;
+	} statuses[] = {
+		{ "nomem", ERX_ENOMEM }, { "limit", ERX_ELIMIT }, { "stale", ERX_ESTALE }
+	};
+	char name[8];
+	size_t i;
+
+	(void)argc;
+	if (enif_get_atom(env, argv[0], name, sizeof name, ERL_NIF_LATIN1) <= 0)
+		return (enif_make_badarg(env));
+	for (i = 0; i < sizeof statuses / sizeof statuses[0]; i++) {
+		if (strcmp(name, statuses[i].name) == 0) {
+			atomic_store(&refuse_next, statuses[i].status);
+			return (enif_make_atom(env, "ok"));
+		}
+	}
+	return (enif_make_badarg(env));
 }
 
 /* obj_cap(Object) -> Cap: the capability of one of the pipe server's objects. */

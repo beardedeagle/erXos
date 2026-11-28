@@ -16,7 +16,7 @@ require_relative '../../tools/lib/erx/host_os'
 # (ERX_ERL and ERX_ERLC, which make check supplies), under test/erlang/erx_pipe_hand_tests.erl:
 # the owner's take once, a take for another owner, for another program or after the port's
 # release (with or without a take before it) refused, hand_drop, an owner's exit and its holder_drop, the program's gone once after
-# both holds in either order, hand_make's limits, and make_lock's numbering.
+# both holds in either order, hand_make's limits, make_lock's numbering, and a refused make's status.
 # erx_pipe_nif.erl is compiled with the harness's functions added. Seeded faults of the NIF must
 # each fail the case named beside them.
 class ErxPipeHandTest < Minitest::Test
@@ -28,13 +28,14 @@ class ErxPipeHandTest < Minitest::Test
   CORE = %w[liberx/erx_pipe_check.c liberx/erx_pipe_core.c liberx/erx_pipe_run.c].map { |path| File.join(ROOT, path) }
   MODULE = 'erlang/apps/erx/src/erx_pipe_nif.erl'
   TESTS = %w[test/erlang/erx_pipe_hand_tests.erl].freeze
-  HARNESS_FUNCTIONS = 'take/3, give/1, holder_release/1, closed/1, obj_cap/1'
+  HARNESS_FUNCTIONS = 'take/3, give/1, holder_release/1, closed/1, obj_cap/1, refuse/1'
   STUBS = <<~ERLANG
     take(_, _, _) -> erlang:nif_error(undef).
     give(_) -> erlang:nif_error(undef).
     holder_release(_) -> erlang:nif_error(undef).
     closed(_) -> erlang:nif_error(undef).
     obj_cap(_) -> erlang:nif_error(undef).
+    refuse(_) -> erlang:nif_error(undef).
   ERLANG
 
   def test_hand_off_cases_pass_under_eunit
@@ -58,7 +59,10 @@ class ErxPipeHandTest < Minitest::Test
     'a hand-off carries any count of copies' =>
       ['hand_make_refuses_more_than_its_limits_test', " ||\n\t    n > ERX_PIPE_HAND_COPIES_MAX", ''],
     'hand_make takes a list of any length' =>
-      ['hand_make_refuses_more_than_its_limits_test', " ||\n\t    n > ERX_PROG_FDS_MAX", '']
+      ['hand_make_refuses_more_than_its_limits_test', " ||\n\t    n > ERX_PROG_FDS_MAX", ''],
+    'a refused create answers enomem whatever its status' =>
+      ['a_refused_make_answers_its_status_test', "return (error_term(env, enif_make_atom(env, name)));",
+       'return (error_term(env, atom_enomem));']
   }.freeze
 
   def test_seeded_faults_are_caught

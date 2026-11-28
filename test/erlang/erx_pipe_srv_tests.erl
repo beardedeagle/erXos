@@ -17,11 +17,15 @@ predecessor.
 
 -include_lib("eunit/include/eunit.hrl").
 
+%% The logger handler a_refused_make_answers_its_status adds.
+-export([log/2]).
+
 srv_test_() ->
     {foreach, fun start/0, fun stop/1,
      [fun pipe_makes_then_opens/1,
       fun inherit_opens_for_the_child/1,
       fun failed_make_undoes_the_step/1,
+      fun a_refused_make_answers_its_status/1,
       fun report_applied_before_it_is_sent/1,
       fun last_end_closes_every_object/1,
       fun forged_notice_changes_nothing/1,
@@ -88,6 +92,39 @@ failed_make_undoes_the_step(_) ->
      ?_assertEqual([ring, rpage], lists:sort([K || {obj, K, _} <- Closed])),
      %% The old records were kept: the next pipe is pipe 1 again.
      ?_assertMatch({fake_end, _, {pipe, read, {1, 1}, _}}, R)].
+
+%% A refused make answers the errno its status names (docs/design-pipes.md,
+%% "Making a pipe"): ENOMEM only for the budget, ENFILE for a count limit
+%% of the session, EIO for any other status; one log event names the make
+%% and the status.
+a_refused_make_answers_its_status(_) ->
+    Answer = fun(Call, Status) ->
+                     erx_pipe_fake_nif:fail([{Call, Status}]),
+                     Reply = erx_pipe_srv:pipe(),
+                     erx_pipe_fake_nif:fail([]),
+                     _ = calls(),
+                     Reply
+             end,
+    ok = logger:add_handler(?MODULE, ?MODULE, #{config => #{test => self()}}),
+    Replies = [Answer(make_lane, nomem), Answer(make_bell, limit),
+               Answer(make_lock, stale), Answer(make_lane, {status, -99})],
+    ok = logger:remove_handler(?MODULE),
+    Logged = logged(),
+    [?_assertEqual([{error, enomem}, {error, enfile}, {error, eio}, {error, eio}], Replies),
+     ?_assertEqual([{make_lane, nomem}, {make_bell, limit}, {make_lock, stale},
+                    {make_lane, {status, -99}}], Logged)].
+
+%% The handler's callback: each event that names a refused make goes to
+%% the test process.
+log(#{msg := {report, #{pipe_make := Make, status := Status}}}, #{config := #{test := Test}}) ->
+    Test ! {logged, Make, Status};
+log(_Event, _Config) ->
+    ok.
+
+logged() ->
+    receive {logged, Make, Status} -> [{Make, Status} | logged()]
+    after 0 -> []
+    end.
 
 report_applied_before_it_is_sent(Srv) ->
     {ok, R, _W} = erx_pipe_srv:pipe(),

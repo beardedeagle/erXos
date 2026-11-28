@@ -36,13 +36,16 @@ ERL_NIF_TERM erx_pipe_harness_closed(ErlNifEnv *env, int argc,
     const ERL_NIF_TERM argv[]);
 ERL_NIF_TERM erx_pipe_harness_obj_cap_nif(ErlNifEnv *env, int argc,
     const ERL_NIF_TERM argv[]);
+ERL_NIF_TERM erx_pipe_harness_refuse(ErlNifEnv *env, int argc,
+    const ERL_NIF_TERM argv[]);
 
 #define ERX_PIPE_HARNESS_FUNCTIONS						\
 	{ "take", 3, erx_pipe_harness_take, 0 },				\
 	{ "give", 1, erx_pipe_harness_give, 0 },				\
 	{ "holder_release", 1, erx_pipe_harness_holder_release, 0 },		\
 	{ "closed", 1, erx_pipe_harness_closed, 0 },				\
-	{ "obj_cap", 1, erx_pipe_harness_obj_cap_nif, 0 },
+	{ "obj_cap", 1, erx_pipe_harness_obj_cap_nif, 0 },			\
+	{ "refuse", 1, erx_pipe_harness_refuse, 0 },
 
 /* The capability of an object term; erx_pipe_nif.c defines it. */
 bool erx_pipe_harness_obj_cap(ErlNifEnv *env, ERL_NIF_TERM term,

@@ -574,7 +574,7 @@ pipe_installs_both_ends_then_replies_test() ->
 pipe_server_refusal_is_the_reply_test_() ->
     {C1, _} = erx_prog_handler_core:step(running(), ?ASK(4, {pipe, [cloexec]})),
     [?_assertMatch({_, [?ANSWER(4, {error, Errno})]}, erx_prog_handler_core:step(C1, {pipe_made, {error, Given}}))
-     || {Given, Errno} <- [{enfile, enfile}, {enomem, enomem}, {ebadf, enomem}, {emfile, enomem}]].
+     || {Given, Errno} <- [{enfile, enfile}, {enomem, enomem}, {eio, eio}, {ebadf, enomem}, {emfile, enomem}]].
 
 %% An install the driver refuses undoes the whole pipe: the hand-off not yet
 %% installed goes back, and the pipe server closes both ends, an installed

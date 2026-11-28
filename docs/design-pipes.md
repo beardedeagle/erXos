@@ -909,9 +909,14 @@ passes the request to the pipe server:
    two ends itself.
 
 A failure undoes the steps before it: the objects close, and `pipe` fails
-with `ENFILE` at the session's quota, `EMFILE` when the program's table
-cannot take the ends, and `ENOMEM` for the session's budget or the
-program's. The session's own processes get their pipes the same way,
+with `ENFILE` at the session's quota or when a count limit of the session
+(its capability table, its event table) refuses an object, `EMFILE` when
+the program's table cannot take the ends, `ENOMEM` for the session's
+budget or the program's, and `EIO` for any other refusal of an object,
+which names no cause the caller could act on. `ENOMEM` comes only from a
+budget: the pipe NIF answers the status the kernel interface gave for
+each object it makes, and the pipe server logs the object and the status
+of every refusal before it answers the errno. The session's own processes get their pipes the same way,
 without an install, since the capabilities stay in the session's table.
 
 **On Fiasco.** The pipe server, the handler and `liberx` are the same

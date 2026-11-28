@@ -112,8 +112,9 @@ install the driver refuses drops the hand-off not yet installed and tells
 the pipe server that both ends are closed, so their objects close and the
 quota is free again; the copies of an end installed before the refusal,
 which the program is never told of, stay in its table until it ends
-(TODO.md). The reply is the pipe server's `enfile` at the session's quota,
-and `enomem` for every other refusal: a full capability table refuses the
+(TODO.md). The reply is the pipe server's `enfile` (its quota, a count
+limit) or `eio` (a refusal no budget or limit explains) as given, and
+`enomem` for every other refusal: a full capability table refuses the
 driver's pass, which stops the program, so `emfile` comes only from
 `liberx`'s own descriptor table.
 
@@ -958,9 +959,11 @@ install_end(#core{piping = {Slot, [], Done}} = C) ->
     {ok, Frame} = erx_prog_grammar:build_reply(pipe, Slot, {ok, Read, Write}),
     queued(C#core{piping = none}, Frame).
 
-%% The errno of a pipe's refusal: the quota's as given, and enomem for the
-%% budget's and every other.
+%% The errno of a pipe's refusal: the pipe server's enfile (a quota or a
+%% count limit) and eio (a refusal neither memory nor a limit explains) as
+%% given, and enomem for the budget's and every other.
 pipe_errno(enfile) -> enfile;
+pipe_errno(eio) -> eio;
 pipe_errno(_Errno) -> enomem.
 
 %% Whom a kill or a probe of Target reaches: the program itself, or no one,

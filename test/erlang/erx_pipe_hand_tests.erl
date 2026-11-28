@@ -318,3 +318,15 @@ make_lock_refuses_a_number_already_made_test() ->
     ?assertEqual({error, einval}, erx_pipe_nif:make_lock(Made + 2)),
     ?assertError(badarg, erx_pipe_nif:make_lock(0)),
     ok = erx_pipe_nif:close(Lock).
+
+%% A make the backend refuses answers the ABI name of the status, so the
+%% pipe server can name the errno, and make_lock takes no number for it.
+a_refused_make_answers_its_status_test() ->
+    Made = erx_pipe_nif:pipes_made(),
+    ok = erx_pipe_nif:refuse(limit),
+    ?assertEqual({error, limit}, erx_pipe_nif:make_lane(?RING)),
+    ok = erx_pipe_nif:refuse(nomem),
+    ?assertEqual({error, nomem}, erx_pipe_nif:make_bell(self(), 1, 1)),
+    ok = erx_pipe_nif:refuse(stale),
+    ?assertEqual({error, stale}, erx_pipe_nif:make_lock(Made + 1)),
+    ?assertEqual(Made, erx_pipe_nif:pipes_made()).

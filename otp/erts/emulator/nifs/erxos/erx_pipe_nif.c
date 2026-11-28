@@ -49,6 +49,7 @@
 #include "erx_event.h"
 #include "erx_pipe.h"
 
+#include "erx/abi.h"
 #include "erx/pipe_run.h"
 #include "liberx/backend/api.h"
 
@@ -142,6 +143,22 @@ static ERL_NIF_TERM
 error_term(ErlNifEnv *env, ERL_NIF_TERM reason)
 {
 	return (enif_make_tuple2(env, atom_error, reason));
+}
+
+/*
+ * {error, Name} for a make the kernel interface refused: Name is the ABI
+ * file's name of the status (nomem, limit, stale), or {status, N} for a
+ * value no status holds, so the pipe server knows which refusal it was.
+ */
+static ERL_NIF_TERM
+status_error(ErlNifEnv *env, erx_status_t status)
+{
+	const char *const name = erx_status_name(status);
+
+	if (name == NULL)
+		return (error_term(env, enif_make_tuple2(env,
+		    enif_make_atom(env, "status"), enif_make_int(env, status))));
+	return (error_term(env, enif_make_atom(env, name)));
 }
 
 /* ---------------------------------------------------------------------
@@ -273,22 +290,28 @@ get_obj(ErlNifEnv *env, ERL_NIF_TERM term, pipe_obj_kind_t kind,
 	return ((*obj)->kind == kind && !(*obj)->closed);
 }
 
-static bool
+/*
+ * A memory object of size bytes charged to the session's budget, as an
+ * object resource: ERX_OK, or the status that refused it, ERX_ENOMEM when
+ * the runtime cannot allocate the resource itself.
+ */
+static erx_status_t
 mem_new(pipe_obj_kind_t kind, uint64_t size, pipe_obj_t **obj)
 {
 	uint64_t cap;
+	erx_status_t status;
 
-	if (erx_mem_create(ERX_CAP_NULL, size, 0, &cap) != ERX_OK)
-		return (false);
+	if ((status = erx_mem_create(ERX_CAP_NULL, size, 0, &cap)) != ERX_OK)
+		return (status);
 	if ((*obj = obj_new(kind, cap, size)) == NULL) {
 		(void)erx_cap_close((erx_cap_t){ .raw = cap });
-		return (false);
+		return (ERX_ENOMEM);
 	}
-	return (true);
+	return (ERX_OK);
 }
 
 /*
- * make_lock(Pipe) -> {ok, Lock} | {error, einval | enomem}: pipe Pipe's lock
+ * make_lock(Pipe) -> {ok, Lock} | {error, einval | Status}: pipe Pipe's lock
  * page.  Pipe must be above every number a make_lock has taken while the
  * runtime runs, so a pipe server restarted over this NIF never repeats a
  * pipe's number (docs/design-pipes.md, "The pipe server", a crash of the
@@ -302,6 +325,7 @@ make_lock(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {
 	pipe_obj_t *lock, *unmapped = NULL;
 	unsigned pipe;
+	erx_status_t status;
 	ERL_NIF_TERM result;
 
 	(void)argc;
@@ -310,13 +334,14 @@ make_lock(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	enif_mutex_lock(made_mutex);
 	if (pipe <= pipes_made) {
 		result = error_term(env, atom_einval);
-	} else if (!mem_new(OBJ_LOCK, PIPE_PAGE, &lock)) {
-		result = error_term(env, atom_enomem);
-	} else if (map_object(lock->cap, PIPE_PAGE, ERX_PROT_RW, &lock->map) != ERX_OK) {
+	} else if ((status = mem_new(OBJ_LOCK, PIPE_PAGE, &lock)) != ERX_OK) {
+		result = status_error(env, status);
+	} else if ((status = map_object(lock->cap, PIPE_PAGE, ERX_PROT_RW,
+	    &lock->map)) != ERX_OK) {
 		/* The server stores wends and frees the lock through its own mapping. */
 		lock->map = 0;
 		unmapped = lock;
-		result = error_term(env, atom_enomem);
+		result = status_error(env, status);
 	} else {
 		pipes_made = pipe;
 		result = enif_make_tuple2(env, atom_ok, obj_term(env, lock));
@@ -342,28 +367,34 @@ nif_pipes_made(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	return (enif_make_uint(env, made));
 }
 
+/*
+ * make_lane(Size) -> {ok, Ring, RPage} | {error, Status}: a lane's ring,
+ * of a data area of Size bytes, and its reader page.
+ */
 static ERL_NIF_TERM
 make_lane(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {
 	pipe_obj_t *ring, *rpage;
 	unsigned size;
+	erx_status_t status;
 
 	(void)argc;
 	if (!enif_get_uint(env, argv[0], &size) ||
 	    (size != ERX_PIPE_RING_FIRST && size != ERX_PIPE_RING_NEXT))
 		return (enif_make_badarg(env));
-	if (!mem_new(OBJ_RING, ERX_PIPE_RING_DATA + (uint64_t)size, &ring))
-		return (error_term(env, atom_enomem));
-	if (!mem_new(OBJ_RPAGE, PIPE_PAGE, &rpage)) {
+	if ((status = mem_new(OBJ_RING, ERX_PIPE_RING_DATA + (uint64_t)size,
+	    &ring)) != ERX_OK)
+		return (status_error(env, status));
+	if ((status = mem_new(OBJ_RPAGE, PIPE_PAGE, &rpage)) != ERX_OK) {
 		enif_release_resource(ring);
-		return (error_term(env, atom_enomem));
+		return (status_error(env, status));
 	}
 	return (enif_make_tuple3(env, atom_ok, obj_term(env, ring),
 	    obj_term(env, rpage)));
 }
 
 /*
- * make_bell(Holder, Pipe, End) -> {ok, Bell} | {error, enomem}: end End's
+ * make_bell(Holder, Pipe, End) -> {ok, Bell} | {error, Status}: end End's
  * doorbell.  For a session process Pid, bound to the session's group with
  * the label the event table registers for {erx_pipe_ready, Pipe, End}; for
  * {program, _}, made unbound, for the program's port driver to bind with
@@ -379,6 +410,7 @@ make_bell(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	uint64_t cap;
 	unsigned pipe, end;
 	ERL_NIF_TERM message;
+	erx_status_t status;
 	int arity;
 	bool program;
 
@@ -389,25 +421,27 @@ make_bell(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	    !enif_get_uint(env, argv[1], &pipe) ||
 	    !enif_get_uint(env, argv[2], &end))
 		return (enif_make_badarg(env));
-	if (erx_irq_create(ERX_CAP_NULL, 0, ERX_IRQ_SOFT, 0, &cap, NULL) != ERX_OK)
-		return (error_term(env, atom_enomem));
+	if ((status = erx_irq_create(ERX_CAP_NULL, 0, ERX_IRQ_SOFT, 0, &cap,
+	    NULL)) != ERX_OK)
+		return (status_error(env, status));
 	if ((bell = obj_new(OBJ_BELL, cap, 0)) == NULL) {
 		(void)erx_cap_close((erx_cap_t){ .raw = cap });
-		return (error_term(env, atom_enomem));
+		return (status_error(env, ERX_ENOMEM));
 	}
 	if (program)
 		return (enif_make_tuple2(env, atom_ok, obj_term(env, bell)));
 	message = enif_make_tuple3(env, atom_ready, argv[1], argv[2]);
-	if (erx_event_register_process(&pid, message, &bell->label) != ERX_OK) {
+	if ((status = erx_event_register_process(&pid, message,
+	    &bell->label)) != ERX_OK) {
 		bell->closed = true;
 		(void)erx_cap_close((erx_cap_t){ .raw = cap });
 		enif_release_resource(bell);
-		return (error_term(env, atom_enomem));
+		return (status_error(env, status));
 	}
 	bell->registered = true;
-	if (erx_irq_bind(cap, ERX_CAP_SELF, bell->label) != ERX_OK) {
+	if ((status = erx_irq_bind(cap, ERX_CAP_SELF, bell->label)) != ERX_OK) {
 		enif_release_resource(bell);	/* the destructor unregisters */
-		return (error_term(env, atom_enomem));
+		return (status_error(env, status));
 	}
 	return (enif_make_tuple2(env, atom_ok, obj_term(env, bell)));
 }
