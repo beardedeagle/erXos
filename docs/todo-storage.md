@@ -353,7 +353,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   33-character names in one directory of the `usb` suite's FAT volume, then `file:list_dir`s it
   and reads each file. [design-storage.md](design-storage.md#removable-media-fat) ("Listing")
   reads a listing a page of at most `media_list_entries` names at a time, from a slot offset,
-  keeping nothing between pages but the directory's end found at open, and the volume's memory
+  keeping nothing between pages but the directory's end, found afresh at each page at offset 0, and the volume's memory
   test lists and walks directories of 2,000 and 65,536 names at the bound; building it adds
   `media_list_entries` to `abi/formats/probe.txt` and holds a removed directory's chain until
   its last fid is clunked.
@@ -367,7 +367,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   mounted volume's process under `erx_media_sup` and walk into `sN`. Building it adds
   `media_volume_restarts` and `media_volume_restart_window_s` to `abi/formats/probe.txt` and
   needs `erx_ladder:admit/4` ([design-recovery.md](design-recovery.md#restarts-are-paced)),
-  which is not built, and each mount's proxy, `erx_media_mount_proxy`, so the next mount waits
+  which is not built, and each mount's sender proxy, `erx_media_sender`, so the next mount waits
   for the ended one's requests to be answered ("A remount reads nothing until the ended mount's
   requests are answered").
 * [Medium] storage, the FAT volume's finish within its shutdown (`erx_media_medium.erl`, the

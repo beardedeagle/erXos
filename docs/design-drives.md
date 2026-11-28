@@ -490,7 +490,7 @@ grant serves its own domain alone
 The first ask for a medium's window answers the window its block
 service started. A later ask comes only from a drive process or a media
 domain that restarted, or whose proxy of the window, or one of whose
-mount proxies, ended other than `normal`
+sender proxies, ended other than `normal`
 ([Time and memory](#time-and-memory)), and so lost the window, whose earlier mount may still
 have requests on their way. The grant therefore first **ends the
 medium's block service**, holds the ask until the old window has ended,
@@ -1406,8 +1406,8 @@ Two things finish volumes:
   share; so the checks at a writable mount, the
   ownership check and the dirty flag's first-finding check, run in a
   process of their own, which the volume spawns and links with the
-  same spawn options, which reads the medium through the mount's
-  proxy, answers its verdict and the free count, terms
+  same spawn options, which reads the medium through its volume's
+  sender proxy, answers its verdict and the free count, terms
   that hold no reference to its arrays, and ends, so its arrays and
   every heap size they grew end with it and the volume's own process
   never holds them. The volume traps exits, so it waits for the
@@ -1441,7 +1441,8 @@ Two things finish volumes:
   one does ([Failure handling](#failure-handling)).
 
   **A volume that ended mounts again, paced.** A volume whose process
-  ends while its medium is served, whatever ended it, is
+  ends while its medium is served, other than by a finish, whatever
+  ended it, is
   `none failed` with why, and its requests, those of fids opened on
   it included, answer `eio`. The next walk into `sN` mounts it afresh
   from what the medium holds, as a medium mounts at its next walk
@@ -1465,43 +1466,61 @@ Two things finish volumes:
   recur comes back at the next walk, never needing the medium taken
   out.
 
-  **A remount reads nothing until the ended mount's requests are
-  answered.** A process can end at any moment, blocked in `receive`
-  included: another process can collect it, and a code purge's
-  literal-area work does (`erl_gc.c:1195-1210`,
-  `erl_process.c:10667-10716`), and a collection past its bound kills
-  it, so a volume can end with a write it sent still on its way to the
-  medium. Each mount therefore reaches the window through a **mount
-  proxy** of its own, `erx_media_mount_proxy`, which the drive process
-  starts under the medium's supervisor, a temporary child with the same
-  spawn options, before it starts the volume, and hands to the volume
-  in place of the drive's window proxy. The volume and its check process
-  send their sector requests to the mount proxy alone, which
-  forwards each to the drive's window proxy and passes the
-  answer back, keeping for each request it forwarded only its caller
-  and its reference, never its bytes. A request it forwards is always
-  answered: it refuses with `{error, einval}` itself one longer than the
-  `max_sectors` the window proxy's `info` answered, so the window proxy
-  drops none of them unanswered, and the window answers every request
-  it takes by its deadline, 35 s
-  ([design-storage.md](design-storage.md#data-model)), `{error, busy}`
-  included. The mount proxy monitors its volume and the window proxy.
-  Once its volume has ended it takes no further request and ends,
-  `normal`, when every request it forwarded has been answered; when
-  the window proxy ends it ends at once, with that as its reason. The
-  drive process monitors each mount proxy, and admits a volume's next
-  mount, by the window rule above, only after the last mount's proxy
-  has ended `normal`; until then a walk into `sN` answers `eio`,
-  starts nothing and is not counted, as a walk the rule refuses. A
-  mount proxy that ends any other way, at its own bound, a defect, or
-  the window proxy's end, ends for the drive process the drive's
-  window: it ends the medium's supervisor, and its next walk asks the
-  grant again, which ends the medium's block service and answers only
-  after the old window has ended
-  ([A drive and its medium](#a-drive-and-its-medium)). So the next
-  mount's first request reaches the medium after every request of the
-  last one, whatever ended the volume and whenever, by the one
-  ordering a restarted drive process already relies on.
+  **No sender starts until the ended ones' requests are answered.** A
+  process can end at any moment, blocked in `receive` included: another
+  process can collect it, and a code purge's literal-area work does
+  (`erl_process.c:10716-10764`, `beam_bif_load.c:1152`,
+  `erl_gc.c:1136` and the bound's kill at `erl_gc.c:1195-1210`), so a
+  process that sends a medium's sectors can end with a write it sent
+  still on its way to the medium. Each such **sender**, each volume's
+  process with its check, and the medium's raw process, therefore
+  reaches the window through a **sender proxy** of its own,
+  `erx_media_sender`, and through nothing else.
+
+  A sender proxy is a temporary child of the medium's supervisor, with
+  the same spawn options, started by the process that would start its
+  sender: the medium's reader for a volume, the drive process for a
+  remount or the raw process. It asks the drive's window proxy for
+  `info` first, then starts its sender, under the same supervisor, and
+  monitors it and the window proxy; a start that fails leaves it with
+  no sender. It then lives in one of two states:
+
+  1. **Forwarding**, while its sender runs: it forwards each request of
+     its sender to the window proxy and passes the answer back,
+     keeping for each request only its caller and its reference, never
+     its bytes, and refuses with `{error, einval}` itself one longer
+     than the `max_sectors` that `info` answered, so the window proxy
+     drops none of them unanswered. Every request it forwards is
+     answered: the window answers each request it takes, or ends.
+  2. **Draining**, once its sender has ended or never started: it takes
+     no further request and ends `normal` when every request it
+     forwarded has been answered.
+
+  It ends otherwise only with a reason that is not `normal`: at the
+  window proxy's end, `{window_proxy, Reason}`, whatever reason the
+  window proxy gave, so a `normal` end always means drained; when a
+  request stays unanswered past `in_flight` times
+  `blk_call_timeout_ms` (`abi/formats/blk.txt`), the longest the window
+  keeps one queued behind the others, `deadline`; and at its own bound
+  or a defect.
+
+  The drive process holds the medium to **one admission**: it starts no
+  sender of a medium, admits no raw writing open
+  ([Raw sectors](#raw-sectors)), and ends no medium's supervisor itself,
+  for an eject, a hand-back or a finish, while any sender proxy of the
+  medium is draining; meanwhile a walk into the medium answers `eio`,
+  starts nothing and is not counted, as a walk the window rule refuses.
+  A sender proxy that ends other than `normal` is, for the drive
+  process, the end of the drive's window: it ends the medium's
+  supervisor, and its next walk asks the grant again, which ends the
+  medium's block service and answers only after the old window has
+  ended ([A drive and its medium](#a-drive-and-its-medium)). Whenever
+  the drive process ends a medium's supervisor it stops monitoring that
+  supervisor's sender proxies, flushing their `'DOWN'`, so no end of
+  one is read against a later medium. So the
+  medium's next sender's first request reaches the medium after every
+  request of every sender before it, whatever ended them and whenever,
+  by the one ordering a restarted drive process already relies on.
 
   The bound does not cover all a volume makes the runtime hold: a heap
   is checked only at its collections, so it may pass the bound between
@@ -1849,7 +1868,9 @@ mounts at `/media/raw`:
   of a raw file of the medium and running until that supervisor ends. It is the one way from the raw tree to
   the medium: it keeps every open of a raw file by grant and fid,
   monitors each grant it holds an open for, places each request, and
-  sends it to the medium's window proxy under the drive grant's share,
+  sends it through its own sender proxy
+  ([Time and memory](#time-and-memory)) to the medium's window proxy
+  under the drive grant's share,
   one window request at a time. Its reads and writes are waiting
   requests whose keeper it is
   ([design-files.md](design-files.md#serving-the-erx_fs-behaviour)).
@@ -1888,7 +1909,10 @@ answers:
    volume](#finishing-a-volume)), which writes what a writable mount
    holds, clears its dirty flag and flushes, then ends the process.
    Volume N shows `sN_mount none raw`, and no walk starts its process
-   again while the raw process holds it.
+   again while the raw process holds it. The drive process answers the
+   open only once volume N's sender proxy has drained, by the one
+   admission ([Time and memory](#time-and-memory)), so no write of the
+   ended mount lands among the raw writes.
 2. For `data`, the drive process sends every volume the raw process
    does not already hold its finish at once and waits for each answer,
    as `eject` does, and the raw process holds the medium: it shows
@@ -1922,7 +1946,8 @@ hold together: the count of writing opens is zero, and none of the
 requests the raw process sent the window is unanswered. The raw process
 then has the window flush, when it has sent a write since it took what
 it holds, and hands everything it holds back to the drive process,
-which starts each returned volume's process again at once, so it mounts
+which starts each returned volume's process again at once, nothing of
+the medium draining by then, so it mounts
 by the ordinary rule before any walk asks for it, or, when the raw
 process holds the medium, ends the medium's supervisor, every open of a
 raw file of the medium then answering `eio`, so the next walk mounts
@@ -2003,8 +2028,8 @@ it whose failure the domain's restart intensity counts.
   drive's grant for the window, through the facet it reads from the
   registry at that ask, monitors the proxy the facet answers, starts
   and ends the medium's supervisor, finishes its volumes at an eject,
-  holds each volume's pid and outcome, and monitors each mount's
-  proxy, whose end other than `normal` it takes as the window's
+  holds each volume's pid and outcome, and holds the medium to the one admission of its sender proxies, whose
+  end other than `normal` it takes as the window's
   ([Time and memory](#time-and-memory)). Two sessions walking a new
   medium at once both wait for the one reading, and the second finds it
   done. Its ask waits at most the grant's 60 s; any answer but
@@ -2032,13 +2057,16 @@ it whose failure the domain's restart intensity counts.
 * **The medium's reader** reads the table, starts the volume processes
   and ends. Each volume process probes and mounts in its own time; a
   walk into a volume still mounting waits for it.
-* **Volume processes** run concurrently and share only the proxy and
-  its window, whose requests the serving domain answers one at a time in
-  order. A volume's writes reach the window in the order its process
-  makes them, since the proxy forwards in the order it takes; a volume
-  that ends leaves its sent requests to complete or fail at the window,
-  and a later mount of the medium starts only after the grant has
-  restarted its block service, which answers or refuses them first.
+* **Senders** of a medium, its volume processes and its raw process,
+  run concurrently, each through its own sender proxy, and share only
+  the drive's window proxy and its window, whose requests the serving
+  domain answers one at a time in order. A volume's writes reach the
+  window in the order its process makes them, since each proxy forwards
+  in the order it takes. A sender that ends leaves its sent requests to
+  its sender proxy, which drains them, and the drive process starts no
+  later sender of the medium until it has, or, when the proxy ends
+  otherwise, until the grant has restarted the medium's block service,
+  which answers or refuses them first ([Time and memory](#time-and-memory)).
 * **A finish** reaches each volume as a request behind those it holds,
   so the volume completes what it was given first and admits nothing
   after it; a request that arrives after it, or after the medium's end,
@@ -2064,7 +2092,7 @@ it whose failure the domain's restart intensity counts.
 | a format not served, or none found | the probe | that volume is not mounted | `sN NAME`, `sN_mount none format` or `none unknown`; `eio` in `sN` |
 | the selected format's mount fails: a structure check, its allowance, its geometry | the format's mount | that volume; no other format is tried | `sN_mount none failed REASON`; `eio` in `sN` |
 | a mount's flush fails | the writable rule | that volume's mount, with nothing written | `sN_mount none flush eio`; out and in again to retry |
-| a volume's process ends while its medium is served: a crash, its memory bound, a failed consistency check | its supervisor's link, temporary | that volume; its requests answer `eio`; its mount proxy ends once the requests it forwarded are answered | `sN_mount none failed`; the drive's other volumes go on; a walk into `sN` answers `eio` until the mount proxy has ended, and the next walk after it mounts the volume again, at most `media_volume_restarts` in `media_volume_restart_window_s` ([Time and memory](#time-and-memory)) |
+| a volume's process ends while its medium is served: a crash, its memory bound, a failed consistency check | its supervisor's link, temporary | that volume; its requests answer `eio`; its sender proxy ends once the requests it forwarded are answered | `sN_mount none failed`; the drive's other volumes go on; a walk into `sN` answers `eio` until the sender proxy has ended, and the next walk after it mounts the volume again, at most `media_volume_restarts` in `media_volume_restart_window_s` ([Time and memory](#time-and-memory)) |
 | the medium removed, changed or failing | the window's end ([design-usb.md](design-usb.md#media-and-drives)) | the medium's supervisor: every volume of it | open files answer `eio`; `diskN` empty but for `status` and `ctl`; the next medium mounts at the next walk |
 | a finish whose writes or flush fail | its answer | the medium, as an eject ends it | `eject` answers `eio`; FAT volumes show `dirty` at the next mount |
 | a write on a trial boot | the write path (U4) | that write, `erofs` | a FAT write answers `erofs` |
@@ -2072,7 +2100,7 @@ it whose failure the domain's restart intensity counts.
 | the drive process ends | `erx_media_sup` | that drive's medium mounts | `eio` on its open files; the next walk mounts the medium afresh, its block service restarted first |
 | the media domain ends | the domain service | every drive's mounts | `/media` answers `eio` until the restarted domain's re-grant; open files keep answering `eio`; each medium mounts afresh at its next walk |
 | the serving domain ends (the USB domain, a block device's driver domain) | the proxies' end, seen as `noconnection` | that domain's drives' media, its facets and proxies with its connection | as a removal, and its drives leave the `/media` listing; the restarted domain's ready report has its drives' facets minted again, and they return, with fresh windows |
-| a drive's proxy ends on its own: past its `max_heap_size`, or its facet ended; or a mount proxy ends other than `normal` | the proxy's `'DOWN'` in the drive process | that drive's medium mounts | as a removal; the next walk asks again, the grant restarts the medium's block service, and the medium mounts afresh |
+| a drive's proxy ends on its own: past its `max_heap_size`, or its facet ended; or a sender proxy ends other than `normal` | the proxy's `'DOWN'` in the drive process | that drive's medium mounts | as a removal; the next walk asks again, the grant restarts the medium's block service, and the medium mounts afresh |
 | a block drive's driver stopped or restarted through its driver-control facet | the window's end, with the device process | that drive's medium mounts, and its grant | `medium none` while it is stopped, the facet answering `no_medium`; after its start the next walk mounts the medium afresh from the fresh grant's first window |
 | a drive's grant fails: the mint refuses it, or the introduction, mint or installation passes its deadline | the domain service's grant record, which logs it | nothing of a medium | the drive is not listed at `/media` until either domain's next incarnation makes the record afresh |
 
@@ -2175,7 +2203,7 @@ so a pass shows the code under test ran.
 | littlefs's signature over volumes the tree's littlefs writes with its data partition's configuration: freshly formatted, after many commits, after compactions of the root pair that leave its current superblock in block 1, and cut mid-commit and mounted again, each named by the probe and refused `none format` | the signature read in block 0 alone, so the compacted volume is `unknown` |
 | the writable rule over every combination of format, written formats also found, flush answer, dirty flag, hard-error flag, FAT32's mirroring, cluster count and ownership check (its own cases are the storage design's) | the `also` condition removed, so the doubly formatted volume mounts writable; every flush answer but `ok` taken as `enotsup`; the hard-error, mirroring, cluster-count and ownership conditions each removed, so a volume that fails one mounts writable |
 | a selected format whose mount fails: the FAT32 volume holding EROFS's magic is `none failed` and nothing is written | a fall-through to the next format found, which mounts it as FAT |
-| the drive process and the media tree, under `erx_media_sup` against a fake drive grant and window: a medium's mount, a listing, a read; the window's end, after which an open fid answers `eio` and `diskN` lists `status` and `ctl`; a new window, mounted at the next walk; a volume process killed, the others still served, its `sN` answering `eio` with `sN_mount none failed` until the next walk into `sN` mounts it again, and an open fid on it answering `eio` after that mount; a volume past its memory bound, which mounts again the same way; a volume killed at each of its three mounts within `media_volume_restart_window_s`, whose next walk answers `eio` and mounts nothing until the first mount leaves the window, however often it is walked meanwhile; the drive process killed with a write outstanding, after which the next walk mounts the medium afresh and the outstanding write is answered before the new mount's first read; a volume killed with a write outstanding, held at the fake window, whose `sN` answers `eio` while the write is held and mounts at the first walk after its answer, the new mount's first read reaching the window after the write's answer; a mount proxy killed with a write outstanding, after which every volume of the medium ends and the next walk asks the grant again | the drive process not monitoring the window, so the open fid reads after the end; a volume process started as a permanent child, so the kill restarts it before any walk; the window rule skipped, so the fourth mount starts; a refused walk counted, so walks keep the volume down past the window; `max_heap_size` given `media_volume_bytes` as words unconverted, so a volume eight times its allowance is not ended; the grant answering the old window again without its restart, so the old write reaches the window after the new mount's read; a mount proxy that ends with its volume, so the next mount's read reaches the window before the held write's answer; a mount proxy's end other than `normal` taken as `normal`, so the same |
+| the drive process and the media tree, under `erx_media_sup` against a fake drive grant and window: a medium's mount, a listing, a read; the window's end, after which an open fid answers `eio` and `diskN` lists `status` and `ctl`; a new window, mounted at the next walk; a volume process killed, the others still served, its `sN` answering `eio` with `sN_mount none failed` until the next walk into `sN` mounts it again, and an open fid on it answering `eio` after that mount; a volume past its memory bound, which mounts again the same way; a volume killed at each of its three mounts within `media_volume_restart_window_s`, whose next walk answers `eio` and mounts nothing until the first mount leaves the window, however often it is walked meanwhile; the drive process killed with a write outstanding, after which the next walk mounts the medium afresh and the outstanding write is answered before the new mount's first read; a volume killed with a write outstanding, held at the fake window, whose `sN` answers `eio` while the write is held and mounts at the first walk after its answer, the new mount's first read reaching the window after the write's answer; a sender proxy killed with a write outstanding, after which every volume of the medium ends and the next walk asks the grant again; a volume killed with a write held, then a writing open of its `sN.data`, answered only after the held write's answer, the raw write reaching the window after it; an eject whose finishes answer while a sender proxy drains, the medium's supervisor ended only after its drain, and the ejected medium not mounted again; a window stand-in that stops answering, the draining sender proxy ending `deadline` and the next walk asking the grant again | the drive process not monitoring the window, so the open fid reads after the end; a volume process started as a permanent child, so the kill restarts it before any walk; the window rule skipped, so the fourth mount starts; a refused walk counted, so walks keep the volume down past the window; `max_heap_size` given `media_volume_bytes` as words unconverted, so a volume eight times its allowance is not ended; the grant answering the old window again without its restart, so the old write reaches the window after the new mount's read; a sender proxy that ends with its volume, so the next mount's read reaches the window before the held write's answer; a sender proxy's end other than `normal` taken as `normal`, so the same; the raw writing open answered before the drain, so the raw write reaches the window first; the supervisor ended at once at the eject, so the drive asks the grant again and the medium mounts again; the deadline removed, so `sN` answers `eio` past it |
 | the drive grant's occupant, over `erx_blk_drive:step/2` by name: a place with no occupant drops a serve; a function that occupied a place and ended before its serve leaves it free, its late serve dropped and the next function's `occupy/2` answered `ok`; a block grant occupied by its device process takes that process's serve of a second window, under a fresh reference, after its first window ended, and takes it before that end is seen, its held asks answered from the second window | the clause that lets a grant with no occupant take any serve restored, so the late serve lands and the next `occupy/2` answers `taken`; a block grant's occupation freed at its window's end, so the second serve is dropped and the disk is never mounted again |
 | the drive mint and facet, `erx_blk_drive:start_mint/1` and `erx_blk_drive_facet`, over fake grants in one domain and a grantee stand-in: a mint for a recorded drive answers a facet whose `window` reaches that drive's grant and answers a proxy of its window, through which the stand-in reads and writes the fake window; a request other than `window` refused `badarg` with nothing reaching the grant; a mint for a drive the records do not name refused; a block drive's grant ended and started again, after which the facet's next `window` reaches the new grant; while none runs, `no_medium` | the facet keeping the grant's pid from its mint, so after the restart every ask answers `failed`; the facet forwarding every request, so `{occupy, Pid}` reaches the grant; the mint taking any number, so a drive of another domain is minted |
 | the window proxy, `erx_blk_drive_proxy`, over a fake window that holds its answers and a grantee stand-in: nine reads sent at once, eight reaching the window and the ninth answered `busy` without reaching it; a request from a second stand-in domain, and one past `max_request`, dropped and counted; a call naming no window request answered `einval`; a window whose `info` names 128 sectors answered a `max_sectors` below it, a write of which reaches the window, even from the longest caller names, while a window naming 32 keeps them; a flood past the share pausing the proxy until the period turns, with the account's spent count past the share by at most one step; the window's end ending the proxy; the facet's end ending it with the window running; a second `window` ask ending the first proxy before the second starts | the facet answering the grant's `{ok, Window}` unchanged, so the ninth read reaches the window and is not refused `busy`; the clamp written as a `max`, so `info` answers the window's 128 sectors; the clamp leaving no room for the envelope, so a write from the longest caller names passes `max_request`; the proxy forwarding without charging the account, so the flood is never paused; the facet starting the next proxy without ending the one it has, so the first proxy still forwards after the second ask |

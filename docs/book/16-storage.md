@@ -635,12 +635,13 @@ opening, naming or listing makes the server hold more than its memory
 bound allows, however large a directory grows. A directory removed
 while a listing still reads it takes no new names, and a listing
 started again sees the directory as it is then. A volume that ends
-anyway, from a defect, mounts again at the next walk into it, at most a
+anyway, whatever ended it, mounts again at the next walk into it, at most a
 few times a minute, and only once every request it sent the medium has
-been answered: each mount reaches the medium through a proxy of its
-own, which outlives the volume until its requests are answered, so a
-write the old mount sent can never land after the new mount's first
-read. Since the batches
+been answered: each mount, and the raw sector reader, reaches the medium
+through a proxy of its own, which outlives its sender until its
+requests are answered, and nothing new starts on the medium while one
+is draining, so a write the old mount sent can never land after the
+new mount's first read or a repairer's write. Since the batches
 keep every cluster in one file only on a volume that starts so, it
 mounts a volume writable only after checking that no two names share a
 cluster and that every directory's `..` names its parent. The FAT server

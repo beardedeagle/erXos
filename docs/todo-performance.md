@@ -418,4 +418,8 @@ of its run) are in the full list as it stood before it was grouped,
   "Listing"), so listing a directory of n names reads the FAT in
   proportion to n squared over `media_list_entries`; measure the time to
   list 65,536 names of 512-byte clusters over USB, and keep a chain
-  position in the handle only if it is slow.
+  position in the handle only if it is slow. Each page at offset 0 also
+  reads the whole directory again to find its end, up to 4,096 sector
+  requests before it answers, so a client that keeps listing from the
+  start holds the volume that long each time; measure that page's time
+  in the same directory.

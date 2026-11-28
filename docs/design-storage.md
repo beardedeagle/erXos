@@ -2813,7 +2813,7 @@ It maps the format onto the file protocol as follows:
   so the rest of what the check holds is the same for every size of
   volume. The check runs in a process of its own, which the volume
   spawns and links under the volume's spawn options and memory bound,
-  which reads the medium through the mount's proxy and
+  which reads the medium through the mount's sender proxy and
   answers its findings and the free count, and ends; the dirty flag's
   first-finding check runs the same way, and a check that ends without
   answering keeps the volume read-only. So the sets, the stack and the
@@ -2842,7 +2842,8 @@ It maps the format onto the file protocol as follows:
   later pages read the directory's own clusters, which hold none of
   another file's bytes or names. While its chain waits, such a
   directory serves only `readdir`, `getattr` and `clunk`: a walk from
-  it, and a create, a mkdir or a rename into it, answer `enoent`, as
+  it, a create, a mkdir or a rename into it, and a rename of it, answer
+  `enoent`, as
   FreeBSD's `ufs` answers every lookup in a directory whose link count
   is zero (`ufs_lookup_ino`, `sys/ufs/ufs/ufs_lookup.c:220-221` at
   `release/15.1.0`) and its `msdosfs` a create or rename into one whose
@@ -2850,10 +2851,12 @@ It maps the format onto the file protocol as follows:
   `de_refcnt` that `msdosfs_vnops.c:1469-1477` describes), and as
   POSIX's `rmdir` requires: once the last link is removed while the
   directory is open, "no new entries may be created in the directory"
-  (POSIX.1-2024, `rmdir()`, DESCRIPTION). The server keeps that as the
-  removed directory's state beside its waiting chain, and no change
-  reads it as a parent, so no name is ever written into clusters that
-  its last clunk frees and a later file is given. So a session that maps
+  (POSIX.1-2024, `rmdir()`, DESCRIPTION). This holds by construction:
+  a change finds its file and its parent only through the table's key
+  by entry place, which a removed file or directory has left, so
+  neither is ever the file a rename moves nor the parent a change
+  writes into, and no name is ever written into clusters that a last
+  clunk frees and a later file is given. So a session that maps
   a file keeps reading it while the file is removed or replaced, and no
   fid ever reads or writes a cluster or an entry another file has since
   been given. A cut before the release leaves those clusters lost, which
@@ -2918,7 +2921,12 @@ It maps the format onto the file protocol as follows:
   the directory's size, and never the list of its sectors, 4,096
   numbers and 64 KiB of heap for a directory of 65,536 entries
   ([design-drives.md](design-drives.md#time-and-memory)). A walk reads
-  its directory the same way and keeps only the name it matched.
+  its directory the same way and keeps only the name it matched. Every
+  read of a directory, a walk's, a change's and a listing's, stops at
+  its 65,536th slot, the most entries a directory holds ("Attributes",
+  above), as if the directory ended there, so a chain longer than that,
+  which only a damaged or crafted volume has, costs no read past 2 MiB
+  of directory, and a create or mkdir in it fails with `enospc`.
 * **Listing.** A listing is read a page at a time, as 9P's `readdir`
   asks for it: the media tree's open of a directory holds the volume
   and the directory's node, and each `readdir` asks the volume for at
@@ -2932,11 +2940,9 @@ It maps the format onto the file protocol as follows:
   The handle keeps one number, the directory's end, the least of its
   end marker's index, its count of slots (FAT16's root's fixed count,
   or its chain's clusters' slots) and 65,536, the most entries a
-  directory holds ("Attributes", above): a chain with more slots than
-  that, which only a damaged or crafted volume has, is listed to its
-  65,536th slot and read no further, so neither finding the end nor an
-  offset's reach along the chain passes 2 MiB of directory, whatever
-  the chain's length. A `readdir` at offset 0, and the first `readdir`
+  directory holds, where every read of a directory stops (above), so
+  neither finding the end nor an offset's reach along the chain passes
+  2 MiB of directory, whatever the chain's length. A `readdir` at offset 0, and the first `readdir`
   of a handle at any offset, finds the end afresh, reading the
   directory once, a sector at a time, so a listing started again sees
   the directory as it is then: a `rewinddir` sets the next read's
@@ -2965,8 +2971,7 @@ It maps the format onto the file protocol as follows:
   and the short entry after them, and lists nothing of it; a run that
   starts at the offset with a sequence's first entry is read as any
   other. So a page never lists a name under its short name for want of
-  the start of its long name, and a page from any offset lists each
-  name whose first slot is at or after it as a read from offset 0 does.
+  the start of its long name.
 
   A directory is never compacted, so an offset stays a place in it, and
   a name made or removed between two pages, or after the end was last
@@ -3958,7 +3963,7 @@ it:
   over stale slots, answers an empty page; seeded with the end left
   unchecked, so the root's page lists the data area.
 * While a listing fid holds a removed directory, a create, a mkdir and
-  a rename into it, and a walk from it, answer `enoent` and write
+  a rename into it, a rename of it and a walk from it, answer `enoent` and write
   nothing, and its `readdir` and `getattr` still answer; then, after
   its clunk and a create that takes every free cluster, the volume's
   ownership check at the next mount finds every cluster in one file;
