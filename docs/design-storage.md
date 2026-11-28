@@ -2672,7 +2672,10 @@ It maps the format onto the file protocol as follows:
   empty batch's room holds a part of one cluster, holds no cut and
   holds no chain waiting, so a part runs at most twice. That byte is all
   a growth carries from part to part; what the parts before it made is
-  on the medium and in the chain.
+  on the medium and in the chain. A commit between parts, or after a
+  `full`, ends the volume's callback, and the request goes on in the
+  next one from that byte, so the batch the commit wrote is unreachable
+  while the next fills ([design-drives.md](design-drives.md#time-and-memory)).
   A part publishes nothing of its file but its first cluster when the
   file had none, and the last part publishes the new size and time. So
   between two parts, and in every batch a growth spans, the file's chain
@@ -2693,13 +2696,19 @@ It maps the format onto the file protocol as follows:
   while the batch holds chains waiting for their release, so the
   commit frees them and the growth runs again, and `enospc` otherwise,
   with nothing written; a create or a mkdir that grows its directory
-  asks the same. The count decides only whether a growth starts: each
+  asks the same. `enospc` is answered there alone, before anything is
+  written. The count decides only whether a growth starts: each
   part's search still takes only clusters whose entries are free on
-  the medium and in the batch, as it does today, and one that finds
-  too few answers as the count would have, `full` while chains wait and
-  `enospc` once none does, so a count that is wrong costs a refusal,
-  never a cluster in two chains. So a growth that starts ends,
-  unless the medium fails, which ends the volume, and a write or
+  the medium and in the batch, and one that finds too few answers
+  `full` while chains wait, and otherwise has found the count wrong
+  after earlier parts may have written the file's bytes and committed
+  its clusters, which no refusal could undo: that is a consistency
+  failure, not a refusal, so the request answers `eio` and the volume
+  ends `failed count`, as a crash ends it, and mounts again, counting
+  afresh ([design-drives.md](design-drives.md#time-and-memory)). A
+  wrong count so costs a mount, never a cluster in two chains. So a
+  growth that starts ends, unless the medium fails or the count was
+  wrong, either of which ends the volume, and a write or
   truncate refused `enospc` leaves its file as it was, as FreeBSD leaves
   a file whose `write(2)` failed at the size it had (`vn_write` passes
   `IO_UNIT`, `sys/kern/vfs_vnops.c:1180`, and `msdosfs_write` then cuts
@@ -2801,9 +2810,17 @@ It maps the format onto the file protocol as follows:
   so a medium that costs a round trip a request is not read a sector at
   a time, and builds no list of its sectors or entries; a directory is read within the size the read path admits,
   so the rest of what the check holds is the same for every size of
-  volume. The sets are dropped once the check passes, since from then
-  on the batches keep what it found; a read-only mount does not run it,
-  since a read follows a chain with checked bounds and writes nothing.
+  volume. The check runs in a process of its own, which the volume
+  spawns and links under the volume's spawn options and memory bound,
+  which reads the medium through the volume's proxy of the window and
+  answers its findings and the free count, and ends; the dirty flag's
+  first-finding check runs the same way. So the sets, the stack and the
+  binary heap they grew end with that process, and the volume's own
+  process, which serves every request after, never held them
+  ([design-drives.md](design-drives.md#time-and-memory)); from then on
+  the batches keep what the check found. A read-only mount does not run
+  it, since a read follows a chain with checked bounds and writes
+  nothing.
 * **Removing a file.** A removed file's name goes in its batch's
   preparation step, and its chain waits for its release until the last
   fid that names the file is clunked, then goes to the release step of
@@ -2848,7 +2865,14 @@ It maps the format onto the file protocol as follows:
   end (`createde`, `sys/fs/msdosfs/msdosfs_lookup.c:655-660` at
   `release/14.3.0`). A name takes at most 21 slots, twenty long-name
   entries and its short entry, 672 bytes, so one name grows a directory
-  of 512-byte clusters by at most two. A directory is never compacted, so
+  of 512-byte clusters by at most two. The reader holds names read to
+  the same bound: it takes a long-name sequence as a name only when it
+  has at most twenty parts, the most 255 UTF-16 units need, and only
+  its last part holds the name's end; a longer sequence, or one whose
+  name ends in an earlier part, names nothing, so its short entry is
+  read under its short name and a remove or a rename selects that entry
+  alone, leaving the parts where they lie, as any orphaned part is. So
+  no name the server selects takes more than 21 slots. A directory is never compacted, so
   no entry of a live name moves. FAT16's root directory has a fixed
   number of slots, and a name that finds no run in it fails with
   `enospc`.
@@ -2873,9 +2897,34 @@ It maps the format onto the file protocol as follows:
   sectors, the clusters a growth appends included. So a create, a
   mkdir, a remove or a rename holds the same of its directory whatever
   the directory's size, and never the list of its sectors, 4,096
-  numbers and 64 KiB of heap for a directory of 65,536 entries; a
-  listing alone holds every name of its directory
-  ([design-drives.md](design-drives.md#time-and-memory)).
+  numbers and 64 KiB of heap for a directory of 65,536 entries
+  ([design-drives.md](design-drives.md#time-and-memory)). A walk reads
+  its directory the same way and keeps only the name it matched.
+* **Listing.** A listing is read a page at a time, as 9P's `readdir`
+  asks for it: the media tree's open of a directory holds the volume
+  and the directory's node, and each `readdir` asks the volume for at
+  most `media_list_entries` (64) names, fewer than the callback's
+  `Max` when it asks for fewer, from its offset. An offset is a slot's
+  index in the directory, 0 for the first page, and each name a page
+  answers carries the index of the slot after its short entry, the
+  offset that the next `readdir` sends. The volume follows the
+  directory's chain from its first cluster to the sector that holds
+  that slot, a run of the FAT at a time as a read does, reads on a
+  sector at a time until the page holds its names or the directory
+  ends, answers it, and keeps nothing of the directory after: no
+  listing, no cursor and no list of its sectors lives between two
+  pages. A directory is never compacted, so an offset stays a place in
+  it, and a name made or removed between two pages is listed or not,
+  as a FreeBSD `getdents` over a directory changed meanwhile may
+  answer (unverified against FreeBSD's source here); an offset a client
+  made up that lands inside a name's long-name entries reads that
+  name under its short name, as a sequence read without its start is.
+  Each name of a page that no fid names gets a path drawn for the
+  listing alone ("File identity and version" under
+  [Read-write storage](#read-write-storage)), as every listing's has.
+  So a listing holds at most one sector and one page, whatever its
+  directory's size, and costs a reach along the chain for each page,
+  which grows with the offset as a read's does.
 
 **Reads reach the window as runs.** A read asks the window for the
 sectors that hold the bytes it answers, each stretch of them that lies in
@@ -3817,7 +3866,33 @@ it:
   name in its last sector each complete with the volume alive, and the
   change's peak, measured as the room's costs are, stays within the
   request's share; seeded with the directory's read keeping every
-  sector's number, which passes the share.
+  sector's number, which passes the share. In the same
+  directory, and in one of 2,000 names of 33 characters, at the bound:
+  a listing read a page at a time to its end answers every name once,
+  and then a walk to each name in turn completes, with the volume
+  alive; seeded with a listing answered whole on the first page and
+  with a walk that keeps every name it meets, so the bound ends the
+  volume under each.
+* Forty grants each sending a 64 KiB write to one volume at once, with
+  the table full and the batch near its room, complete with the volume
+  alive; seeded with the volume's queue on its heap, so the bound ends
+  it. A growth whose first part meets a batch a part short of its room,
+  and which commits twice more before it ends, completes with the
+  volume alive at a bound of the batch's share and the request's;
+  seeded with the growth's commits made inside one callback, so the
+  batch it started from stays reachable and the bound ends it. After a
+  writable mount of a volume whose ownership check holds its sets at
+  half the bound, a 64 KiB write completes with the volume alive;
+  seeded with the check run in the volume's own process.
+* An allocator whose count states 100 clusters more than the FAT has
+  free, and a write that extends a file across three parts on it,
+  answers `eio` at the part whose search finds too few, and the
+  volume ends `failed count`; seeded with that part answering
+  `enospc`, which the test refuses since bytes were written.
+* A directory entry with a long-name sequence of 63 parts whose name
+  ends, at a NUL, in its first part: the name lists under its short name, and its
+  removal selects the short entry alone; seeded with the reader
+  taking the whole sequence, so the removal selects 64 slots.
 * Holds: 10,000 grants in turn, each walking into the volume's root and
   then letting it go, leave the table holding only the root, which the
   mount itself holds, and the volume watching no grant; with the table full of holds of

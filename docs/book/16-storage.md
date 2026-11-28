@@ -629,9 +629,12 @@ a free one. A batch holds only what fits a fixed room, which everything
 it holds passes on its way in, and a write that would need more, far
 past a file's end, goes in parts whose file keeps its old size until
 the last; the table of open files is counted in holds, one client's on
-one file, and a change keeps of its directory only the entries it
-touches, so no way of writing, opening or naming makes the server hold
-more than its memory bound allows. Since the batches
+one file, a change keeps of its directory only the entries it
+touches, and a listing is read a page at a time, so no way of writing,
+opening, naming or listing makes the server hold more than its memory
+bound allows, however large a directory grows. A volume that ends
+anyway, from a defect, mounts again at the next walk into it, at most a
+few times a minute. Since the batches
 keep every cluster in one file only on a volume that starts so, it
 mounts a volume writable only after checking that no two names share a
 cluster and that every directory's `..` names its parent. The FAT server
