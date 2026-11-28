@@ -874,7 +874,12 @@ half of another. Ten runs are ten images of one build, a paired run
 alternates two. Each image carries a name the host drew for it, which
 the benchmark prints before and after every result, so a result is
 counted for the boot that printed it even when bytes are lost on the
-serial line; a lost line costs that line's result, never a wrong one.
+serial line. Every result line also ends with a checksum of its own
+bytes, so a line whose digits were changed on the way, or that lost a
+byte, or ran into another, is refused rather than read as another
+number; a 32-bit checksum lets through about one damaged line in four
+billion. A lost or damaged line costs that line's result, not a wrong
+one.
 Only a hang below the benchmark's own deadline needs the board's power
 cycled by hand.
 
@@ -893,18 +898,25 @@ is designed and not built.
 The programs' rows run in a user's session, which nothing starts from
 the boot's command line, so for them the host types. The same queue
 boots an image of the development system that carries the
-programs and prints its boot's name; once the host has read that name
-and the shell's prompt on the console, it types one short line that
-starts the benchmark with the boot's name as its last argument, in
-pieces small enough for the board's eight-byte receive buffer. A line
-that lost bytes at the board is refused by the console's own rule and
-never runs. A byte lost or changed before it reaches the board cannot be
-seen there, so the program prints back, with its calibration, exactly
-the arguments it was given, and a run whose arguments are not the line
-the host meant is refused whole: a mistyped line costs its run, never
-gives a wrong result. When the run ends, or a deadline passes because
-the line was lost, the host asks the board to reboot, records the run
-as timed out if it did not end, and the board boots the next image.
+programs and prints its boot's name. The console shows the system's
+own shell first and then the user's session; the host waits for that
+name and for the session shell's banner, a line only a session's shell
+prints, and then types one short line that starts the benchmark with
+the boot's name as its last argument, in pieces small enough for the
+board's eight-byte receive buffer. A line that lost bytes at the board
+is refused by the console's own rule and never runs. A byte lost or
+changed before it reaches the board cannot be seen there, so the
+program prints back, with its calibration, exactly the arguments it was
+given, and a run whose arguments are not the line the host meant, or
+that never says what they were, is refused whole. If the console hands
+its line to another shell while the run is under way, as it does when a
+session ends, it marks the move on the console, and that run is refused
+too. A mistyped line or a run in the wrong shell costs the run, a
+damaged reply its line's result, and none gives a wrong result. When the run ends, or a
+deadline passes because the line was lost, the host asks the board to
+reboot, records the run as timed out if it did not end, and the board
+boots the next image. Only the host knows that such a run timed out, so
+its log is never imported without the host's own record of the walk.
 This path too is designed and not built.
 
 ## 25.10 What the checks cannot say

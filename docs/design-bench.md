@@ -254,6 +254,29 @@ limit; the reader joins them back before it reads the line, and refuses
 a `MORE` line that continues no line or carries no byte, or pieces that
 join to more than 64 KiB, with the line they continue, so the cell is
 `rejected`. Every other guest writes each line whole.
+Every `BENCH`, `CLOCK` and `WINDOW` line ends with its **checksum**: a
+space and eight lowercase hexadecimal digits, the CRC-32 of the line's
+bytes before that space, as zlib computes it (`erlang:crc32/1`, Ruby's
+`Zlib.crc32`). The line's two formatters add it, `bench_line.c` for the
+C guests (`test/guest/bench/bench_line.c`, which `erx_peer_bench`
+includes) and `erx_bench_hist`'s `line/2` for the Erlang ones
+(`bench/erx_bench_hist.erl:180`), before a guest splits the line into
+`MORE` pieces; a line's bounds, 64 KiB and a `WINDOW` line's 160
+bytes ([A sustained cell](#a-sustained-cell)), are of the line without
+it. The reader checks the checksum of
+each joined line before it reads a field, and refuses a line whose
+checksum is missing or does not match, so a line damaged between the
+guest and the log, on a serial line or by a console that splits or
+merges lines, costs its cell. Without it the validator, which checks
+types, bounds and consistency, takes a damaged digit as a number: a
+histogram bucket `[1081,1081,1]` read as `[1081,1082,1]` moves the
+cell's median to 1082 and leaves it `measured`. CRC-32 refuses every
+change confined to 32 consecutive bits, a changed digit among them, and
+passes about one in 2^32 of any other damage, a byte lost or added
+among it; that is the whole of the guarantee against damage the reader
+cannot see, and a
+QEMU guest's serial log, which nothing damages, pays nine bytes a line
+for one format and one reader.
 A swept periodic cell adds its sixteen phases and its excess histogram;
 an unswept one carries neither, and a line that carries them for an
 unswept operation, or lacks them for a swept one, is refused. A
@@ -306,12 +329,16 @@ pairs of CPUs its two-CPU cells span. A `BENCH` line is refused when its
 operation, load cell, placement and workload parameters are not one
 declared cell, when its clock is not the environment's, when it repeats
 a cell, or when it times across two CPUs in a boot that calibrated no
-pair; a `CLOCK` line is refused when its clock is not the environment's,
-its pairs are not exactly the boot's, or its `arguments` are not exactly
-the ones the boot's line gave the run, present when the boot asked
-arguments and absent when it asked none, so a run started with other
-arguments than the line meant has no calibration and every cell of it is
-`rejected`. A declared cell no accepted
+pair; a `CLOCK` line is refused when its clock is not the environment's or
+its pairs are not exactly the boot's, or when it carries `arguments` in
+a boot whose line gave the run none. A boot whose line gave the run arguments is judged
+only through them: unless it has exactly one accepted `CLOCK` line whose
+`arguments` are exactly the line's, nothing it printed is tied to the
+run the line meant, so every cell is `rejected`, with
+`the run's arguments are not its line's` or
+`the run did not report its arguments`, or `timed_out` when the boot
+timed out before that line, whatever its `BENCH` lines say, failures
+included. A declared cell no accepted
 line reports is `not_run`, `timed_out` when the boot ended at a QEMU
 deadline before reporting it, or `rejected` when one of the boot's
 `BENCH` lines was refused, since that line may have been its own. One
@@ -1373,8 +1400,9 @@ answer and the next state ([design-platforms.md, The HTTP form](design-platforms
 `BoardConsole` opens the device read-write and sets its line, or connects
 to the console's TCP port, types on it only the walk's reboot request and
 a typed entry's steps, and appends what it reads to the log, yielding each
-line, at most a `BENCH` line's 64 KiB and its end, and each prompt a typed
-entry waits for, to the walk. `BoardRun` is the walk's effects around them: under
+line, at most a `BENCH` line's 64 KiB and its end, to the walk; while
+a reboot request's ssh runs, its wait covers that ssh's output too, so
+ssh's end wakes the run however quiet the console is. `BoardRun` is the walk's effects around them: under
 the lock it reads the found target and its return identity, prepares
 the queue, writes `queue.json`, reads the sensors, points the link at
 the queue and asks the board to reboot over ssh, hands the console's
@@ -1443,10 +1471,18 @@ was made from (the set's directory, its build record's SHA-256 and its
 root's flags, which the build record does not hold), and the found
 pair's return identity; the walk's outcomes, `walk.json`, are written
 beside it as the walk ends: each entry's outcome (`ended`,
-`ended_unseen`, `stopped` by the walk's ending, or `not_run`), how the
-walk ended, `restored` and `returned` (`BoardFiles`); without it, how
-the walk ended, `restored` and each entry's outcome are recorded as
-unknown. A log of boots that print no names has nothing that ties a
+`ended_unseen`, `stopped` by the walk's ending, `timed_out` for a typed
+entry, or `not_run`), how the walk ended, `restored` and `returned`
+(`BoardFiles`); without it, how the walk ended, `restored` and each
+entry's outcome are recorded as unknown. A typed entry's end is the
+walk's, not the board's ([The program rows on the board](#the-program-rows-on-the-board)),
+so `walk.json` is the only record that one timed out, and a run that
+finished after the walk gave up on it looks, in the log alone, like one
+that finished in time: `BoardLog` judges a typed entry only with the
+walk's outcome for it, and the import of a typed set's walk without
+`walk.json` is refused, `a typed walk is imported only with its
+walk.json`. A host that dies during a typed walk loses that walk's
+record, never misreads it. A log of boots that print no names has nothing that ties a
 line to a boot, and is refused. A set's build record that is no longer
 the one the queue names is refused, so a record never pairs a walk's
 boots with another build's facts.
@@ -1813,17 +1849,47 @@ nothing else, and whose run the walk types.
   only as the pair it calibrates, CPU 0 and the last
   (`PeerBench.asked`, `peer_bench.rb:68-70`); a run on one CPU, or one
   that pins nothing, calibrates none, and no other argument shows at all.
-* **Root's console session needs no login in a development build.** The
-  console logs root in at boot
-  ([design-system.md, Boot](design-system.md#boot), step 4). Its command
-  shell's prompt is `% ` (`DEFAULT_PROMPT`,
-  `erlang/apps/erx_shell/src/erx_shell.erl:150`), drawn with no line
-  end; `erl` takes no arguments and runs the Erlang shell on the same
-  terminal (`erlang/apps/erx_shell/src/erx_cmd_erl.erl:23-31`), whose
-  prompt the QEMU suites match as `SessionDomain::PROMPT`
-  (`session_domain.rb:64`). `Ctrl-C` ends a program running at the
-  command shell, as the programs suite's `rcio loop` case shows
-  (`tools/lib/erx/programs.rb:555`).
+* **Root's console session needs no login in a development build, and
+  is not the console's first shell.** The console logs root in at boot
+  ([design-system.md, Boot](design-system.md#boot), step 4), but the
+  system domain's own command shell comes up on the line first, with
+  its banner `rc: the command shell; erl starts the Erlang shell` and
+  its prompt (`CONSOLE_BANNER`, `erlang/apps/erx_shell/src/erx_shell.erl:155`,
+  `:196`), and root's session takes the line from it once its tty names
+  itself (`erlang/apps/erx/src/erx_console.erl:97-107`); the USB suite's
+  checkpoints pass both in that order (`tools/lib/erx/usb_boot.rb:657-669`).
+  A login session that cannot start, or ends before it ever had the
+  line, leaves the line with the system shell, which prompts again
+  (`start_failed/3`, `login_ended/2`, `erx_console.erl:1419-1426`,
+  `:1229-1234`), and one that ends while it has the line gives the line
+  back to it after `session root_1 ended: ...` (`session_ended/3`,
+  `:1208-1227`). Both shells prompt `% ` (`DEFAULT_PROMPT`,
+  `erx_shell.erl:150`), drawn with no line end; only their banners,
+  each a whole line, tell them apart, and a session's command shell
+  prints `rc: the command shell; exit ends it` (`BANNER`, `:153`,
+  `:186`), at which the QEMU suites type
+  (`SessionDomain.session_shell`, `tools/lib/erx/session_domain.rb:308-310`).
+  The console holds a session's output until the session has the line,
+  so that banner shows only once root's session has it
+  (`connect_session/2`, `erx_console.erl:1124-1141`), and input typed
+  ahead of a shell's read waits in the session's tty. `erl` takes no
+  arguments and runs the Erlang shell on the same terminal
+  (`erlang/apps/erx_shell/src/erx_cmd_erl.erl:23-31`), whose banner
+  starts `Eshell V` and at which the QEMU boots type
+  (`ProductionImage::Run::ERLANG_SHELL`,
+  `tools/lib/erx/production_image.rb:997`). `Ctrl-C` ends a
+  program running at the command shell, as the programs suite's
+  `rcio loop` case shows (`tools/lib/erx/programs.rb:555`).
+* **Every move of the console line writes the console's close.** The
+  line moves only through `set_line/2`
+  (`erx_console.erl:1150-1156`), whose callers, `connect_session/2`,
+  `to_groups/2` and `open_menu/3`, each end what the line held with
+  `new_line/2`, which writes `ESC \`, `ESC [0m` and a line end before any
+  notice (`:1137-1140`, `:1185-1189`, `:1286-1292`, `:1194-1198`); the
+  QEMU suites match that close as `ProductionImage::Run::MENU_LEFT`
+  (`production_image.rb:981-996`). A console notice is escaped
+  (`erx_text:escape_line/1`, `:1196`), so no notice or log line holds an
+  `ESC`.
 * **A line that lost bytes at the board's UART never runs.** The mini
   UART's receive FIFO holds eight bytes, about 0.7 ms of input at
   115,200 baud, and the line has no flow control, so a byte that arrives
@@ -1843,29 +1909,64 @@ nothing else, and whose run the walk types.
   `BoardConsole#type`, which writes its bytes at once without waiting
   (`tools/lib/erx/board_console.rb:127-132`). `BoardWalk` has no state for
   a typed step, and `BoardConsole` reports whole lines only, so a
-  prompt, which ends no line, never reaches the walk.
+  prompt, which ends no line, never reaches the walk. Its ssh runs to its
+  end before the walk reads on (`Shell#reboot`, `board_run.rb:102-106`),
+  and `BoardConsole#read` waits on the console alone until the walk's
+  deadline (`board_console.rb:111-113`), so nothing else can wake it.
+* **A board walk's outcomes reach the disk only at its end.**
+  `BoardRun#ended` writes `walk.json` as the walk ends
+  (`board_run.rb:248-249`), and the import takes the log without it
+  when it is missing (`BoardRecord.import`,
+  `tools/lib/erx/board_record.rb:166-167`), judging each entry from its
+  lines alone (`BoardLog.boot`, `tools/lib/erx/board_log.rb:161-174`).
+  That is sound for a bench boot, which marks its own deadline on the
+  console, and is not for an entry whose end only the host decides.
+* **Nothing checks a result line's bytes.** `BenchMeasurement` checks
+  each field's type and bound and the line's consistency
+  (`tools/lib/erx/bench_measurement.rb:362-372`,
+  `tools/lib/erx/bench_record.rb:156-164`), so a digit changed on its way,
+  a histogram bucket's `1081` read as `1082` or a `wait_rounding` of 24
+  read as 2, is taken as the guest's; a `CLOCK` line refused leaves a
+  boot's clock-independent failures `failed`
+  (`BenchMeasurement#verdict`, `bench_measurement.rb:276-284`) and its
+  unreported cells `not_run`.
 
 #### The construction: the walk types one line, and the run says what it was given
 
 An entry of a typed set boots the `posix` image, whose system domain
 prints the entry's name from its command line once it is up. When the
-walk has read that line and a prompt of root's command shell, it types
-the entry's **run line**: the benchmark's command, its arguments made by
-the one function that makes the QEMU boot's, and the entry's name as one
-argument more. The run prints that name in naming lines around its
-results, as the bench root prints its own, and prints in its `CLOCK`
-line the arguments it was given, exactly as it received them. The judge
-holds them to the arguments of the line the walk typed for the entry, and
-refuses the run's every cell when they differ. Once the run's `done`
-line comes, or a deadline passes, the walk asks the board to reboot, and
-the board downloads the next entry.
+walk has read that line and the banner of root's session's command
+shell, a whole line that only a session's shell prints and that shows
+only once the session has the console line, it types the entry's **run
+line**: the benchmark's command, its arguments made by the one function
+that makes the QEMU boot's, and the entry's name as one argument more.
+The run prints that name in naming lines around its results, as the
+bench root prints its own, and prints in its `CLOCK` line the arguments
+it was given, exactly as it received them. Once the run's `done` line
+comes, or a deadline passes, the walk asks the board to reboot, and the
+board downloads the next entry.
+
+The judge credits a typed run only through what came back, never
+through what was sent: the walk must have seen the run end in time;
+the run's `CLOCK` line must report exactly the arguments of the line
+typed for the entry; from the session's banner to the run's `done`
+form the console line must never have changed hands, which the
+console's close, written at every move of the line, would show; and
+each result line counts only if its checksum matches
+([A benchmark](#a-benchmark)). The first three are of the whole run: a
+boot that fails one has every cell `rejected`, or `timed_out` when the
+walk gave up on it. The checksum is of one line: a damaged line costs
+its cell, and a damaged `CLOCK` line the run. So a line damaged on its
+way to the board and a run in another shell than the one typed at cost
+the run, a reply damaged on its way back costs what it carried, and
+none gives another run's number, or a damaged one, as this run's.
 
 So a typed entry is a bench entry whose run the walk starts and whose
 boot the walk ends. From the run's first naming line on, the console
 shows what a bench boot shows: naming lines, `BENCH` and `CLOCK` lines,
 the `done` form. The queue, `BoardLog`'s placement and the record take
-it as they take a bench boot, and the judge holds one field more. Each
-requirement follows:
+it as they take a bench boot, and the judge holds it to those facts.
+Each requirement follows:
 
 * **The image.** The set is the `posix` image of
   [How erXos runs the program](#how-erxos-runs-the-program), built
@@ -1882,8 +1983,8 @@ requirement follows:
   and is no test image, so it cannot print the boot's name. One set serves
   all four benchmarks; each walk takes one of them. Whether the grown
   manifest fits the board's 1 GiB is unverified here: a session the
-  system cannot admit draws no prompt, so its entries time out and nothing
-  is measured.
+  system cannot admit prints no session banner, so nothing is typed, its
+  entries time out and nothing is measured.
 * **The boot names itself.** `erx_bench_boot:announce/0` reads the value
   of `-erx_bench_boot`, as `main/0` does, writes `erx: bench: boot NAME`
   in one `erx_console:write/1` call that opens with a newline, and
@@ -1895,8 +1996,13 @@ requirement follows:
   and a reset discards whatever a boot had not read, so the run that
   prints the name ran in the boot that printed it first.
 * **Root's shell.** The walk types at root's console session, which a
-  development build logs in at boot; it reads no key and types no
-  password. Over ssh it asks for the reboot and reads the sensors as
+  development build logs in at boot; on this path the walk reads no key
+  and types no password. What it types is its own text, letters, digits,
+  spaces, quotes and brackets; a line damaged on its way is a command of
+  root's session, with that session's authority on a development board
+  and no more, as any line a developer mistypes there is. The console
+  log keeps every byte the board sent, so nothing secret may be printed
+  on a typed board's console. Over ssh it asks for the reboot and reads the sensors as
   [the walk](#the-walk) already does. An ssh key is given to the run only
   by its path, `--ssh-identity FILE`, which the run hands to ssh as `-i
   FILE -o IdentitiesOnly=yes` and never opens; without it ssh uses the
@@ -1904,9 +2010,9 @@ requirement follows:
   is a different key and is not used for ssh.
 * **What it types.** Each entry's **steps**, a pure function of the
   benchmark, the platform record's CPU count and the entry's name
-  (`SystemBench.steps`), each a line and the prompt it is typed at:
+  (`SystemBench.steps`), each a line and the banner it is typed after:
 
-  | Benchmark | At the command shell's prompt | Then at the Erlang shell's prompt |
+  | Benchmark | After the session's command shell banner | Then after the Erlang shell's banner |
   | --- | --- | --- |
   | `posix` | `erx_peer_bench posix 4 NAME` | |
   | `rate` | `erx_peer_bench rate 4 NAME` | |
@@ -1920,16 +2026,20 @@ requirement follows:
   same function gives the arguments the judge holds the run to, so the
   line typed and the line expected have one source. A run line is at
   most 70 bytes.
-* **Pacing.** The walk types a step only at a prompt of the kind the
-  step names: the first after the boot's banner for the boot's first
-  step, whether it came before or after the boot's naming line, and the
-  one `erl` leads to for the Erlang line. `BoardConsole` reports a
-  **prompt** when a line, whole or held at the end of a read, is exactly
-  one of the plan's prompts: `% `, or the Erlang shell's number and `> `
-  after a node name in parentheses or none, the form
-  `SessionDomain::PROMPT` matches when present; it reports each such line
-  once; a line that only starts with one, such as the
-  shell's echo of a typed line, is none. The board's receive FIFO overruns
+* **Pacing.** The walk types a step only after the banner the step
+  names, a whole line, as the QEMU boots type: the boot's first session
+  banner, `rc: the command shell; exit ends it`, read since the boot's
+  own banner, for the first step, once the boot's naming line has also
+  come, in either order; and the first line starting `Eshell V` after
+  `erl` was typed, for the Erlang line. The shells' prompts, which end
+  no line and which both command shells draw alike, are read as
+  nothing, and `BoardConsole` reports whole lines only, as it does
+  today, so how the console's bytes are cut into reads changes nothing.
+  The walk types once the banner is read without waiting for the prompt
+  after it: the line waits in the session's tty until the shell reads,
+  as it does for the QEMU suites that type at the same banner. The
+  system shell's banner is a different line, so a login that failed,
+  which leaves the line with the system shell, gets nothing typed. The board's receive FIFO overruns
   on a burst of more than eight bytes whenever its driver is late, so the
   typist writes a step in pieces of at most eight bytes, 20 ms apart, a
   starting value revised from the first walks' timed-out entries; a run
@@ -1940,15 +2050,49 @@ requirement follows:
   and the entry meets its deadline. A byte lost or changed where the board
   cannot see it, before its UART, reaches the shell as another line. If
   that line still runs the program, the program prints the arguments it
-  got, and the judge refuses every cell of a run whose arguments are not
-  exactly its entry's line: a changed CPU count, benchmark or flag, and a
-  name that names no entry, whose naming lines also bracket nothing. The
-  rule covers every argument at once, present and future, rather than
-  relying on each one's side effects to show, as the CPU count's does in
-  the calibrated pair. A shorter name, or another word the program does
-  not take, is refused by the program itself with its usage line.
+  got, and the judge rejects every cell of a run whose arguments are not
+  exactly its entry's line, its failures and unsupported cells as well
+  as its measured ones: a changed CPU count, benchmark or flag, and a
+  name that names no entry, whose naming lines also bracket nothing. A
+  run that never shows its arguments, its `CLOCK` line lost or damaged,
+  is rejected the same way. The rule covers every argument at once,
+  present and future, rather than relying on each one's side effects to
+  show, as the CPU count's does in the calibrated pair. A shorter name,
+  or another word the program does not take, is refused by the program
+  itself with its usage line.
+* **The run ran in root's session.** The walk types only after root's
+  session's banner, which the console shows only once that session has
+  the line. The line can still leave the session between that banner
+  and the run's end: the session ends and the line goes back to the
+  system shell, or a byte changed into `Ctrl-G` opens the menu, and
+  what the walk types next would reach that shell or the menu. Every
+  such move writes the console's close to the console's driver in the
+  step that moves the line, before the new holder is activated or any
+  later input is read for it, so the close reaches the log before
+  anything the walk's line starts there prints; that the new holder's
+  output cannot overtake the close on its way to the driver is what the
+  typed set's QEMU case checks, by ending the session with `exit` before
+  the run line. `BoardLog`
+  therefore rejects every cell of a typed entry whose log holds the
+  close, `ESC \` and `ESC [0m`, anywhere between the boot's first
+  session banner and its run's `done` form, with
+  `the console line left root's session`. The rule holds for every way
+  the line can move, present and future, because it reads the one mark
+  every move writes, not the notices of each; a session's own output
+  could write the same bytes, which neither shell nor the benchmarks
+  do, so at worst it costs a run, never gives one.
+* **A damaged reply costs its cell.** Every result line carries its
+  checksum ([A benchmark](#a-benchmark)), so a line damaged on its way
+  from the board, a digit changed, a byte lost or added, two lines
+  merged or one split by a log line, is refused and its cell is
+  `rejected`; a damaged `CLOCK` line leaves the run without its
+  arguments, and the whole run is rejected. A naming line or the `done`
+  form needs no checksum: a damaged name names no entry and brackets
+  nothing, since a name is 128 random bits that no few changed bytes
+  turn into another entry's, and a damaged `done` form is no end, so
+  the entry meets its deadline.
 * **A lost line costs its entry.** Every wait of a typed entry has a
-  deadline: each prompt and the run's first naming line within the
+  deadline: each banner and the run's first naming line within the
   session deadline, 120 s (`SessionDomain::SESSION_SECONDS`), and the
   run's `done` form within the run's deadline, `PeerBench.run_deadline`
   of the benchmark on the board, plus `NativeBench`'s 60 s margin. When
@@ -1974,8 +2118,14 @@ requirement follows:
   reaches the command shell after a lost line too; at the Erlang shell it
   is unverified, and if the board does not restart within the boot
   deadline the run asks for a reset by hand, as step 3 does. The run asks
-  without stopping its reading of the console: ssh runs as a child whose
-  end the run checks between reads. After the last entry the board
+  without stopping its reading of the console: ssh runs as a child, and
+  while it runs, `BoardConsole#read` waits on the console and on ssh's
+  output pipe together, until the earlier of the walk's deadline and
+  ssh's own (`Shell`'s `DEADLINE_SECONDS`). The pipe ends when ssh
+  exits, which wakes the read however quiet the console is; the run
+  reaps ssh then, and when it failed types the console's request at
+  once. A silent board whose ssh fails at once is so asked on its
+  console within moments, not at the boot deadline. After the last entry the board
   downloads the found pair, and the return is the walk's as for any set.
 
 **The walk's typed entries.** `BoardWalk`'s rows of [the walk](#the-walk)
@@ -1983,17 +2133,19 @@ hold for a typed entry, with these in place of its end deadline:
 
 | In a typed entry, the walk reads | It does |
 | --- | --- |
-| the entry's first naming line | the entry has begun; the walk waits for its first step's prompt within the session deadline, or types the step at once if that prompt came since the boot's banner |
-| a prompt of the kind the next step is typed at | it types the step, and waits: after `erl` for the Erlang shell's prompt, after a run line for the run's first naming line, each within the session deadline |
+| the entry's first naming line | the entry has begun; the walk waits for the boot's first session banner within the session deadline, or types the first step at once if that banner came since the boot's banner |
+| the banner the next step is typed after: the boot's first session banner for the first, the first `Eshell V` line since `erl` was typed for the Erlang line | it types the step, and waits: after `erl` for the Erlang shell's banner, after a run line for the run's first naming line, each within the session deadline |
 | the run's first naming line | the walk waits for the run's `done` form within the run's deadline |
 | the run's `done` form naming the entry | the entry has `ended`; the walk asks for the reboot, and the boot deadline starts for the next entry, or the return deadline after the last |
 | a wait's deadline passing | the entry has `timed_out`; the walk asks for the reboot and goes on as above |
 | a line naming no entry while it waits on a run | that run's, whose name was changed on its way: counted to the boot, read as nothing |
 | a line naming the entry it has just ended, before the next banner | that boot's tail: counted to it, read as nothing |
 
-Prompts of another kind, and prompts while it waits on a run, are read
-as nothing. Each wait starts once and the walk only moves forward, so a
-typed entry lasts at most the session deadline for each prompt and for
+Any other banner, a later session banner of the same boot among them,
+the console's close and the shells' prompts are read as nothing by the
+walk; the close is `BoardLog`'s to judge. Each wait starts once and the
+walk only moves forward, so a
+typed entry lasts at most the session deadline for each banner and for
 the run's first line, and the run's deadline once. The walk's state names
 the step to type and the reboot to ask for, each numbered, and `BoardRun`
 does each numbered act once, as it points the link back once at the end.
@@ -2003,13 +2155,30 @@ does each numbered act once, as it points the link back once at the end.
 `arguments`, a list of strings, exactly as it got them, on every system
 and under QEMU as on the board; a guest started with none prints no such
 field. `Asked` carries the arguments its boot's line gave the run, from
-the one function that makes the line, or none, and the judge refuses a
-`CLOCK` line whose `arguments` are not exactly those, present when the
-boot asked arguments and absent when it asked none
-([A benchmark](#a-benchmark)). A refused `CLOCK` line leaves the boot
-without calibration, so every cell of the run is `rejected`, with the
-reason `field arguments differs from the run's line`. A typed entry's
-`Asked` is its set's with that entry's name added to the arguments.
+the one function that makes the line, or none. A boot that asked
+arguments is judged whole or not at all ([A benchmark](#a-benchmark)):
+unless exactly one accepted `CLOCK` line reports exactly those
+arguments, `BenchMeasurement.boot` gives every asked cell
+`rejected`, through `BenchMeasurement.rejected`, the path a boot
+repeated already takes, with `the run's arguments are not its line's`
+when the line reports others and `the run did not report its arguments`
+when no accepted `CLOCK` line does, or `timed_out` when the boot timed
+out first. That is a refusal of the run, not a missing calibration: a
+missing calibration keeps a boot's clock-independent failures `failed`
+and leaves its unreported cells `not_run`, which for a run of other
+arguments would put another run's failures and gaps in this one's
+record. A `CLOCK` line with `arguments` in a boot that asked none is
+refused as any malformed `CLOCK` line is. A typed entry's `Asked` is its
+set's with that entry's name added to the arguments.
+`BoardLog` gives a typed entry's boot to `BenchMeasurement.boot` only
+when the walk's outcome for it is `ended` and its log holds no close
+between the boot's first session banner and the run's `done` form. A
+close makes every cell `rejected` (the construction's "The run ran in
+root's session" above); `timed_out` makes every cell `timed_out`; any
+other outcome, a walk stopped or an entry never reached, leaves every
+cell `not_run` with the walk's reason; and without `walk.json` there is
+no outcome, so the import is refused
+([Importing a log](#importing-a-log)).
 Linux's board `/init` passes the name to no program, so its runs' lines
 carry `["posix","4"]` and Linux's asked cells carry the same.
 
@@ -2030,7 +2199,10 @@ neither, within the boot deadline, ends the walk and asks for a reset by
 hand. A run's lines reach the console through the session's terminal,
 in the writes the program makes; whether the console can put a log line
 between two writes of one `BENCH` line is unverified, and a line broken
-so is refused, costing its cell, never a number.
+so fails its checksum and is refused, costing its cell, never a number.
+The host's own death during a typed walk leaves no `walk.json`, and
+that walk is not imported. An ssh that hangs meets its own deadline,
+which ends the console's wait on it as its exit would.
 
 **What it needs.** Each is new and named here:
 
@@ -2046,21 +2218,41 @@ so is refused, costing its cell, never a number.
 * **`arguments` in the judge**: an optional field of
   `BenchMeasurement::CLOCK_FIELDS`, `Asked`'s `arguments`, set by
   `PeerBench.asked` and the Erlang rows' asked from the functions that
-  make their lines, and none for every other guest.
+  make their lines, and none for every other guest; and the boot judged
+  whole through them, through `BenchMeasurement.rejected`, when they are
+  asked.
+* **The lines' checksum**: written by `bench_line.c`'s formatters and
+  `erx_bench_hist`'s `line/2`, before a guest cuts a line into `MORE`
+  pieces (`bench/peer/erx_peer_bench.c:111-123`), and checked by one function of
+  `BenchMeasurement` on every joined line before any field is read. The
+  host tests' and the fuzz seeds' lines are made through the same
+  formatters or `Zlib.crc32`, so no fixture is sealed by hand. The bench
+  lines' fuzz target adds the checksum to each input before the reader
+  sees it, so the fuzzer explores the validator behind the checksum
+  rather than stopping at it; the checksum itself has its own case.
 * **`erx_bench_boot:announce/0`**, beside `main/0`, with its host case.
 * **`SystemBench`'s typed benchmarks**: `posix`, `rate`, `erl` and
   `erl-rate`, each with the `posix` image built for the board, the
   `announce` start words, `steps` and `asked`; `blk` stays a started one.
 * **`BoardWalk`'s typed entries**: the entries' steps in `Plan`, the
-  `Prompt` event, the waits of the table above, the numbered acts, the
-  tail rule, and the outcome `timed_out` in `BoardFiles::OUTCOMES`.
-* **`BoardConsole`'s prompts and typist**: the prompt event for the
-  plan's patterns, and a step written in pieces through `type`.
+  session banner and the Erlang shell's banner as kinds of line that
+  `BoardLog.classify` keeps, the waits of the table above, the numbered
+  acts, the tail rule, and the outcome `timed_out` in
+  `BoardFiles::OUTCOMES`.
+* **`BoardConsole`'s typist and its wait on ssh**: a step written in
+  pieces through `type`, and `read` waiting on the console and an
+  outstanding ssh's output pipe together. It keeps reporting whole
+  lines only; no prompt is recognised.
 * **`BoardRun`**: the steps typed and the reboot asked at each typed
   entry's end without pausing its reading; `CONSOLE_REBOOT` with
   `Ctrl-C` before it for every walk; and `--ssh-identity FILE`.
-* **`BoardLog`**: each typed entry held to its own arguments, and a
-  typed entry the walk timed out recorded with every cell `timed_out`.
+* **`BoardLog`**: each typed entry held to its own arguments; judged only
+  with the walk's outcome for it, every cell `timed_out` when the walk
+  timed it out; the console's close kept as a kind of line, and an entry
+  with a close between its first session banner and its `done` form
+  rejected whole.
+* **`BoardRecord.import`'s refusal** of a typed set's queue without
+  `walk.json`.
 * **The refusal** of a typed walk given more than one `--set`: the
   program table compares systems, and no paired typed walk has a
   consumer.
@@ -2069,19 +2261,25 @@ so is refused, costing its cell, never a number.
 
 | Test | Passing case | Seeded failure that must fail it |
 | --- | --- | --- |
-| the arguments (host, `BenchMeasurement`) | a boot whose `CLOCK` line reports `["posix","4",NAME]`, asked those, is `measured`; a QEMU `posix` boot reporting `["posix","4"]` is `measured`; a native boot's `CLOCK` line with any `arguments` is refused; the bench lines' fuzz target takes `CLOCK` lines with the field as seeds and runs its budget clean | the comparison dropped: a `CLOCK` line reporting `["posix","3",NAME]` when `["posix","4",NAME]` was asked gives `measured` cells, and the case fails |
-| a dropped character (host: `BoardWalk`, `BoardConsole` over a socket pair, `BoardLog`, a stand-in board) | the stand-in board announces each entry, draws `% `, echoes what it is typed, and runs a stand-in of the program that splits its line as rc does, takes the CPU count and name as `erx_peer_bench` does, and prints naming lines, cells and a `CLOCK` line with its arguments, calibrating the pair asked; with a plan of 12 CPUs, for every position of the run line one byte is dropped on its way: no cell of that entry is `measured`, each entry is `timed_out` or its cells `rejected`, and the next entry, typed whole, is `measured` | the judge's comparison of `arguments` dropped: dropping the `1` of `12` runs the stand-in at 2 CPUs with the asked pair, its cells are `measured`, and the case fails |
+| the arguments (host, `BenchMeasurement`) | a boot whose `CLOCK` line reports `["posix","4",NAME]`, asked those, is `measured`; a QEMU `posix` boot reporting `["posix","4"]` is `measured`; a native boot's `CLOCK` line with any `arguments` is refused; a boot asked `["posix","4",NAME]` whose `CLOCK` line reports `["posix","3",NAME]` and whose lines hold a `measured` cell, a `failed` one with a lost wake, an `unsupported` one and leave a fourth unreported has all four `rejected`, `the run's arguments are not its line's`; the same boot with no `CLOCK` line has all four `rejected`, `the run did not report its arguments`, and `timed_out` when it timed out; the bench lines' fuzz target takes `CLOCK` lines with the field as seeds and runs its budget clean | the comparison dropped: the `["posix","3",NAME]` boot's measured cell is `measured`; and the mismatch taken as a missing calibration: its lost-wake cell stays `failed` and the unreported one `not_run`, and the case fails |
+| the checksum (host, `BenchMeasurement`, `bench_line.c` built for the host, `erx_bench_hist` under stock OTP) | lines from both formatters pass, and their checksums are `Zlib.crc32`'s; a `BENCH` line with one histogram bucket `[1081,1081,1]` made `[1081,1082,1]`, a `CLOCK` line's `wait_rounding` of 24 made 2, a line with one byte dropped, one with a byte added, two lines merged into one and one line split by a log line are each refused, `the line's checksum does not match`, the cell `rejected` and, for the `CLOCK` line in a boot that asked arguments, every cell; a line whose `MORE` pieces join to a line with a matching checksum passes | the checksum check removed: the changed bucket's cell is `measured` with a median of 1082, and the case fails |
+| a dropped character (host: `BoardWalk`, `BoardConsole` over a socket pair, `BoardLog`, a stand-in board) | the stand-in board announces each entry, prints the system shell's banner and `% `, then the console's close and root's session's banner and `% `, holds what is typed after that banner until its shell reads it, echoes it, and runs a stand-in of the program that splits its line as rc does, takes the CPU count and name as `erx_peer_bench` does, and prints naming lines, cells and a `CLOCK` line with its arguments, each line with its checksum, calibrating the pair asked; with a plan of 12 CPUs, for every position of the run line one byte is dropped on its way: no cell of that entry is `measured`, each entry is `timed_out` or its cells `rejected`, and the next entry, typed whole, is `measured` | the judge's comparison of `arguments` dropped: dropping the `1` of `12` runs the stand-in at 2 CPUs with the asked pair, its cells are `measured`, and the case fails |
+| a damaged reply (host, the same stand-in) | the stand-in changes one digit of one `BENCH` line on its way to the host: that cell is `rejected` and the entry's others are `measured`; it changes one digit of the `CLOCK` line: every cell of the entry is `rejected` | `BoardLog` passing the entry's lines to the judge without their checksums' check: the changed cell is `measured`, and the case fails |
 | a lost line (host, the same stand-in) | the stand-in swallows the whole run line, and in a second case only its carriage return: the entry's wait for the run's first naming line passes on the test's clock, the entry is `timed_out` with its cells, the walk asks one reboot, and the next entry is `measured` | the typed entry's timeout taken as a native entry's end deadline, which ends the walk: the next entry is `not_run`, and the case fails |
 | a reply out of order (host, the same stand-in) | the stand-in answers entry 1's run after the walk's deadline for it: its lines naming entry 1 come after the walk asked for the reboot and before entry 2's banner; the walk goes on, entry 1 stays `timed_out` and entry 2 is `measured`; and the same lines after entry 2's banner end the walk with `the board booted an entry again`, entry 1's cells `rejected` | the tail rule removed: the late line ends the walk at once and entry 2 is `not_run`; and `BoardLog` judging a timed-out typed entry from its lines: entry 1 is `measured` from the late run, and the case fails |
-| pacing (host, the same stand-in) | the stand-in discards bytes typed before it draws its prompt, and draws it a while after the boot's naming line in one case and before it in another; the walk types after the prompt in both, and an `erl` entry types `erl` at `% ` and its run line at the Erlang shell's prompt | the walk typing at the entry's naming line: the stand-in discards the line, the entry times out, and the case fails |
-| a prompt (host, `BoardConsole`) | a line held at a read's end that is exactly `% ` gives one prompt, and the same line ended by a later newline none more; `1> ` and `(root@board)3> ` give the Erlang shell's prompt; `% erx_peer_bench posix 4` gives none | the patterns matched as prefixes: the shell's echo of a typed line gives a prompt, and the case fails |
+| readiness (host, the same stand-in) | the stand-in prints root's session's banner a while after the boot's naming line in one case and before it in another, the system shell's banner and `% ` before both; the walk types the first step after the session's banner in both, and the stand-in records that no byte reached its system shell; an `erl` entry types `erl` after the session's banner and its run line after the stand-in's `Eshell V` line; the stand-in's output is cut into reads at every byte of the banners, prompts and echoes in turn, and the walk types at the same points each time | the walk typing at the first `% `: the stand-in's system shell gets the run line, and the case fails |
+| a session not admitted (host, the same stand-in) | the stand-in prints the system shell's banner, `erx_console: the login session did not start: ...` and `% `, and never a session's banner: nothing is typed, the entry is `timed_out` with its cells, and the next entry, admitted, is `measured` | the walk ready at either command shell's banner: the run line reaches the stand-in's system shell, which runs the stand-in program, its cells are `measured`, and the case fails |
+| a session that ends before the run (host, the same stand-in) | the stand-in prints root's session's banner, then, before the walk's line reaches it, the console's close and `session root_1 ended: {halt,0}`, and hands what is typed after to its system shell, which runs the stand-in program to its `done` form: every cell is `rejected`, `the console line left root's session` | `BoardLog`'s close rule removed: the cells are `measured`, and the case fails |
+| a host that dies during a typed walk (host, `BoardRecord.import`) | the stand-in's walk times entry 1 out, its late run completes in the log before the reset, and the test removes `walk.json` as a host that died before the walk's end leaves it: the import is refused, `a typed walk is imported only with its walk.json`; with `walk.json`, entry 1 is `timed_out` | the import taking the log alone: entry 1 is `measured` from its late run, and the case fails |
+| ssh that fails at once on a silent board (host, `BoardRun` with a stand-in ssh and console) | the stand-in ssh exits with status 255 at once and the console says nothing: the run types `Ctrl-C`, `reboot` and a carriage return within one second of the test's clock, and the stand-in board restarts on it | `BoardConsole#read` waiting on the console alone: the request is typed only at the boot deadline, and the case fails |
 | `announce` (host) | with `-erx_bench_boot` and a name, a stand-in console and `erx_machine`: one write of the naming line that opens with a newline, and no request of the machine; with a value of 31 digits, `erx: bench: no boot name` | `announce` built on `main/0`'s path: the stand-in `erx_machine` is asked for `reset`, and the case fails |
-| the typed set under QEMU | the set's `kernel8.img` boots in QEMU's `raspi4b` model under TCG, the walk's run deadline taken with TCG's factor, with an entry's command line holding a random name and its serial on a TCP port, which `BoardConsole` connects to; `BoardWalk` drives the one entry, types `erx_peer_bench posix 4 NAME` at the prompt, the run's cells lie between naming lines of that name and are `measured`, its `CLOCK` line reports the line's arguments, and the console's `reboot` ends QEMU under `-no-reboot` with `erx: end reset`; it runs on demand and at the milestone gate | the steps made with a CPU count of 3 (a test hook of `SystemBench.steps` that leaves `Asked` alone): every cell is `rejected`, naming `arguments`; and the program built to print no naming lines: no cell lies between two of them, and the case fails |
+| the typed set under QEMU | the set's `kernel8.img` boots in QEMU's `raspi4b` model under TCG, the walk's run deadline taken with TCG's factor, with an entry's command line holding a random name and its serial on a TCP port, which `BoardConsole` connects to; `BoardWalk` drives the one entry, types `erx_peer_bench posix 4 NAME` after root's session's banner, the run's cells lie between naming lines of that name and are `measured`, its `CLOCK` line reports the line's arguments, every result line's checksum matches, no close lies between the session's banner and the `done` form, and the console's `reboot` ends QEMU under `-no-reboot` with `erx: end reset`; a second boot, through a test hook, types `exit` and then the run line: the log shows the console's close after the session's banner and before the echo of the run line and anything the system shell prints for it, and no cell is `measured`; it runs on demand and at the milestone gate | the steps made with a CPU count of 3 (a test hook of `SystemBench.steps` that leaves `Asked` alone): every cell is `rejected`, naming the arguments; the program built to print no naming lines: no cell lies between two of them; and the order check run over a copy of the second boot's log with the close moved after the echo: it fails, and the case fails |
 | a walk on the board, by hand | `tools/erx bench posix --env pi4-4gb-erxos --runs 2`, and the same for `erl`: two boots each, `measured`, the board back on its found pair | the steps made with the previous entry's name for entry 2 (a test hook): entry 2's run names an ended entry after entry 2's banner, and the walk ends with `the board booted an entry again`, which shows a run is tied to its boot by the name the walk typed |
 
 `BoardWalk`'s exhaustive test of [Verification](#verification) takes the
-typed events too: a prompt of each kind, a run's first naming line, its
-`done` form, a naming line of no entry and a tail line.
+typed events too: a session banner, a second session banner of the same
+boot, the Erlang shell's banner, the console's close, a run's first
+naming line, its `done` form, a naming line of no entry and a tail line.
 
 ## Other systems in QEMU under HVF
 
@@ -4627,16 +4825,19 @@ from it, and the board's `boot.img` request would then be answered 404.
 * **A restarted server** serves the queue from its first entry again. The
   walk ends at the first line naming an entry that has ended, and
   `BoardLog` rejects the cells of an entry that booted twice.
-* **Lost console bytes** cost at most a cell: a lost line loses its cell,
-  a lost naming line leaves the lines it brackets to no boot, and a lost
-  `done` line leaves that boot's end unseen; no line is judged with
-  another boot's.
+* **Lost or damaged console bytes** cost at most a cell: a lost line
+  loses its cell, a result line damaged on its way fails its checksum
+  and is refused ([A benchmark](#a-benchmark)), a lost or damaged naming
+  line leaves the lines it brackets to no boot, and a lost `done` line
+  leaves that boot's end unseen; no line is judged with another boot's.
 * **A typed line lost, damaged or changed** never becomes another cell:
-  a line the board's UART lost bytes of finishes no request, and a run
-  whose `CLOCK` line reports other arguments than its line has every cell
-  `rejected`. A lost line, or a run that hangs, meets one of its entry's
-  waits; the entry is `timed_out`, the walk reboots the board and goes on
-  with the next entry
+  a line the board's UART lost bytes of finishes no request, a run whose
+  `CLOCK` line reports other arguments than its line, or reports none,
+  has every cell `rejected`, and so has a run during which the console
+  line left root's session. A lost line, or a run that hangs, meets one
+  of its entry's waits; the entry is `timed_out`, the walk reboots the
+  board and goes on with the next entry, and that outcome lives only in
+  `walk.json`, without which the walk is not imported
   ([The program rows on the board](#the-program-rows-on-the-board)).
 * **A broken console** that prints without end meets the byte limit or
   the deadlines, and one that closes ends the walk; neither keeps the
@@ -4687,8 +4888,12 @@ from it, and the board's `boot.img` request would then be answered 404.
 | no line naming the next entry within the boot deadline | the walk ends, the link pointed back; the entries not begun are `not_run` |
 | no `done` or `deadline` line within the end deadline, or a boot that ends `erx: end off` | the same, the boot's unreported cells `timed_out`, and the run says the board needs its power cycled |
 | a line naming an entry that has ended, or a name of no entry | the walk ends as above: `the board booted an entry again`; in a typed set, a line naming the entry the walk has just ended, before the next banner, is that boot's tail, and a name of no entry while a run is awaited is that run's, each read as nothing |
-| a typed entry's prompt, the run's first naming line or its `done` form not within its wait's deadline | the entry is `timed_out` with every cell; the walk asks for the reboot and goes on |
-| a `CLOCK` line whose `arguments` are not exactly the run's line's, present when the boot asked none, or absent when it asked some | the line is refused; the boot has no calibration and its cells are `rejected`, `field arguments differs from the run's line` |
+| a typed entry's banner, the run's first naming line or its `done` form not within its wait's deadline | the entry is `timed_out` with every cell; the walk asks for the reboot and goes on |
+| a `BENCH`, `CLOCK` or `WINDOW` line whose checksum is missing or does not match its bytes | the line is refused, `the line's checksum does not match`; its cell is `rejected`, and a refused `CLOCK` line leaves the boot as one without it |
+| a boot that asked arguments whose one accepted `CLOCK` line reports others, or that has no accepted `CLOCK` line | every cell `rejected`, `the run's arguments are not its line's` or `the run did not report its arguments`, or every cell `timed_out` when the boot timed out first |
+| a `CLOCK` line with `arguments` in a boot that asked none | the line is refused; the boot has no calibration, as for any refused `CLOCK` line |
+| a typed entry whose log holds the console's close between the boot's first session banner and the run's `done` form | every cell `rejected`, `the console line left root's session` |
+| `tools/erx bench import` of a typed set's walk without `walk.json` beside its queue | refused: `a typed walk is imported only with its walk.json` |
 | `erx_peer_bench` or `erx_erl_bench` given a name that is not thirty-two lowercase hexadecimal digits, or a word it does not take | its usage line, and no run |
 | a typed walk given more than one `--set` | refused before anything is built: `a typed walk takes one set` |
 | a boot's bytes over 64 MiB, or the console closing | the walk ends as above, saying which; a line over 64 KiB is refused and the walk goes on |
@@ -4714,7 +4919,7 @@ fault that must fail it:
 | FD32's predicate | ten runs a side: a patched median inside the unpatched medians' spread carries the patch, one above it does not, one within a bucket of the edge is `inconclusive`, and a single patched run outside the spread with the median inside still carries it | the generic verdict used instead: the single outlying run rejects the patch |
 | a replayed log | a replayed boot's numbers appear in the report and are refused as a baseline run | the replay mark ignored: a replayed log counts as a third baseline run |
 | the histogram (C and Erlang, on the host) | samples spread over twenty octaves each land in a bucket whose bounds contain them and whose width is at most 1/64 of its lower bound | an off-by-one in the sub-bucket index: a sample lands outside its bucket |
-| the `BENCH` line reader | a fuzz target over the line validator, with the guests' own lines as seeds, runs its budget clean | the check that the histogram holds the line's sample count removed: the fuzzer finds an accepted histogram holding more samples than its profile asked for, the bound that also bounds its length |
+| the `BENCH` line reader | a fuzz target over the line validator, with the guests' own lines as seeds, each input given its checksum before the reader sees it, runs its budget clean | the check that the histogram holds the line's sample count removed: the fuzzer finds an accepted histogram holding more samples than its profile asked for, the bound that also bounds its length |
 | the cross-CPU offset | host stamps with a true offset of 50 ticks and every transfer 100 ticks give, with the one-tick widening, the interval `[-51, 151]`: it contains 50, its half-width is 101, a cell with a 1,010-tick median is accepted and one of 1,009 is `unsupported`; stamps whose offset moves by 300 ticks between the calibration before and after give disjoint intervals and the cells are `unsupported`; a round trip stamped on one CPU is never `unsupported` | the ordering test of the stamps used instead of the causal interval: a bound of one tick is reported |
 | the offset rounds | two host threads pass the token for two calibrations over one token, B's clock 1 ms ahead of A's: each interval holds the 1 ms | A taking `b` before its round reaches B: round one reads the token's zero and its interval excludes the offset |
 | a periodic deadline | the classifier, given the stamps of a 5 ms stall at period 100, reports at least four missed periods and a maximum lateness of at least 5 ms, and given a return 10 us before its deadline, one early return | the next deadline taken from the return: the stall shows as one late period; the early test written `<=` the deadline: an on-time return counts as early |
@@ -4868,6 +5073,23 @@ benchmark back to its design rather than letting it land.
   of its own, so there the walk does ask for the reboot at a deadline,
   and reads a line naming the entry it ended, before the next banner, as
   that boot's tail.
+* **Typing at the shell's prompt** rather than after its banner. A
+  prompt ends no line, so the console's reader would have to report a
+  line held at the end of a read, which cannot tell `% ` from the start
+  of the shell's echo of `% erx_peer_bench ...` cut across two reads;
+  and the system shell draws the same `% ` before root's session takes
+  the line, and again when a login fails, so a prompt does not say whose
+  shell it is. The banners are whole lines, differ between the two
+  shells, and the line typed after one waits in the session's tty.
+* **Writing each typed entry's outcome to disk as it is decided,** so
+  that a host that dies mid-walk leaves the outcomes of the entries
+  before it. The log is written as the console is read, before the walk
+  steps on what it read (`board_console.rb:119-121`), so a run's late
+  `done` form can reach the log before the `timed_out` its lateness
+  caused reaches the disk, and an import of the two would credit the
+  run. Keeping the outcomes in step with the log would take an ordering
+  between two files for one consumer, a walk the host died in; refusing
+  that walk's import costs only the walk.
 * **One run line per cell,** so that a lost line costs one cell rather
   than a run. Each line would start a process for one cell and
   calibrate its own clock, so a boot would hold several `CLOCK` lines
@@ -5114,13 +5336,15 @@ The three choices of
 ### How the program rows reach the board
 
 The walk types each run's command at root's command shell on the
-board's console, one run line per entry, after `erl` for the Erlang
-rows, and the run reports in its `CLOCK` line the arguments it was
-given, which the judge holds to the line typed
+board's console, one run line per entry, after the session's banner,
+and after `erl` and the Erlang shell's banner for the Erlang rows. The
+judge credits a run only when its `CLOCK` line reports the arguments of
+the line typed, every result line's checksum matches, and the console
+line stayed with root's session from its banner to the run's end
 ([The program rows on the board](#the-program-rows-on-the-board)).
-The other ways, a session that runs a command when it starts, one line
-per cell, and these rows compared with Linux in QEMU alone, are in
-[Alternatives considered](#alternatives-considered).
+The other ways, a session that runs a command when it starts, typing at
+the prompt, one line per cell, and these rows compared with Linux in
+QEMU alone, are in [Alternatives considered](#alternatives-considered).
 
 ## Open decisions
 
