@@ -67,11 +67,12 @@ module Erx
     end
 
     # The subject of a set's directory given by --set: its banner's identity and its root's
-    # flags are not known here, and its root's deadline is taken as the landing form's.
-    def self.directory_subject(directory)
+    # flags are not known here, and its guest's deadline is the caller's: the landing
+    # form's for a bench set, the plan's for a system set.
+    def self.directory_subject(directory, deadline_seconds: NativeBench::LANDING_DEADLINE_SECONDS)
       Subject.new(set: Netboot.boot_set(directory, record: BootPartition::SET_RECORD),
                   record: File.join(directory, BootPartition::SET_RECORD), identity: nil,
-                  deadline_seconds: NativeBench::LANDING_DEADLINE_SECONDS, root_flags: nil)
+                  deadline_seconds: deadline_seconds, root_flags: nil)
     end
 
     # The ssh calls of a run: `ssh -o BatchMode=yes ... -T -- DEST reboot` and the read of

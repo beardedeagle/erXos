@@ -19,6 +19,7 @@ require_relative 'line_escape'
 require_relative 'native_bench'
 require_relative 'netboot_entry'
 require_relative 'peer_bench'
+require_relative 'system_bench'
 
 module Erx
   # The record of a board run (docs/design-bench.md, "The record of a board run"): one
@@ -39,8 +40,9 @@ module Erx
 
     # What a set's record holds of the set: its environment, its subject, what its boots
     # ask (BenchMeasurement::Asked), and the ARM clock its config.txt set (CardSettings),
-    # nil when its build record states none.
-    SetFacts = Data.define(:environment, :subject, :asked, :arm_clock_hz)
+    # nil when its build record states none, and what the benchmark reads of each boot's
+    # own bytes (BoardLog::Boot's own) into the boot's details, a callable.
+    SetFacts = Data.define(:environment, :subject, :asked, :arm_clock_hz, :details)
 
     module_function
 
@@ -85,8 +87,9 @@ module Erx
                      'root_flags' => boot_set.root_flags, 'compiler' => receipt.dig('inputs', 'bl31', 'compiler') }
                      .merge('linux' => linux).compact
         ),
-        asked: linux ? PeerBench.asked(benchmark, cpus: CPUS, clock: 'counter') : NativeBench.asked(BenchSuite.benchmark(benchmark), cpus: CPUS),
-        arm_clock_hz: card.arm_clock_hz
+        asked: asked(benchmark, linux: linux),
+        arm_clock_hz: card.arm_clock_hz,
+        details: !linux && SystemBench.declared?(benchmark) ? SystemBench.declared(benchmark).owner.method(:details) : ->(_own) { {} }
       )
     rescue NoMatchingPatternError, KeyError, TypeError, NoMethodError
       raise Error, "board record: #{path} does not name the set's source, firmware and kernel"
@@ -122,6 +125,17 @@ module Erx
     end
 
     # One record per set of the queue, in the queue's order of sets: the set's boots of
+    # What a set's boots ask of benchmark, the one function the live walk's record and the
+    # import share: a Linux set asks erx_peer_bench's counterparts, a benchmark SystemBench
+    # declares asks what its system set's plan runs, and every other erXos set asks the
+    # native bench image's cells with its calibration pair.
+    def asked(benchmark, linux:)
+      return PeerBench.asked(benchmark, cpus: CPUS, clock: 'counter') if linux
+      return SystemBench.asked(benchmark) if SystemBench.declared?(benchmark)
+
+      NativeBench.asked(BenchSuite.benchmark(benchmark), cpus: CPUS)
+    end
+
     # read in position order, each with its slice of the log as its serial log, and what
     # its lines refused.
     def records(read, sets:, run:)
@@ -129,7 +143,7 @@ module Erx
         set = sets.fetch(index)
         BenchSystem::Recorded.new(
           record: BenchRecord::Record.new(environment: set.environment, subject: set.subject, run: run,
-                                          boots: boots.map(&:record_boot)),
+                                          boots: boots.map { |boot| boot.record_boot(set.details.call(boot.own.to_s)) }),
           refused: boots.flat_map(&:refused), logs: boots.map { |boot| { serial: boot.log } }
         )
       end

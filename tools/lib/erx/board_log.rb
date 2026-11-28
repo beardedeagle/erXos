@@ -47,15 +47,20 @@ module Erx
     NONE = Named.new(naming: [], forms: [], guest: [], twice: false)
     # An entry's boot, the stage before its record's (BenchRecord::Boot): the entry
     # (BoardFiles::Entry), its slice of the log, how it ended ('done', 'deadline' or nil),
-    # the walk's outcome for it (nil without the walk), and BenchMeasurement.boot's clock
-    # group, cells and refused reasons.
-    Boot = Data.define(:entry, :log, :ended, :outcome, :clock, :cells, :refused) do
+    # the walk's outcome for it (nil without the walk), BenchMeasurement.boot's clock
+    # group, cells and refused reasons, and its own bytes: the log from its first naming
+    # line to the end of its last, which by the queue's construction its boot wrote, empty
+    # for a boot no line names. A benchmark's details are read from those bytes alone: the
+    # slice opens with the end of the boot before and runs, for the last boot, through
+    # the return, whose system logs lines of its own.
+    Boot = Data.define(:entry, :log, :ended, :outcome, :clock, :cells, :refused, :own) do
       # The boot as its record holds it, at its queue position, with the facts only it
-      # has; its slice of the log is the record's serial log of it (BenchRecord.write).
-      def record_boot
+      # has and the benchmark's details of it; its slice of the log is the record's serial
+      # log of it (BenchRecord.write).
+      def record_boot(details = {})
         BenchRecord::Boot.new(position: entry.position, clock: clock || {}, cells: cells,
                               details: { 'name' => entry.name, 'image_sha256' => entry.image_sha256,
-                                         'outcome' => outcome, 'ended' => ended })
+                                         'outcome' => outcome, 'ended' => ended, **details })
       end
     end
     # The log read: one Boot per bench entry in position order, and what the board
@@ -91,9 +96,28 @@ module Erx
         slice = bytes.byteslice(start, stop - start)
         raise Error, "board log: boot #{entry.position} is larger than a boot's log may be" if slice.bytesize > boot_bytes(queue.entries.size)
 
-        boot(entry, slice, kept: kept, named: of.(entry), asked: asked.fetch(entry.set), walk: walk)
+        own = own(bytes, kept, of.(entry))
+        boot(entry, slice, kept: kept, named: of.(entry), asked: asked.fetch(entry.set), walk: walk).with(own: own)
       end
       Read.new(boots: boots, returned: walk ? walk.returned : returned(kept, of.(queue.entries.last), queue))
+    end
+
+    # The bytes of serial, one boot's log, from its first naming line to the end of its
+    # last, whatever name they carry: what a QEMU boot's details are read from.
+    def interval(serial)
+      bytes = serial.b
+      kept = kept(bytes)
+      naming = kept.each_index.select { |index| kept[index].kind == :naming && kept[index].name }
+      own(bytes, kept, Named.new(naming: naming, forms: [], guest: [], twice: false))
+    end
+
+    # The bytes from the start of named's first naming line to the end of its last.
+    def own(bytes, kept, named)
+      return ''.b if named.naming.empty?
+
+      first = kept[named.naming.first].stop
+      start = (bytes.rindex("\n", first - 2) || -1) + 1
+      bytes.byteslice(start, kept[named.naming.last].stop - start)
     end
 
     # The edges and guest lines of the log, in order.
@@ -163,14 +187,14 @@ module Erx
       outcome = walk&.outcome(entry.position)
       if named.twice
         return Boot.new(entry: entry, log: slice, ended: ended, outcome: outcome, clock: nil,
-                        cells: BenchMeasurement.rejected(asked, reason: TWICE), refused: [TWICE])
+                        cells: BenchMeasurement.rejected(asked, reason: TWICE), refused: [TWICE], own: nil)
       end
 
       stopped = walk.ending if outcome == 'stopped'
       judged = BenchMeasurement.boot(named.guest, asked, timed_out: ended == 'deadline' || stopped == 'end_deadline',
                                                          not_run: not_run(kept, named, ended: ended, outcome: outcome, stopped: stopped))
       Boot.new(entry: entry, log: slice, ended: ended, outcome: outcome, clock: judged.fetch(:clock), cells: judged.fetch(:cells),
-               refused: judged.fetch(:refused))
+               refused: judged.fetch(:refused), own: nil)
     end
 
     # The reason an unreported cell of the entry is not_run: no naming line, the walk's
@@ -199,6 +223,6 @@ module Erx
       BoardFiles::Returned.new(status: 'unexpected', identity: identity)
     end
 
-    private_class_method :kept, :named, :stop, :boot, :not_run, :returned
+    private_class_method :kept, :named, :own, :stop, :boot, :not_run, :returned
   end
 end

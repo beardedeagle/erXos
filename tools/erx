@@ -48,6 +48,7 @@ begin
   require_relative 'lib/erx/bench_boot'
   require_relative 'lib/erx/bench_bytes'
   require_relative 'lib/erx/blk_bench'
+  require_relative 'lib/erx/system_bench'
   require_relative 'lib/erx/bench_g3'
   require_relative 'lib/erx/bench_g5'
   require_relative 'lib/erx/bench_session'
@@ -1529,8 +1530,8 @@ module Erx
       name = arguments.shift
       return bench_import(arguments) if name == 'import'
       return bench_net(name, arguments) if name.to_s.start_with?('net-')
-      return bench_blk(arguments) if name == 'blk'
       return bench_board(name, arguments) if arguments.any? { |argument| argument == '--env' || argument.start_with?('--env=') }
+      return bench_blk(arguments) if name == 'blk'
 
       options = {}
       OptionParser.new do |flags|
@@ -1604,7 +1605,8 @@ module Erx
       no_arguments(arguments)
       require_relative 'lib/erx/linux_board'
       BenchSuite.benchmark(name)
-      declared = [(BoardRun::ENVIRONMENT if NativeBench::GUESTS.key?(name)), (LinuxBoard::ENVIRONMENT if LinuxBoard.runs?(name))].compact
+      declared = [(BoardRun::ENVIRONMENT if NativeBench::GUESTS.key?(name) || SystemBench.declared?(name)),
+                  (LinuxBoard::ENVIRONMENT if LinuxBoard.runs?(name))].compact
       raise Error, "bench #{name} declares no environment #{options[:env]}; it declares: #{declared.join(', ').then { |listed| listed.empty? ? 'none run on a board' : listed }}" unless
         declared.include?(options[:env])
 
@@ -1621,7 +1623,11 @@ module Erx
       BenchRecord::Destination.new(history: history, erxos_root: ROOT)
       shell = BoardRun::Ssh.new(options[:ssh])
       NetbootEntry.signing_key(options[:key])
-      subjects = options[:sets].map { |directory| BoardRun.directory_subject(directory) }
+      if SystemBench.declared?(name)
+        codec = ABI::Codec.new(ABI::Generator.plan(root: ROOT).schema)
+        options[:sets].each { |directory| SystemBench.check_set(directory, codec: codec) }
+      end
+      subjects = options[:sets].map { |directory| BoardRun.directory_subject(directory, deadline_seconds: board_deadline(name)) }
       runner = Runner.new(owner_root: ROOT, log_dir: File.join(ROOT, 'build/logs'))
       subjects = [bench_board_subject(name, options[:env], runner, kernel_words: options[:kernel_words])] if subjects.empty?
 
@@ -1637,6 +1643,10 @@ module Erx
       walk.ending == 'returned' ? 0 : 1
     end
 
+    # The guest's deadline of a set of benchmark name handed to the walk with --set: a
+    # system set's plan's, or the native bench root's landing form's.
+    def self.board_deadline(name) = SystemBench.declared?(name) ? SystemBench.deadline_seconds(name) : NativeBench::LANDING_DEADLINE_SECONDS
+
     # The walk's subject of benchmark name's default set for the board environment env:
     # erXos's bench images (NativeBench::BoardSets), or Linux's set (LinuxBoard), each laid
     # out under the tree's build directory; erXos's set's line carries kernel_words
@@ -1645,6 +1655,10 @@ module Erx
       require_relative 'lib/erx/source_revision'
       require 'tmpdir'
       platform = Platform.load(root: ROOT, name: Netboot::PLATFORM)
+      if env == BoardRun::ENVIRONMENT && SystemBench.declared?(name)
+        sets = SystemBench::Sets.new(root: ROOT, platform: platform, runner: runner, kernel_words: kernel_words)
+        return BoardRun.laid_subject(sets.call(name))
+      end
       if env == BoardRun::ENVIRONMENT
         sets = NativeBench::BoardSets.new(root: ROOT, platform: platform, runner: runner, kernel_words: kernel_words)
         return BoardRun.laid_subject(sets.call([name]).fetch(name))
@@ -1856,35 +1870,19 @@ module Erx
       report.fetch('complete') ? 0 : 1
     end
 
-    # tools/erx bench blk [--platform qemu-virt|raspi4b] | --print-input FILE | --import LOG:
-    # the block driver through the storage domain's data window (BlkBench). A QEMU run boots
-    # virt under HVF or raspi4b under TCG; on a board, --print-input writes the lines to
-    # type at its system Erlang shell and --import judges the console log captured. The
-    # exit status is nonzero unless every cell was measured or unsupported.
+    # tools/erx bench blk [--platform qemu-virt|raspi4b]: the block driver through the
+    # storage domain's data window (BlkBench), booting virt under HVF or raspi4b's system
+    # set under TCG. A board's boots are the walk's (bench blk --env pi4-4gb-erxos), and a
+    # log the walk did not record is read by bench import. The exit status is nonzero
+    # unless every cell was measured or unsupported.
     def self.bench_blk(arguments)
       options = { platform: 'qemu-virt' }
       OptionParser.new do |flags|
         flags.on('--platform NAME', BlkBench::Run::PLATFORMS.keys) { |value| options[:platform] = value }
-        flags.on('--print-input FILE', 'write the lines a board types at its system Erlang shell') { |value| options[:print] = value }
-        flags.on('--import LOG', "judge a board's captured console log") { |value| options[:import] = value }
       end.parse!(arguments)
       raise OptionParser::InvalidArgument, 'unexpected arguments' unless arguments.empty?
-      raise OptionParser::InvalidArgument, '--print-input and --import exclude each other' if options.key?(:print) && options.key?(:import)
 
-      if options.key?(:print)
-        bench = Bench.new(root: ROOT)
-        beams = BlkBench::MODULES.to_h { |name| [name, bench.compile_beam(name: name).bytes] }
-        File.write(options.fetch(:print), BlkBench.input_lines(beams, BlkBench.asked).map { |line| "#{line}\n" }.join)
-        Terminal.puts("bench blk: the board's input is #{options.fetch(:print)}")
-        return 0
-      end
-      report = if options.key?(:import)
-                 serial = File.binread(options.fetch(:import))
-                 BlkBench.report(serial, context: { 'imported' => File.expand_path(options.fetch(:import)), 'baseline' => 'none' },
-                                         timed_out: false)
-               else
-                 BlkBench::Run.new(root: ROOT).call(platform: options.fetch(:platform))
-               end
+      report = BlkBench::Run.new(root: ROOT).call(platform: options.fetch(:platform))
       report.fetch('cells').each do |cell|
         figure = cell.slice('mib_per_second', 'iops', 'median_us').map { |key, value| "#{key} #{value}" }.join(', ')
         Terminal.puts("bench blk: #{cell.fetch('operation')} #{cell.fetch('sectors')}: #{cell.fetch('status')} #{figure}")

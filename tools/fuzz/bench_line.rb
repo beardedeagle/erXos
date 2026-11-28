@@ -77,7 +77,7 @@ module Erx
       BoardRecord::SetFacts.new(
         environment: BenchRecord::Environment.new(kind: 'pi4', model: nil, cpus: 4, system: 'erxos', details: {}),
         subject: BenchRecord::Subject.new(revision: 'ab' * 20, dirty: false, details: {}), asked: board_asked.first,
-        arm_clock_hz: nil
+        arm_clock_hz: nil, details: ->(_own) { {} }
       )
     end
 

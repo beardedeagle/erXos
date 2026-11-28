@@ -336,6 +336,50 @@ module Erx
         image_sha256: report['image_sha256'], timed_out: timed_out }.freeze
     end
 
+    # The platform the model boots, for which a caller lays out a set.
+    attr_reader :platform
+
+    # One boot of a system set (SystemBench::Sets, NativeBench::BoardSets::Laid) as the
+    # board's walk boots it: the set's kernel8.img and BL31, the model's tree with the
+    # entry's command line naming the boot name, and the development card on EMMC2's bus
+    # for its data partition. Nothing is typed; the transcript waits for the banner, the
+    # set's identity, the starter's first naming line and its done or deadline form, and
+    # the starter's reset ends QEMU. Returns the serial log's path, the CPU count, QEMU's
+    # version, the booted image's SHA-256, the boot name and command line, and the
+    # checkpoint timeout that ended the boot early, or nil.
+    def system_set_boot(laid, name:, jobs: 4, build: true)
+      inputs = build ? build_inputs(jobs: jobs) : located_inputs
+      card = File.join(OutputDirectory.prepare(root: @root, path: File.join(@root, STUB_DIRECTORY)), BootPartition::IMAGE)
+      QemuPlan.card_copy(inputs.fetch(:card), to: card)
+      boot_files = laid.set.files
+      cmdline = File.join(boot_files, BootPartition::CMDLINE)
+      line = NativeBench.entry_command_line(File.file?(cmdline) ? File.read(cmdline) : nil, name)
+      set_inputs = { image: File.join(boot_files, BootPartition::KERNEL), stub: patched_stub(File.join(boot_files, BootPartition::ARMSTUB)) }
+      directory = OutputDirectory.prepare(root: @root, path: File.join(@root, 'build/qemu', "raspi4b-system-set-#{Process.pid}"))
+      timed_out = begin
+        boot(set_inputs, dtb: named_tree(located_dtb, line), points: system_set_checkpoints(laid, name), machine_end: true,
+                         disks: [QemuPlan::Disk.new(path: card)], directory: directory)
+        nil
+      rescue TranscriptTimeout => e
+        e.message
+      end
+      report = BenchGuest.read_report(File.join(directory, 'report.json'))
+      { serial: report.fetch('serial_log') { raise Error, 'QEMU wrote no report of the boot' }, cpus: CPUS, qemu_version: report['qemu_version'],
+        image_sha256: report['image_sha256'], name: name, command_line: line, timed_out: timed_out }.freeze
+    end
+
+    # A system set's transcript: the test image's banner, the set's identity, the first
+    # naming line once the release has started the starter, and its end form within the
+    # plan's deadline and the walk's margin.
+    def system_set_checkpoints(laid, name)
+      image = laid.image
+      identity = /\Aerx: boot image build #{image.build_id} index #{image.index_hash} flags 0x#{image.flags.to_s(16)} archive /n
+      [*Qemu.boot_transcript(memory_mib: @machine.memory_mib, test_image: true),
+       point('system-set-identity', identity),
+       point('system-set-named', /\Aerx: bench: boot #{name}\r*\n\z/n, seconds: RELEASE_SECONDS),
+       point('system-set-done', NativeBench::END_LINE, seconds: laid.deadline_seconds + NativeBench::DEADLINE_MARGIN_SECONDS)].freeze
+    end
+
     # From the release to the system's command shell, its kernel log lines for the card,
     # and the probe at its Erlang shell, which then halts the machine. card is the card's
     # file, whose sectors the identification line must name.

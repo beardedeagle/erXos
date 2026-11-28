@@ -4,7 +4,9 @@
 
 require 'json'
 require 'time'
+require 'securerandom'
 require_relative 'bench'
+require_relative 'board_log'
 require_relative 'bench_g3'
 require_relative 'bench_guest'
 require_relative 'bench_measurement'
@@ -20,26 +22,32 @@ require_relative 'xdomain_bench'
 module Erx
   # tools/erx bench blk (docs/design-storage.md, "Performance"): the block driver's
   # throughput and request rate through the storage domain's data window, the cells of
-  # the blk boot (benches/blk.rb). At the system's command shell the harness asks the
-  # kernel log for the driver's start line, then at the system's Erlang shell it finds
-  # the storage domain's node, loads erx_bench_hist and erx_blk_bench there by erpc (as
-  # XdomainBench loads its guests into peer) and prints the lines erx_bench_hist:run/1
-  # answers there: one CLOCK line, then the BENCH lines BenchMeasurement.boot judges.
+  # the blk boot (benches/blk.rb). On the board and on QEMU's raspi4b it runs as a system
+  # set (SystemBench, docs/design-bench.md, "The system set"): a development test image
+  # whose command line starts erx_bench_boot, which writes the driver's start line from
+  # the kernel log, then the lines erx_bench_hist:run/1 answers at the storage domain's
+  # node (one CLOCK line, then the BENCH lines BenchMeasurement.boot judges), each
+  # between naming lines, and resets. Nothing is typed. On QEMU's virt, which boots a
+  # release medium and has no test medium yet (TODO.md), the harness still types: at the
+  # system's command shell it asks the kernel log for the driver's start line, then at
+  # the system's Erlang shell it loads the two guests into the storage domain by erpc and
+  # runs them there.
   #
   # Everything the guest prints is untrusted: the BENCH and CLOCK lines go through
   # BenchMeasurement, and the driver's start line is matched whole by START_LINES, each
   # number bounded, or reported unknown. The report holds no guest text.
   #
   # It boots QEMU's virt (virtio-blk on a release medium, under HVF, MediumBoot) or
-  # raspi4b (the SD card on EMMC2's bus, under TCG, Raspi4bShell). On a board the same
-  # lines are typed at its system Erlang shell (input_lines) and the captured console log
-  # is read back with import.
+  # raspi4b (the system set, the SD card on EMMC2's bus, under TCG, Raspi4bShell); a
+  # board's boots are the walk's (`tools/erx bench blk --env pi4-4gb-erxos`).
   module BlkBench
     BOOT = 'blk'
     BENCHMARK = 'blk'
     MODULES = %w[erx_bench_hist erx_blk_bench].freeze
     # The shell variable that holds the storage domain's node once found.
     NODE = 'BlkN'
+    # The storage domain's node, where the system set's plan runs the guests.
+    NODE_NAME = 'storage@erxos'
     FIND_NODE = "#{NODE} = hd(#{Raspi4bShell::STORAGE_NODES}).\r"
     NODE_ANSWER = /\A#{ProductionImage::Run::SHELL_PROMPT}'?storage@[a-z0-9_.-]{1,64}'?\r*\n\z/n
     DONE = 'erx: bench: done'
@@ -100,8 +108,9 @@ module Erx
        BenchGuest::Exchange.new('cells', run_line(asked), /\A#{Regexp.escape(DONE)}\r*\n\z/n, RUN_SECONDS)]
     end
 
-    # What a board's system Erlang shell is given, a line each, in order.
-    def input_lines(beams, asked) = exchanges(beams, asked).map { |step| step.line.delete_suffix("\r") }
+    # A boot's details from its own bytes (BoardLog::Boot's own), as a board record holds
+    # them: the driver's start line its boot logged.
+    def details(own) = { 'driver' => driver(own) }
 
     # The checkpoints from the system's command shell point on: the kernel log query, the
     # Erlang shell, then each exchange.
@@ -154,14 +163,15 @@ module Erx
     def lines(serial, timed_out:) = XdomainBench.lines(serial, timed_out: timed_out)
 
     # The report of one run: its context, the driver's start line and each cell judged.
-    def report(serial, context:, timed_out:)
+    # A system set's driver line is read only between the boot's naming lines.
+    def report(serial, context:, timed_out:, named: false)
       judged = BenchMeasurement.boot(lines(serial, timed_out: timed_out), asked, timed_out: timed_out)
       cells = judged.fetch(:cells).map do |cell|
         { 'operation' => cell.operation, 'sectors' => cell.conditions.parameters.fetch('sectors'),
           'requests' => cell.conditions.parameters.fetch('requests'), 'status' => cell.status, 'reason' => cell.reason,
           **figures(cell) }.compact
       end
-      { 'benchmark' => BENCHMARK, 'context' => context, 'driver' => driver(serial), 'cells' => cells,
+      { 'benchmark' => BENCHMARK, 'context' => context, 'driver' => driver(named ? BoardLog.interval(serial) : serial), 'cells' => cells,
         'refused' => judged.fetch(:refused), 'complete' => cells.all? { |cell| %w[measured unsupported].include?(cell['status']) } }
     end
 
@@ -184,12 +194,11 @@ module Erx
       def call(platform:, jobs: 4)
         accel = PLATFORMS.fetch(platform) { raise Error, "bench blk boots #{PLATFORMS.keys.join(' or ')}, not #{platform}" }
         beams = MODULES.to_h { |name| [name, @bench.compile_beam(name: name)] }
-        steps = BlkBench.exchanges(beams.transform_values(&:bytes), BlkBench.asked)
         build_record = BenchG3.new(root: @root, runner: @runner).build_record(nil)
-        booted = boot(platform, steps, jobs: jobs)
+        booted = platform == 'raspi4b' ? system_set_boot(jobs: jobs) : typed_boot(BlkBench.exchanges(beams.transform_values(&:bytes), BlkBench.asked), jobs: jobs)
         serial = File.binread(File.expand_path(booted.fetch(:serial), @root))
         context = context(platform: platform, accel: accel, beams: beams, build_record: build_record, booted: booted)
-        write(BlkBench.report(serial, context: context, timed_out: !booted[:timed_out].nil?), platform)
+        write(BlkBench.report(serial, context: context, timed_out: !booted[:timed_out].nil?, named: platform == 'raspi4b'), platform)
       end
 
       private
@@ -202,15 +211,20 @@ module Erx
           'qemu' => booted[:qemu_version], 'image_sha256' => booted[:image_sha256],
           'compiler' => build_record.fetch('compiler'), 'erts_build_flags' => build_record.fetch('flags'),
           'workload' => beams.transform_values(&:sha256), 'baseline' => 'none',
-          'serial' => booted.fetch(:serial), 'timed_out' => booted[:timed_out] }
+          'serial' => booted.fetch(:serial), 'timed_out' => booted[:timed_out], 'boot_name' => booted[:name],
+          'command_line' => booted[:command_line] }.compact
       end
 
-      def boot(platform, steps, jobs:)
-        if platform == 'raspi4b'
-          Raspi4bShell.new(root: @root, runner: @runner).system_shell_boot(jobs: jobs) { |shell| BlkBench.checkpoints(shell, steps) }
-        else
-          MediumBoot::Run.new(root: @root, runner: @runner).system_shell_boot(jobs: jobs) { |shell| BlkBench.checkpoints(shell, steps) }
-        end
+      # The system set for raspi4b, booted with a random boot name on its entry's line, as
+      # the board's walk boots it.
+      def system_set_boot(jobs:)
+        shell = Raspi4bShell.new(root: @root, runner: @runner)
+        laid = SystemBench::Sets.new(root: @root, platform: shell.platform, runner: @runner).call(BENCHMARK, jobs: jobs)
+        shell.system_set_boot(laid, name: SecureRandom.hex(16), jobs: jobs)
+      end
+
+      def typed_boot(steps, jobs:)
+        MediumBoot::Run.new(root: @root, runner: @runner).system_shell_boot(jobs: jobs) { |shell| BlkBench.checkpoints(shell, steps) }
       end
 
       def write(report, platform)
