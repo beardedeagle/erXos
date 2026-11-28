@@ -19,8 +19,8 @@ class ErxMediaVolumeTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   APPLICATIONS = %w[erx erx_fat erx_media].freeze
   MODULES = %w[erx_media_volume_tests erx_media_tree_tests erx_media_volume_write_tests].freeze
-  # Helpers the suites call: fsimg's verify and its port.
-  HELPERS = %w[erx_fat_alloc_tests erx_ram_window].freeze
+  # Helpers the suites call: erx_crash_run's fsck judge, fsimg's verify and its port.
+  HELPERS = %w[erx_fat_alloc_tests erx_ram_window erx_crash_run].freeze
   # The suites.
   TESTS = (MODULES + HELPERS).map { |name| "test/erlang/#{name}.erl" }.freeze
   MEDIUM = 'erlang/apps/erx_media/src/erx_media_medium.erl'
@@ -151,7 +151,13 @@ class ErxMediaVolumeTest < Minitest::Test
     Fault.new(name: "a removed file's chain released while fids name it", path: VOLUME,
               from: 'State#{places := Rest, nodes := Nodes#{Path := {removed, Node, Holders}}};',
               to: 'released(Node, State#{places := Rest, nodes := Nodes#{Path := {removed, Node, Holders}}});',
-              caught_by: 'a_removed_file_lives_by_its_fids_test')
+              caught_by: 'a_removed_file_lives_by_its_fids_test'),
+    # The board's small files are removed by name with no fid on them: their chains are
+    # released by this clause alone, so dropping it leaves 200 lost chains at the finish.
+    Fault.new(name: "a removed file no fid names keeps its chain", path: VOLUME,
+              from: "        {error, _} ->\n            released(Node, State)\n",
+              to: "        {error, _} ->\n            State\n",
+              caught_by: 'board_workload')
   ].freeze
 
   def self.images

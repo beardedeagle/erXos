@@ -17,6 +17,12 @@
 -import(erx_ram_window, [ram/2, ram_final/1, counts/1]).
 
 -define(SECTOR, 512).
+%% The small files of the board's workload (stickio:small): their count and size, one
+%% 4 KiB cluster each, and how many the last batch removed: the board removed 200 in
+%% 7.04 s, so its first removal timer, 5 s on, committed about 142 of them.
+-define(SMALL_FILES, 200).
+-define(SMALL_BYTES, 3000).
+-define(LAST_REMOVALS, 58).
 
 sectors({synthesized, Sectors, _Sector}) -> Sectors;
 sectors(Medium) -> byte_size(Medium) div ?SECTOR.
@@ -779,7 +785,7 @@ released_without_finish() ->
 
 small_file(Pid, Dir, Seed) ->
     {ok, file, F} = erx_media_volume:create(Pid, Dir, integer_to_binary(Seed)),
-    {ok, 3000} = erx_media_volume:write(Pid, F, 0, pattern(3000, Seed)),
+    {ok, ?SMALL_BYTES} = erx_media_volume:write(Pid, F, 0, pattern(?SMALL_BYTES, Seed)),
     ok = erx_media_volume:forget(Pid, F).
 
 removed_by_name(Pid, Dir, Seed) ->
@@ -787,9 +793,9 @@ removed_by_name(Pid, Dir, Seed) ->
 
 removed_under_a_fid(Pid, Dir, Seed) ->
     {ok, file, F} = erx_media_volume:walk(Pid, Dir, integer_to_binary(Seed)),
-    ?assertEqual({ok, pattern(3000, Seed)}, read(Pid, F, 0, 65536)),
+    ?assertEqual({ok, pattern(?SMALL_BYTES, Seed)}, read(Pid, F, 0, 65536)),
     ok = erx_media_volume:remove(Pid, Dir, integer_to_binary(Seed)),
-    ?assertEqual({ok, pattern(3000, Seed)}, read(Pid, F, 0, 65536)),
+    ?assertEqual({ok, pattern(?SMALL_BYTES, Seed)}, read(Pid, F, 0, 65536)),
     ok = erx_media_volume:forget(Pid, F).
 
 %% The volume's state once its batch timer has fired and committed, polled every 100 ms
@@ -799,3 +805,128 @@ timer_committed(Pid, Rounds) ->
         #{timer := none} = State -> State;
         #{} when Rounds > 0 -> timer:sleep(100), timer_committed(Pid, Rounds - 1)
     end.
+
+%% ---------------------------------------------------------------------------
+%% The board's workload
+%% ---------------------------------------------------------------------------
+
+%% The Pi 4 stick's stickio workload (erxos-history 3492d9b,
+%% pi-stick-fat-chain-position-2026-11-28, scripts/sio.erl), as the file server sends
+%% it, on a FAT32 volume of 4 KiB clusters, the stick's: large files written in 64 KiB
+%% pieces and truncated, random 4 KiB writes, and small one-cluster files created,
+%% read back and removed by name with no fid on them, committed in batches. Finished
+%% as an eject finishes it, the medium holds no lost cluster: erx_fat_check finds
+%% nothing. A cut during the large files, at the first write of the small files and
+%% at each write of the last batch leaves what erx_crash_run allows a cut to leave,
+%% and a cut in the last batch between its directory sectors and its FAT sectors
+%% leaves every chain the batch released lost, each file's one cluster, and no
+%% directory entry reaching it.
+the_boards_workload_leaves_no_lost_chain_test_() ->
+    {timeout, 300, fun board_workload/0}.
+
+board_workload() ->
+    Base = stick(),
+    Proxy = ram(Base, infinity),
+    Pid = volume(Proxy, Base),
+    Counts = workload(Pid, Proxy),
+    finish(Pid),
+    {Medium, Total, _} = ram_final(Proxy),
+    ?assertEqual({ok, [], none}, erx_fat_check:check(sector_read(Medium), sectors(Medium))),
+    #{small := Small, last_batch := Last} = Counts,
+    [_ = lost_after_cut(Base, Cut, any) || Cut <- [Total div 7, Small + 1]],
+    Lost = [lost_after_cut(Base, Cut, Counts) || Cut <- lists:seq(Last, Total - 1)],
+    ?assert(lists:member(?LAST_REMOVALS, Lost), {lost, Lost}).
+
+%% The count of lost chains on the medium a run of the workload cut after Cut writes
+%% leaves, once erx_crash_run has found nothing a cut may not leave; Counts, unless
+%% any, the counts the cut run's workload must answer, as the uncut run's did, so a
+%% batch timer firing at another point fails here rather than moving the cut.
+lost_after_cut(Base, Cut, Counts) ->
+    Proxy = ram(Base, Cut),
+    Pid = volume(Proxy, Base),
+    Answered = try workload(Pid, Proxy) catch error:_Ended -> cut end,
+    ?assert(Counts =:= any orelse Answered =:= Counts, {Cut, Answered, Counts}),
+    receive {'EXIT', Pid, _} -> ok after 0 -> finish(Pid) end,
+    {Medium, Cut, _} = ram_final(Proxy),
+    ?assertEqual({Cut, pass}, {Cut, erx_crash_run:fscked(sector_read(Medium), sectors(Medium))}),
+    {ok, Findings, _Repair} = erx_fat_check:check(sector_read(Medium), sectors(Medium)),
+    length([Head || {lost_chain, Head, 1, _Fate} <- Findings]).
+
+sector_read(Medium) -> fun(Lba) -> {ok, binary:part(Medium, Lba * ?SECTOR, ?SECTOR)} end.
+
+%% A 300 MiB FAT32 volume of 4 KiB clusters, as newfs_msdos lays it out, the least
+%% FAT32 takes with them by a margin.
+stick() ->
+    Sectors = 614400,
+    {ok, Layout} = erx_fat_format:layout(#{time => {0, 0}, fat_type => 32, cluster => {b, 4096}}, Sectors),
+    Formatted = erx_fat_format:extent(Layout),
+    iolist_to_binary([[erx_fat_format:sector(Layout, N) || N <- lists:seq(0, Formatted - 1)],
+                      binary:copy(<<0>>, (Sectors - Formatted) * ?SECTOR)]).
+
+%% The workload, sio.erl's phases in order, and the counts of writes the window had
+%% applied when the small files' phase began (small) and when the last batch of
+%% removals began (last_batch).
+workload(Pid, Proxy) ->
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    large_files(Pid, Root),
+    {_, Small} = counts(Proxy),
+    {ok, dir, Dir} = erx_media_volume:mkdir(Pid, Root, <<"small">>),
+    small_files(Pid, Dir),
+    {_, Last} = counts(Proxy),
+    [removed_by_name(Pid, Dir, Seed) || Seed <- lists:seq(?SMALL_FILES - ?LAST_REMOVALS + 1, ?SMALL_FILES)],
+    #{small => Small, last_batch => Last}.
+
+%% seq.bin, 64 MiB, and rand.bin, 16 MiB, written in 64 KiB pieces; 1000 random
+%% 4 KiB writes into rand.bin, then 200 each followed by an fsync; rand.bin truncated
+%% to 8 MiB by its size and seq.bin to nothing by its open, then given 64 KiB.
+large_files(Pid, Root) ->
+    sequential(Pid, Root, <<"seq.bin">>, 64, 1),
+    sequential(Pid, Root, <<"rand.bin">>, 16, 2),
+    {ok, file, R} = erx_media_volume:walk(Pid, Root, <<"rand.bin">>),
+    Rand = random_writes(Pid, R, 1000, none, rand:seed_s(exsss, 11)),
+    ok = erx_media_volume:fsync(Pid),
+    _ = random_writes(Pid, R, 200, each, Rand),
+    ok = erx_media_volume:truncate(Pid, R, 8 bsl 20),
+    ok = erx_media_volume:forget(Pid, R),
+    {ok, file, S} = erx_media_volume:create(Pid, Root, <<"seq.bin">>, truncate),
+    {ok, 65536} = erx_media_volume:write(Pid, S, 0, piece(3)),
+    ok = erx_media_volume:forget(Pid, S),
+    ok = erx_media_volume:fsync(Pid).
+
+%% The small files created, each read back through a fid of its own, and all but
+%% the last batch's removed by name, with an fsync where the board's 5 s batch timer
+%% committed: after every 70 creates (13.5 a second) and once the removals' first
+%% timer fired, 5 s into the board's 7.04 s of 200 removals, which leaves
+%% ?LAST_REMOVALS to the last batch.
+small_files(Pid, Dir) ->
+    Seeds = lists:seq(1, ?SMALL_FILES),
+    lists:foreach(fun(Seed) -> small_file(Pid, Dir, Seed), synced_every(Pid, 70, Seed) end, Seeds),
+    lists:foreach(fun(Seed) ->
+                          {ok, file, F} = erx_media_volume:walk(Pid, Dir, integer_to_binary(Seed)),
+                          ?assertEqual({ok, pattern(?SMALL_BYTES, Seed)}, read(Pid, F, 0, 65536)),
+                          ok = erx_media_volume:forget(Pid, F)
+                  end, Seeds),
+    [removed_by_name(Pid, Dir, Seed) || Seed <- lists:seq(1, ?SMALL_FILES - ?LAST_REMOVALS)],
+    ok = erx_media_volume:fsync(Pid).
+
+synced_every(Pid, N, Seed) when Seed rem N =:= 0 -> ok = erx_media_volume:fsync(Pid);
+synced_every(_Pid, _N, _Seed) -> ok.
+
+%% A file of MiB mebibytes written in 64 KiB pieces, then an fsync.
+sequential(Pid, Dir, Name, MiB, Seed) ->
+    {ok, file, F} = erx_media_volume:create(Pid, Dir, Name, truncate),
+    [{ok, 65536} = erx_media_volume:write(Pid, F, I * 65536, piece(Seed * 100000 + I)) || I <- lists:seq(0, MiB * 16 - 1)],
+    ok = erx_media_volume:fsync(Pid),
+    ok = erx_media_volume:forget(Pid, F).
+
+%% Ops 4 KiB writes at random blocks of rand.bin's 16 MiB, each followed by an fsync
+%% (each) or none; the random state after them.
+random_writes(_Pid, _F, 0, _Fsync, Rand) -> Rand;
+random_writes(Pid, F, Ops, Fsync, Rand) ->
+    {Block, Next} = rand:uniform_s(4096, Rand),
+    {ok, 4096} = erx_media_volume:write(Pid, F, (Block - 1) * 4096, binary:part(piece(Ops), 0, 4096)),
+    Fsync =:= each andalso (ok = erx_media_volume:fsync(Pid)),
+    random_writes(Pid, F, Ops - 1, Fsync, Next).
+
+%% 64 KiB of Seed's pattern.
+piece(Seed) -> binary:copy(<<Seed:32>>, 16384).

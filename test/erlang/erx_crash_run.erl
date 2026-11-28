@@ -28,7 +28,7 @@
 
 -module(erx_crash_run).
 
--export([run/1, record/2, tree/2, moments/3, judged/2, write_failure/3, replay/2, format/1]).
+-export([run/1, record/2, tree/2, moments/3, judged/2, fscked/2, write_failure/3, replay/2, format/1]).
 
 -define(SECTOR, 512).
 -define(STATE_DEADLINE_MS, 60000).
@@ -181,6 +181,8 @@ mounted(Fat, Read, Sectors, Moments) ->
             {fail, ownership, Other}
     end.
 
+%% Whether erx_fat_check finds, on the volume Read reads, only what a cut may leave:
+%% `pass`, or {fail, fsck, Why}.
 fscked(Read, Sectors) ->
     case erx_fat_check:check(Read, Sectors) of
         {ok, Findings, _Repair} ->
