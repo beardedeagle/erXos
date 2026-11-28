@@ -1049,10 +1049,11 @@ alone:
    ([design-storage.md](design-storage.md#removable-media-fat)).
 
 **A dirty flag with nothing behind it.** When `dirty` is the only
-condition of 4 that fails, the volume's process runs the FAT checker in
-its first-finding mode before deciding
-([design-fsck-fat.md](design-fsck-fat.md#clearing-the-flag-at-mount)).
-If it finds nothing but the dirty mark, the process writes entry 1's
+condition of 4 that fails, the FAT checker runs in its first-finding
+mode before the volume decides, in the check's own process
+([Time and memory](#time-and-memory);
+[design-fsck-fat.md](design-fsck-fat.md#clearing-the-flag-at-mount)).
+If it finds nothing but the dirty mark, the volume's process writes entry 1's
 clean value, in the other FATs first and the first FAT last, flushes,
 and mounts the volume `rw`. Any other finding, a bound, or a read, write
 or flush that fails leaves it read-only `dirty`, with nothing more
@@ -1320,11 +1321,13 @@ Two things finish volumes:
      is reachable: a request that commits, a change that met `full` or
      a growth between two parts, ends the `gen_server` callback it runs
      in right after the commit and goes on in the next one, through
-     `gen_server`'s `continue`, carrying only its caller and the byte it
-     reached, so no callback frame, exception handler or `gen_server`
-     loop still holds the state the commit started from while the next
-     batch fills (`handle_msg/3` keeps a callback's entry state until
-     the callback returns, `gen_server.erl:2502`). `gen_server` runs a
+     `gen_server`'s `continue`, carrying its caller, its request and the
+     byte it reached, so no callback frame, exception handler or
+     `gen_server` loop still holds the state the commit started from
+     while the next batch fills (`handle_msg/3` keeps a callback's
+     entry state until the callback returns, `gen_server.erl:2502`),
+     while `sys` debugging is off: `sys:log` keeps the states it logs,
+     an operator's choice while debugging. `gen_server` runs a
      `continue` before it takes the next message, so the volume still
      answers no other request until that one ends. Each item is charged
      what a collection counts for it at a commit's peak: a FAT entry
@@ -1370,13 +1373,16 @@ Two things finish volumes:
      counted as binaries, and no request bytes. A walk reads its
      directory the same way and keeps only the name it matched, and a
      listing answers one page, at most `media_list_entries` (64) names
-     from an offset, whose names are at most 64 x 765 bytes, 48 KiB, and
-     keeps nothing of the directory once it answers
+     from an offset, and keeps nothing of the directory once it answers
      ([design-storage.md](design-storage.md#removable-media-fat),
-     "Listing"). So a directory request holds at most a sector and a
-     page whatever its directory's size, up to the format's 65,536
-     entries, less than a write's 64 KiB of bytes, and the binaries a
-     request holds live are at
+     "Listing"). A page's terms, an entry's tuple, qid, path, list cell
+     and short name about 21 heap words, are 1,344 words of the request's
+     allowance below; its long names, at most 64 x 765 bytes, 48 KiB,
+     the run of the FAT its reach along the chain holds, 32 KiB, and the
+     sector it reads are binaries, 81 KiB live, less than a write's
+     161 KiB. So a directory request holds at most that whatever its
+     directory's size, up to the format's 65,536 entries, and the
+     binaries a request holds live are at
      most 64 + 1 + 64 + 32 KiB, 161 KiB, counted at 2.16, which passes
      the binary heap's least size, plus the last binary made before the
      next collection, at most the request's 64 KiB: 412 KiB. That leaves
@@ -1400,9 +1406,16 @@ Two things finish volumes:
   ownership check and the dirty flag's first-finding check, run in a
   process of their own, which the volume spawns and links with the
   same spawn options, which reads the medium through the volume's
-  proxy of the window, answers its verdict and the free count, and
-  ends, so its arrays and every heap size they grew end with it and
-  the volume's own process never holds them
+  proxy of the window, answers its verdict and the free count, terms
+  that hold no reference to its arrays, and ends, so its arrays and
+  every heap size they grew end with it and the volume's own process
+  never holds them. The volume traps exits, so it waits for the
+  check's answer or its `'EXIT'`, and a check that ends without
+  answering, at its own bound or a defect, is a finding: the volume
+  mounts read-only, `check`, or `dirty` for the dirty flag's check,
+  and never `rw`. While its check runs, the volume holds only its
+  mount's state, so a mount costs the media domain one check's bound
+  more than the volume's own
   ([design-storage.md](design-storage.md#removable-media-fat), "The
   ownership check"). So
   neither writes that never sync, nor many small writes and names, nor
@@ -1433,17 +1446,32 @@ Two things finish volumes:
   from what the medium holds, as a medium mounts at its next walk
   after its drive process ends, through the same mount, the dirty
   flag's rule included, so a volume ended with unflushed changes comes
-  back writable only when the check at mount finds nothing else. That
-  mount is admitted by the window rule, `erx_ladder:admit/4`
-  ([design-recovery.md](design-recovery.md#restarts-are-paced)), over
-  the volume's ends, at most `media_volume_restarts` (3) in
+  back writable only when the check at mount finds nothing else. The
+  drive process, which mounts a medium's volumes at walks, keeps each
+  volume's history of mounts for as long as its medium is served and
+  admits each mount, the first included, by the window rule,
+  `erx_ladder:admit/4`
+  ([design-recovery.md](design-recovery.md#restarts-are-paced)): at
+  most `media_volume_restarts` (3) mounts in
   `media_volume_restart_window_s` (60), limits of
-  `abi/formats/probe.txt`, which no success clears; a walk the rule
-  refuses answers `eio` and the mount waits until the oldest end leaves
-  the window. So a volume whose content ends it at every mount costs at
-  most three mounts a minute and stays `none failed` between them, and
-  one that ended for a defect that does not recur comes back at the
-  next walk, never needing the medium taken out.
+  `abi/formats/probe.txt`, counting every mount it starts, which no
+  success clears. A walk the rule refuses answers `eio`, starts
+  nothing and is not counted, so a client that keeps walking does not
+  keep the volume down; the mount waits for the first walk after the
+  oldest mount leaves the window. So a volume whose content ends it at
+  every mount costs at most three mounts a minute and stays `none
+  failed` between them, and one that ended for a defect that does not
+  recur comes back at the next walk, never needing the medium taken
+  out.
+
+  A remount never races the ended volume's writes: a volume calls its
+  window synchronously and, with its queue off its heap, collects and
+  crashes only while it runs, between a window answer and its next
+  request, so a volume that crashes or passes its bound has no window
+  request outstanding. The one other end of a volume's process, its
+  supervisor's, ends every volume of the medium, whose next mount
+  follows the window's end as a removal's does. A test that kills a
+  volume process kills it with no window request held.
 
   The bound does not cover all a volume makes the runtime hold: a heap
   is checked only at its collections, so it may pass the bound between
@@ -1538,7 +1566,7 @@ parser reads both:
 | `table` | `mbr`, `gpt`, `none` or `refused FINDING`; `mbr` with one volume, `s1`, over the medium whole is an MBR that lists no entry |
 | `sN` | volume N's format, a name of the probe's table or `unknown`; `extended` for an MBR's extended entry |
 | `sN_mount` | one of three outcomes: `rw`; `ro`, with the reason on `sN_ro_reason`; or `none REASON`, no files: `format` for a format not served, FAT12 among them, `unknown`, `extended`, `flush` with the flush's answer, `raw` while `sN.data` or `data` is open for writing, or `failed` with why the volume ended |
-| `sN_ro_reason` | a read-only volume's alone: the writable rule's first condition that does not hold, as one plain line: `erXos does not write NAME` (`format`), `a NAME signature is also on the volume` (`also`), `the medium cannot flush` (`flush`), `the FAT's dirty flag is set` (`dirty`), `the FAT's hard-error flag is set` (`hard error`), `the volume's FATs are not mirrored` (`mirror`), `the volume has more clusters than the ownership check holds` (`too large`) or `a cluster is reached twice, a chain reaches a free cluster, or a directory's .. does not name its parent` (`tree`); the volume's mount logs the same line |
+| `sN_ro_reason` | a read-only volume's alone: the writable rule's first condition that does not hold, as one plain line: `erXos does not write NAME` (`format`), `a NAME signature is also on the volume` (`also`), `the medium cannot flush` (`flush`), `the FAT's dirty flag is set` (`dirty`), `the FAT's hard-error flag is set` (`hard error`), `the volume's FATs are not mirrored` (`mirror`), `the volume has more clusters than the ownership check holds` (`too large`), `the check at mount ended without an answer` (`check`) or `a cluster is reached twice, a chain reaches a free cluster, or a directory's .. does not name its parent` (`tree`); the volume's mount logs the same line |
 | `sN_sectors` | its length |
 | `sN_fat` | FAT's type, `12`, `16` or `32` |
 | `sN_label`, `sN_serial` | the volume's label and serial number, or a GPT entry's name and unique GUID, as the medium gives them |
@@ -2107,7 +2135,7 @@ so a pass shows the code under test ran.
 | littlefs's signature over volumes the tree's littlefs writes with its data partition's configuration: freshly formatted, after many commits, after compactions of the root pair that leave its current superblock in block 1, and cut mid-commit and mounted again, each named by the probe and refused `none format` | the signature read in block 0 alone, so the compacted volume is `unknown` |
 | the writable rule over every combination of format, written formats also found, flush answer, dirty flag, hard-error flag, FAT32's mirroring, cluster count and ownership check (its own cases are the storage design's) | the `also` condition removed, so the doubly formatted volume mounts writable; every flush answer but `ok` taken as `enotsup`; the hard-error, mirroring, cluster-count and ownership conditions each removed, so a volume that fails one mounts writable |
 | a selected format whose mount fails: the FAT32 volume holding EROFS's magic is `none failed` and nothing is written | a fall-through to the next format found, which mounts it as FAT |
-| the drive process and the media tree, under `erx_media_sup` against a fake drive grant and window: a medium's mount, a listing, a read; the window's end, after which an open fid answers `eio` and `diskN` lists `status` and `ctl`; a new window, mounted at the next walk; a volume process killed, the others still served, its `sN` answering `eio` with `sN_mount none failed` until the next walk into `sN` mounts it again, and an open fid on it answering `eio` after that mount; a volume past its memory bound, which mounts again the same way; a volume killed at each of four mounts within `media_volume_restart_window_s`, whose fourth walk answers `eio` and mounts nothing until the first end leaves the window; the drive process killed with a write outstanding, after which the next walk mounts the medium afresh and the outstanding write is answered before the new mount's first read | the drive process not monitoring the window, so the open fid reads after the end; a volume process started as a permanent child, so the kill restarts it before any walk; the window rule skipped, so the fourth walk mounts; `max_heap_size` given `media_volume_bytes` as words unconverted, so a volume eight times its allowance is not ended; the grant answering the old window again without its restart, so the old write reaches the window after the new mount's read |
+| the drive process and the media tree, under `erx_media_sup` against a fake drive grant and window: a medium's mount, a listing, a read; the window's end, after which an open fid answers `eio` and `diskN` lists `status` and `ctl`; a new window, mounted at the next walk; a volume process killed, the others still served, its `sN` answering `eio` with `sN_mount none failed` until the next walk into `sN` mounts it again, and an open fid on it answering `eio` after that mount; a volume past its memory bound, which mounts again the same way; a volume killed at each of its three mounts within `media_volume_restart_window_s`, whose next walk answers `eio` and mounts nothing until the first mount leaves the window, however often it is walked meanwhile; the drive process killed with a write outstanding, after which the next walk mounts the medium afresh and the outstanding write is answered before the new mount's first read | the drive process not monitoring the window, so the open fid reads after the end; a volume process started as a permanent child, so the kill restarts it before any walk; the window rule skipped, so the fourth mount starts; a refused walk counted, so walks keep the volume down past the window; `max_heap_size` given `media_volume_bytes` as words unconverted, so a volume eight times its allowance is not ended; the grant answering the old window again without its restart, so the old write reaches the window after the new mount's read |
 | the drive grant's occupant, over `erx_blk_drive:step/2` by name: a place with no occupant drops a serve; a function that occupied a place and ended before its serve leaves it free, its late serve dropped and the next function's `occupy/2` answered `ok`; a block grant occupied by its device process takes that process's serve of a second window, under a fresh reference, after its first window ended, and takes it before that end is seen, its held asks answered from the second window | the clause that lets a grant with no occupant take any serve restored, so the late serve lands and the next `occupy/2` answers `taken`; a block grant's occupation freed at its window's end, so the second serve is dropped and the disk is never mounted again |
 | the drive mint and facet, `erx_blk_drive:start_mint/1` and `erx_blk_drive_facet`, over fake grants in one domain and a grantee stand-in: a mint for a recorded drive answers a facet whose `window` reaches that drive's grant and answers a proxy of its window, through which the stand-in reads and writes the fake window; a request other than `window` refused `badarg` with nothing reaching the grant; a mint for a drive the records do not name refused; a block drive's grant ended and started again, after which the facet's next `window` reaches the new grant; while none runs, `no_medium` | the facet keeping the grant's pid from its mint, so after the restart every ask answers `failed`; the facet forwarding every request, so `{occupy, Pid}` reaches the grant; the mint taking any number, so a drive of another domain is minted |
 | the window proxy, `erx_blk_drive_proxy`, over a fake window that holds its answers and a grantee stand-in: nine reads sent at once, eight reaching the window and the ninth answered `busy` without reaching it; a request from a second stand-in domain, and one past `max_request`, dropped and counted; a call naming no window request answered `einval`; a window whose `info` names 128 sectors answered a `max_sectors` below it, a write of which reaches the window, even from the longest caller names, while a window naming 32 keeps them; a flood past the share pausing the proxy until the period turns, with the account's spent count past the share by at most one step; the window's end ending the proxy; the facet's end ending it with the window running; a second `window` ask ending the first proxy before the second starts | the facet answering the grant's `{ok, Window}` unchanged, so the ninth read reaches the window and is not refused `busy`; the clamp written as a `max`, so `info` answers the window's 128 sectors; the clamp leaving no room for the envelope, so a write from the longest caller names passes `max_request`; the proxy forwarding without charging the account, so the flood is never paused; the facet starting the next proxy without ending the one it has, so the first proxy still forwards after the second ask |

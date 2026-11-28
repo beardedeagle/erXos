@@ -413,3 +413,9 @@ of its run) are in the full list as it stood before it was grouped,
   hold, calls `erx_facet:serve/2`, a `persistent_term:put/2` that makes every process scan for the old term's
   literals; measure the cost of one put on the Pi 4 with the system domain's processes running.
 * **[Low] bench, fs cells read through the host's page cache and share code with blk** (`tools/erx bench fs`): `seq-read` re-reads one 1 MiB file, and the QEMU drive sets no `cache=`, so after the first sample the reads come from the host's memory; the report does not record the cache mode. Settled by a run with `cache=none` beside the default. `Erx::FsBench` and `Erx::BlkBench` (and `erx_fs_bench`, `erx_blk_bench`) repeat the report shape, the load exchanges, `figures` and the cell record; a shared helper in `BenchGuest` and `erx_bench_hist` removes the copies. The mount-time and checkpoint-cost rows of the Performance section need the volume's own process and are measured in F25.
+* A FAT listing's pages each reach along the directory's chain from its
+  first cluster ([design-storage.md](design-storage.md#removable-media-fat),
+  "Listing"), so listing a directory of n names reads the FAT in
+  proportion to n squared over `media_list_entries`; measure the time to
+  list 65,536 names of 512-byte clusters over USB, and keep a chain
+  position in the handle only if it is slow.
