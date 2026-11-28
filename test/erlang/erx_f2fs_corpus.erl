@@ -18,15 +18,24 @@ hostile file costs at most the encoded file and its base64-decoded copy,
 twice the image it claims to be (its chunks and their concatenation), and
 for the zstd form the window its frame declares, which zstd caps at
 128 MiB.
+
+verdict/2 judges a corpus image by the verdict table of "Corpora", from
+Linux's observation of it, made in a hostile-image guest, and erXos's,
+made on the host. fsck.f2fs's observation is no argument of it: it
+decides nothing about erXos's verdict and excuses nothing, so it is kept
+apart in the corpus results and never reaches the judge.
 """.
 
--export([pins/1, fetched/2, image/2, metadata/1]).
--export_type([pin/0]).
+-export([pins/1, fetched/2, image/2, metadata/1, verdict/2, compared/2]).
+-export_type([pin/0, linux/0, erxos/0, verdict/0]).
 
 -define(PROGRAM_BYTES, 1 bsl 20).
 -define(ENCODED_BYTES, 32 bsl 20).
 -define(BLOCK, 4096).
 -define(BLOCKS_PER_SEG, 512).
+%% A failure that names the structure it broke a rule of, and the rule.
+-define(NAMES_A_RULE(Failure),
+        (is_tuple(Failure) andalso tuple_size(Failure) =:= 2 andalso is_atom(element(1, Failure)))).
 
 -doc """
 A corpus image's pin: its deps.lock source id, the form of the file that
@@ -34,6 +43,30 @@ encodes it, the file's name, and the decoded image's size and SHA-256 (hex).
 """.
 -type pin() :: #{id := string(), form := syzkaller | fuchsia, filename := string(),
                  bytes := pos_integer(), sha256 := binary()}.
+-doc """
+Linux's observation of an image, made in a hostile-image guest: its
+ro,norecovery mount listed, with the listing; mounted, but its tree's
+record failed; its mount refused; or the guest's batch ended during the
+image, at its deadline (ended_timed_out) or with a kernel that stopped
+(ended_failed).
+""".
+-type linux() :: {mounted, erx_f2fs_listing:listing()} | unlisted | refused | ended_timed_out | ended_failed.
+-doc """
+erXos's observation of an image, made on the host: its mount, read-write
+or read-only, with its listing, or the mount's failure.
+""".
+-type erxos() :: {mounted, erx_f2fs_listing:listing()} | {refused, term()}.
+-doc "A path whose entries differ, with Linux's side and erXos's, as erx_f2fs_listing:diff/2 states it.".
+-type difference() :: {[binary()], term(), term()}.
+-doc """
+A verdict: passed, with the differences an erXos error excused; passed on
+erXos's own rows alone, Linux's end recorded as a Linux finding; or
+failed, with the row it broke.
+""".
+-type verdict() :: {pass, [difference()]} | {linux_finding, ended_timed_out | ended_failed} |
+                   {fail, {refusal_names_no_rule, term()} | {refusal_linux_makes, term()} |
+                          linux_refuses_erxos_mounts | linux_listed_nothing |
+                          {differences, [difference()]}}.
 
 -doc """
 The F2FS corpus images that deps.lock, at Lock, pins, in its order: every
@@ -112,6 +145,78 @@ pack(#{cp_payload := PayloadBlocks} = Super, Image, Start) ->
 %% A copy, so that what metadata/1 answers does not keep the image alive.
 block(Image, Address) ->
     binary:copy(binary:part(Image, Address * ?BLOCK, ?BLOCK)).
+
+-doc """
+The verdict on one image of the fixed corpora, from Linux's observation
+and erXos's (docs/design-f2fs.md, "Corpora", the verdict table). An erXos
+refusal must name a structure and a rule; when Linux mounted the image,
+it must also be a rule Linux does not apply (rule_linux_lacks/1), and any
+other refusal fails, a bug until explained. An image Linux refuses and
+erXos mounts fails. When both mount it, the listings must agree but for
+what compared/2 excuses. When the guest's batch ended during the image,
+only erXos's own rows are judged, and Linux's end is the finding.
+""".
+-spec verdict(linux(), erxos()) -> verdict().
+verdict(_Linux, {refused, Failure}) when not ?NAMES_A_RULE(Failure) ->
+    {fail, {refusal_names_no_rule, Failure}};
+verdict(Ended, _Erxos) when Ended =:= ended_timed_out; Ended =:= ended_failed ->
+    {linux_finding, Ended};
+verdict(refused, {refused, _Failure}) ->
+    {pass, []};
+verdict(refused, {mounted, _Listing}) ->
+    {fail, linux_refuses_erxos_mounts};
+verdict(unlisted, {refused, Failure}) ->
+    linux_mounted_erxos_refused(Failure);
+verdict({mounted, _Listing}, {refused, Failure}) ->
+    linux_mounted_erxos_refused(Failure);
+verdict(unlisted, {mounted, _Listing}) ->
+    {fail, linux_listed_nothing};
+verdict({mounted, Linux}, {mounted, Erxos}) ->
+    case compared(Linux, Erxos) of
+        {[], Excused} -> {pass, Excused};
+        {Failing, _Excused} -> {fail, {differences, Failing}}
+    end.
+
+linux_mounted_erxos_refused(Failure) ->
+    case rule_linux_lacks(Failure) of
+        true -> {pass, []};
+        false -> {fail, {refusal_linux_makes, Failure}}
+    end.
+
+-doc """
+Linux's listing and erXos's of one tree compared by erx_f2fs_listing:diff/2:
+the differences that fail, and those excused. A difference is excused only
+at or beneath a path erXos answers with an error naming a rule Linux does
+not apply, so such an error excuses its own entry and what lies beneath
+it, never a sibling, a parent or any other entry, and every other
+difference fails. A path is a list of names, so beneath is a prefix of
+whole names.
+""".
+-spec compared(erx_f2fs_listing:listing(), erx_f2fs_listing:listing()) ->
+          {Failing :: [difference()], Excused :: [difference()]}.
+compared(Linux, Erxos) ->
+    Excusing = [Path || {Path, {error, Failure}} <- Erxos, rule_linux_lacks(Failure)],
+    Beneath = fun({Path, _, _}) -> lists:any(fun(Root) -> lists:prefix(Root, Path) end, Excusing) end,
+    {Excused, Failing} = lists:partition(Beneath, erx_f2fs_listing:diff(Linux, Erxos)),
+    {Failing, Excused}.
+
+%% The rules of erXos's that Linux does not apply, the one list of what may
+%% excuse a refusal or an entry (docs/design-f2fs.md, "Corpora"): a feature
+%% or checkpoint flag outside R or W, but for ERROR, which Linux refuses too
+%% ([F 55]); a geometry rule of "Scope: features
+%% and forms", a block other than 4096 bytes, a segment other than 512
+%% blocks or a device list; and the bounds "Reading the medium" adds to
+%% Linux's, the version bitmaps' room, i_namelen against its field, an
+%% inline file's i_size against its inline area, and a dentry's name
+%% holding a / or NUL byte or longer than 255 bytes.
+rule_linux_lacks({superblock, {features, _Bits}}) -> true;
+rule_linux_lacks({checkpoint, {flags, Bits}}) -> Bits -- [error] =/= [];
+rule_linux_lacks({superblock, Rule}) -> lists:member(Rule, [log_blocksize, log_blocks_per_seg, device_list]);
+rule_linux_lacks({checkpoint, bitmap_room}) -> true;
+rule_linux_lacks({inode, Rule}) -> lists:member(Rule, [namelen, inline_data]);
+rule_linux_lacks({Structure, Rule}) when Structure =:= dentry_block; Structure =:= inline_dentries ->
+    lists:member(Rule, [name, name_len]);
+rule_linux_lacks(_Failure) -> false.
 
 encoded_bound(syzkaller) -> ?PROGRAM_BYTES;
 encoded_bound(fuchsia) -> ?ENCODED_BYTES.

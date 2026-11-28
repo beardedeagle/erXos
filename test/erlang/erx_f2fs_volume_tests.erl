@@ -10,13 +10,16 @@
 %% each file's contents and
 %% symlink targets; each callback's refusal; erofs for every mutation; the
 %% mount's refusals; and the cache's bound over a whole tree's reads.
-%% oracle_images/1 and oracle_compare/1 give the F2FS oracle guest's test
-%% (test/host/f2fs_oracle_guest_test.rb) the corpus images, and compare
-%% Linux's listing of each with erXos's through erx_f2fs_listing:diff/2.
+%% oracle_images/1 gives the F2FS oracle guest's test
+%% (test/host/f2fs_oracle_guest_test.rb) the corpus images, and
+%% oracle_verdicts/1 judges Linux's observation of each against erXos's by
+%% erx_f2fs_corpus:verdict/2; oracle_compare/1 compares Linux's listing of
+%% each image erXos wrote with erXos's through erx_f2fs_corpus:compared/2.
 
 -module(erx_f2fs_volume_tests).
 
--export([oracle_images/1, oracle_written/1, oracle_compare/1, oracle_churn_seed/1, oracle_churn_facts/1]).
+-export([oracle_images/1, oracle_written/1, oracle_compare/1, oracle_verdicts/1, oracle_churn_seed/1,
+         oracle_churn_facts/1]).
 %% A volume on a fresh medium and its reader, for the reference model's
 %% agreement test (erx_f2fs_model_tests).
 -export([fresh/0, start_on/2, root_of/1, stop/1, volume_reader/1]).
@@ -237,18 +240,14 @@ folded(Volume, Handle, Offset, Fun, Acc) ->
 
 %% The tree through erx_f2fs_core alone, every block read straight from
 %% Image: no window, no cache and no volume process. A check of the medium
-%% that fails answers eio, as the volume does, an encrypted directory's
-%% names among them. Its fold covers a file's first ?FOLD_BYTES, or its
-%% first FoldBytes.
+%% that fails answers the core's failure, the structure and the rule it
+%% broke, where the volume answers eio, so a comparison can tell which
+%% rule refused an entry (an encrypted directory's names among them). Its
+%% fold covers a file's first ?FOLD_BYTES, or its first FoldBytes.
 core_reader(Image, Volume) -> core_reader(Image, Volume, ?FOLD_BYTES).
 
 core_reader(Image, #{superblock := #{root_ino := Root}} = Volume, FoldBytes) ->
-    Run = fun(Step) ->
-                  case direct(Image, Step) of
-                      {error, _Failure} -> {error, eio};
-                      Answer -> Answer
-                  end
-          end,
+    Run = fun(Step) -> direct(Image, Step) end,
     Inode = fun(Nid) -> Run(fun(Blocks) -> erx_f2fs_core:inode(Volume, Nid, Blocks) end) end,
     Memo = ets:new(core_paths, [set, private]),
     Child = fun(Nid, Name) ->
@@ -321,7 +320,9 @@ tree(Image) ->
     case mounted(Image) of
         {ok, Mounted} ->
             {Volume, Device} = start(Image),
-            Expected = erx_f2fs_listing:of_tree(core_reader(Image, Mounted)),
+            %% The volume answers eio where the core names the rule a read broke.
+            Expected = [{Path, case Entry of {error, _} -> {error, eio}; _ -> Entry end}
+                        || {Path, Entry} <- erx_f2fs_listing:of_tree(core_reader(Image, Mounted))],
             Got = erx_f2fs_listing:of_tree(volume_reader(Volume)),
             ?assertEqual([], erx_f2fs_listing:diff(Expected, Got)),
             ?assertEqual(length(Expected), length(Got)),
@@ -629,16 +630,13 @@ nat_on(Image, #{superblock := Super, checkpoint := Header, nat := Journal}) ->
 
 %% oracle_compare([Directory, HashedBytes]) compares, for each image
 %% Directory holds as NAME.img that erx_f2fs_mount mounts, Linux's listing
-%% with erXos's listing of the whole
-%% tree, each file's first HashedBytes hashed. Linux's listing is read from
+%% with erXos's listing of the whole tree, each file's first HashedBytes
+%% hashed, by erx_f2fs_corpus:compared/2. Linux's listing is read from
 %% NAME.linux, the guest's record, which the host writes only for an image
 %% Linux mounted and listed. Writes to Directory the names compared
 %% (compared.txt), a line per difference or per image Linux did not list or
-%% whose record is refused (differences.txt), and a line per difference not
-%% compared (uncompared.txt): each beneath, or at, a path other than the root
-%% where Linux states a directory and erXos answers an error (an encrypted
-%% directory, which erXos does not read). An error at the root, or at a name
-%% Linux states as anything but a directory, is a difference.
+%% whose record is refused (differences.txt), and a line per difference
+%% compared/2 excuses (uncompared.txt).
 oracle_compare([Directory, HashedBytes]) ->
     Images = [{filename:basename(Path, ".img"), Image}
               || Path <- lists:sort(filelib:wildcard(filename:join(Directory, "*.img"))),
@@ -656,10 +654,7 @@ oracle_compared(Name, ErxosReader, {ok, Record}) ->
         {ok, LinuxReader} ->
             Erxos = erx_f2fs_listing:of_tree(ErxosReader),
             Linux = erx_f2fs_listing:of_tree(LinuxReader),
-            Directories = #{Path => true || {Path, #{kind := directory}} <- Linux},
-            Refused = [Path || {Path, {error, _}} <- Erxos, Path =/= [], is_map_key(Path, Directories)],
-            Beneath = fun({Path, _, _}) -> lists:any(fun(Root) -> lists:prefix(Root, Path) end, Refused) end,
-            {Uncompared, Differences} = lists:partition(Beneath, erx_f2fs_listing:diff(Linux, Erxos)),
+            {Differences, Uncompared} = erx_f2fs_corpus:compared(Linux, Erxos),
             {Name, [oracle_line(Name, Entry) || Entry <- Differences],
              [oracle_line(Name, Entry) || Entry <- Uncompared]};
         {error, Reason} ->
@@ -670,6 +665,64 @@ oracle_compared(Name, _ErxosReader, {error, enoent}) ->
 
 oracle_line(Name, {Path, Linux, Erxos}) ->
     io_lib:format("~s: ~0p: Linux ~0p, erXos ~0p~n", [Name, Path, Linux, Erxos]).
+
+%% oracle_verdicts([Directory, HashedBytes]) judges each image Directory
+%% holds as NAME.img by erx_f2fs_corpus:verdict/2, from Linux's observation
+%% of it in a hostile-image guest and erXos's on the host. Linux's is
+%% NAME.observed, one word the host writes (mounted, unlisted, refused,
+%% ended_timed_out or ended_failed), with the guest's record in NAME.linux
+%% when it is mounted.
+%% erXos's is erx_f2fs_mount's mount of the image and, when it mounts, its
+%% whole tree listed through the core, each file's first HashedBytes
+%% hashed. Writes to Directory a line per image with both observations and
+%% the verdict (verdicts.txt), the lines of the images that fail, an image
+%% Linux never observed among them (failures.txt), and the lines of the
+%% images whose batch ended during them, Linux's findings (findings.txt).
+oracle_verdicts([Directory, HashedBytes]) ->
+    Judged = [oracle_judged(filename:rootname(Path), list_to_integer(HashedBytes))
+              || Path <- lists:sort(filelib:wildcard(filename:join(Directory, "*.img")))],
+    Write = fun(File, Lines) -> ok = file:write_file(filename:join(Directory, File), Lines) end,
+    Line = fun({Name, Linux, Erxos, Verdict}) ->
+                   io_lib:format("~s: Linux ~0p, erXos ~0p: ~0p~n", [Name, Linux, Erxos, Verdict])
+           end,
+    Write("verdicts.txt", [Line(J) || J <- Judged]),
+    Write("failures.txt", [Line(J) || {_, _, _, {fail, _}} = J <- Judged]),
+    Write("findings.txt", [Line(J) || {_, _, _, {linux_finding, _}} = J <- Judged]).
+
+%% One image's name, its observations, each cut to its kind for the line,
+%% and its verdict.
+oracle_judged(Base, HashedBytes) ->
+    {ok, Image} = file:read_file(Base ++ ".img"),
+    {Erxos, ErxosKind} = case mounted(Image) of
+                             {ok, Mounted} ->
+                                 {{mounted, erx_f2fs_listing:of_tree(core_reader(Image, Mounted, HashedBytes))},
+                                  mounted};
+                             {error, Failure} ->
+                                 {{refused, Failure}, {refused, Failure}}
+                         end,
+    {LinuxKind, Verdict} = case oracle_observed(Base) of
+                               {mounted, {error, Reason}} -> {mounted, {fail, {linux_record_refused, Reason}}};
+                               {mounted, {ok, Reader}} ->
+                                   {mounted, erx_f2fs_corpus:verdict({mounted, erx_f2fs_listing:of_tree(Reader)}, Erxos)};
+                               unobserved -> {unobserved, {fail, linux_did_not_observe_it}};
+                               Linux -> {Linux, erx_f2fs_corpus:verdict(Linux, Erxos)}
+                           end,
+    {filename:basename(Base), LinuxKind, ErxosKind, Verdict}.
+
+%% Linux's observation of the image at Base, as the host wrote it: a mount
+%% with the reader of its record, unlisted, refused or ended; unobserved
+%% when the host wrote none or a word of no known form.
+oracle_observed(Base) ->
+    case file:read_file(Base ++ ".observed") of
+        {ok, <<"mounted">>} ->
+            {ok, Record} = file:read_file(Base ++ ".linux"),
+            {mounted, erx_f2fs_listing:record_reader(Record)};
+        {ok, <<"unlisted">>} -> unlisted;
+        {ok, <<"refused">>} -> refused;
+        {ok, <<"ended_timed_out">>} -> ended_timed_out;
+        {ok, <<"ended_failed">>} -> ended_failed;
+        _None -> unobserved
+    end.
 
 %%% Read-write volumes
 

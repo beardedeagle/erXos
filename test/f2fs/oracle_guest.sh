@@ -65,11 +65,12 @@ record() {
 	done
 }
 
-# examine NAME DEVICE: fsck.f2fs's full check, answering no to every question, then an
+# examine NAME DEVICE: fsck.f2fs's full check, answering no to every question, within 60 s
+# (a status of 124 or 137 past it), then an
 # ro,norecovery mount, the mounted tree's record and the kernel's messages, the
 # unmount's among them.
 examine() {
-	yes n 2>/dev/null | "$sbin/fsck.f2fs" -f --dry-run "$2" 2>&1 | out fsck "$1"
+	yes n 2>/dev/null | timeout -k 5 60 "$sbin/fsck.f2fs" -f --dry-run "$2" 2>&1 | out fsck "$1"
 	status fsck "$1" "${PIPESTATUS[1]}"
 	mount -t f2fs -o ro,norecovery "$2" /mnt/f2fs 2>&1 | out mount "$1"
 	mounted=${PIPESTATUS[0]}

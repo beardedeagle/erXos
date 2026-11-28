@@ -7,6 +7,7 @@ require 'fileutils'
 require 'stringio'
 require 'zlib'
 require_relative 'error'
+require_relative 'json_input'
 require_relative 'line_escape'
 require_relative 'output_directory'
 require_relative 'platform'
@@ -67,6 +68,8 @@ module Erx
     CHURN_SECONDS = 120
     # The serial log read, at most: a 1 GiB probe's gzipped image is about 1.5 MiB of lines.
     SERIAL_BYTES = 64 << 20
+    # A QEMU report read back after a boot ended, at most.
+    REPORT_BYTES = 1 << 20
     # A regular file's SHA-256 in a listing covers its first HASHED_BYTES, so a sparse file
     # of many GiB lists in seconds.
     HASHED_BYTES = 64 << 20
@@ -125,6 +128,13 @@ module Erx
     # A batch's lines read: the kernel release, each image's Result, and whether the
     # guest reached its end.
     Batch = Data.define(:kernel, :results, :done)
+    # What the guest printed for an image it never reached.
+    NOTHING = Result.new(outputs: {}.freeze, statuses: {}.freeze)
+    # Linux's observation of one image in a hostile-image guest: :mounted, :unlisted (its
+    # tree's record failed), :refused, or its batch's end during it, :ended_timed_out at
+    # its deadline or :ended_failed with a kernel that stopped; and what the guest printed
+    # for it, fsck.f2fs's output and status among them.
+    Observed = Data.define(:linux, :result)
 
     module_function
 
@@ -206,6 +216,105 @@ module Erx
     # caller owns; answers the Batch read from the serial log and the QEMU report.
     def run(root:, runner:, images:, directory:, probes: [], churns: [], accel: 'hvf')
       names = [*images, *probes, *churns].map(&:name)
+      report = boot(root: root, runner: runner, images: images, directory: directory, probes: probes, churns: churns, accel: accel)
+      [read(serial_log(report.fetch('serial_log')), names: names), report]
+    end
+
+    # Linux's observation of each image, made in hostile-image guests (docs/design-f2fs.md,
+    # "Hostile images"): images, all of foreign origin, are booted in batches, each a fresh
+    # boot from a snapshot of the pinned root disk, its own directory under directory and
+    # discarded after it, so what a crafted image does to Linux or fsck.f2fs reaches only
+    # its own batch's observations. A batch the guest leaves unfinished, at its deadline or
+    # with a kernel that stopped, ends the observation of the image it was examining as
+    # :ended when that image's mount had begun (fsck.f2fs, which the guest bounds by its
+    # own deadline, reported its status) or when it was the batch's first, and the images
+    # after it go to a new batch; otherwise the end may be an earlier image's spent budget
+    # or a stop between images, and the image starts the next batch. Each batch so
+    # observes or ends one image at least. Answers each image's name with its Observed;
+    # refused when a batch ends before the guest reports its kernel, which observes no
+    # image. boot is the one batch's boot, hostile_batch's arguments and answer.
+    def hostile(root:, runner:, images:, directory:, accel: 'hvf', boot: method(:hostile_batch))
+      raise Error, 'f2fs oracle: a hostile-image batch holds foreign images alone' unless images.all? { |image| image.origin == :foreign }
+
+      observed = {}
+      pending = images
+      # Each batch examines one image at least, so there are at most as many as images.
+      (1..).each do |number|
+        break if pending.empty?
+
+        batch, state = boot.call(root: root, runner: runner, images: pending, accel: accel,
+                                 directory: OutputDirectory.fresh(root: root, path: File.join(directory, "batch-#{number}")))
+        booted = pending
+        pending.each do |image|
+          result = batch.results.fetch(image.name, NOTHING)
+          kind = observation(result)
+          observed[image.name] = Observed.new(linux: kind, result: result) if kind
+        end
+        pending = pending.reject { |image| observed.key?(image.name) }
+        next if pending.empty?
+        raise Error, "f2fs oracle: the guest finished its batch without examining #{pending.first.name}" if batch.done
+
+        stopped = batch.results.fetch(pending.first.name, NOTHING)
+        next unless stopped.statuses.key?('fsck') || pending.first == booted.first
+
+        observed[pending.first.name] = Observed.new(linux: :"ended_#{state}", result: stopped)
+        pending = pending.drop(1)
+      end
+      observed
+    end
+
+    # One hostile-image batch: its Batch, read from the serial log whatever ended the boot,
+    # and the QEMU report's state. A boot that ends early or at its deadline raises in
+    # Qemu#run after the report is written, so the report is read back from its
+    # directory, which the caller made empty; any other failure is no observation and
+    # propagates. The batch disk is removed once the boot is over.
+    def hostile_batch(root:, runner:, images:, directory:, accel:, boot: method(:boot))
+      cause = nil
+      report = begin
+        boot.call(root: root, runner: runner, images: images, directory: directory, accel: accel)
+      rescue Error => error
+        cause = error
+        path = File.join(directory, 'qemu', 'report.json')
+        raise unless File.file?(path)
+
+        ended = JsonInput.parse(File.binread(path, REPORT_BYTES + 1), max_bytes: REPORT_BYTES, label: 'QEMU report')
+        raise unless %w[timed_out failed].include?(ended['state']) && ended['serial_log']
+
+        ended
+      ensure
+        FileUtils.rm_f(File.join(directory, 'batch.img'))
+      end
+      finished = report['state'] == 'passed'
+      serial = serial_log(report.fetch('serial_log'))
+      # An unfinished boot's log may end inside a line, which is dropped.
+      serial = serial[0, (serial.rindex("\n") || -1) + 1] unless finished
+      batch = read(serial, names: images.map(&:name), finished: finished)
+      raise Error, "f2fs oracle: the hostile-image guest ended (#{report['state']}) before it reported its kernel: #{cause&.message}" if batch.kernel.nil?
+
+      [batch, report.fetch('state')]
+    end
+
+    # Linux's observation in one image's Result: :mounted with a record, :unlisted when the
+    # mount succeeded and the record did not, :refused, or nil until the guest printed the
+    # image's last step, the kernel's messages. Refused when a status the guest prints
+    # before that step is missing, so a status line the console lost never reads as
+    # another observation.
+    def observation(result)
+      return nil unless result.outputs.key?('dmesg')
+
+      statuses = result.statuses
+      mounted = statuses['mount'] == 0
+      whole = statuses.key?('fsck') && statuses.key?('mount') && statuses.key?('list') == mounted
+      raise Error, "f2fs oracle: the guest printed an image's messages without its statuses: #{statuses.keys.join(', ')}" unless whole
+      return :refused unless mounted
+
+      statuses['list'] == 0 ? :mounted : :unlisted
+    end
+
+    # Writes the batch disk in directory and boots it; answers QEMU's report. Raises when
+    # the boot ends early or passes a deadline.
+    def boot(root:, runner:, images:, directory:, probes: [], churns: [], accel: 'hvf')
+      names = [*images, *probes, *churns].map(&:name)
       raise Error, 'f2fs oracle: a batch names each image, probe and churn once' unless names.uniq.size == names.size
       raise Error, 'f2fs oracle: a batch holds images of one origin' unless images.map(&:origin).uniq.size <= 1
       raise Error, 'f2fs oracle: a churn starts from an image of its batch' unless churns.all? { |churn| images.include?(churn.from) }
@@ -221,13 +330,12 @@ module Erx
       checkpoints = [{ name: 'f2fs-oracle-kernel', pattern: /\Aerx-f2fs: kernel /n, seconds: BOOT_SECONDS },
                      { name: 'f2fs-oracle-done', pattern: /\Aerx-f2fs: done/n,
                        seconds: (IMAGE_SECONDS * names.size) + (CHURN_SECONDS * churns.size) }]
-      report = Qemu.new(root: root, runner: runner).run(
+      Qemu.new(root: root, runner: runner).run(
         platform: Platform.development(root), accel: accel, cpus: CPUS, memory_mib: MEMORY_MIB,
         image: dependencies.fetched_file(KERNEL), initrd: dependencies.fetched_file(INITRD),
         hostlink: QemuPlan::NO_HOSTLINK, command_line: COMMAND_LINE, disks: disks, checkpoints: checkpoints, bios: firmware,
         machine_end: true, directory: File.join(directory, 'qemu')
       )
-      [read(serial_log(report.fetch('serial_log')), names: names), report]
     end
 
     # QEMU's own UEFI firmware for AArch64, beside the qemu-system-aarch64 on PATH.
@@ -255,19 +363,24 @@ module Erx
     # `done`, a name the batch never asked for, a step or status printed twice, and a
     # step whose chunks do not decode to the bytes its size line states, or that has no
     # size line, so a line the console lost or broke never passes as a shorter output.
-    def read(serial, names:)
+    # A boot that did not finish (finished: false) leaves its last step unprinted when its
+    # last guest line is one of that step's chunks: that step alone is left out.
+    def read(serial, names:, finished: true)
       chunks = Hash.new { |hash, key| hash[key] = +'' }
       outputs = Hash.new { |hash, key| hash[key] = {} }
       statuses = Hash.new { |hash, key| hash[key] = {} }
       kernel = nil
       done = false
       asked = ->(name, step, steps) { names.include?(name) && steps.include?(step) }
+      printing = nil
       guest_lines(serial).each do |line|
         refuse(line, 'after the batch ended') if done
+        printing = nil
         case line.delete_prefix(PREFIX).split(/ /, -1)
         in ['kernel', release] if kernel.nil? && release.match?(RELEASE) then kernel = release
         in ['out', name, step, chunk] if asked.(name, step, STEPS) && !outputs[name].key?(step) && chunk.match?(BASE64)
           chunks[[name, step]] << chunk
+          printing = [name, step]
         in ['size', name, step, bytes, sha256] if asked.(name, step, STEPS) && !outputs[name].key?(step) &&
                                                   bytes.match?(/\A\d{1,12}\z/) && sha256.match?(/\A[0-9a-f]{64}\z/)
           outputs[name][step] = output(chunks.delete([name, step]) || '', bytes: Integer(bytes, 10), sha256: sha256, line: line)
@@ -277,6 +390,7 @@ module Erx
         else refuse(line, 'of no known form')
         end
       end
+      chunks.delete(printing) unless finished
       lost = chunks.keys.map { |name, step| "#{name} #{step}" }
       raise Error, "f2fs oracle: the guest printed no size line for #{lost.join(', ')}" unless lost.empty?
 

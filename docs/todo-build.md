@@ -1016,10 +1016,7 @@ design does not have, to be deleted so no side-by-side table can show it under s
   The target batch of [design-f2fs.md](design-f2fs.md#the-guests-batches) is unbuilt: erXos's F2FS,
   the harness and the generator on the guest's OTP from an EROFS disk, Linux's mounts through a
   device-mapper snapshot, Linux's own churned and `flakey`-cut images, and Linux's own cuts.
-  An erXos error at a directory Linux lists leaves its subtree uncompared
-  (`erx_f2fs_volume_tests:oracle_compare/1`) because erXos's core reader answers `eio` for an
-  encrypted directory and for a read failure alike; a reason of its own for the first would let
-  every other error count as a difference. Whether `fsck.f2fs` reports a wrong SIT type in
+  Whether `fsck.f2fs` reports a wrong SIT type in
   erXos's writer with a line other than the controls' `[FSCK] fixing SIT types` is unverified;
   an erXos image with one planted wrong SIT type in the formats batch would settle it.
 * [Medium] test, F2FS oracle guest's channel (`test/f2fs/oracle_guest.sh`,

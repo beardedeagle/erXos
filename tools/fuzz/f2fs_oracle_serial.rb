@@ -65,9 +65,10 @@ module Erx
       result
     end
 
-    # Answers whether the reader accepted the input.
-    def exercise(lines, separator)
-      batch = GUEST.read(lines.join(separator), names: NAMES)
+    # Answers whether the reader accepted the input, read as a finished boot's log or an
+    # unfinished one's.
+    def exercise(lines, separator, finished: true)
+      batch = GUEST.read(lines.join(separator), names: NAMES, finished: finished)
       raise 'a result for a name never asked for' unless (batch.results.keys - NAMES).empty?
       raise 'a kernel release of no known form' unless batch.kernel.nil? || batch.kernel.match?(GUEST::RELEASE)
 
@@ -96,7 +97,8 @@ module Erx
       count = 0
       accepted = 0
       while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
-        accepted += 1 if exercise(mutate(initial, random), ["\r\n", "\n", "\r\r\n"].sample(random: random))
+        accepted += 1 if exercise(mutate(initial, random), ["\r\n", "\n", "\r\r\n"].sample(random: random),
+                                  finished: random.rand(2).zero?)
         count += 1
       end
       # About one input in twelve reads; none means the mutations reach no answer.

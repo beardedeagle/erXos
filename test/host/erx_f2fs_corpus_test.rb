@@ -13,12 +13,19 @@ require_relative '../../tools/lib/erx/dependencies'
 # erx_f2fs_codec reads its superblock and a checkpoint pack; then the reader against damaged
 # and hostile files. The EUnit cases run on stock's emulator (ERX_ERL and ERX_ERLC). A
 # corpus the fetch step has not provided, or whose fetched record is not deps.lock's pin,
-# fails the test, naming its source.
+# fails the test, naming its source. Then the verdict table's comparison with a seeded fault:
+# an erXos error on one entry allowed to excuse a difference on another.
 class ErxF2fsCorpusTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
-  TESTS = %w[test/erlang/erx_f2fs_corpus.erl test/erlang/erx_f2fs_corpus_tests.erl].freeze
+  TESTS = %w[test/erlang/erx_f2fs_corpus.erl test/erlang/erx_f2fs_corpus_tests.erl test/erlang/erx_f2fs_listing.erl].freeze
   CORPUS = File.join(ROOT, 'build/third_party')
   LOCK = File.join(ROOT, 'deps.lock')
+  CORPUS_MODULE = 'test/erlang/erx_f2fs_corpus.erl'
+  # The excuse widened from an error's own entry and what lies beneath it to every
+  # difference of an image with any excusing error.
+  EXCUSE = 'Beneath = fun({Path, _, _}) -> lists:any(fun(Root) -> lists:prefix(Root, Path) end, Excusing) end,'
+  WIDENED = 'Beneath = fun(_Difference) -> Excusing =/= [] end,'
+  EXCUSE_CASE = 'an_error_excuses_only_its_entry_and_what_lies_beneath_test'
 
   def test_eunit_cases_pass
     dependencies = Erx::Dependencies.new(root: ROOT, runner: nil)
@@ -35,6 +42,20 @@ class ErxF2fsCorpusTest < Minitest::Test
                                   ErlangBuild.eunit_eval('erx_f2fs_corpus_tests'),
                                   chdir: work, stdin_data: '')
       assert status.success?, output
+    end
+  end
+
+  def test_an_error_excusing_another_entry_fails_its_case
+    text = File.read(File.join(ROOT, CORPUS_MODULE))
+    assert_equal 1, text.scan(EXCUSE).size, 'the seed no longer applies: the excuse is not where it was'
+    Dir.mktmpdir('erx-f2fs-corpus-seed') do |work|
+      ErlangBuild.compile(work, applications: %w[erx erx_f2fs], tests: TESTS, replaced: { CORPUS_MODULE => text.sub(EXCUSE, WIDENED) })
+      output, status =
+        ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                  ErlangBuild.eunit_eval(ErlangBuild.eunit_spec(TESTS, EXCUSE_CASE)),
+                                  chdir: work, stdin_data: '')
+      refute status.success?, "the widened excuse passed:\n#{output}"
+      assert_match(/#{EXCUSE_CASE}[^\n]*failed/, output)
     end
   end
 end

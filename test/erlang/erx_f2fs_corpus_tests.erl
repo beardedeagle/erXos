@@ -352,3 +352,58 @@ writer_value(_Kind, Value, _Read) -> Value.
 block(Image, Address) -> binary:part(Image, Address * 4096, 4096).
 
 blocks(Image, First, Count) -> [block(Image, First + N) || N <- lists:seq(0, Count - 1)].
+
+%%% The verdict table (docs/design-f2fs.md, "Corpora")
+
+%% A directory's, a file's and an encrypted name's entries, as a listing
+%% states them.
+dir() -> #{kind => directory, mode => 8#755, links => 2, size => 4096}.
+file(Size) -> #{kind => regular, mode => 8#644, links => 1, size => Size}.
+encrypted_names() -> {error, {inline_dentries, name}}.
+
+%% Linux lists a directory a, its file a/x, a file ab whose name a prefixes
+%% and a file b. erXos answers a with an error naming a rule Linux does not
+%% apply, and differs from Linux on ab and b: the error excuses a and a/x,
+%% which erXos never reached, and nothing else.
+an_error_excuses_only_its_entry_and_what_lies_beneath_test() ->
+    Linux = [{[], dir()}, {[<<"a">>], dir()}, {[<<"a">>, <<"x">>], file(1)}, {[<<"ab">>], file(1)},
+             {[<<"b">>], file(1)}],
+    Erxos = [{[], dir()}, {[<<"a">>], encrypted_names()}, {[<<"ab">>], file(2)}, {[<<"b">>], file(2)}],
+    {Failing, Excused} = erx_f2fs_corpus:compared(Linux, Erxos),
+    ?assertEqual([[<<"ab">>], [<<"b">>]], [Path || {Path, _, _} <- Failing]),
+    ?assertEqual([[<<"a">>], [<<"a">>, <<"x">>]], [Path || {Path, _, _} <- Excused]),
+    ?assertMatch({fail, {differences, [_, _]}}, erx_f2fs_corpus:verdict({mounted, Linux}, {mounted, Erxos})),
+    Agreeing = [{[], dir()}, {[<<"a">>], encrypted_names()}, {[<<"ab">>], file(1)}, {[<<"b">>], file(1)}],
+    ?assertMatch({pass, [_, _]}, erx_f2fs_corpus:verdict({mounted, Linux}, {mounted, Agreeing})).
+
+%% An error that names no rule, or a rule Linux applies too, excuses
+%% nothing: its entry and what lies beneath it differ.
+an_error_linux_does_not_excuse_excuses_nothing_test() ->
+    Linux = [{[], dir()}, {[<<"a">>], dir()}, {[<<"a">>, <<"x">>], file(1)}],
+    [?assertMatch({fail, {differences, [{[<<"a">>], _, Error}, {[<<"a">>, <<"x">>], _, absent}]}},
+                  erx_f2fs_corpus:verdict({mounted, Linux}, {mounted, [{[], dir()}, {[<<"a">>], Error}]}))
+     || Error <- [{error, eio}, {error, {nat, owner}}, {error, {inline_dentries, name_run}}]].
+
+%% The table's other rows: a refusal names a structure and a rule, and one
+%% Linux does not apply when Linux mounted the image; an image Linux
+%% refuses and erXos mounts fails, as one Linux mounted but did not list
+%% does; and when the guest's batch ended during an image only erXos's own
+%% rows are judged.
+the_verdict_rows_test() ->
+    Listing = [{[], dir()}],
+    Features = {superblock, {features, [encrypt]}},
+    ?assertEqual({pass, []}, erx_f2fs_corpus:verdict({mounted, Listing}, {refused, Features})),
+    ?assertEqual({pass, []}, erx_f2fs_corpus:verdict(unlisted, {refused, {superblock, log_blocksize}})),
+    ?assertEqual({fail, {refusal_linux_makes, {nat, owner}}},
+                 erx_f2fs_corpus:verdict({mounted, Listing}, {refused, {nat, owner}})),
+    ?assertEqual({pass, []}, erx_f2fs_corpus:verdict(refused, {refused, {nat, owner}})),
+    ?assertEqual({fail, {refusal_names_no_rule, eio}}, erx_f2fs_corpus:verdict(refused, {refused, eio})),
+    ?assertEqual({fail, linux_refuses_erxos_mounts}, erx_f2fs_corpus:verdict(refused, {mounted, Listing})),
+    ?assertEqual({fail, linux_listed_nothing}, erx_f2fs_corpus:verdict(unlisted, {mounted, Listing})),
+    ?assertEqual({linux_finding, ended_timed_out}, erx_f2fs_corpus:verdict(ended_timed_out, {mounted, Listing})),
+    ?assertEqual({linux_finding, ended_failed}, erx_f2fs_corpus:verdict(ended_failed, {refused, {nat, owner}})),
+    ?assertEqual({fail, {refusal_names_no_rule, {1, 2}}}, erx_f2fs_corpus:verdict(ended_failed, {refused, {1, 2}})),
+    ?assertEqual({fail, {refusal_linux_makes, {checkpoint, {flags, [error]}}}},
+                 erx_f2fs_corpus:verdict({mounted, Listing}, {refused, {checkpoint, {flags, [error]}}})),
+    ?assertEqual({pass, []}, erx_f2fs_corpus:verdict({mounted, Listing}, {refused, {checkpoint, {flags, [disabled]}}})),
+    ?assertEqual({pass, []}, erx_f2fs_corpus:verdict({mounted, Listing}, {mounted, Listing})).

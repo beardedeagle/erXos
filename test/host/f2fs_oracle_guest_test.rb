@@ -5,6 +5,7 @@
 require 'minitest/autorun'
 require 'digest'
 require 'fileutils'
+require 'json'
 require 'open3'
 require 'tmpdir'
 require 'zlib'
@@ -18,7 +19,8 @@ require_relative '../../tools/lib/erx/runner'
 # and judges what the guest prints, and how it lays out a batch; then, with
 # ERX_F2FS_ORACLE=1 and the guest's pins fetched, four boots. The first checks erXos's
 # fresh formats and Linux's own at the same sizes with fsck.f2fs and Linux's mount; the
-# second has Linux list every corpus image and compares each listing with erXos's; the
+# second observes every corpus image in hostile-image guests and judges each by the
+# verdict table of docs/design-f2fs.md, "Corpora"; the
 # third checks and lists the images erXos's read-write volume wrote; the fourth has
 # Linux churn one of them read-write and checks it again. Each boot's files
 # stay in build/f2fs-oracle/ until the next run.
@@ -28,7 +30,7 @@ class F2fsOracleGuestTest < Minitest::Test
   NAMES = %w[vault].freeze
   ORACLE_OFF = 'the F2FS oracle guest boots Linux under QEMU for minutes; set ERX_F2FS_ORACLE=1 to run it'
   # What the guest printed for an image it never reached.
-  NOTHING = Erx::F2fsOracleGuest::Result.new(outputs: {}, statuses: {})
+  NOTHING = GUEST::NOTHING
   # A record (erx_f2fs_listing:record_reader/1) of the root alone: an empty file system.
   ROOT_ONLY = /\A\.\0d\0[0-7]{1,6}\0[0-9]{1,20}\0[0-9]{1,20}\0[0-9]{1,20}\0\0\z/n
   TESTS = %w[test/erlang/erx_f2fs_codec_tests.erl test/erlang/erx_f2fs_corpus.erl test/erlang/erx_f2fs_mount_tests.erl
@@ -89,6 +91,96 @@ class F2fsOracleGuestTest < Minitest::Test
       'a second kernel line' => ['erx-f2fs: kernel 1', 'erx-f2fs: kernel 2'] }.each do |why, serial|
       error = assert_raises(Erx::Error, why) { read(serial) }
       refute_match(/\e/, error.message, why)
+    end
+  end
+
+  # A boot that did not finish leaves the step it was printing without its size line, and
+  # read leaves that step out; a size line lost before it is still refused.
+  def test_an_unfinished_boot_leaves_out_only_its_last_step
+    fsck = lines('vault', 'fsck', 'x' * 40)
+    mount = lines('vault', 'mount', 'y' * 40)
+    serial = ['erx-f2fs: kernel 1', *fsck, 'erx-f2fs: exit vault fsck 0', *mount[0...-1]].join("\n")
+    result = GUEST.read(serial, names: NAMES, finished: false).results.fetch('vault')
+    assert_equal ['fsck'], result.outputs.keys
+    assert_raises(Erx::Error) { GUEST.read(serial, names: NAMES) }
+    lost = ['erx-f2fs: kernel 1', *fsck[0...-1], 'erx-f2fs: exit vault fsck 0', *mount[0...-1]].join("\n")
+    assert_raises(Erx::Error) { GUEST.read(lost, names: NAMES, finished: false) }
+  end
+
+  # Linux's observation of an image is known only once the guest printed its last step.
+  def test_observation_waits_for_the_images_last_step
+    result = ->(statuses, dmesg: true) { GUEST::Result.new(outputs: dmesg ? { 'dmesg' => '' } : {}, statuses: statuses) }
+    assert_equal :mounted, GUEST.observation(result.call({ 'fsck' => 0, 'mount' => 0, 'list' => 0 }))
+    assert_equal :unlisted, GUEST.observation(result.call({ 'fsck' => 1, 'mount' => 0, 'list' => 1 }))
+    assert_equal :refused, GUEST.observation(result.call({ 'fsck' => 0, 'mount' => 32 }))
+    assert_nil GUEST.observation(result.call({ 'fsck' => 0, 'mount' => 0, 'list' => 0 }, dmesg: false))
+    # A status line the console lost is refused, never read as another observation.
+    [{ 'fsck' => 0, 'list' => 0 }, { 'mount' => 32 }, { 'fsck' => 0, 'mount' => 0 }, { 'fsck' => 0, 'mount' => 32, 'list' => 0 }].each do |statuses|
+      assert_raises(Erx::Error, statuses.inspect) { GUEST.observation(result.call(statuses)) }
+    end
+  end
+
+  # A boot that ends early or at its deadline is read from the report Qemu#run leaves;
+  # a failure with no report, or a report of a passed boot, is no observation and
+  # propagates; a boot that ends before the kernel line observes nothing.
+  def test_a_hostile_batch_reads_an_ended_boot_from_its_report
+    Dir.mktmpdir('erx-f2fs-hostile', File.join(ROOT, 'build')) do |directory|
+      path = File.join(directory, 'one.img')
+      File.binwrite(path, "\0" * 512)
+      images = [GUEST::Image.new(name: 'vault', path: path, origin: :foreign)]
+      ended = lambda do |state, serial|
+        lambda do |directory:, **|
+          FileUtils.mkdir_p(File.join(directory, 'qemu'))
+          log = File.join(directory, 'qemu', 'serial.log')
+          File.binwrite(log, serial)
+          File.write(File.join(directory, 'qemu', 'report.json'), JSON.generate('state' => state, 'serial_log' => log))
+          raise Erx::Error, 'the boot ended'
+        end
+      end
+      fsck = lines('vault', 'fsck', 'x' * 40)
+      serial = "erx-f2fs: kernel 1\n#{fsck.join("\n")}\nerx-f2fs: exit vault fsck 0\nerx-f2fs: out vault mou"
+      run = ->(boot, name) { GUEST.hostile_batch(root: ROOT, runner: nil, images: images, directory: File.join(directory, name), accel: 'hvf', boot: boot) }
+      batch, state = run.call(ended.call('timed_out', serial), 'one')
+      assert_equal 'timed_out', state
+      assert_equal({ 'fsck' => 0 }, batch.results.fetch('vault').statuses)
+      assert_raises(Erx::Error) { run.call(ended.call('passed', serial), 'two') }
+      assert_raises(Erx::Error) { run.call(->(**) { raise Erx::Error, 'no qemu' }, 'three') }
+      error = assert_raises(Erx::Error) { run.call(ended.call('failed', "[ 0.1] boot\n"), 'four') }
+      assert_match(/before it reported its kernel: the boot ended/, error.message)
+    end
+  end
+
+  # A batch that ends during an image records that image as Linux's end and boots the
+  # images after it in a fresh batch of their own; a batch that finishes without
+  # examining an image is refused, never read as an observation.
+  def test_hostile_batches_go_on_past_an_image_that_ends_its_guest
+    Dir.mktmpdir('erx-f2fs-hostile', File.join(ROOT, 'build')) do |directory|
+      path = File.join(directory, 'one.img')
+      File.binwrite(path, "\0" * 512)
+      images = %w[a b c].map { |name| GUEST::Image.new(name: name, path: path, origin: :foreign) }
+      examined = GUEST::Result.new(outputs: { 'dmesg' => '' }, statuses: { 'fsck' => 0, 'mount' => 0, 'list' => 0 })
+      refused = examined.with(statuses: { 'fsck' => 0, 'mount' => 32 })
+      begun = GUEST::Result.new(outputs: { 'fsck' => '' }, statuses: { 'fsck' => 0 })
+      # a is examined and the batch ends before b's fsck.f2fs reports, so b starts the next
+      # batch; that one ends during b's mount, so b is Linux's end and c goes on.
+      boots = [[GUEST::Batch.new(kernel: '1', done: false, results: { 'a' => examined }), 'timed_out'],
+               [GUEST::Batch.new(kernel: '1', done: false, results: { 'b' => begun }), 'failed'],
+               [GUEST::Batch.new(kernel: '1', done: true, results: { 'c' => refused }), 'passed']]
+      asked = []
+      boot = lambda do |images:, directory:, **|
+        asked << [images.map(&:name), File.basename(directory)]
+        boots.shift
+      end
+      observed = GUEST.hostile(root: ROOT, runner: nil, images: images, directory: directory, boot: boot)
+      assert_equal [[%w[a b c], 'batch-1'], [%w[b c], 'batch-2'], [%w[c], 'batch-3']], asked
+      assert_equal({ 'a' => :mounted, 'b' => :ended_failed, 'c' => :refused }, observed.transform_values(&:linux))
+      unexamined = [GUEST::Batch.new(kernel: '1', done: true, results: {}), 'passed']
+      error = assert_raises(Erx::Error) do
+        GUEST.hostile(root: ROOT, runner: nil, images: images, directory: directory, boot: ->(**) { unexamined })
+      end
+      assert_match(/without examining a/, error.message)
+      erxos = GUEST::Image.new(name: 'd', path: path)
+      assert_raises(Erx::Error) { GUEST.hostile(root: ROOT, runner: nil, images: [erxos], directory: directory) }
     end
   end
 
@@ -212,35 +304,41 @@ class F2fsOracleGuestTest < Minitest::Test
     assert_empty failed.keys, failed.map { |name, verdict| "#{name}: #{verdict}\n#{escaped(results.fetch(name), 'fsck')}" }.join("\n")
   end
 
-  # Every corpus image erXos mounts, listed by Linux's ro,norecovery mount, equals erXos's
-  # listing of its whole tree by erx_f2fs_listing:diff/2: names, kinds, modes, links, link
-  # classes, sizes, the SHA-256 of each file's first GUEST::HASHED_BYTES and each
-  # symlink's target. Linux's record of each image it mounted and listed goes to
-  # NAME.linux beside the image for erx_f2fs_volume_tests:oracle_compare/1, which reads it
-  # with erx_f2fs_listing:record_reader/1. The corpus is hostile, so it boots on its own.
-  def test_linux_lists_the_corpus_as_erxos_does
+  # The fixed corpora in hostile-image guests (docs/design-f2fs.md, "Hostile images" and
+  # "Corpora"): every corpus image, booted in batches of foreign images alone, each from a
+  # fresh snapshot and the images after one that ends its guest in a fresh batch of their
+  # own. Each image gives three observations, kept apart: fsck.f2fs's and Linux's, from the
+  # guest, written to fsck/ and to trees/NAME.observed with Linux's record in NAME.linux,
+  # and erXos's, made on the host by erx_f2fs_volume_tests:oracle_verdicts/1, which judges
+  # Linux's and erXos's by the verdict table (erx_f2fs_corpus:verdict/2). fsck.f2fs's is
+  # never judged: it decides nothing about erXos's verdict and excuses nothing. Every image
+  # must have a verdict and none may fail; an image whose batch ended during it is Linux's
+  # finding, printed, never a pass of Linux's rows.
+  def test_the_fixed_corpora_in_a_hostile_image_guest
     runner, directory = guest('corpus')
     trees = File.join(directory, 'trees')
-    Dir.mkdir(trees)
+    fsck = File.join(directory, 'fsck')
+    [trees, fsck].each { |path| Dir.mkdir(path) }
     Dir.mktmpdir('erx-f2fs-oracle-erlang') do |work|
       ErlangBuild.compile(work, applications: %w[erx erx_files erx_blk erx_f2fs], tests: TESTS)
       erxos(work, 'oracle_images', trees, seconds: 60)
       images = Dir.glob(File.join(trees, '*.img')).sort.map do |path|
         GUEST::Image.new(name: File.basename(path, '.img'), path: path, origin: :foreign)
       end
-      batch, = GUEST.run(root: ROOT, runner: runner, images: images, directory: directory)
-      keep(directory, batch)
-      assert batch.done, 'the guest did not reach its end'
-      batch.results.each do |name, result|
-        next unless result.statuses['mount'] == 0 && result.statuses['list'] == 0
-
-        File.binwrite(File.join(trees, "#{name}.linux"), result.outputs.fetch('list'))
+      observed = GUEST.hostile(root: ROOT, runner: runner, images: images, directory: File.join(directory, 'batches'))
+      observed.each do |name, seen|
+        File.write(File.join(trees, "#{name}.observed"), seen.linux.to_s)
+        File.binwrite(File.join(trees, "#{name}.linux"), seen.result.outputs.fetch('list')) if seen.linux == :mounted
+        File.binwrite(File.join(fsck, "#{name}.fsck"), seen.result.outputs.fetch('fsck', ''))
+        File.write(File.join(fsck, "#{name}.status"), "#{seen.result.statuses.fetch('fsck', 'none')}\n")
       end
-      erxos(work, 'oracle_compare', trees, GUEST::HASHED_BYTES.to_s, seconds: 180)
+      erxos(work, 'oracle_verdicts', trees, GUEST::HASHED_BYTES.to_s, seconds: 300)
+      assert_equal images.size, File.readlines(File.join(trees, 'verdicts.txt')).size
     end
-    assert_operator File.readlines(File.join(trees, 'compared.txt')).size, :>=, 2
-    differences = File.binread(File.join(trees, 'differences.txt')).lines
-    assert_empty differences, differences.first(40).map { |line| Erx::LineEscape.escape(line.chomp) }.join("\n")
+    findings = File.binread(File.join(trees, 'findings.txt')).lines.map { |line| Erx::LineEscape.escape(line.chomp) }
+    puts "Linux's findings among the corpora:\n#{findings.join("\n")}" unless findings.empty?
+    failures = File.binread(File.join(trees, 'failures.txt')).lines
+    assert_empty failures, failures.first(40).map { |line| Erx::LineEscape.escape(line.chomp) }.join("\n")
   end
 
   # Each image erXos's read-write volume leaves after a workload of the namespace
