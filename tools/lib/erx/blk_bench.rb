@@ -5,6 +5,7 @@
 require 'json'
 require 'time'
 require_relative 'bench'
+require_relative 'bench_g3'
 require_relative 'bench_guest'
 require_relative 'bench_measurement'
 require_relative 'bench_suite'
@@ -39,8 +40,7 @@ module Erx
     MODULES = %w[erx_bench_hist erx_blk_bench].freeze
     # The shell variable that holds the storage domain's node once found.
     NODE = 'BlkN'
-    FIND_NODE = "#{NODE} = hd([Nd || #\{name := {erx_ident, <<\"storage\">>}, node := Nd} <- " \
-                'erx_domain_core:domains(maps:get(core, sys:get_state(erx_domain_srv)))]).' "\r"
+    FIND_NODE = "#{NODE} = hd(#{Raspi4bShell::STORAGE_NODES}).\r"
     NODE_ANSWER = /\A#{ProductionImage::Run::SHELL_PROMPT}'?storage@[a-z0-9_.-]{1,64}'?\r*\n\z/n
     DONE = 'erx: bench: done'
     LOAD_SECONDS = 120
@@ -48,11 +48,12 @@ module Erx
     ERPC_SECONDS = 3600
     RUN_SECONDS = ERPC_SECONDS + 60
     START_QUERY = 'erx_blk: '
-    # The driver's start lines (erx_blk_sd and erx_blk_virtio's init/1), each matched whole
-    # after the kernel log record's header, its numbers bounded.
+    # The driver's start lines, each matched whole after the kernel log record's header,
+    # its numbers bounded: the SD card's as the SD probe reads it (Raspi4bShell::CARD_TEXT),
+    # and virtio-blk's as erx_blk_virtio's init/1 logs it ("virtio-mmio version ~b,
+    # capacity ~b sectors", behind its log prefix), which nothing else here reads.
     START_TEXTS = {
-      'sdhci' => 'erx_blk: SD card, (?<capacity>standard|high) capacity, (?<sectors>[0-9]{1,12}) sectors, ' \
-                 '(?<bus_width>[148])-bit bus at (?<clock_hz>[0-9]{1,10}) Hz',
+      'sdhci' => Raspi4bShell::CARD_TEXT,
       'virtio_mmio' => 'erx_blk: virtio-mmio version (?<version>[0-9]{1,3}), capacity (?<sectors>[0-9]{1,15}) sectors'
     }.freeze
     # Each start line as a whole kernel log record, and the checkpoint that waits for either.
@@ -168,8 +169,9 @@ module Erx
     private_class_method :only, :microseconds, :rate
 
     # One run on QEMU: the platform's boot with the checkpoints above, then its report,
-    # written to build/bench/blk-<platform>-<time>/result.json. The context line names the
-    # host, accelerator, QEMU version, compiler, workload and baseline.
+    # written to build/bench/blk-<platform>-<time>/result.json. The context names the
+    # host, accelerator, QEMU version, the booted image's SHA-256, the compiler and ERTS's
+    # build flags (BenchG3#build_record, read before the boot), the workload and baseline.
     class Run
       PLATFORMS = { 'qemu-virt' => 'hvf', 'raspi4b' => 'tcg' }.freeze
 
@@ -183,10 +185,12 @@ module Erx
         accel = PLATFORMS.fetch(platform) { raise Error, "bench blk boots #{PLATFORMS.keys.join(' or ')}, not #{platform}" }
         beams = MODULES.to_h { |name| [name, @bench.compile_beam(name: name)] }
         steps = BlkBench.exchanges(beams.transform_values(&:bytes), BlkBench.asked)
+        build = BenchG3.new(root: @root, runner: @runner).build_record(nil)
         booted = boot(platform, steps, jobs: jobs)
         serial = File.binread(File.expand_path(booted.fetch(:serial), @root))
         context = { 'host' => @bench.host_description, 'platform' => platform, 'accelerator' => accel, 'cpus' => booted.fetch(:cpus),
-                    'qemu' => booted[:qemu_version], 'compiler' => ENV.fetch('ERX_CLANG', 'default clang'),
+                    'qemu' => booted[:qemu_version], 'image_sha256' => booted[:image_sha256],
+                    'compiler' => build.fetch('compiler'), 'erts_build_flags' => build.fetch('flags'),
                     'workload' => beams.transform_values(&:sha256), 'baseline' => 'none', 'serial' => booted.fetch(:serial),
                     'timed_out' => booted[:timed_out] }
         write(BlkBench.report(serial, context: context, timed_out: !booted[:timed_out].nil?), platform)

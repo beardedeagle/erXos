@@ -136,11 +136,15 @@ module Erx
     PROBE_SECTOR = CODEC.constant('medium_record_start') + CODEC.constant('medium_record_sectors')
     # Two blocks, so the write and the read back are multi-block transfers.
     PROBE_BYTES = ('erXos SD probe. ' * (2 * 512 / 16)).b.freeze
+    # An Erlang expression for the system domain's shell: the list of the storage domain's
+    # nodes, one when it runs, read from the domain server's state. The SD probe here and
+    # the blk benchmark (BlkBench) find the storage domain by it.
+    STORAGE_NODES = '[Nd || #{name := {erx_ident, <<"storage">>}, node := Nd} <- ' \
+                    'erx_domain_core:domains(maps:get(core, sys:get_state(erx_domain_srv)))]'
     # Typed at the system domain's Erlang shell: in the storage domain, the probe's write
     # at PROBE_SECTOR, a flush, and whether reading the two blocks back gives the same
     # bytes: {ok,ok,true}.
-    CARD_PROBE = 'begin [N] = [Nd || #{name := {erx_ident, <<"storage">>}, node := Nd} <- ' \
-                 'erx_domain_core:domains(maps:get(core, sys:get_state(erx_domain_srv)))], ' \
+    CARD_PROBE = "begin [N] = #{STORAGE_NODES}, " \
                  "B = binary:copy(<<\"#{PROBE_BYTES[0, 16]}\">>, #{PROBE_BYTES.bytesize / 16}), " \
                  "erpc:call(N, fun() -> W = erx_blk:write(#{PROBE_SECTOR}, B), F = erx_blk:flush(), " \
                  "{ok, R} = erx_blk:read(#{PROBE_SECTOR}, #{PROBE_BYTES.bytesize / SECTOR_BYTES}), " \
@@ -157,8 +161,12 @@ module Erx
     def self.kernel_log(text) = "dmesg | grep '#{text}'\r"
     def self.kernel_log_line(source) = /#[0-9]+ [0-9]+\.[0-9]{6} debug space [0-9]+: #{source}\r*\n\z/n
     CARD_LINE = 'erx_blk: SD card, '
-    CARD_IDENTIFIED = kernel_log_line("#{Regexp.escape(CARD_LINE)}(?:standard|high) capacity, ([0-9]+) sectors, " \
-                                      '4-bit bus at [0-9]+ Hz')
+    # The SD driver's start line after the record's header, as erx_blk_sd's init/1 logs it
+    # ("SD card, ~s capacity, ~b sectors, 4-bit bus at ~b Hz", behind erx_blk_sd's log
+    # prefix), its numbers bounded: the one reader of that line here and in BlkBench.
+    CARD_TEXT = "#{Regexp.escape(CARD_LINE)}(?<capacity>standard|high) capacity, (?<sectors>[0-9]{1,12}) sectors, " \
+                '(?<bus_width>4)-bit bus at (?<clock_hz>[0-9]{1,10}) Hz'
+    CARD_IDENTIFIED = kernel_log_line(CARD_TEXT)
     PARTITIONS = 'erx_blk_service: partition table admitted'
     PARTITIONS_ADMITTED = kernel_log_line("#{Regexp.escape(PARTITIONS)}; [0-9]+ windows")
     MOUNTED = 'erx_lfs: volume mounted'
@@ -304,8 +312,8 @@ module Erx
     # One boot of the development image with the card it was packed with on EMMC2's bus,
     # as tcg-sd-card's, to the system's command shell through root's session and the
     # Ctrl-G menu, then the checkpoints the block makes of that shell's point (BlkBench).
-    # Returns the serial log's path, the CPU count, QEMU's version and the checkpoint
-    # timeout that ended the boot early, or nil.
+    # Returns the serial log's path, the CPU count, QEMU's version, the booted image's
+    # SHA-256 and the checkpoint timeout that ended the boot early, or nil.
     def system_shell_boot(jobs: 4, build: true)
       inputs = build ? build_inputs(jobs: jobs) : located_inputs
       card = File.join(OutputDirectory.prepare(root: @root, path: File.join(@root, STUB_DIRECTORY)), BootPartition::IMAGE)
@@ -324,7 +332,8 @@ module Erx
         e.message
       end
       report = BenchGuest.read_report(File.join(directory, 'report.json'))
-      { serial: report.fetch('serial_log') { raise Error, 'QEMU wrote no report of the boot' }, cpus: CPUS, qemu_version: report['qemu_version'], timed_out: timed_out }.freeze
+      { serial: report.fetch('serial_log') { raise Error, 'QEMU wrote no report of the boot' }, cpus: CPUS, qemu_version: report['qemu_version'],
+        image_sha256: report['image_sha256'], timed_out: timed_out }.freeze
     end
 
     # From the release to the system's command shell, its kernel log lines for the card,
@@ -334,7 +343,7 @@ module Erx
       run = ProductionImage::Run
       shell = run::ERLANG_SHELL.merge(seconds: STEP_SECONDS)
       sectors = lambda do |answer|
-        named = Integer(answer[CARD_IDENTIFIED, 1], 10)
+        named = Integer(answer[CARD_IDENTIFIED, 'sectors'], 10)
         raise Error, "raspi4b: the card's line names #{named} sectors, its file holds #{File.size(card) / SECTOR_BYTES}" unless
           named * SECTOR_BYTES == File.size(card)
       end

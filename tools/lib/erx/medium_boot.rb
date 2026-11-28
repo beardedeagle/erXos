@@ -577,7 +577,8 @@ module Erx
       # One boot of the packed image on a fresh medium at one CPU, its checkpoints the
       # production ones to the system's command shell and then what the block makes of
       # that shell's point (BlkBench). Returns the serial log's path, the CPU count, QEMU's
-      # version and the checkpoint timeout that ended the boot early, or nil.
+      # version, the booted image's SHA-256 and the checkpoint timeout that ended the boot
+      # early, or nil.
       def system_shell_boot(jobs: 4, build: true)
         fiasco = Fiasco.new(root: @root, runner: @runner, compiler: @compiler)
         fiasco.build(jobs: jobs) if build
@@ -591,7 +592,8 @@ module Erx
         rescue TranscriptTimeout => e
           [BenchGuest.read_report(File.join(directory, 'boot', 'report.json')), e.message]
         end
-        { serial: report.fetch('serial_log') { raise Error, 'QEMU wrote no report of the boot' }, cpus: 1, qemu_version: report['qemu_version'], timed_out: timed_out }.freeze
+        { serial: report.fetch('serial_log') { raise Error, 'QEMU wrote no report of the boot' }, cpus: 1, qemu_version: report['qemu_version'],
+          image_sha256: report['image_sha256'], timed_out: timed_out }.freeze
       end
 
       private
