@@ -1394,10 +1394,10 @@ design does not have, to be deleted so no side-by-side table can show it under s
   devices still gain their five modes with the ladder package that tests each. The fake stick refuses
   `{late, Ms}`: acting it needs the fake xHCI to hold the transfer and apply the stick's moved state when
   the delay ends, dropping it at an unplug.
-* [Medium] The two fake window proxies, `proxy/2` in `test/erlang/erx_media_volume_tests.erl` (a `stall`
-  message) and `ram/2` in `test/erlang/erx_media_volume_write_tests.erl` (writes cut after N), are one
-  stand-in written twice with two fault vocabularies. Move them into one module over erx_fault_plan,
-  serving two volumes of one medium with durable and volatile parts, as the storage ladder's cases need
+* [Low] `erx_ram_window` takes its request faults from erx_fault_plan, but keeps three of its own beside
+  them: the `cut` option (every write past a count `eio`), the `flush` option (every flush's answer) and
+  `fail_reads/1` (every later read `eio`). Each is a lasting fault, which the plan's one-shot rules do not
+  give; fold them in once the plan has a lasting `{error, Reason}` for a kind
   (docs/design-recovery.md, layer 2).
 
 * [Medium] `make check`: no check finds a call to a function no module exports. A removed export with a live

@@ -11,7 +11,7 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("erx_fs_waits.hrl").
 
--import(erx_media_volume_tests, [image/1, mbr/2, sectors/1]).
+-import(erx_media_volume_tests, [image/1, mbr/2, sectors/1, facet/1]).
 
 -define(SECTOR, 512).
 -define(START, 2048).
@@ -47,13 +47,6 @@ read(Volume, File, Ms) ->
 answer(Alias, Ms) ->
     receive ?ERX_FS_ANSWER(Alias, Result) -> Result after Ms -> unanswered end.
 
-%% A stand-in drive facet whose window asks answer the window it was last told of.
-facet(Window) ->
-    receive
-        {'$gen_call', From, window} -> gen:reply(From, {ok, Window}), facet(Window);
-        {window, Next} -> facet(Next)
-    end.
-
 ends(Pid) ->
     Monitor = monitor(process, Pid),
     receive {'DOWN', Monitor, process, Pid, _} -> true after 2000 -> false end.
@@ -61,31 +54,35 @@ ends(Pid) ->
 %% A window request dropped unanswered ends at the volume's own deadline: the read
 %% answers eio, not a hang, and the volume serves the next read.
 a_dropped_window_request_ends_at_the_volumes_deadline_test_() ->
-    {timeout, ?CASE_BOUND_S,
-     fun() ->
-             Window = erx_ram_window:proxy(image("fat16.img"), ok),
-             {Volume, File} = mounted(Window),
-             ok = erx_ram_window:fault(Window, {drop, read}),
-             ?assertEqual({error, eio}, read(Volume, File, (?CASE_BOUND_S - 5) * 1000)),
-             ?assertEqual({ok, ?HELLO}, read(Volume, File, 2000))
-     end}.
+    {timeout, ?CASE_BOUND_S, fun dropped_request/0}.
+
+dropped_request() ->
+    Window = erx_ram_window:proxy(image("fat16.img"), ok),
+    {Volume, File} = mounted(Window),
+    ok = erx_ram_window:fault(Window, {read, silent}),
+    ?assertEqual({error, eio}, read(Volume, File, (?CASE_BOUND_S - 5) * 1000)),
+    ?assertEqual({ok, ?HELLO}, read(Volume, File, 2000)).
 
 %% A window request answered late, within the deadline, is waited for: the read
 %% answers its data.
 a_delayed_window_request_is_waited_for_test() ->
     Window = erx_ram_window:proxy(image("fat16.img"), ok),
     {Volume, File} = mounted(Window),
-    ok = erx_ram_window:fault(Window, {delay, read, 500}),
+    ok = erx_ram_window:fault(Window, {read, {late, 500}}),
     ?assertEqual(unanswered, read(Volume, File, 100)),
     ?assertEqual({ok, ?HELLO}, read(Volume, File, 2000)).
 
 %% Two volumes on one whole-medium window (docs/design-recovery.md's case table). A
-%% break that finds the window clean is unseen. Then A writes a file and syncs: its
-%% writes are answered, its flush held; B reads; a break finds the window unclean and
-%% ends it, dropping the volatile part. Both volumes end with the medium, A's sync is
-%% never answered ok, and the drive's next ask mounts the medium afresh from a new
-%% window over what the break left: both volumes read, and A's file is not there.
-an_unclean_break_ends_both_volumes_and_the_medium_mounts_afresh_test() ->
+%% break that finds the window clean is unseen. A writes kept.txt and syncs; then it
+%% writes over kept.txt and syncs again, its writes answered and its flush held; B reads; a
+%% break finds the window unclean and ends it, dropping the volatile part. Both
+%% volumes end with the medium, A's second sync is never answered ok, and the drive's
+%% next ask mounts the medium afresh from a new window over what the break left: both
+%% volumes read, and kept.txt holds what the first sync made durable.
+an_unclean_break_ends_both_volumes_and_the_medium_mounts_afresh_test_() ->
+    {timeout, 30, fun unclean_break/0}.
+
+unclean_break() ->
     Window = erx_ram_window:start(two_volume_medium(), #{notify => self()}),
     Facet = spawn(fun() -> facet(Window) end),
     ok = erx_media_volume:new_mounts(),
@@ -96,14 +93,10 @@ an_unclean_break_ends_both_volumes_and_the_medium_mounts_afresh_test() ->
         [FileA, FileB] = [hello(Volume) || Volume <- [A, B]],
         ?assertEqual(carried_on, erx_ram_window:break(Window)),
         ?assertEqual({ok, ?HELLO}, read(A, FileA, 2000)),
-        ok = erx_ram_window:fault(Window, {delay, flush, 30000}),
+        ?assertEqual(ok, written(A, <<"kept\n">>)),
+        ok = erx_ram_window:fault(Window, {flush, {late, 30000}}),
         Test = self(),
-        spawn(fun() ->
-                      {ok, dir, Root} = erx_media_volume:root(A),
-                      {ok, file, New} = erx_media_volume:create(A, Root, <<"new.txt">>),
-                      {ok, _} = erx_media_volume:write(A, New, 0, <<"lost\n">>),
-                      Test ! {synced, try erx_media_volume:fsync(A) catch exit:Why -> {ended, Why} end}
-              end),
+        spawn(fun() -> Test ! {synced, written(A, <<"lost\n">>)} end),
         ?assertEqual(held, receive {held, Window, flush} -> held after 5000 -> running end),
         Alias = alias(),
         B ! ?ERX_FS_WAIT({self(), Alias}, {read, FileB, 0, 64}),
@@ -115,8 +108,21 @@ an_unclean_break_ends_both_volumes_and_the_medium_mounts_afresh_test() ->
         Facet ! {window, Fresh},
         {ok, #{table := {mbr, [{_, A2}, {_, B2}], 0}}} = gen_server:call(Drive, medium, 5000),
         ?assertEqual([{ok, ?HELLO}, {ok, ?HELLO}], [read(Volume, hello(Volume), 2000) || Volume <- [A2, B2]]),
-        {ok, dir, Root2} = erx_media_volume:root(A2),
-        ?assertEqual({error, enoent}, erx_media_volume:walk(A2, Root2, <<"new.txt">>))
+        {ok, dir, Root} = erx_media_volume:root(A2),
+        {ok, file, Kept} = erx_media_volume:walk(A2, Root, <<"kept.txt">>),
+        ?assertEqual({ok, <<"kept\n">>}, read(A2, Kept, 2000))
     after
         [exit(P, kill) || P <- [Drive, Facet]]
+    end.
+
+%% Bytes written at the start of kept.txt on Volume, made if it is not there, and
+%% synced: the sync's answer, or the volume's end.
+written(Volume, Bytes) ->
+    try
+        {ok, dir, Root} = erx_media_volume:root(Volume),
+        {ok, file, File} = erx_media_volume:create(Volume, Root, <<"kept.txt">>, open),
+        {ok, _} = erx_media_volume:write(Volume, File, 0, Bytes),
+        erx_media_volume:fsync(Volume)
+    catch
+        exit:Why -> {ended, Why}
     end.

@@ -201,9 +201,13 @@ each_volume_runs_under_its_memory_bound_and_ends_alone_test() ->
                  [Child || {{volume, _}, _, _, _} = Child <- supervisor:which_children(Sup)]),
     ?assertMatch(#{fat := 32, mount := rw}, erx_media_volume:outcome(Two)).
 
-%% A stand-in drive facet whose every window ask answers Proxy.
+%% A stand-in drive facet whose every window ask answers Proxy, until it is sent
+%% {window, Next}, the proxy it answers from then on.
 facet(Proxy) ->
-    receive {'$gen_call', From, window} -> gen:reply(From, {ok, Proxy}), facet(Proxy) end.
+    receive
+        {'$gen_call', From, window} -> gen:reply(From, {ok, Proxy}), facet(Proxy);
+        {window, Next} -> facet(Next)
+    end.
 
 %% The drive process mounts its medium at the ask that gets a proxy: the answer names
 %% the table with its volume started and mounted, a second ask answers the same

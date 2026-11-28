@@ -31,16 +31,18 @@
 %% once final/1 has its medium or when the process that started it ends, so no
 %% volume waits on it, and on a request it does not serve, failing the test.
 %%
-%% The faults of docs/design-recovery.md's block window stand-in, each taken by
-%% fault/2 between requests (a recording window refuses every one):
+%% Faults come from a fault plan (erx_fault_plan, docs/design-recovery.md, "Fault
+%% injection and tests"), whose rules fault/2 adds between requests; a recording
+%% window refuses every one. A request asks the plan by its kind, `info`, `read`,
+%% `write` or `flush`, and meets, in the window's terms:
 %%
-%% * `silent`: no request is answered from then on, as a window that hangs;
-%% * `{drop, Kind}`: the next request of Kind (`info`, `read`, `write` or `flush`)
-%%   is dropped unanswered and unapplied, as a proxy's admission drops one, and the
-%%   requests after it are served;
-%% * `{delay, Kind, Ms}`: the next request of Kind is answered Ms late, at the state
-%%   the window has then; the requests behind it wait for it, as they wait on a
-%%   window that serves one at a time.
+%% * `silent`: it is dropped unanswered and unapplied, as a proxy's admission drops
+%%   one, and the requests after it are served;
+%% * `{late, Ms}`: it is answered Ms late, at the state the window has then, and the
+%%   requests behind it wait for it, as on a window that serves one at a time;
+%% * `{error, Reason}`: it is answered {error, Reason}, unapplied;
+%% * `{wrong_once, Answer}`: it is applied and answered as the plan's wrong answer;
+%% * `gone`: the window ends unanswered, as a window a removal ends.
 %%
 %% break/1 is the break a transport tells its windows of (docs/design-recovery.md,
 %% "Promises across a break"). The window keeps its one fact, whether it holds a
@@ -53,7 +55,7 @@
 
 -export([start/2, ram/2, proxy/2, mark/2, final/1, ram_final/1, counts/1, reads/1, fail_reads/1, max_sectors/0,
          fault/2, break/1]).
--export_type([medium/0, trace/0, event/0, fault/0]).
+-export_type([medium/0, trace/0, event/0]).
 
 -define(SECTOR, 512).
 %% A USB transport's max_sectors (erx_blk_usb), the most sectors the window reads at once.
@@ -64,8 +66,6 @@
 -type event() :: {write, non_neg_integer(), binary(), answer()} | {flush, answer()}
                | {'begin', pos_integer()} | {answered, pos_integer()}.
 -type trace() :: [event()].
--type kind() :: info | read | write | flush.
--type fault() :: silent | {drop, kind()} | {delay, kind(), pos_integer()}.
 
 %% A window over Medium with Options, as above, linked to the caller.
 -spec start(medium(), #{flush => answer(), cut => non_neg_integer() | infinity, notify => pid() | none,
@@ -76,7 +76,7 @@ start(Medium, Options) ->
     Owner = self(),
     State = #{medium => Medium, sectors => sectors(Medium), written => #{}, durable => #{}, unclean => false,
               writes => 0, reads => 0, tally => #{}, log => [], trace => [], fail_reads => false,
-              silent => false, faults => [], held => none,
+              plan => erx_fault_plan:new([]), held => none,
               flush => maps:get(flush, Options, ok), cut => maps:get(cut, Options, infinity),
               notify => maps:get(notify, Options, none), record => maps:get(record, Options, false)},
     spawn_link(fun() -> erlang:monitor(process, Owner), serve(State) end).
@@ -129,13 +129,15 @@ reads(Window) ->
     Window ! {tally, self()},
     receive {tally, Window, Tally} -> Tally end.
 
-%% Fault, as above, taken before any request sent after this call.
--spec fault(pid(), fault()) -> ok.
-fault(Window, Fault) ->
-    Window ! {fault, self(), Fault},
+%% Rule, an erx_fault_plan rule, added to the window's plan before any request sent
+%% after this call; the window must be running.
+-spec fault(pid(), erx_fault_plan:rule()) -> ok.
+fault(Window, Rule) ->
+    Window ! {fault, self(), Rule},
     receive
         {faulted, Window} -> ok;
-        {refused, Window} -> error({refused, recording_window_fault, Fault})
+        {refused, Window} -> error({refused, recording_window_fault, Rule})
+    after 5000 -> error({window_unanswered, Window})
     end.
 
 %% A break, as above: `carried_on` from a clean window, and from an unclean one
@@ -149,7 +151,9 @@ break(Window) ->
             erlang:demonitor(Ref, [flush]),
             carried_on;
         {break, Window, {ended, Medium}} ->
-            receive {'DOWN', Ref, process, Window, _} -> {ended, Medium} end
+            receive {'DOWN', Ref, process, Window, _} -> {ended, Medium} end;
+        {'DOWN', Ref, process, Window, Why} ->
+            error({window_ended, Why})
     end.
 
 %% The most sectors a read asks for.
@@ -166,23 +170,27 @@ fail_reads(Window) ->
 %% The server
 %% ---------------------------------------------------------------------------
 
-%% A request is taken only while none is held, so the requests behind a delayed one
-%% wait for it; every other message is taken at once.
-serve(#{held := Held} = S) ->
+%% A window holding a late request takes no other request until it answers that one,
+%% so the requests behind it wait; every other message is taken at once.
+serve(#{held := {Ref, From, Request}} = S) ->
     receive
+        {release, Ref} -> answered(From, Request, S#{held := none});
+        Message when element(1, Message) =/= '$gen_call' -> served(Message, S)
+    end;
+serve(S) ->
+    receive Message -> served(Message, S) end.
+
+served({'$gen_call', From, Request}, S) ->
+    asked(From, Request, S);
+served(Message, S) ->
+    case Message of
         {'DOWN', _, process, _Owner, _} -> ok;
         stop -> ok;
-        {'$gen_call', From, Request} when Held =:= none ->
-            serve(taken(From, Request, S));
-        {release, Ref} when element(1, Held) =:= Ref ->
-            {Ref, From, Request} = Held,
-            serve(answered(From, Request, S#{held := none}));
-        {fault, Test, _Fault} when map_get(record, S) ->
+        {fault, Test, _Rule} when map_get(record, S) ->
             Test ! {refused, self()}, serve(S);
-        {fault, Test, silent} ->
-            Test ! {faulted, self()}, serve(S#{silent := true});
-        {fault, Test, Fault} ->
-            Test ! {faulted, self()}, serve(S#{faults := map_get(faults, S) ++ [Fault]});
+        {fault, Test, Rule} ->
+            Plan = erx_fault_plan:add(Rule, map_get(plan, S)),
+            Test ! {faulted, self()}, serve(S#{plan := Plan});
         {break, Test} when map_get(unclean, S) ->
             #{medium := Medium, durable := Durable} = S,
             Test ! {break, self(), {ended, applied(Medium, Durable)}};
@@ -201,29 +209,37 @@ serve(#{held := Held} = S) ->
                                      trace => lists:reverse(Trace)}}
     end.
 
-%% Request from From as a fault set for it has it, or answered.
-taken(_From, _Request, #{silent := true} = S) ->
-    S;
-taken(From, Request, #{faults := Faults} = S) ->
-    Kind = kind(Request),
-    case lists:partition(fun(Fault) -> element(2, Fault) =:= Kind end, Faults) of
-        {[{drop, Kind} | Rest], Others} ->
-            S#{faults := Rest ++ Others};
-        {[{delay, Kind, Ms} | Rest], Others} ->
+%% Request from From, as the plan's answer for its kind has the window act on it.
+asked(From, {mark, _} = Request, S) ->
+    answered(From, Request, S);
+asked(From, Request, #{plan := Plan} = S) ->
+    case erx_fault_plan:ask(kind(Request), Plan) of
+        {pass, Next} ->
+            answered(From, Request, S#{plan := Next});
+        {silent, Next} ->
+            serve(S#{plan := Next});
+        {{late, Ms}, Next} ->
             Ref = make_ref(),
             _ = erlang:send_after(Ms, self(), {release, Ref}),
-            _ = map_get(notify, S) =:= none orelse (map_get(notify, S) ! {held, self(), Kind}),
-            S#{faults := Rest ++ Others, held := {Ref, From, Request}};
-        {[], _} ->
-            answered(From, Request, S)
+            _ = map_get(notify, S) =:= none orelse (map_get(notify, S) ! {held, self(), kind(Request)}),
+            serve(S#{plan := Next, held := {Ref, From, Request}});
+        {{error, _} = Failed, Next} ->
+            gen:reply(From, Failed),
+            serve(S#{plan := Next});
+        {{wrong_once, Wrong}, Next} ->
+            {Right, S1} = answer(Request, tallied(Request, S#{plan := Next})),
+            gen:reply(From, erx_fault_plan:wrong_answer(Wrong, Right)),
+            serve(S1);
+        {gone, _Next} ->
+            ok
     end.
 
 answered(From, Request, S) ->
     {Answer, S1} = answer(Request, tallied(Request, S)),
     gen:reply(From, Answer),
-    S1.
+    serve(S1).
 
-kind({Kind, _, _}) -> Kind;
+kind({Kind, _Lba, _Count}) -> Kind;
 kind(Kind) -> Kind.
 
 answer(info, #{sectors := Sectors} = S) ->

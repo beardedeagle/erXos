@@ -40,9 +40,10 @@ two together, since the bound is sized for a process with no old generation.
 -export_type([table/0]).
 
 %% The deadline of a window request through the proxy (docs/design-storage.md, "Data
-%% model"): longer than a window's own, erx_blk's call timeout and 5 s, by the proxy's
-%% hop between the domains, so a window that answers its device's timeout reaches the
-%% volume first, and a request the proxy drops or a window that hangs still ends.
+%% model"): erx_blk's call timeout and 10 s, the 5 s a window's own deadline adds
+%% (CALL_TIMEOUT in erx_blk_window) and 5 s more for the proxy's hop between the
+%% domains, so a window that answers its device's timeout reaches the volume first,
+%% and a request the proxy drops or a window that hangs still ends.
 -define(WINDOW_TIMEOUT, (?ERX_BLK_CALL_TIMEOUT_MS + 10000)).
 
 -type table() :: {mbr | gpt | none, [{erx_media_table:volume(), pid() | extended}], non_neg_integer()}

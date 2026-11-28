@@ -23,7 +23,7 @@ class ErxCrashStatesTest < Minitest::Test
   BUILD = File.join(ROOT, 'build')
   OUTPUT = 'test/crash-states'
   APPLICATIONS = %w[erx erx_fat erx_media].freeze
-  MODULES = %w[erx_ram_window erx_crash_states erx_fs_model erx_crash_workloads erx_crash_run
+  MODULES = %w[erx_fault_plan erx_ram_window erx_crash_states erx_fs_model erx_crash_workloads erx_crash_run
                erx_crash_states_tests erx_crash_fat_tests].freeze
   TESTS = MODULES.map { |name| "test/erlang/#{name}.erl" }.freeze
   VOLUME = 'erlang/apps/erx_media/src/erx_media_volume.erl'

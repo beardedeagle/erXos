@@ -432,7 +432,7 @@ at its acceptance, which holds up to n = 32 (17 s) and not for 64
 each longer than the one below it, so each layer answers before its
 caller gives up: `erx_blk`'s calls wait 30 s
 (`blk_call_timeout_ms`), a window 35 s (`CALL_TIMEOUT` in
-`erx_blk_window.erl`), a media domain's request through its window
+`erx_blk_window.erl`), a media domain volume's request through its window
 proxy 40 s (`WINDOW_TIMEOUT` in `erx_media_medium.erl`), since the
 proxy is another domain's process and may drop a request unanswered,
 and littlefs's owner 60 s (`DEADLINE_MS` in `erx_lfs.erl`), the last

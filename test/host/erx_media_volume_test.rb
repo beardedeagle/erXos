@@ -20,8 +20,9 @@ class ErxMediaVolumeTest < Minitest::Test
   # erx_files and erx_domain for the coordinator of the machine's end (erx_machine).
   APPLICATIONS = %w[erx erx_files erx_domain erx_fat erx_media].freeze
   MODULES = %w[erx_media_volume_tests erx_media_tree_tests erx_media_volume_write_tests].freeze
-  # Helpers the suites call: erx_crash_run's fsck judge, fsimg's verify and its port.
-  HELPERS = %w[erx_fat_alloc_tests erx_ram_window erx_crash_run].freeze
+  # Helpers the suites call: erx_crash_run's fsck judge, erx_fault_plan for the window's
+  # faults, fsimg's verify and its port.
+  HELPERS = %w[erx_fat_alloc_tests erx_fault_plan erx_ram_window erx_crash_run].freeze
   # The suites.
   TESTS = (MODULES + HELPERS).map { |name| "test/erlang/#{name}.erl" }.freeze
   MEDIUM = 'erlang/apps/erx_media/src/erx_media_medium.erl'

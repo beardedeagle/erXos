@@ -150,7 +150,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   * [Low] `erx_media_sup` makes the mount counter at each of its starts, so paths stay unique while the domain
     lives only because the supervisor never restarts within it; make it only when absent.
   * [Low] A stick that stalls holds a session's `media` grant for as many window deadlines as a listing reads
-    sectors; measure whether the proxy ends at the window's deadline.
+    sectors, each up to the 40 s deadline of a request through the window proxy; measure it on a stalled stick.
 * [Low] Step 4's medium reader refuses the table on a failed read of any sector `erx_media_table`
   asks for, and hands it only 512-byte sectors: `read/2` has no way to be told a sector is
   unreadable, so a read answered as zeros would make a failed sector 0 read as no table.
@@ -300,6 +300,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   ever instead of mounting afresh, which is the recovery case's seeded failure. The media side of
   the rung holds over the stand-in's `break/1` (`erx_media_recovery_tests`); the window's half and
   its case over a real transport are not built.
+* [Medium] storage, the raw process's window requests have no deadline (`erx_media_raw.erl`, its
+  `gen_server:send_request(Proxy, Piece)` and the `handle_info` that waits for the answer): a piece
+  the proxy drops leaves the raw process's current piece set for good, every queued raw request
+  behind it, and its finish, which the drive collects with no deadline, so an eject or the medium's
+  end hangs the drive process. The volumes' and the reader's requests end at 40 s
+  (`erx_media_medium:window/2`); give every request to the proxy one owner in `erx_media_medium`
+  that sends it under that deadline and answers an expired one `eio`, demonitoring it, and have the
+  raw process use it, with a dropped raw piece as its test over `erx_ram_window`'s `silent` fault.
 * [Low] storage, `erx_ram_window:proxy/2` answers a write `eio` where the volume tests' old proxy
   crashed, so a read-only volume that writes by mistake fails no test that does not count writes;
   have the read-only tests assert that `final/1` counted no write.
@@ -321,7 +329,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `erx_media_drive`'s `eject`): the finish answers every request a volume holds first, so a slow or
   stalled stick with many reads queued holds the drive process, every walk of `diskN` and `status`
   open behind it, and the writer's grant, for as long as those reads take, each bounded by the
-  window's deadline; a grant's callback otherwise waits on no event (`erx_fs`). Answer the eject as a
+  40 s deadline of a request through the window proxy; a grant's callback otherwise waits on no event (`erx_fs`). Answer the eject as a
   waiting request whose keeper is the drive process, so only the writer waits.
 * [High] files, a grant's heap bound does not model ERTS's collections (`erlang/apps/erx_files/src/erx_fs.erl`,
   `reserve_words/2`; `erlang/apps/erx_files/src/erx_ramfs_sup.erl`, `heap_words/1`): the bound counts the

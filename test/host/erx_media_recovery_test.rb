@@ -20,11 +20,12 @@ class ErxMediaRecoveryTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   APPLICATIONS = %w[erx erx_fat erx_media].freeze
   MODULES = %w[erx_media_recovery_tests].freeze
-  # The volume suite's fixtures, its helper and the window stand-in.
-  HELPERS = %w[erx_media_volume_tests erx_fat_alloc_tests erx_ram_window].freeze
+  # The volume suite's fixtures, its helper, and the window stand-in with its fault plan.
+  HELPERS = %w[erx_media_volume_tests erx_fat_alloc_tests erx_fault_plan erx_ram_window].freeze
   TESTS = (MODULES + HELPERS).map { |name| "test/erlang/#{name}.erl" }.freeze
   MEDIUM = 'erlang/apps/erx_media/src/erx_media_medium.erl'
   DRIVE = 'erlang/apps/erx_media/src/erx_media_drive.erl'
+  WINDOW = 'test/erlang/erx_ram_window.erl'
 
   Fault = Data.define(:name, :path, :from, :to, :caught_by)
 
@@ -32,10 +33,13 @@ class ErxMediaRecoveryTest < Minitest::Test
   FAULTS = [
     Fault.new(name: "the volume's window call with no deadline of its own", path: MEDIUM,
               from: 'gen_server:call(Proxy, Request, ?WINDOW_TIMEOUT)', to: 'gen_server:call(Proxy, Request, infinity)',
-              caught_by: 'a_dropped_window_request_ends_at_the_volumes_deadline_test_'),
+              caught_by: 'dropped_request'),
     Fault.new(name: 'the volumes kept across the end of an unclean window', path: DRIVE,
               from: "    stop(Sup),\n    Held\#{table := Table", to: "    _ = Sup,\n    Held\#{table := Table",
-              caught_by: 'an_unclean_break_ends_both_volumes_and_the_medium_mounts_afresh_test')
+              caught_by: 'unclean_break'),
+    Fault.new(name: "an unclean window's end handing back its volatile part", path: WINDOW,
+              from: '#{medium := Medium, durable := Durable} = S,', to: '#{medium := Medium, written := Durable} = S,',
+              caught_by: 'unclean_break')
   ].freeze
 
   def self.images

@@ -302,7 +302,7 @@ a_removed_stick_answers_eio_test() ->
         {ok, _} = call(Grant, {walk, 1, 2, [<<"disk0">>, <<"s1">>, <<"sub">>, <<"Long File Name.dat">>]}),
         {ok, _, _} = call(Grant, {lopen, 2, 0}),
         {ok, _} = call(Grant, {walk, 1, 3, [<<"disk0">>, <<"s1">>]}),
-        ok = erx_ram_window:fault(Proxy, silent),
+        ok = erx_ram_window:fault(Proxy, {read, silent}),
         Alias = alias([reply]),
         Grant ! {erx_9p, Alias, self(), {read, 2, 0, 4096}},
         ?assertEqual(waiting, receive {erx_9p, Alias, Early} -> {answered, Early} after 200 -> waiting end),
