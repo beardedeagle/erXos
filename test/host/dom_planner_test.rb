@@ -1233,7 +1233,7 @@ class DomPlannerTest < Minitest::Test
   # in place of nusb.
   def names_manifests
     context = Erx::Manifest::Context.new(**ManifestContextFixture.arguments(@codec).merge(platform: Erx::Platform.load(root: ROOT, name: 'qemu-virt').record,
-                                                                                            gatt_services: ManifestContextFixture::GATT_NAMES))
+                                                                                            gatt_services: ManifestContextFixture::GATT_SERVICES))
     packed = Erx::Manifest.admit(source: with_domains('alpha', 'beta') + ManifestContextFixture.ble_grant(%w[nus nusb nv]),
                                  codec: @codec, context: context, planner: ManifestContextFixture.accepting_planner).bytes
     view = @codec.open('manifest', packed)

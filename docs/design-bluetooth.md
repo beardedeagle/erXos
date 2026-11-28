@@ -217,6 +217,11 @@ except `bluez-firmware`'s `debian/copyright`, license records that hold
 no code. The Bluetooth SIG's specifications are their HTML editions,
 the Core Specification at
 `https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/index-en.html`.
+Vol 3 Part C's advertising data section (11) was also read from Core
+6.0, at
+`https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host/generic-access-profile.html`;
+the page embeds a generated footnote identifier that differs on each
+fetch, so two fetches of it differ in 29 octets and their SHA-256s with them.
 
 | Source | Version | File | SHA-256 |
 | --- | --- | --- | --- |
@@ -231,6 +236,7 @@ the Core Specification at
 | | | Vol 3 Part C, GAP | `e095f6af2a746e898c36ed63ec9655fdf803d747daa4b6b68d21624acde835bf` |
 | | | Vol 3 Part H Figure 2.4, Passkey Entry, its image `img-424860bacdb6b4a15c3d3f1a37a820d6.png` | `d6540d5fbbf99dbe76bcac968f2a375c9bd19ca06baeb1047b90aa36a709fad8` |
 | | | Vol 6 Part B, Link Layer | `a983ac32050c6753dcfe7c2ecc1a13685931dbd45788e302c0b30ea5025350ed` |
+| Core Specification 6.0 | 6.0 | Vol 3 Part C, GAP (section 11) | `480191b8d4c3d7d28beb15fac480714bd9f4e1599af9967f11092f7e15ebca20` |
 | HID over GATT Profile | 1.1 | index | `b763f6511244e97f2fc1d9387f0e999c6bbbc82c8d58e92b66f1eb025972d725` |
 | HID Service | 1.0 | index | `b114fb6930bb11a99bc8b6be72593e185abbbe4827a6ec18851ef2664d5f79a3` |
 | NetBSD | trunk `5cebe14c1559` | `usr.sbin/btattach/init_bcm43xx.c` | `2c25439d61fbfd410f9cd8216152a7f8bc4dd9f7dbb974b58dc351d4d9f46f53` |
@@ -1987,10 +1993,12 @@ So a service with a 128-bit UUID that reserves `data` does not also say
 refuses the pair as it refuses any configuration that does not fit.
 Each further advertised service takes its room from the same 31
 octets. The structures' type values come from the same source as the
-others, and the octets each structure spends on its length, type and
-UUID or company identifier are the Core Specification Supplement's
-(Part A, 1.4 and 1.11), not read for this design and unverified until
-they are; `erx_bt_adv` and the manifest check take them from
+others. The lengths are Core 6.0's (Vol 3 Part C, 11,
+[Sources](#sources)); the octets of a UUID or company
+identifier are the Core Specification Supplement's (Part A, 1.4 and
+1.11), not read for this design and unverified until they are. A UUID
+is listed at its declared width, so a 128-bit UUID whose value is below
+0x10000 spends 16 octets. `erx_bt_adv` and the manifest check take the counts from
 `abi/formats/bluetooth.txt`, the one place they are written, and the
 payload test compares `erx_bt_adv`'s data with Bumble's encoder of
 advertising data for each row above. What stays out, each for want of
@@ -4205,7 +4213,8 @@ the reader of the tree's lines (`erx_bt_pair:next/1` over a stub file
 that splits its input into reads at fuzzer-chosen points, with seeds
 for a split inside every line and for an unterminated stream past
 `bt_pair_line_max`, and `parse/1` and `parse_bond/1` on what it yields),
-and the `ble` facet's admission (`erx_ble_facet:admit/3`); with the central role, the advertising
+the `ble` facet's admission (`erx_ble_facet:admit/3`) and its client's readers of
+events and answers (`erx_gatt:event/2`, `answer/2`); with the central role, the advertising
 report decoder and the GATT client's response decoder, and in the HID stage the Report
 Reference decoder (the Report Map is `erx_hid_desc`'s, which has its
 own). Each runs at the milestone gate's budget, and the codecs are also

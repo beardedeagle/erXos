@@ -21,8 +21,8 @@ module ManifestContextFixture
   # The tree's own device kinds, which the checked context carries.
   def device_kinds = Erx::DeviceKinds.context_rows(File.expand_path('../..', __dir__))
 
-  # The names of the services the tree's abi/gatt declares, which the checked context carries.
-  def gatt_services(codec) = Erx::GattDecl.services(root: File.expand_path('../..', __dir__), schema: codec.schema).map(&:name)
+  # The services the tree's abi/gatt declares, which the checked context carries.
+  def gatt_services(codec) = Erx::GattDecl.services(root: File.expand_path('../..', __dir__), schema: codec.schema)
 
   def platform = Erx::StructuralPack.platform
 
@@ -292,6 +292,16 @@ module ManifestContextFixture
   # ble grant's set holds (abi/services/ble.txt), in strict byte order, nus before nusb,
   # its extension, and nusb before nv.
   GATT_NAMES = %w[nus nusb nv nw nx ny nz oa ob].freeze
+
+  # A declared service named name, of the 16-bit or 128-bit UUID value, advertised or
+  # not, with no characteristics: what the manifest check reads of a declaration.
+  def gatt_service(name, value = 0xfe00, bits: 16, advertise: false)
+    Erx::GattDecl::Service.new(name: name, uuid: Erx::GattDecl::Uuid.new(bits: bits, value: value),
+                               advertise: advertise, characteristics: [].freeze)
+  end
+
+  # GATT_NAMES as a context's gatt_services, each of its own 16-bit UUID, none advertised.
+  GATT_SERVICES = GATT_NAMES.each_with_index.map { |name, index| gatt_service(name, 0xfe00 + index) }.freeze
 
   # A service of the ble interface named service and served by server, and grantee's
   # facet nm of it naming services, in the given order.

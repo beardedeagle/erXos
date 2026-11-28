@@ -1663,7 +1663,7 @@ class ManifestDomainsTest < Minitest::Test
 
   # A context whose abi/gatt declares ManifestContextFixture::GATT_NAMES.
   def gatt_context = Erx::Manifest::Context.new(**ManifestContextFixture.arguments(@codec).merge(platform: @platform,
-                                                                                                gatt_services: ManifestContextFixture::GATT_NAMES))
+                                                                                                gatt_services: ManifestContextFixture::GATT_SERVICES))
 
   def ble_grant(services, **options) = ManifestContextFixture.ble_grant(services, **options)
 
@@ -1710,10 +1710,43 @@ class ManifestDomainsTest < Minitest::Test
     end
     error = assert_raises(Erx::Manifest::Invalid) do
       admit(@source + ble_grant(%w[nus]), context: Erx::Manifest::Context.new(**ManifestContextFixture.arguments(@codec)
-                                                                                 .merge(platform: @platform, gatt_services: %w[nusb])))
+                                                                                 .merge(platform: @platform, gatt_services: [ManifestContextFixture.gatt_service('nusb')])))
     end
     assert_equal 'facet.parameter', error.field, error.message
     assert_match(/names "nus", which abi\/gatt does not declare/, error.message)
+  end
+
+  # ble_grant's refusals of what the served set adds up to (docs/design-bluetooth.md,
+  # "Declarations: `abi/gatt`" and "Advertising"): two served services of one UUID, and
+  # advertised UUIDs whose advertising data, the Flags and a complete list of each width
+  # (Core 6.0, Vol 3 Part C, 11), pass hci_advertising_data_max. A 128-bit UUID and four
+  # 16-bit ones fill its 31 octets exactly (3 + 18 + 10) and pack, a service that does
+  # not say advertise taking none of them; a fifth 16-bit one makes 33 and is refused.
+  # A 16-bit UUID and a 128-bit UUID of one value are two UUIDs, each listed at its
+  # width, so they pack together and a 128-bit UUID of a value below 0x10000 costs 16 octets.
+  def test_a_ble_served_set_has_distinct_uuids_and_fits_the_advertising_data
+    service = ->(name, value, **options) { ManifestContextFixture.gatt_service(name, value, **options) }
+    long = service.call('nus', 0x6e400001_b5a3_f393_e0a9_e50e24dcca9e, bits: 128, advertise: true)
+    short = %w[nusb nv nw nx ny].each_with_index.map { |name, index| service.call(name, 0xfe00 + index, advertise: true) }
+    quiet = service.call('nz', 0xfe10)
+    packs = lambda do |services|
+      admit(@source + ble_grant(services.map(&:name)), context: Erx::Manifest::Context.new(**ManifestContextFixture.arguments(@codec)
+                                                                               .merge(platform: @platform, gatt_services: services)))
+    end
+    packs.call([long, *short.take(4), quiet])
+    packs.call([service.call('nus', 5, advertise: true), service.call('nusb', 5, bits: 128, advertise: true)])
+    {
+      [long, *short] => /the advertised services nus, nusb, nv, nw, nx and ny take 33 octets of advertising data, over 31/,
+      [*short, service.call('oa', 5, bits: 128, advertise: true)] =>
+        /the advertised services nusb, nv, nw, nx, ny and oa take 33 octets of advertising data, over 31/,
+      [short.first, service.call('oa', 0xfe00)] => /services nusb and oa are both served with UUID fe00/,
+      [long, service.call('oa', long.uuid.value, bits: 128)] =>
+        /services nus and oa are both served with UUID 6e400001-b5a3-f393-e0a9-e50e24dcca9e/
+    }.each do |services, message|
+      error = assert_raises(Erx::Manifest::Invalid, message.source) { packs.call(services) }
+      assert_equal 'facet.parameter', error.field, error.message
+      assert_match message, error.message
+    end
   end
 
   # The Bluetooth domain's served set (docs/design-bluetooth.md, "The Bluetooth domain" and

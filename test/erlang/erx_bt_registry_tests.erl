@@ -390,9 +390,8 @@ notification_answered() ->
 %% the served services abi/gatt marks `advertise` that have a handler, and GAP's name and
 %% appearance; the controller process, registered as erx_bt_hci, hears `{advertised,
 %% Input}` at nus's attach and at its handler's end, and nothing for a service that does
-%% not say `advertise`. Any declared service may be served (erx_bt_sup serves the set the
-%% manifest's ble rows name), so the declared set must fit the advertising data, which
-%% erx_bt_adv:data/1 refuses with badarg.
+%% not say `advertise`. What the served set's advertised UUIDs may add up to is the manifest
+%% check's (ble_grant); erx_bt_group_tests' advertising_data_test ties erx_bt_adv to it.
 advertised_test() ->
     Nus = erx_gatt_decl:service(nus),
     {ok, Pid} = erx_gatt_srv:start_link(?GAP, [Nus | services()]),
@@ -413,9 +412,7 @@ advertised_test() ->
     after
         unregister(erx_bt_hci),
         stop(Pid)
-    end,
-    Declared = [erx_gatt_decl:service(Name) || Name <- erx_gatt_decl:names()],
-    #{advertising_data := _} = erx_bt_adv:data(uuids([U || #{name := N, uuid := U} <- Declared, lists:member(N, erx_gatt_decl:advertised())])).
+    end.
 
 %% The store and the registry are significant children of erx_bt_sup, whose end ends the
 %% domain (docs/design-bluetooth.md, "Concurrency"): the registry's end, under erx_bt_sup's

@@ -130,7 +130,7 @@ module Erx
     # abi/gatt declares them.
     def ble_grant(source, codec, platform)
       context = Manifest::Context.new(**ManifestContextFixture.arguments(codec), platform: platform,
-                                                                               gatt_services: ManifestContextFixture::GATT_NAMES)
+                                                                               gatt_services: ManifestContextFixture::GATT_SERVICES)
       Manifest.admit(source: ManifestContextFixture.domain_source(source, introduce: false) + ManifestContextFixture.ble_grant(BLE_SERVICES),
                      codec: codec, context: context, planner: ManifestContextFixture.accepting_planner).bytes
     end

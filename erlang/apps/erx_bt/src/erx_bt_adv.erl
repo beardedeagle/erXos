@@ -15,11 +15,12 @@ structures, a length, a type and its data (Vol 3 Part C, 11), at most 31 octets:
   the appearance when it fits.
 
 The UUIDs are those the registry answers, `erx_gatt_srv:advertised/0`, least significant
-octet first as ATT carries them, which is how AD carries them too. UUIDs that do not fit
-fail with `badarg`: the manifest check holds the served set to what fits
-(docs/todo-bluetooth.md, the `ble` facet's side), and a host test builds the advertising
-data of every declared service. The name is
-shortened rather than refused, at a character boundary.
+octet first as ATT carries them, which is how AD carries them too, each in the list of its
+width: a 128-bit UUID of a value below 0x10000 is listed in 128 bits. UUIDs that do not fit
+fail with `badarg`, which the manifest check rules out: `ble_grant` refuses a served set
+whose advertised UUIDs do not fit, counting them as this module lays them out, and a test
+builds the sets that check's own test admits and refuses. The name is shortened rather
+than refused, at a character boundary.
 """.
 
 -include("generated/erx_abi.hrl").
@@ -52,9 +53,9 @@ list(Type, Members) -> ad(Type, Members).
 %% The name whole when it fits, else its longest prefix of whole characters; then the
 %% appearance when the octets left hold it.
 scan_response(Name, Appearance) ->
-    NameData = case byte_size(Name) + 2 =< ?ERX_HCI_ADVERTISING_DATA_MAX of
+    NameData = case byte_size(Name) + ?ERX_BT_AD_STRUCTURE_OCTETS =< ?ERX_HCI_ADVERTISING_DATA_MAX of
                    true -> ad(?ERX_BT_AD_TYPE_NAME_COMPLETE, Name);
-                   false -> ad(?ERX_BT_AD_TYPE_NAME_SHORTENED, prefix(Name, ?ERX_HCI_ADVERTISING_DATA_MAX - 2))
+                   false -> ad(?ERX_BT_AD_TYPE_NAME_SHORTENED, prefix(Name, ?ERX_HCI_ADVERTISING_DATA_MAX - ?ERX_BT_AD_STRUCTURE_OCTETS))
                end,
     AppearanceData = ad(?ERX_BT_AD_TYPE_APPEARANCE, <<Appearance:16/little>>),
     case byte_size(NameData) + byte_size(AppearanceData) =< ?ERX_HCI_ADVERTISING_DATA_MAX of

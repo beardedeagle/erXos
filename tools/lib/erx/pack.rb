@@ -86,7 +86,7 @@ module Erx
                                         catalog: catalog, root_entry: root_entry,
                                         artifacts: artifacts, provenance: records,
                                         device_kinds: DeviceKinds.context_rows(@root),
-                                        gatt_services: GattDecl.services(root: @root, schema: @codec.schema).map(&:name))
+                                        gatt_services: GattDecl.services(root: @root, schema: @codec.schema))
         checked = Manifest.admit(source: manifest_source, codec: @codec, context: context, planner: @domain_planner)
         generated = { generated_path => checked.bytes, notices_path => @provenance.notices(records, budget: budget) }
         rows.each do |row|

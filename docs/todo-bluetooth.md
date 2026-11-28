@@ -263,14 +263,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `significant` with `auto_shutdown => any_significant`, or a chosen intensity, settles it in the design first.
 * [High] bluetooth, the `ble` facet's side in other domains (docs/design-bluetooth.md "The `ble` facet",
   "Declarations: `abi/gatt`"): `erx_ble_facet` admits a grantee's operations and forwards them to the registry,
-  and the Bluetooth suite's echo domain uses it for `nus`. Missing: `ble_grant`'s refusals (`tools/lib/erx/manifest.rb`, `check_ble_grants`) of
-  two served services of one UUID, and advertising data that do not fit (until it does, `advertise` services
-  whose UUIDs do not fit 31 octets are answered `badarg` by `erx_bt_adv` at the controller process's start; and a
-  declared 128-bit UUID whose value is below 0x10000 is advertised as a 16-bit one, since `erx_bt_hci` hands
-  `erx_bt_adv` integers); a fuzz target
-  of the client's readers, `erx_gatt:event/2` and `answer/2` (`erlang/apps/erx_bt_client`; branch
-  `bt-gatt-client`, commit bda412e16, has one written before the facet's redesign). Whether the
+  and the Bluetooth suite's echo domain uses it for `nus`. Whether the
   registry's monitor of a handler in another domain fires when that handler or its domain ends is unverified.
+* [Medium] bluetooth, advertising payloads (docs/design-bluetooth.md "Advertising", "Declarations: `abi/gatt`"):
+  designed, not built. `tools/lib/erx/gatt_decl.rb` reads no `data MAX` or `manufacturer COMPANY MAX`, `erx_bt_adv`
+  builds no Service Data or Manufacturer Specific Data, and the facet has no `advertise` operation, so
+  `check_ble_served` (`tools/lib/erx/manifest.rb`) fits only the Flags and the UUID lists and has no company
+  identifier to refuse twice. The design's "advertising data one octet too long" case needs a payload: the Flags and
+  UUID lists alone always take an odd count, so the manifest test pins 31 fitting and 33 refused.
 * [High] bluetooth and packaging, an installed app's `ble` grant (docs/design-bluetooth.md "The `ble` facet", "Who
   holds `ble`"; docs/design-packaging.md "The `apps` row", "The declaration", "Admission", PK13): designed, partly built.
   Built: the `apps` row's `gatt` field and the app template's derived `ble` row (`tools/lib/erx/manifest.rb`,

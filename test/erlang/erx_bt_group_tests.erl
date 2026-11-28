@@ -146,6 +146,20 @@ advertising_data_test() ->
                  erx_bt_adv:data(#{uuids => [], name => <<"bt">>, appearance => 16#03C1})),
     #{advertising_data := Data} = erx_bt_adv:data(#{uuids => [<<16#0F, 16#18>>, <<5, 0:112, 16#80>>], name => <<>>, appearance => 0}),
     ?assertEqual(<<2, 1, 6, 3, 3, 16#0F, 16#18, 17, 7, 5, 0:112, 16#80>>, Data),
+    %% A 128-bit UUID of a value below 0x10000 is listed at its width, beside a 16-bit one
+    %% of the same value.
+    #{advertising_data := Same} = erx_bt_adv:data(#{uuids => [<<5, 0>>, <<5, 0:120>>], name => <<>>, appearance => 0}),
+    ?assertEqual(<<2, 1, 6, 3, 3, 5, 0, 17, 7, 5, 0:120>>, Same),
+    %% The sets the manifest check's test (test/host/manifest_domains_test.rb,
+    %% test_a_ble_served_set_has_distinct_uuids_and_fits_the_advertising_data) admits and
+    %% refuses: a 128-bit UUID and four 16-bit ones fill 31 octets, a fifth is badarg, so the
+    %% check and this module count alike.
+    Shorts = [<<N, 16#FE>> || N <- lists:seq(0, 4)],
+    Fits = #{uuids => [<<1:128>> | lists:sublist(Shorts, 4)], name => <<>>, appearance => 0},
+    #{advertising_data := Full} = erx_bt_adv:data(Fits),
+    ?assertEqual(?ERX_HCI_ADVERTISING_DATA_MAX, byte_size(Full)),
+    ?assertError(badarg, erx_bt_adv:data(Fits#{uuids := [<<1:128>> | Shorts]})),
+    ?assertError(badarg, erx_bt_adv:data(Fits#{uuids := [<<5, 0:120>> | Shorts]})),
     Long = binary:copy(<<"a">>, 28),
     #{scan_response_data := Short} = erx_bt_adv:data(#{uuids => [], name => <<Long/binary, "\xc3\xa9\xc3\xa9">>,
                                                        appearance => 0}),

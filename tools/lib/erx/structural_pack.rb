@@ -81,7 +81,7 @@ module Erx
                                            root_entry: root_entry,
                                            artifacts: { 'root' => { 'kind' => 'executable', 'entry' => root_entry } }.merge(images),
                                            provenance: provenance, device_kinds: Erx::DeviceKinds.context_rows(root),
-                                           gatt_services: Erx::GattDecl.services(root: root, schema: codec.schema).map(&:name))
+                                           gatt_services: Erx::GattDecl.services(root: root, schema: codec.schema))
       source = File.binread(File.join(root, 'test/fixtures/manifest_empty.txt'))
       structural = Erx::Manifest.admit(source: source, codec: codec, context: context)
       manifest_path = File.join(directory, 'manifest.bin')

@@ -65,8 +65,13 @@ module Erx
     # blocks' ends at 0x28ff and 0x29ff, Assigned Numbers' allocation, are unverified.
     ATTRIBUTE_TYPES = (0x2800..0x29ff)
 
-    # A UUID as written, 16 or 128 bits wide, and its value.
-    Uuid = Data.define(:bits, :value)
+    # A UUID as written, 16 or 128 bits wide, and its value; to_s is its one spelling.
+    Uuid = Data.define(:bits, :value) do
+      def to_s
+        hex = format("%0#{bits / 4}x", value)
+        bits == 16 ? hex : hex.unpack('a8a4a4a4a12').join('-')
+      end
+    end
     # access: ACCESSES member => LEVELS member, in ACCESSES order. value: the
     # initial value's octets, or nil.
     Characteristic = Data.define(:name, :uuid, :max, :access, :value)
@@ -90,8 +95,8 @@ module Erx
     end
 
     # The services the declarations under root declare, each read and checked whole
-    # against schema, the ABI's model, in the order of their files' paths: the names a
-    # ble grant's services are drawn from (Manifest::Context#gatt_services).
+    # against schema, the ABI's model, in the order of their files' paths: the services a
+    # ble grant's are drawn from (Manifest::Context#gatt_services).
     def services(root:, schema:) = parse_all(texts(root), schema)
 
     # Every declaration's text, by its path relative to root, in path order.
@@ -213,7 +218,7 @@ module Erx
              else raise DeclarationError, "#{where}: #{token} is not a 16-bit or 128-bit UUID"
              end
       if uuid.bits == 128 && uuid.value & ~SHORT_BITS == BASE_UUID
-        raise DeclarationError, format('%s: %s is written %04x, in 16 bits', where, token, uuid.value >> 96)
+        raise DeclarationError, "#{where}: #{token} is written #{Uuid.new(bits: 16, value: uuid.value >> 96)}, in 16 bits"
       end
       member = vocabulary.reserved[uuid]
       raise DeclarationError, "#{where}: #{token} is GATT's or GAP's own UUID #{member}" if member

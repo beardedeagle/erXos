@@ -6,6 +6,7 @@ require 'digest'
 require_relative 'abi_binary'
 require_relative 'build_kind'
 require_relative 'device_kinds'
+require_relative 'gatt_decl'
 require_relative 'pin_table'
 require_relative 'generated_abi'
 require_relative 'manifest_frontend'
@@ -40,6 +41,8 @@ module Erx
           value.dup.freeze
         when Integer, TrueClass, FalseClass, NilClass
           value
+        when GattDecl::Service, GattDecl::Characteristic, GattDecl::Uuid
+          value.class.new(**value.to_h.transform_values { |item| copy(item, depth: depth + 1) })
         else
           raise Invalid.new('context contains an unsupported value', field: 'context.input')
         end
@@ -54,7 +57,7 @@ module Erx
     # development_key is the public half of the builder's development package key, or
     # nil: never a manifest row, so no board source can name it, and the check accepts it
     # only in a development build (docs/design-packaging.md, "The SDK"). Its gatt_services
-    # are the names of the services abi/gatt declares (GattDecl.services), which a ble
+    # are the services abi/gatt declares (GattDecl.services), whose names a ble
     # grant's services are drawn from (check_ble_grants).
     class Context
       attr_reader :build_kind, :platform, :catalog, :root_entry, :artifacts,
@@ -66,7 +69,7 @@ module Erx
         unless platform.is_a?(Hash) && catalog.is_a?(Array) && artifacts.is_a?(Hash) &&
                provenance.is_a?(Array) && root_entry.is_a?(Integer) && root_entry.between?(0, catalog.size - 1) &&
                device_kinds.is_a?(Array) && !device_kinds.empty? && device_kinds.all? { |kind| device_kind?(kind) } &&
-               gatt_services.is_a?(Array) && gatt_services.all?(String) &&
+               gatt_services.is_a?(Array) && gatt_services.all?(GattDecl::Service) &&
                artifacts.values.all? { |artifact| started_recorded?(artifact) }
           raise Invalid.new('incomplete checked context', field: 'context.input')
         end
@@ -2888,7 +2891,7 @@ module Erx
         invalid("service #{misnamed.fetch('name')} is named ble exactly when it is of the ble interface", 'service.name') if misnamed
         unserved = tables.fetch('services').find { |row| checked.call(row) && row.fetch('server') == system }
         invalid("service #{unserved.fetch('name')} is served by no configured domain", 'service.server') if unserved
-        declared = @context.gatt_services
+        declared = @context.gatt_services.to_h { |service| [service.name, service] }
         grants = facets.zip(values).select { |row, _given| checked.call(tables.fetch('services').fetch(row.fetch('service'))) }
         grants.each do |row, given|
           named = ble_grant_named(row, tables)
@@ -2899,7 +2902,7 @@ module Erx
           invalid("#{named} is granted to a session template that is neither the app template nor a start row's " \
                   'template with a domains quota of 1, so two of its sessions could hold it', 'facet.grantee') if
             row.fetch('grantee_kind') == grantee_kind('session') && !app_template?(row, tables) && !start_template?(row, tables)
-          undeclared = given.fetch('services', []).reject { |name| declared.include?(name) }
+          undeclared = given.fetch('services', []).reject { |name| declared.key?(name) }
           invalid("#{named} names #{undeclared.map(&:inspect).join(', ')}, which abi/gatt does not declare", 'facet.parameter') unless
             undeclared.empty?
         end
@@ -2907,7 +2910,33 @@ module Erx
         name, shared = holders.find { |_name, held| held.size > 1 }
         invalid("#{shared.map { |_name, row| ble_grant_named(row, tables) }.join(' and ')} both name #{name.inspect}",
                 'facet.parameter') if shared
+        check_ble_served(holders.keys.sort.map { |served| declared.fetch(served) })
       end
+
+      # The served set as a whole, each service once, in the order of its name: no two of
+      # one UUID, since a phone finds a service by its UUID and could not tell the two
+      # apart; and the advertising data of those that say advertise, the Flags and the
+      # complete list of each width that has a member, within hci_advertising_data_max,
+      # which erx_bt_adv otherwise refuses with badarg at the controller process's start.
+      # Each UUID is listed at its declared width, so a 128-bit UUID of a value below
+      # 0x10000 spends 16 octets, as erx_bt_adv lists it.
+      def check_ble_served(served)
+        uuid, alike = served.group_by(&:uuid).find { |_uuid, services| services.size > 1 }
+        invalid("services #{listed(alike.map(&:name))} are both served with UUID #{uuid}", 'facet.parameter') if alike
+        advertised = served.select(&:advertise)
+        structure = @codec.constant('bt_ad_structure_octets')
+        lists = advertised.group_by { |service| service.uuid.bits }.values
+        octets = structure + @codec.constant('bt_ad_flags_octets') +
+                 lists.sum { |list| structure + list.sum { |service| service.uuid.bits / 8 } }
+        room = @codec.constant('hci_advertising_data_max')
+        return if octets <= room
+
+        invalid("the advertised services #{listed(advertised.map(&:name))} take #{octets} " \
+                "octets of advertising data, over #{room}", 'facet.parameter')
+      end
+
+      # Names as a refusal lists them: a, b and c.
+      def listed(names) = names.size == 1 ? names.first : "#{names[0...-1].join(', ')} and #{names.last}"
 
       # Whether a facet row is granted to a start row's template: a session template of
       # which one session lives at a time (grant_instances, its principal's domains quota)

@@ -143,6 +143,12 @@ enum bt_ad_type u8
   value name_complete 0x09
   value appearance 0x19
 limit bt_ad_flags_general_no_bredr u8 0x06
+# Each AD structure spends one octet on its Length and one on its AD type before its AD
+# data (Core 6.0, Vol 3 Part C, 11), and the Flags' AD data are the one octet above, so
+# erx_bt_adv and the manifest check, which fits the advertised UUIDs into
+# hci_advertising_data_max, count from these.
+limit bt_ad_structure_octets u8 2
+limit bt_ad_flags_octets u8 1
 
 # erXos's bounds (docs/design-bluetooth.md, "What a radio peer can make the domain
 # spend"): the longest ACL packet the host accepts, which Host Buffer Size states, 4
