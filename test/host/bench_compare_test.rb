@@ -85,7 +85,7 @@ class BenchCompareTest < Minitest::Test
   def test_tcg_is_never_compared_with_hvf
     error = assert_raises(Erx::Error) { Compare.comparable!(side(kind: 'qemu-tcg'), side) }
     assert_equal 'TCG numbers are not compared with HVF or native numbers', error.message
-    assert_raises(Erx::Error) { Compare.comparable!(side(kind: 'qemu-det'), side(kind: 'pi4')) }
+    assert_raises(Erx::Error) { Compare.comparable!(side(kind: 'qemu-tcg'), side(kind: 'pi4')) }
   end
 
   def test_cells_differing_only_in_batch_size_are_refused

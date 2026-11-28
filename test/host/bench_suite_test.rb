@@ -40,12 +40,12 @@ class BenchSuiteTest < Minitest::Test
 
   def test_unsupported_is_expected_only_where_the_environment_lacks_the_cpus
     four = Erx::BenchRecord::Environment.new(kind: 'qemu-hvf', model: 'Mac16,10', cpus: 4, system: 'erxos', details: {})
-    deterministic = Erx::BenchRecord::Environment.new(kind: 'qemu-det', model: nil, cpus: 1, system: 'erxos', details: {})
+    one = Erx::BenchRecord::Environment.new(kind: 'qemu-hvf', model: 'Mac16,10', cpus: 1, system: 'erxos', details: {})
     cell = ->(placement) { Suite::LandingCell.new(operation: 'wake-same-cpu', load: 'idle', placement: placement, parameters: {}) }
     refute Suite.expected_unsupported?(cell.call('cross-cpu'), four)
-    assert Suite.expected_unsupported?(cell.call('cross-cpu'), deterministic)
-    assert Suite.expected_unsupported?(cell.call('other-cpu'), deterministic)
-    refute Suite.expected_unsupported?(cell.call('same-cpu'), deterministic)
+    assert Suite.expected_unsupported?(cell.call('cross-cpu'), one)
+    assert Suite.expected_unsupported?(cell.call('other-cpu'), one)
+    refute Suite.expected_unsupported?(cell.call('same-cpu'), one)
   end
 
   def test_the_suite_cells_are_each_boots_benchmarks

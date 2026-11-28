@@ -10,7 +10,7 @@ module Erx
   # function of records that compares one statistic of one cell between a baseline of at
   # least three boots and a candidate of one boot or three. Each boot of a record is one
   # side, so one record of three boots is as many as three records of one. Records are
-  # compared only when their environments and cells are equal; a TCG or deterministic
+  # compared only when their environments and cells are equal; a TCG
   # record is compared only with its own kind, two systems never, and a mean, which has
   # one number per boot, with nothing. Inconclusive is never a pass, and a replayed boot
   # is never a side.
@@ -23,15 +23,13 @@ module Erx
     VERDICTS = ['same', 'slower', 'faster', 'inconclusive', 'outside the band'].freeze
     BASELINE_BOOTS = 3
     # The advisory thresholds' starting values, as fractions of the baseline's median
-    # (docs/design-bench.md, "Advisory thresholds"). Deterministic mode takes any change.
+    # (docs/design-bench.md, "Advisory thresholds").
     ADVISORY = {
       'pi4' => { 'p50' => 5 / 100r, 'p99' => 10 / 100r, 'p999' => 20 / 100r },
-      'qemu-hvf' => { 'p50' => 10 / 100r, 'p99' => 20 / 100r, 'p999' => 30 / 100r },
-      'qemu-det' => { 'p50' => 0r }
+      'qemu-hvf' => { 'p50' => 10 / 100r, 'p99' => 20 / 100r, 'p999' => 30 / 100r }
     }.freeze
     # The environments whose runs share a host with other work, so a loaded host makes
-    # their comparison inconclusive. A board runs alone, and deterministic time does not
-    # depend on the host.
+    # their comparison inconclusive. A board runs alone.
     SHARED_HOST = %w[qemu-hvf qemu-tcg host].freeze
     # A sustained cell's longest gap is its tail, judged against the 99th percentile's
     # threshold (docs/design-bench.md, "Comparison").
@@ -136,12 +134,11 @@ module Erx
     end
 
     # The baseline's range of the statistic, widened by one histogram bucket at each end;
-    # deterministic mode's band, and an exact statistic's, which has no bucket, have no width.
+    # an exact statistic, which has no bucket, is not widened.
     def band(baseline, statistic)
       values = baseline.map { |side| side.cell.summary.fetch(statistic) }
       low, high = values.minmax_by { |value| value.fetch('value') }
-      widen = baseline.first.record.environment.kind == 'qemu-det' ? 0 : 1
-      [low.fetch('value') - (widen * low.fetch('bucket', 0)), high.fetch('value') + (widen * high.fetch('bucket', 0))]
+      [low.fetch('value') - low.fetch('bucket', 0), high.fetch('value') + high.fetch('bucket', 0)]
     end
 
     def judged(band, baseline, candidate, statistic, threshold, rate)

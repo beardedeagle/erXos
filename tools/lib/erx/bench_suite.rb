@@ -165,9 +165,9 @@ module Erx
 
     # Whether environment lacks the CPUs a placement needs (a LandingCell's, or a
     # recorded cell's conditions), so unsupported is the answer the declaration expects
-    # there. Deterministic mode runs one CPU.
+    # there.
     def expected_unsupported?(placed, environment)
-      cpus = environment.kind == 'qemu-det' ? 1 : environment.cpus
+      cpus = environment.cpus
       !cpus.nil? && cpus < PLACEMENTS.fetch(placed.placement)
     end
 

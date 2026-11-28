@@ -26,7 +26,7 @@ module Erx
     # The format a record is written in; a record of any other is refused, never read.
     FORMAT = 3
     STATUSES = %w[measured partial timed_out unsupported failed rejected not_run].freeze
-    CLOCKS = %w[counter host analyser virtual monotonic cycles].freeze
+    CLOCKS = %w[counter host virtual monotonic cycles].freeze
     PROFILES = %w[fast expensive periodic sustained].freeze
     SYSTEMS = %w[erxos l4re linux genode-hw].freeze
     # A benchmark, operation, load cell or placement name, as a declaration gives it.
@@ -41,7 +41,7 @@ module Erx
     # The statuses whose cell has no summary (docs/design-bench.md, "The record").
     NO_SUMMARY = %w[timed_out unsupported rejected not_run].freeze
     BOOT_LOGS = %i[serial qemu].freeze
-    KINDS = %w[qemu-hvf qemu-tcg qemu-det pi4 host].freeze
+    KINDS = %w[qemu-hvf qemu-tcg pi4 host].freeze
     # A cell's summary form: a histogram of samples, or another system's own program's
     # operation count, total and printed mean (docs/design-bench.md, "A mean").
     FORMS = %w[histogram mean].freeze
@@ -188,7 +188,6 @@ module Erx
         when 'qemu-hvf', 'qemu-tcg'
           BenchRecord.check(model && cpus, "#{kind} needs a machine model and a CPU count")
           "#{kind}-#{model}-#{cpus}cpu-#{system}"
-        when 'qemu-det' then "qemu-det-#{system}"
         when 'pi4' then "pi4-4gb-#{system}"
         else
           BenchRecord.check(model, 'a host environment needs its machine model')
@@ -196,8 +195,8 @@ module Erx
         end
       end
 
-      # TCG and deterministic numbers are compared only with their own kind.
-      def isolated? = %w[qemu-tcg qemu-det].include?(kind)
+      # TCG numbers are compared only with TCG numbers.
+      def isolated? = kind == 'qemu-tcg'
     end
 
     # What ran: the source revision, whether the tree was dirty, and the rest of the
