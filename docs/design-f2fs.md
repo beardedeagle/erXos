@@ -2150,7 +2150,9 @@ harness, so every host test reaches the volume through one window.
 
 **The reference model** is a pure module that knows file semantics and
 nothing of F2FS; where POSIX allows more than one error it answers the
-set. For durability it keeps:
+set. A directory's size is the file system's own, so the model does not
+predict it, and a listing compared with the model's leaves directories'
+sizes out. For durability it keeps:
 
 * **the durable trees** D: the trees the last checkpoint erXos
   committed may hold. The volume runs checkpoints of its own as well as

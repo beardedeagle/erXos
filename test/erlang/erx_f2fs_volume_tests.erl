@@ -17,6 +17,9 @@
 -module(erx_f2fs_volume_tests).
 
 -export([oracle_images/1, oracle_written/1, oracle_compare/1, oracle_churn_seed/1, oracle_churn_facts/1]).
+%% A volume on a fresh medium and its reader, for the reference model's
+%% agreement test (erx_f2fs_model_tests).
+-export([fresh/0, start_on/2, root_of/1, stop/1, volume_reader/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include("generated/erx_abi.hrl").
