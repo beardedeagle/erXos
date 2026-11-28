@@ -34,14 +34,13 @@ class ErxCmdUnameTest < Minitest::Test
     Dir.mktmpdir('erx-cmd-uname-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS)
 
-      output, status = Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                                       # A name, but no epmd: one would outlive the test.
-                                       '-sname', 'uname@erxtest', '-start_epmd', 'false',
-                                       '-kernel', 'start_distribution', 'false',
-                                       '-eval', 'halt(case eunit:test(erx_cmd_uname_tests) of ok -> 0; _ -> 1 end).',
-                                       chdir: work, stdin_data: '')
+      output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                                 # A name, but no epmd: one would outlive the test.
+                                                 '-sname', 'uname@erxtest', '-start_epmd', 'false',
+                                                 '-kernel', 'start_distribution', 'false',
+                                                 '-eval', ErlangBuild.eunit_eval('erx_cmd_uname_tests'),
+                                                 chdir: work, stdin_data: '')
       assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
 
       LONGEST.each_with_index { |facts, index| File.write(File.join(work, "facts-#{index}"), Erx::BuildFacts.render(facts)) }
       read = LONGEST.each_index.map { |index| "{ok, _} = erx_build:parse_facts(element(2, file:read_file(\"facts-#{index}\")))" }

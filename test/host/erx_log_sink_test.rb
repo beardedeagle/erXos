@@ -51,8 +51,8 @@ class ErxLogSinkTest < Minitest::Test
   def test_sink_cases_pass_under_eunit
     Dir.mktmpdir('erx-log-sink-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: SINK_TESTS)
-      output = run_erl(work, 'halt(case eunit:test(erx_log_sink_tests, [verbose]) of ok -> 0; _ -> 1 end).')
-      assert_match(/All \d+ tests passed/, output)
+      output = run_erl(work, ErlangBuild.eunit_eval('erx_log_sink_tests'))
+      assert_match(ErlangBuild::EUNIT_SUMMARY, output)
     end
   end
 

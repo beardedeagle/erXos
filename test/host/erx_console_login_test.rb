@@ -19,9 +19,9 @@ class ErxConsoleLoginTest < Minitest::Test
     Dir.mktmpdir('erx-console-login-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS)
 
-      eval = 'halt(case eunit:test([erx_console_login_tests], [verbose]) of ok -> 0; _ -> 1 end).'
-      output, status = Open3.capture2e('gtimeout', '-k', '10', '180', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                                       '-eval', eval, chdir: work, stdin_data: '')
+      eval = ErlangBuild.eunit_eval('[erx_console_login_tests]')
+      output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '180', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                                 '-eval', eval, chdir: work, stdin_data: '')
       assert status.success?, output
       assert_match(/passed/, output)
     end

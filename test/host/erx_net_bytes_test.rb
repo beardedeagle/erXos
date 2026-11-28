@@ -11,6 +11,7 @@ require_relative '../../tools/fuzz/run_pack'
 require_relative '../../tools/lib/erx/erx_net_host'
 require_relative '../../tools/lib/erx/sanitizer_environment'
 require_relative '../fixtures/generated_tree'
+require_relative '../fixtures/erlang_build'
 
 # The network stack's per-byte primitives, erx_bytes:inet_csum/2, inet_csum_update/3 and
 # siphash24/2 (docs/design-runtime.md, "Per-byte primitives"), in their C cores
@@ -44,7 +45,7 @@ class ErxNetBytesTest < Minitest::Test
   CASES = %w[test/erlang/erx_bytes_cases.erl test/erlang/erx_bytes_tests.erl
              test/fixtures/erx_net_bytes_probe.erl].map { |path| File.join(ROOT, path) }.freeze
   RANDOM_CASES = 600
-  EUNIT = 'halt(case eunit:test([erx_bytes_tests], [verbose]) of ok -> 0; _ -> 1 end)'
+  EUNIT = ErlangBuild.eunit_eval('[erx_bytes_tests]')
 
   # A seeded fault in each primitive's NIF function (c_src/erx_bytes_nif.c) and in the iodata
   # walk under them (c_src/erx_iodata.c): the file, the text it replaces and the faulty text.
@@ -245,16 +246,14 @@ class ErxNetBytesTest < Minitest::Test
     Dir.mktmpdir('erx-net-bytes-eunit-') do |directory|
       compile_erlang(directory, *MODELS)
       output, status = run_erlang(directory, EUNIT)
-      assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
+      assert ErlangBuild.eunit_passed?(output, status), output
     end
   end
 
   def test_the_portable_nif_passes_the_eunit_cases
     Dir.mktmpdir('erx-net-bytes-nif-') do |work|
       output, status = run_erlang(nif_ebin(work), EUNIT)
-      assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
+      assert ErlangBuild.eunit_passed?(output, status), output
     end
   end
 

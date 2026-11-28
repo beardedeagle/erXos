@@ -78,8 +78,7 @@ class OtpReportStatusTest < Minitest::Test
 
   def test_report_cases_pass_under_eunit
     output, status = run_cases({})
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 
   def test_each_seeded_fault_fails_its_case
@@ -100,11 +99,11 @@ class OtpReportStatusTest < Minitest::Test
     Dir.mktmpdir('otp-report-status') do |work|
       compile_otp(work, replaced)
       ErlangBuild.compile(work, applications: [], tests: TESTS)
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-nostick',
-                      '-pa', work, '-eval',
-                      'ok = logger:remove_handler(default), ' \
-                      'halt(case eunit:test(otp_report_status_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-nostick',
+                                '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('otp_report_status_tests', keep_log: true,
+                                                       before: 'ok = logger:remove_handler(default), '),
+                                chdir: work, stdin_data: '')
     end
   end
 

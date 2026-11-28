@@ -101,8 +101,7 @@ class ErxRamfsTest < Minitest::Test
 
   def test_the_cases_pass
     output, status = eunit({})
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 
   FAULTS.each_with_index do |fault, index|
@@ -120,11 +119,9 @@ class ErxRamfsTest < Minitest::Test
   def eunit(replaced)
     Dir.mktmpdir('erx-ramfs-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', RUN_DEADLINE.to_s, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      'logger:set_primary_config(level, none), ' \
-                      "halt(case eunit:test(erx_ramfs_tests, [verbose, {scale_timeouts, #{TIMEOUT_SCALE}}]) " \
-                      'of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', RUN_DEADLINE.to_s, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_ramfs_tests', scale_timeouts: TIMEOUT_SCALE),
+                                chdir: work, stdin_data: '')
     end
   end
 end

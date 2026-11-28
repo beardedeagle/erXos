@@ -29,9 +29,9 @@ module XhciCoreCases
     Dir.mktmpdir('erx-xhci-core-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, replaced: replaced)
       FileUtils.cp(tests_beam, work)
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', "halt(case eunit:test(#{eunit_tests(cases)}, [verbose]) of ok -> 0; _ -> 1 end)",
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval(eunit_tests(cases)),
+                                chdir: work, stdin_data: '')
     end
   end
 

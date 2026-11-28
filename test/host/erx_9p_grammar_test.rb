@@ -8,6 +8,7 @@ require 'open3'
 require 'tmpdir'
 require_relative '../../tools/lib/erx/abi'
 require_relative '../../tools/lib/erx/generated'
+require_relative '../fixtures/erlang_build'
 
 # The file protocol's frame profile: test/erlang/erx_9p_grammar_tests.erl, the EUnit cases
 # of the generated erx_9p_grammar, run on stock's emulator (ERX_ERL and ERX_ERLC, which make
@@ -25,7 +26,6 @@ class Erx9pGrammarTest < Minitest::Test
   def test_grammar_cases_pass_under_eunit
     output, status = eunit(File.binread(File.join(ROOT, Erx::Generated::OUTPUT, GENERATED)))
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_a_table_that_drops_the_name_bound_fails_the_cases
@@ -147,9 +147,9 @@ class Erx9pGrammarTest < Minitest::Test
       output, status = Open3.capture2e(ENV.fetch('ERX_ERLC'), '-Werror', '-o', work, module_path,
                                        File.join(ROOT, 'test/erlang/erx_9p_grammar_tests.erl'), stdin_data: '')
       assert status.success?, output
-      Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_9p_grammar_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_9p_grammar_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

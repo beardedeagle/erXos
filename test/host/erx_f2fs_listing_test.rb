@@ -19,11 +19,10 @@ class ErxF2fsListingTest < Minitest::Test
       dev_null = File.stat('/dev/null')
       env = { 'ERX_F2FS_DEV_NULL' => "#{dev_null.rdev_major} #{dev_null.rdev_minor}" }
       output, status =
-        Open3.capture2e(env, 'gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                        'halt(case eunit:test(erx_f2fs_listing_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                        chdir: work, stdin_data: '')
+        ErlangBuild.capture_eunit(env, 'gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                  ErlangBuild.eunit_eval('erx_f2fs_listing_tests'),
+                                  chdir: work, stdin_data: '')
       assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
     end
   end
 end

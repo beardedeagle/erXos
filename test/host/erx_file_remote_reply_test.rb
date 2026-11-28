@@ -6,6 +6,7 @@ require 'minitest/autorun'
 require 'open3'
 require 'tmpdir'
 require_relative '../../tools/lib/erx/generated'
+require_relative '../fixtures/erlang_build'
 
 # Runs test/erlang/erx_file_remote_tests.erl, the EUnit cases of erx_file_remote's
 # exchange with a server (docs/design-files.md, Erlang clients), against erx_file_remote
@@ -75,7 +76,6 @@ class ErxFileRemoteReplyTest < Minitest::Test
   def test_the_cases_pass
     output, status = eunit(File.read(File.join(ROOT, CLIENT)))
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   FAULTS.each_with_index do |fault, index|
@@ -111,9 +111,9 @@ class ErxFileRemoteReplyTest < Minitest::Test
       output, status = Open3.capture2e(ENV.fetch('ERX_ERLC'), '-Werror', *INCLUDES, '-o', work, *sources, stdin_data: '')
       return [output, status] unless status.success?
 
-      Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      'halt(case eunit:test(erx_file_remote_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('erx_file_remote_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

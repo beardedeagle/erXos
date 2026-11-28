@@ -6,6 +6,7 @@ require 'fileutils'
 require 'minitest/autorun'
 require 'open3'
 require 'tmpdir'
+require_relative '../fixtures/erlang_build'
 
 # Runs test/erlang/erx_firmware_fb_core_tests.erl on stock OTP: the firmware framebuffer
 # driver's pure core (erlang/apps/erx_fb/src/erx_firmware_fb_core.erl), with erx_chan, the
@@ -30,10 +31,9 @@ class ErxFirmwareFbCoreTest < Minitest::Test
     text, status = Open3.capture2e(File.join(OTP, 'bin/erlc'), '-o', @directory, *MODULES.map { |path| File.join(ROOT, path) },
                                    stdin_data: '')
     assert status.success?, text
-    text, status = Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, File.join(OTP, 'bin/erl'), '-noshell',
-                                   '-pa', @directory, '-eval',
-                                   'case eunit:test(erx_firmware_fb_core_tests) of ok -> halt(0); _ -> halt(1) end.',
-                                   stdin_data: '')
+    text, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, File.join(OTP, 'bin/erl'),
+                                             '-noshell', '-pa', @directory, '-eval',
+                                             ErlangBuild.eunit_eval('erx_firmware_fb_core_tests'), stdin_data: '')
     assert status.success?, text
   end
 end

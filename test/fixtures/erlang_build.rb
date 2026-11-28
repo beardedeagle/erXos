@@ -101,10 +101,42 @@ module ErlangBuild
   end
 
   # The -eval argument that runs spec (eunit_spec's text) verbosely and halts 0 when it all
-  # passed. The default log handler is silenced, so a case's report line, which eunit
-  # prints on the line of its name, is not split by a notice the case logs.
-  def self.eunit_eval(spec)
-    "logger:set_handler_config(default, level, none), halt(case eunit:test(#{spec}, [verbose]) of ok -> 0; _ -> 1 end)."
+  # passed: the one text every host test's erl run is given, so a test never spells out
+  # the halt itself. Judge its run with capture_eunit. The default log handler is silenced
+  # (keep_log: true keeps it, for a test that reads what the cases log), so a case's report
+  # line, which eunit prints on the line of its name, is not split by a notice the case
+  # logs. scale_timeouts stretches every case's timeout, for a run under load; before is
+  # Erlang text, ending in a comma, that runs first. verbose: false prints a case's line
+  # only when it fails, for a test that matches a bare case name in the output of a
+  # run it expects to fail.
+  def self.eunit_eval(spec, scale_timeouts: nil, keep_log: false, before: '', verbose: true)
+    options = [*('verbose' if verbose), *("{scale_timeouts, #{scale_timeouts}}" if scale_timeouts)].join(', ')
+    silence = keep_log ? '' : 'logger:set_handler_config(default, level, none), '
+    "#{silence}#{before}halt(case eunit:test(#{spec}, [#{options}]) of ok -> 0; _ -> 1 end)."
+  end
+
+  # The line EUnit prints when every case passed and none was cancelled; a run with no
+  # cases prints another, so it fails.
+  EUNIT_SUMMARY = /^\s*(?:Test passed|2 tests passed|All \d+ tests passed)\.\r?$/
+
+  # The one EUnit judge: whether an erl run of eunit_eval's text, whose combined output and
+  # process status are given, passed. It passed only when the VM exited 0 and EUnit
+  # printed its summary line, so a case that halts the VM itself, which exits 0 with no
+  # summary, fails like one that crashes it.
+  def self.eunit_passed?(output, status) = status.success? && output.match?(EUNIT_SUMMARY)
+
+  # A process status whose success? is eunit_passed? of the output it came with, so a
+  # test that asks capture_eunit's status whether the run succeeded gets the judge.
+  EunitStatus = Data.define(:process, :output) do
+    def success? = ErlangBuild.eunit_passed?(output, process)
+    def exitstatus = process.exitstatus
+  end
+
+  # Open3.capture2e for an erl run of eunit_eval's text: the [output, status] it returns
+  # has an EunitStatus for its status.
+  def self.capture_eunit(*command, **options)
+    output, status = Open3.capture2e(*command, **options)
+    [output, EunitStatus.new(status, output)]
   end
 
   # An application's modules, root-relative, as the build compiles them.

@@ -12,6 +12,7 @@ require_relative '../../tools/lib/erx/manifest'
 require_relative '../../tools/lib/erx/platform'
 require_relative '../fixtures/abi_manifest_fixture'
 require_relative '../fixtures/manifest_context'
+require_relative '../fixtures/erlang_build'
 
 # erx_pkg_manifest:system_config/1, the one Erlang reader of what the manifest says about
 # packages (abi/manifest.txt), and erx_pkg:system_config/2, the package process's config
@@ -68,8 +69,7 @@ class ErxPkgManifestTest < Minitest::Test
 
   def test_the_reader_answers_what_the_manifest_packs
     output, status = eunit
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 
   def test_each_seeded_fault_fails_a_case
@@ -124,9 +124,9 @@ class ErxPkgManifestTest < Minitest::Test
                                        '-o', work, *sources, stdin_data: '')
       return [output, status] unless status.success?
 
-      Open3.capture2e({ 'ERX_PKG_MANIFEST_FILES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
-                      '-noshell', '-pa', work, '-eval', 'eunit:test(erx_pkg_manifest_tests, [verbose]), halt().',
-                      stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_PKG_MANIFEST_FILES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
+                                '-noshell', '-pa', work, '-eval', ErlangBuild.eunit_eval('erx_pkg_manifest_tests'),
+                                stdin_data: '')
     end
   end
 

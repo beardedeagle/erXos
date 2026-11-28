@@ -308,7 +308,6 @@ class ErxFatCheckTest < Minitest::Test
   def test_the_cases_pass
     output, status = eunit(File.read(File.join(ROOT, CORE)), ErlangBuild.eunit_spec(TESTS))
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   FAULTS.each_with_index do |fault, index|
@@ -331,10 +330,10 @@ class ErxFatCheckTest < Minitest::Test
   def eunit(core_text, spec)
     Dir.mktmpdir('erx-fat-check-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { CORE => core_text })
-      Open3.capture2e({ 'ERX_FAT_IMAGES' => self.class.images }, 'gtimeout', '-k', '10', '600', ENV.fetch('ERX_ERL'),
-                      '-noshell', '-pa', work,
-                      '-eval', ErlangBuild.eunit_eval(spec),
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_FAT_IMAGES' => self.class.images }, 'gtimeout', '-k', '10', '600', ENV.fetch('ERX_ERL'),
+                                '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval(spec),
+                                chdir: work, stdin_data: '')
     end
   end
 end

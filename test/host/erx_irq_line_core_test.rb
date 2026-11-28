@@ -5,6 +5,7 @@
 require 'minitest/autorun'
 require 'open3'
 require 'tmpdir'
+require_relative '../fixtures/erlang_build'
 
 # Runs test/erlang/erx_irq_line_core_tests.erl, the EUnit cases of the shared line owner's
 # state machine, against erx_irq_line_core compiled from source on stock's emulator
@@ -48,7 +49,6 @@ class ErxIrqLineCoreTest < Minitest::Test
   def test_core_cases_pass_under_eunit
     output, status = eunit(File.binread(MODULE_SOURCE), warnings_as_errors: true)
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_each_seeded_fault_fails_its_cases
@@ -74,9 +74,9 @@ class ErxIrqLineCoreTest < Minitest::Test
                                        stdin_data: '')
       return [output, status] unless status.success?
 
-      Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_irq_line_core_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_irq_line_core_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

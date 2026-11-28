@@ -501,13 +501,6 @@ design does not have, to be deleted so no side-by-side table can show it under s
 
 ## Bugs by subsystem
 
-* [Medium] One EUnit judge for the host tests (`test/host/*_test.rb`, `test/fixtures/erlang_build.rb`): about
-  180 host tests spell out `halt(case eunit:test(...) of ok -> 0; _ -> 1 end)` themselves and only a few call
-  `ErlangBuild.eunit_eval`, so `test/host/eunit_cancel_test.rb`, which pins that the judge fails a run with a
-  cancelled case, guards only those few, and one copy edited to halt 0 would pass a module whose cases did not
-  run. A case that halts the VM itself leaves exit 0 and no summary, which a status-only judge also passes. Move
-  every copy onto `eunit_eval` (the `scale_timeouts` and silent variants as its options) and have the one judge
-  also require EUnit's "passed" summary line.
 * [Low] Side locks' stale-tree refusal, `Dependencies#stale` (`tools/lib/erx/dependencies.rb`): a side lock's
   stale tree (`fetch --l4re`, `--linux`, `--genode`) is reported as `build/third_party/ID` not holding
   `deps.lock`'s pin, while the tree is under the guest's workspace (`build/genode-sources/build/third_party/ID`)

@@ -104,7 +104,6 @@ class ErxCrashStatesTest < Minitest::Test
   def test_the_cases_pass
     output, status = eunit({}, 'clean')
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
     puts output.lines.grep(/^crash states|^fat(16|32)\.img/).join
   end
 
@@ -128,9 +127,9 @@ class ErxCrashStatesTest < Minitest::Test
     %w[unit seq-1 seq-2].each { |name| Erx::OutputDirectory.prepare(root: BUILD, path: File.join(OUTPUT, run, name)) }
     Dir.mktmpdir('erx-crash-states-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      Open3.capture2e({ 'ERX_FAT_IMAGES' => self.class.images, 'ERX_CRASH_OUT' => out },
-                      'gtimeout', '-k', '10', '1800', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      ErlangBuild.eunit_eval(ErlangBuild.eunit_spec(TESTS, only)), chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_FAT_IMAGES' => self.class.images, 'ERX_CRASH_OUT' => out },
+                                'gtimeout', '-k', '10', '1800', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval(ErlangBuild.eunit_spec(TESTS, only)), chdir: work, stdin_data: '')
     end
   end
 end

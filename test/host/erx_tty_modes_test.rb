@@ -35,7 +35,6 @@ class ErxTtyModesTest < Minitest::Test
   def test_the_cases_pass
     output, status = eunit(File.binread(File.join(ROOT, SOURCE)))
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_an_adopt_without_its_masks_fails = assert_fault_fails(:no_masks)
@@ -64,9 +63,9 @@ class ErxTtyModesTest < Minitest::Test
     Dir.mktmpdir('erx-tty-modes-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx erx_session], tests: CASES,
                                 replaced: { SOURCE => module_text })
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      'halt(case eunit:test(erx_tty_modes_tests, [verbose]) of ok -> 0; _ -> 1 end).',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('erx_tty_modes_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

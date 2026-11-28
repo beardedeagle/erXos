@@ -315,10 +315,10 @@ class ReleaseMediumTest < Minitest::Test
                                 tests: %w[test/erlang/host_bytes/erx_bytes.erl test/erlang/erx_erofs_tests.erl
                                           test/erlang/erx_release_system_tests.erl],
                                 includes: [File.join(ROOT, 'otp/lib/kernel/include')])
-      output, status = Open3.capture2e({ 'ERX_RELEASE_SYSTEM' => directory }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
-                                       '-noshell', '-pa', work,
-                                       '-eval', "halt(case eunit:test(#{module_name}, [verbose]) of ok -> 0; _ -> 1 end)",
-                                       chdir: work, stdin_data: '')
+      output, status = ErlangBuild.capture_eunit({ 'ERX_RELEASE_SYSTEM' => directory }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
+                                                 '-noshell', '-pa', work,
+                                                 '-eval', ErlangBuild.eunit_eval(module_name),
+                                                 chdir: work, stdin_data: '')
       assert status.success?, output
       assert_match(/^  2 tests passed\./, output)
     end

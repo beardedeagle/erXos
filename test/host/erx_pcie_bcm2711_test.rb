@@ -32,10 +32,7 @@ class ErxPcieBcm2711Test < Minitest::Test
   CORE = 'erlang/apps/erx_pcie/src/erx_pcie_bcm2711_core.erl'
   DRIVER = 'erlang/apps/erx_pcie/src/erx_pcie_bcm2711.erl'
   DEADLINE_SECONDS = '120'
-  # Silences the logger first, so no log line of the driver splits a case from its verdict.
-  EVAL = 'logger:set_primary_config(level, none), ' \
-         'halt(case eunit:test([erx_pcie_bcm2711_tests, erx_pcie_bcm2711_driver_tests], [verbose]) of ' \
-         'ok -> 0; _ -> 1 end)'
+  EVAL = ErlangBuild.eunit_eval('[erx_pcie_bcm2711_tests, erx_pcie_bcm2711_driver_tests]')
 
   Seed = Data.define(:source, :fault, :anchor, :replacement, :catching_case)
 
@@ -106,8 +103,7 @@ class ErxPcieBcm2711Test < Minitest::Test
 
   def test_bridge_cases_pass_under_eunit
     output, status = run_cases({})
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 
   def test_each_seeded_fault_fails_its_case
@@ -126,9 +122,9 @@ class ErxPcieBcm2711Test < Minitest::Test
   def run_cases(replaced)
     Dir.mktmpdir('erx-pcie-bcm2711-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', EVAL,
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', EVAL,
+                                chdir: work, stdin_data: '')
     end
   end
 end

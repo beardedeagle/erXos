@@ -8,6 +8,7 @@ require 'open3'
 require 'tmpdir'
 require_relative '../../tools/lib/erx/host_os'
 require_relative '../../tools/lib/erx/memdraw_build'
+require_relative '../fixtures/erlang_build'
 
 # Runs test/erlang/erx_screen_tests.erl, erx_screen over a stand-in driver, on stock's
 # emulator with erx_memdraw's NIF built for the host (Erx::MemdrawBuild.nif), so the
@@ -41,11 +42,9 @@ class ErxScreenTest < Minitest::Test
                                    '-o', @directory, *MODULES.map { |path| File.join(ROOT, path) }, stdin_data: '')
     assert status.success?, text
     environment = Erx::MemdrawBuild::CLEAN_ENVIRONMENT.merge(Erx::HostOs.nif_search_environment(@directory))
-    text, status = Open3.capture2e(environment, 'gtimeout', '-k', '10', DEADLINE_SECONDS, File.join(OTP, 'bin/erl'),
-                                   '-noshell', '-pa', @directory, '-eval',
-                                   'case eunit:test(erx_screen_tests, [verbose]) of ok -> halt(0); _ -> halt(1) end.',
-                                   chdir: @directory, stdin_data: '')
+    text, status = ErlangBuild.capture_eunit(environment, 'gtimeout', '-k', '10', DEADLINE_SECONDS, File.join(OTP, 'bin/erl'),
+                                             '-noshell', '-pa', @directory, '-eval', ErlangBuild.eunit_eval('erx_screen_tests'),
+                                             chdir: @directory, stdin_data: '')
     assert status.success?, text
-    assert_match(/All \d+ tests passed/, text)
   end
 end

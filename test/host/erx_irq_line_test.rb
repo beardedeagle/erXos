@@ -5,6 +5,7 @@
 require 'minitest/autorun'
 require 'open3'
 require 'tmpdir'
+require_relative '../fixtures/erlang_build'
 
 # erx_irq_line:owners/1 and the owner's priority under EUnit on the stock emulator
 # (test/erlang/erx_irq_line_tests.erl),
@@ -20,7 +21,6 @@ class ErxIrqLineTest < Minitest::Test
   def test_eunit_cases_pass
     output, status = eunit(File.binread(MODULE_SOURCE), warnings_as_errors: true)
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_one_owner_per_record_fails_its_cases
@@ -45,9 +45,9 @@ class ErxIrqLineTest < Minitest::Test
                                        stdin_data: '')
       return [output, status] unless status.success?
 
-      Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_irq_line_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_irq_line_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

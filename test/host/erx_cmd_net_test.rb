@@ -26,7 +26,6 @@ class ErxCmdNetTest < Minitest::Test
   def test_net_command_cases_pass_under_eunit
     output, status = eunit({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_seeded_slot_match_without_the_sequence_number_is_caught
@@ -43,9 +42,9 @@ class ErxCmdNetTest < Minitest::Test
   def eunit(replaced)
     Dir.mktmpdir('erx-cmd-net-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_cmd_net_tests) of ok -> 0; _ -> 1 end).',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_cmd_net_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

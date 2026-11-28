@@ -42,7 +42,7 @@ class ErxDeskClockCoreTest < Minitest::Test
   def test_clock_core_cases_pass_under_eunit
     run = eunit_run
     assert run.passed, run.text
-    assert_match(/All \d+ tests passed/, run.report)
+    assert_match(ErlangBuild::EUNIT_SUMMARY, run.report)
   end
 
   def test_the_cases_catch_each_seeded_fault
@@ -62,9 +62,9 @@ class ErxDeskClockCoreTest < Minitest::Test
       ErlangBuild.compile(work, applications: %w[erx_desk], tests: TESTS, replaced: replaced)
       report, errors, status = Open3.capture3('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell',
                                               '-pa', work, '-eval',
-                                              'halt(case eunit:test(erx_desk_clock_core_tests, [verbose]) of ok -> 0; _ -> 1 end)',
+                                              ErlangBuild.eunit_eval('erx_desk_clock_core_tests'),
                                               chdir: work, stdin_data: '')
-      EunitRun.new(passed: status.success?, report: report, text: "#{report}\n--- standard error ---\n#{errors}")
+      EunitRun.new(passed: ErlangBuild.eunit_passed?(report, status), report: report, text: "#{report}\n--- standard error ---\n#{errors}")
     end
   end
 end

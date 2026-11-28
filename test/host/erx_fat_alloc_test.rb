@@ -83,7 +83,6 @@ class ErxFatAllocTest < Minitest::Test
   def test_the_cases_pass
     output, status = eunit(File.read(File.join(ROOT, CORE)))
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   FAULTS.each_with_index do |fault, index|
@@ -103,9 +102,9 @@ class ErxFatAllocTest < Minitest::Test
     Dir.mktmpdir('erx-fat-alloc-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { CORE => core_text })
       environment = { 'ERX_FAT_IMAGES' => self.class.images, 'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT) }
-      Open3.capture2e(environment, 'gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_fat_alloc_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit(environment, 'gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_fat_alloc_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

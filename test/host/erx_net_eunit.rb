@@ -9,6 +9,7 @@ require_relative '../../tools/lib/erx/dependencies'
 require_relative '../../tools/lib/erx/erlang_apps'
 require_relative '../../tools/lib/erx/erx_net_host'
 require_relative '../../tools/lib/erx/generated'
+require_relative '../fixtures/erlang_build'
 
 # The network stack's host tests share this: a Minitest mixin that compiles
 # erx_net from source with warnings as errors, its portable modules included,
@@ -52,8 +53,6 @@ module ErxNetEunit
   def assert_erx_net_eunit(*modules, extra: [], sources: [], pkt: false, tap: false)
     output, status = run_erx_net_eunit(modules, extra: extra, sources: sources, pkt: pkt, tap: tap, fault: {}, c_fault: {})
     assert status.success?, output
-    # EUnit words a run of exactly two tests "2 tests passed.", without "All".
-    assert_match(/All \d+ tests passed|^\s*2 tests passed|Test passed/, output)
   end
 
   # Requires the EUnit cases of modules to fail once each erx_net module named in
@@ -92,8 +91,8 @@ module ErxNetEunit
       compiled = [*application, *(extra + modules).map { |name| File.join(TESTS, "#{name}.erl") }]
       erlc(ebin, compiled, includes: includes, flags: Erx::ErlangApps::FLAGS)
 
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE.to_s, ENV.fetch('ERX_ERL'), '-noshell', '-pa', ebin,
-                      '-eval', eunit_call(modules, preload: preloaded(compiled, tap)), chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE.to_s, ENV.fetch('ERX_ERL'), '-noshell', '-pa', ebin,
+                                '-eval', eunit_call(modules, preload: preloaded(compiled, tap)), chdir: work, stdin_data: '')
     end
   end
 
@@ -111,8 +110,9 @@ module ErxNetEunit
   # timeout covers it, then runs EUnit over modules with its timeouts scaled. A module that
   # fails to load is left for the case that uses it to report.
   def eunit_call(modules, preload:)
-    "_ = code:ensure_modules_loaded([#{preload.join(', ')}]), " \
-      "halt(case eunit:test([#{modules.join(', ')}], [{scale_timeouts, #{TIMEOUT_SCALE}}]) of ok -> 0; _ -> 1 end)."
+    ErlangBuild.eunit_eval("[#{modules.join(', ')}]", scale_timeouts: TIMEOUT_SCALE, verbose: false,
+                                                      keep_log: true,
+                                                      before: "_ = code:ensure_modules_loaded([#{preload.join(', ')}]), ")
   end
 
   # Source itself, or for a module named in fault a copy in work with its exact

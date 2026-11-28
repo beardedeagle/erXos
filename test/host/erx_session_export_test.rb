@@ -51,7 +51,6 @@ class ErxSessionExportTest < Minitest::Test
   def test_the_cases_pass
     output, status = eunit({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   FAULTS.each_with_index do |fault, index|
@@ -73,9 +72,9 @@ class ErxSessionExportTest < Minitest::Test
   def eunit(replaced)
     Dir.mktmpdir('erx-session-export-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      run = 'halt(case eunit:test(erx_session_export_tests, [verbose]) of ok -> 0; _ -> 1 end)'
-      Open3.capture2e('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', run, chdir: work, stdin_data: '')
+      run = ErlangBuild.eunit_eval('erx_session_export_tests')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', run, chdir: work, stdin_data: '')
     end
   end
 end

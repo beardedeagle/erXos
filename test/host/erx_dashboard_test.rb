@@ -12,6 +12,7 @@ require_relative '../../tools/lib/erx/kiosk'
 require_relative '../../tools/lib/erx/runner'
 require_relative '../../tools/lib/erx/screen_reference'
 require_relative '../../tools/lib/erx/sdk'
+require_relative '../fixtures/erlang_build'
 
 # The kiosk dashboard of examples/dashboard on the host: its pure parts under EUnit, and
 # its screen drawn by the host's erx-lvgl compared with its reference picture. The
@@ -45,9 +46,9 @@ class ErxDashboardTest < Minitest::Test
     Dir.mktmpdir('erx-dashboard-test') do |work|
       Erx::DashboardScreen.compile(work, app: DASHBOARD, sdk: sdk, runner: self.class.runner, tests: TESTS)
       output = run!(sdk.erl, '-noshell', *Erx::DashboardScreen.code_path(work, sdk: sdk), '-eval',
-                    'halt(case eunit:test(erx_dashboard_view_tests, [verbose]) of ok -> 0; _ -> 1 end).',
+                    ErlangBuild.eunit_eval('erx_dashboard_view_tests'),
                     chdir: work)
-      assert_match(/All \d+ tests passed/, output)
+      assert_match(ErlangBuild::EUNIT_SUMMARY, output)
     end
   end
 
@@ -61,9 +62,9 @@ class ErxDashboardTest < Minitest::Test
       Erx::DashboardScreen.compile(work, app: DASHBOARD, sdk: sdk, runner: self.class.runner, tests: START_TESTS)
       File.mkfifo(File.join(work, 'roots.fifo'))
       output = run!(sdk.erl, '-noshell', *Erx::DashboardScreen.code_path(work, sdk: sdk), '-eval',
-                    'halt(case eunit:test(erx_dashboard_start_tests, [verbose]) of ok -> 0; _ -> 1 end).',
+                    ErlangBuild.eunit_eval('erx_dashboard_start_tests'),
                     chdir: work, env: { 'ERX_LVGL' => program, 'TMPDIR' => work })
-      assert_match(/Test passed/, output)
+      assert_match(ErlangBuild::EUNIT_SUMMARY, output)
     end
   end
 

@@ -48,10 +48,10 @@ class ErxUartSupTest < Minitest::Test
   def run_cases(replaced)
     Dir.mktmpdir('erx-uart-sup-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell',
-                      '-kernel', 'logger_level', 'none', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_uart_sup_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell',
+                                '-kernel', 'logger_level', 'none', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_uart_sup_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

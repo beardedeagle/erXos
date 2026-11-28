@@ -7,6 +7,7 @@ require 'open3'
 require 'tmpdir'
 require_relative '../../tools/lib/erx/generated'
 require_relative '../../tools/fuzz/package_seeds'
+require_relative '../fixtures/erlang_build'
 
 # Runs test/erlang/erx_app_admit_tests.erl, the EUnit cases of admission, erx_app_admit
 # (docs/design-packaging.md, "Admission"), compiled from source with warnings as errors on
@@ -62,8 +63,7 @@ class ErxAppAdmitTest < Minitest::Test
 
   def test_admission_cases_pass_under_eunit
     output, status = eunit
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 
   def test_each_seeded_fault_fails_a_case
@@ -213,9 +213,9 @@ class ErxAppAdmitTest < Minitest::Test
                                        '-o', work, *sources, stdin_data: '')
       return [output, status] unless status.success?
 
-      Open3.capture2e({ 'ERX_ADMIT_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
-                      '-noshell', '-pa', work, '-eval', 'eunit:test(erx_app_admit_tests, [verbose]), halt().',
-                      stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_ADMIT_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
+                                '-noshell', '-pa', work, '-eval', ErlangBuild.eunit_eval('erx_app_admit_tests'),
+                                stdin_data: '')
     end
   end
 

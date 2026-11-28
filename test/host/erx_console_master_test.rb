@@ -58,8 +58,7 @@ class ErxConsoleMasterTest < Minitest::Test
 
   def test_master_cases_pass_under_eunit
     output, status = eunit
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 
   def test_a_line_move_that_keeps_the_old_sessions_output_fails
@@ -121,11 +120,10 @@ class ErxConsoleMasterTest < Minitest::Test
   def eunit(replaced: {})
     Dir.mktmpdir('erx-console-master-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS + LineEditor::SOURCES, replaced: replaced)
-      eval = "#{LineEditor::LOAD}" \
-             'halt(case eunit:test([erx_tty_master_tests, erx_console_keys_tests, erx_console_menu_tests, ' \
-             'erx_console_master_tests], [verbose]) of ok -> 0; _ -> 1 end).'
-      Open3.capture2e('gtimeout', '-k', '10', '180', ENV.fetch('ERX_ERL'), '-noshell', '-user', 'erx_test_user',
-                      '-pa', work, '-eval', eval, chdir: work, stdin_data: '')
+      suites = '[erx_tty_master_tests, erx_console_keys_tests, erx_console_menu_tests, erx_console_master_tests]'
+      eval = ErlangBuild.eunit_eval(suites, before: LineEditor::LOAD)
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '180', ENV.fetch('ERX_ERL'), '-noshell', '-user', 'erx_test_user',
+                                '-pa', work, '-eval', eval, chdir: work, stdin_data: '')
     end
   end
 end

@@ -35,7 +35,6 @@ class ErxVtTest < Minitest::Test
   def test_the_cases_pass_under_eunit
     output, status = eunit(File.binread(File.join(ROOT, SOURCE)))
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_a_string_that_ignores_escape_fails_the_reset_case = assert_mutant_fails(:string_ignores_escape)
@@ -64,9 +63,9 @@ class ErxVtTest < Minitest::Test
     Dir.mktmpdir('erx-vt-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx erx_win], tests: CASES, replaced: { SOURCE => module_text })
 
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      'halt(case eunit:test(erx_vt_tests, [verbose]) of ok -> 0; _ -> 1 end).',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('erx_vt_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

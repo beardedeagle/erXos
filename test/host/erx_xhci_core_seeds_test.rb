@@ -4,6 +4,7 @@
 
 require 'minitest/autorun'
 require_relative '../fixtures/xhci_core_cases'
+require_relative '../fixtures/erlang_build'
 
 # Runs the case named for each seeded fault of test/erlang/erx_xhci_core_tests.erl (the cases
 # test/host/erx_xhci_core_test.rb passes unseeded) against the seeded module, in a file of its

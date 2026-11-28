@@ -83,7 +83,6 @@ class ErxClockTest < Minitest::Test
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS)
       output, status = eunit(work)
       assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
     end
   end
 
@@ -117,8 +116,8 @@ class ErxClockTest < Minitest::Test
   private
 
   def eunit(work)
-    eval = "halt(case eunit:test([#{CASES.join(', ')}], [verbose]) of ok -> 0; _ -> 1 end)."
-    Open3.capture2e('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                    '-eval', eval, chdir: work, stdin_data: '')
+    eval = ErlangBuild.eunit_eval("[#{CASES.join(', ')}]")
+    ErlangBuild.capture_eunit('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                              '-eval', eval, chdir: work, stdin_data: '')
   end
 end

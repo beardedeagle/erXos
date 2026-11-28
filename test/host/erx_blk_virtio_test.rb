@@ -43,7 +43,6 @@ class ErxBlkVirtioTest < Minitest::Test
   def test_deadline_cases_pass_under_eunit
     output, status = run_cases(shortened)
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_each_seeded_fault_is_caught
@@ -69,9 +68,9 @@ class ErxBlkVirtioTest < Minitest::Test
     Dir.mktmpdir('erx-blk-virtio-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { DRIVER => driver, LOG => LOG_STAND_IN },
                                 defines: ["SHORT_WAIT_LIMIT_MS=#{WAIT_LIMIT_MS}", "SHORT_IN_FLIGHT_MS=#{IN_FLIGHT_MS}"])
-      Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_blk_virtio_tests, []) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_blk_virtio_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

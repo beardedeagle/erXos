@@ -60,7 +60,6 @@ class ErxBtGroupTest < Minitest::Test
   def test_group_cases_pass_under_eunit
     output, status = run_cases({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_each_seeded_fault_fails_its_case
@@ -82,10 +81,10 @@ class ErxBtGroupTest < Minitest::Test
     stand_ins = HOST_BYTES.transform_values { |path| File.binread(File.join(ErlangBuild::ROOT, path)) }
     Dir.mktmpdir('erx-bt-group-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: stand_ins.merge(replaced))
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-kernel', 'logger_level', 'none',
-                      '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_bt_group_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-kernel', 'logger_level', 'none',
+                                '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_bt_group_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

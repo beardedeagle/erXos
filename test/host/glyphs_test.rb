@@ -81,10 +81,10 @@ class GlyphsTest < Minitest::Test
     assert_equal theme_of(THEME).roles.keys, subfonts.keys
     ErlangBuild.compile(@work, applications: %w[erx_win], tests: %w[test/erlang/erx_glyph_subfonts_tests.erl])
     FileUtils.cp(subfonts.values, @work)
-    output, status = Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell',
-                                     '-pa', @work, '-eval',
-                                     'halt(case eunit:test(erx_glyph_subfonts_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                                     chdir: @work, stdin_data: '')
+    output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell',
+                                               '-pa', @work, '-eval',
+                                               ErlangBuild.eunit_eval('erx_glyph_subfonts_tests'),
+                                               chdir: @work, stdin_data: '')
     assert status.success?, output
     assert_match(/All #{subfonts.size + 1} tests passed/, output)
   end
@@ -206,9 +206,9 @@ class GlyphsTest < Minitest::Test
                                    tests: [File.join(directory, Erx::Glyphs::Menu::FILE), 'test/erlang/erx_menu_glyphs_tests.erl'])
     Erx::MemdrawBuild.nif(root: ROOT, otp: OTP, directory: directory, compiler: ENV.fetch('ERX_CLANG', 'clang'))
     environment = Erx::MemdrawBuild::CLEAN_ENVIRONMENT.merge(Erx::HostOs.nif_search_environment(directory))
-    Open3.capture2e(environment, 'gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', directory,
-                    '-eval', 'halt(case eunit:test(erx_menu_glyphs_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                    chdir: directory, stdin_data: '')
+    ErlangBuild.capture_eunit(environment, 'gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', directory,
+                              '-eval', ErlangBuild.eunit_eval('erx_menu_glyphs_tests'),
+                              chdir: directory, stdin_data: '')
   end
 
   # What the emulator printed for EXPRESSION, run in the case's directory,

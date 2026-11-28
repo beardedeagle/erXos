@@ -4,7 +4,7 @@
 %% EUnit cases that do not run to a verdict of their own, for
 %% test/host/eunit_cancel_test.rb: each is cancelled rather than failed,
 %% the way a case is when a process it calls crashes. The host tests'
-%% EUnit judge (ErlangBuild.eunit_eval) must count each as a failure.
+%% EUnit judge (ErlangBuild.capture_eunit) must count each as a failure.
 -module(eunit_cancel_tests).
 -behaviour(gen_server).
 
@@ -32,3 +32,8 @@ setup_crash_test_() ->
 %% The case runs past its deadline.
 timeout_test_() ->
     {timeout, 0.1, ?_test(timer:sleep(5000))}.
+
+%% The case halts the VM with status 0, which ends the run before EUnit
+%% reports: the exit status passes it, the missing summary line must not.
+halting_test() ->
+    erlang:halt(0).

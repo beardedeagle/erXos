@@ -88,7 +88,6 @@ class ErxDeskFilesCoreTest < Minitest::Test
   def test_files_core_cases_pass_under_eunit
     output, status = eunit(nil, TEST)
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   # One test per seeded fault, named after it: test_seeded_<name>_fails_its_case.
@@ -113,9 +112,9 @@ class ErxDeskFilesCoreTest < Minitest::Test
       replaced = mutant ? { SOURCE => edited(mutant) } : {}
       ErlangBuild.compile(work, applications: %w[erx_desk], tests: ["test/erlang/erx_ui_query.erl", "test/erlang/#{TEST}.erl"],
                                 replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      "halt(case eunit:test(#{tests}, [verbose]) of ok -> 0; _ -> 1 end).",
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval(tests),
+                                chdir: work, stdin_data: '')
     end
   end
 

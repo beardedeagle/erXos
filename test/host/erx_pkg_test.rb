@@ -50,7 +50,6 @@ class ErxPkgTest < Minitest::Test
   def test_package_process_cases_pass_under_eunit
     output, status = eunit
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_image_packages_read_through_the_system_grant_once_the_namespace_settles
@@ -58,12 +57,11 @@ class ErxPkgTest < Minitest::Test
       ErlangBuild.compile(work, applications: SYSTEM_APPLICATIONS, tests: SYSTEM_TESTS,
                                 replaced: { FILE_REMOTE => file_remote }, includes: %w[otp/lib/kernel/include])
       write_packages(work)
-      output, status = Open3.capture2e({ 'ERX_PKG_FILES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
-                                       '-noshell', '-pa', work,
-                                       '-eval', 'halt(case eunit:test(erx_pkg_system_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                                       chdir: work, stdin_data: '')
+      output, status = ErlangBuild.capture_eunit({ 'ERX_PKG_FILES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
+                                                 '-noshell', '-pa', work,
+                                                 '-eval', ErlangBuild.eunit_eval('erx_pkg_system_tests'),
+                                                 chdir: work, stdin_data: '')
       assert status.success?, output
-      assert_match(/ \d+ tests passed/, output)
     end
   end
 
@@ -99,9 +97,9 @@ class ErxPkgTest < Minitest::Test
                                        '-o', work, *SOURCES, stdin_data: '')
       return [output, status] unless status.success?
 
-      Open3.capture2e({ 'ERX_PKG_FILES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
-                      '-noshell', '-pa', work, '-eval', 'eunit:test(erx_pkg_tests, [verbose]), halt().',
-                      stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_PKG_FILES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
+                                '-noshell', '-pa', work, '-eval', ErlangBuild.eunit_eval('erx_pkg_tests'),
+                                stdin_data: '')
     end
   end
 end

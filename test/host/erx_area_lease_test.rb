@@ -44,8 +44,8 @@ class ErxAreaLeaseTest < Minitest::Test
   ERLANG
 
   def test_lease_cases_pass_under_eunit
-    output = run_cases
-    assert_match(/All \d+ tests passed/, output)
+    output, status = run_cases
+    assert status.success?, output
   end
 
   # A seeded fault: the file it edits (NIF, CORE or an Erlang module of TESTS' applications),
@@ -96,10 +96,10 @@ class ErxAreaLeaseTest < Minitest::Test
   def test_seeded_faults_are_caught
     Dir.mktmpdir('erx-area-lease-mutant-') do |directory|
       MUTANTS.each do |name, mutant|
-        output = run_cases(**seeded(mutant, directory, name))
+        output, = run_cases(**seeded(mutant, directory, name))
         started = output.scan(/erx_\w+_tests: (\w+)\.\.\./).flatten.last
         caught = output.match?(/erx_\w+_tests: #{mutant.catching_case}[^\n]*\*failed\*/) ||
-                 (mutant.crashes && started == mutant.catching_case && !output.include?('tests passed'))
+                 (mutant.crashes && started == mutant.catching_case && !output.match?(ErlangBuild::EUNIT_SUMMARY))
         assert caught, "seeded fault not caught: #{name}\n#{output}"
       end
     end
@@ -126,11 +126,10 @@ class ErxAreaLeaseTest < Minitest::Test
       ErlangBuild.compile(work, applications: %w[erx erx_win], tests: TESTS,
                                 replaced: { AREA => area_with_harness }.merge(replaced))
       build_nif(work, nif, core)
-      output, = Open3.capture2e(Erx::HostOs.nif_search_environment(work), 'gtimeout', '-k', '10', '120',
+      ErlangBuild.capture_eunit(Erx::HostOs.nif_search_environment(work), 'gtimeout', '-k', '10', '120',
                                 ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                                "halt(case eunit:test(#{SUITES}, [verbose]) of ok -> 0; _ -> 1 end).",
+                                ErlangBuild.eunit_eval(SUITES),
                                 chdir: work, stdin_data: '')
-      output
     end
   end
 

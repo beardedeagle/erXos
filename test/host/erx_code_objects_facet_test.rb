@@ -39,7 +39,6 @@ class ErxCodeObjectsFacetTest < Minitest::Test
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS)
       output, status = eunit(work)
       assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
     end
   end
 
@@ -69,8 +68,8 @@ class ErxCodeObjectsFacetTest < Minitest::Test
   private
 
   def eunit(work)
-    Open3.capture2e('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                    '-eval', "halt(case eunit:test(#{CASES}, []) of ok -> 0; _ -> 1 end)",
-                    chdir: work, stdin_data: '')
+    ErlangBuild.capture_eunit('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                              '-eval', ErlangBuild.eunit_eval(CASES),
+                              chdir: work, stdin_data: '')
   end
 end

@@ -27,9 +27,9 @@ class ErxQuotesTest < Minitest::Test
       tests = SUITES.map { |suite| "#{EXAMPLE}/test/#{suite}.erl" }
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: example_modules + tests)
       output = run!(ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                    "halt(case eunit:test([#{SUITES.join(', ')}], [verbose]) of ok -> 0; _ -> 1 end).",
+                    ErlangBuild.eunit_eval("[#{SUITES.join(', ')}]"),
                     chdir: work)
-      assert_match(/All \d+ tests passed/, output)
+      assert_match(ErlangBuild::EUNIT_SUMMARY, output)
     end
   end
 

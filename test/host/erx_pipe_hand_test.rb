@@ -38,8 +38,8 @@ class ErxPipeHandTest < Minitest::Test
   ERLANG
 
   def test_hand_off_cases_pass_under_eunit
-    output = run_cases(NIF)
-    assert_match(/All \d+ tests passed/, output)
+    output, status = run_cases(NIF)
+    assert status.success?, output
   end
 
   # A seeded fault of the NIF, the test function that must fail on it, and the edit.
@@ -68,7 +68,7 @@ class ErxPipeHandTest < Minitest::Test
         assert_equal 1, source.scan(original).size, "mutant #{name} must edit exactly one place of the NIF"
         path = File.join(directory, 'erx_pipe_nif.c')
         File.write(path, source.sub(original, replacement))
-        output = run_cases(path)
+        output, = run_cases(path)
         assert_match(/erx_pipe_hand_tests: #{expected}[^\n]*\*failed\*/, output, "seeded fault not caught: #{name}")
       end
     end
@@ -80,11 +80,10 @@ class ErxPipeHandTest < Minitest::Test
     Dir.mktmpdir('erx-pipe-hand-') do |work|
       ErlangBuild.compile(work, applications: %w[erx], tests: TESTS, replaced: { MODULE => module_with_harness })
       build_nif(work, nif)
-      output, = Open3.capture2e(Erx::HostOs.nif_search_environment(work), 'gtimeout', '-k', '10', '120',
+      ErlangBuild.capture_eunit(Erx::HostOs.nif_search_environment(work), 'gtimeout', '-k', '10', '120',
                                 ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                                'halt(case eunit:test(erx_pipe_hand_tests, [verbose]) of ok -> 0; _ -> 1 end).',
+                                ErlangBuild.eunit_eval('erx_pipe_hand_tests'),
                                 chdir: work, stdin_data: '')
-      output
     end
   end
 

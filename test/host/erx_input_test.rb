@@ -91,7 +91,6 @@ class ErxInputTest < Minitest::Test
   def test_router_cases_pass_under_eunit
     output, status = eunit(nil, TEST)
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_a_hidden_window_hearing_moves_fails_the_pointer_run = assert_mutant_fails(:hidden_window_hears_moves)
@@ -132,9 +131,9 @@ class ErxInputTest < Minitest::Test
       replaced = mutant ? { SOURCE => edited(mutant) } : {}
       ErlangBuild.compile(work, applications: %w[erx_display], tests: ["test/erlang/#{TEST}.erl"],
                                 replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      "halt(case eunit:test(#{tests}, [verbose]) of ok -> 0; _ -> 1 end).",
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval(tests),
+                                chdir: work, stdin_data: '')
     end
   end
 

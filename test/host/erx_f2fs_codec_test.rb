@@ -86,7 +86,6 @@ class ErxF2fsCodecTest < Minitest::Test
   def test_eunit_cases_pass
     output, status = eunit({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_each_seeded_fault_fails_its_case
@@ -106,9 +105,9 @@ class ErxF2fsCodecTest < Minitest::Test
   def eunit(replaced)
     Dir.mktmpdir('erx-f2fs-codec-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx erx_f2fs], tests: TESTS, replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      'halt(case eunit:test(erx_f2fs_codec_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('erx_f2fs_codec_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

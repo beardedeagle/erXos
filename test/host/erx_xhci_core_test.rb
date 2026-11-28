@@ -4,6 +4,7 @@
 
 require 'minitest/autorun'
 require_relative '../fixtures/xhci_core_cases'
+require_relative '../fixtures/erlang_build'
 
 # Runs test/erlang/erx_xhci_core_tests.erl, the controller core's pipe machine,
 # reset_pipe's table, a device's teardown and a control request's abort explored to a
@@ -16,7 +17,6 @@ require_relative '../fixtures/xhci_core_cases'
 class ErxXhciCoreTest < Minitest::Test
   def test_xhci_core_cases_pass_under_eunit
     output, status = XhciCoreCases.run
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 end

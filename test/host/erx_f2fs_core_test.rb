@@ -95,7 +95,6 @@ class ErxF2fsCoreTest < Minitest::Test
                             'and run `ruby tools/erx fetch --source ID` for each'
     output, status = eunit({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_each_seeded_fault_fails_its_case
@@ -116,10 +115,10 @@ class ErxF2fsCoreTest < Minitest::Test
   def eunit(replaced)
     Dir.mktmpdir('erx-f2fs-core-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx erx_f2fs], tests: TESTS, replaced: replaced)
-      Open3.capture2e({ 'ERX_F2FS_CORPUS' => CORPUS, 'ERX_DEPS_LOCK' => LOCK }, 'gtimeout', '-k', '10', '900',
-                      ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      'halt(case eunit:test(erx_f2fs_core_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_F2FS_CORPUS' => CORPUS, 'ERX_DEPS_LOCK' => LOCK }, 'gtimeout', '-k', '10', '900',
+                                ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('erx_f2fs_core_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

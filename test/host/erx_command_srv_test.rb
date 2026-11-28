@@ -23,7 +23,6 @@ class ErxCommandSrvTest < Minitest::Test
   def test_the_command_server_assigns_ids_and_keeps_the_table
     text, ok = run_eunit({})
     assert ok, text
-    assert_match(/All \d+ tests passed/, text)
   end
 
   # A seeded fault: the file it edits, the text it replaces and its replacement,
@@ -69,9 +68,9 @@ class ErxCommandSrvTest < Minitest::Test
   def run_eunit(replaced)
     Dir.mktmpdir('erx-command-srv-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      eval_text = "halt(case eunit:test([#{SUITES.join(', ')}], [verbose]) of ok -> 0; _ -> 1 end)."
-      text, status = Open3.capture2e('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell',
-                                     '-pa', work, '-eval', eval_text, chdir: work, stdin_data: '')
+      eval_text = ErlangBuild.eunit_eval("[#{SUITES.join(', ')}]")
+      text, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell',
+                                               '-pa', work, '-eval', eval_text, chdir: work, stdin_data: '')
       [text, status.success?]
     end
   end

@@ -64,12 +64,11 @@ class ErxStorageSystemTest < Minitest::Test
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, includes: INCLUDES,
                           replaced: { SYSTEM => File.read(File.join(ROOT, SYSTEM)) }, defines: %w[TEST])
       write_partitions(work)
-      output, status = Open3.capture2e({ 'ERX_SYSTEM_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
-                                       '-noshell', '-pa', work,
-                                       '-eval', 'halt(case eunit:test(erx_storage_system_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                                       chdir: work, stdin_data: '')
+      output, status = ErlangBuild.capture_eunit({ 'ERX_SYSTEM_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
+                                                 '-noshell', '-pa', work,
+                                                 '-eval', ErlangBuild.eunit_eval('erx_storage_system_tests'),
+                                                 chdir: work, stdin_data: '')
       assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
       # The seed of the exports probe: the same module compiled with TEST shows mount/3.
       output, = Open3.capture2e('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
                                 '-eval', EXPORTS, chdir: work, stdin_data: '')

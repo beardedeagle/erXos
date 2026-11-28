@@ -37,7 +37,6 @@ class ErxFontTest < Minitest::Test
   def test_cases_pass_under_eunit
     output, status = eunit({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_parser_without_the_trailing_check_fails_its_case
@@ -83,9 +82,9 @@ class ErxFontTest < Minitest::Test
     Dir.mktmpdir('erx-font-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
       FileUtils.cp(FONTS, work)
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_font_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_font_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

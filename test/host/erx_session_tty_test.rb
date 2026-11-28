@@ -24,20 +24,17 @@ class ErxSessionTtyTest < Minitest::Test
   # The applications the suite exercises, compiled whole (ErlangBuild), and the suite.
   APPLICATIONS = %w[erx erx_shell erx_session].freeze
   TESTS = (%w[test/erlang/erx_test_user.erl test/erlang/erx_session_tty_tests.erl] + LineEditor::SOURCES).freeze
-  EVAL = 'logger:set_primary_config(level, none), ' \
-         "#{LineEditor::LOAD}" \
-         'halt(case eunit:test(erx_session_tty_tests, [verbose]) of ok -> 0; _ -> 1 end).'
+  EVAL = ErlangBuild.eunit_eval('erx_session_tty_tests', before: LineEditor::LOAD)
 
   def test_relay_cases_pass_under_eunit
     Dir.mktmpdir('erx-session-tty-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS)
       FileUtils.cp(File.join(SHELL, 'erx_shell.app.src'), File.join(work, 'erx_shell.app'))
 
-      output, status = Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell',
-                                       '-user', 'erx_test_user', '-pa', work, '-eval', EVAL,
-                                       chdir: work, stdin_data: '')
+      output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell',
+                                                 '-user', 'erx_test_user', '-pa', work, '-eval', EVAL,
+                                                 chdir: work, stdin_data: '')
       assert status.success?, output
-      assert_match(/Test passed\.|\d+ tests passed/, output)
     end
   end
 end

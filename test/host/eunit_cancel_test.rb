@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # frozen_string_literal: true
 
-# The host tests' EUnit judge, ErlangBuild.eunit_eval, fails a run with a case that was
+# The host tests' EUnit judge, ErlangBuild.capture_eunit, fails a run with a case that was
 # cancelled rather than failed: one whose process died with a server it called, whose
 # setup crashed, or that ran past its deadline: EUnit returns error for such a run, which
-# the judge turns into exit 1, so a module cannot pass with a case that did not run. The
-# judge rests on that behaviour of the oracle's EUnit; this pins it. A host test that
-# spells the judge out itself rather than call eunit_eval is not covered (docs/todo-build.md).
+# the eval turns into exit 1, so a module cannot pass with a case that did not run. It
+# also fails a run whose VM a case halted with status 0, which leaves no EUnit summary
+# line. The judge rests on that behaviour of the oracle's EUnit; this pins it.
 
 require 'minitest/autorun'
 require 'open3'
@@ -36,6 +36,17 @@ class EunitCancelTest < Minitest::Test
     end
   end
 
+  # A case that halts the VM with status 0 ends the run before EUnit reports, so the
+  # exit status alone passes it; the judge needs the summary line too.
+  def test_a_case_that_halts_the_vm_fails_the_run
+    Dir.mktmpdir('erx-eunit-halt') do |work|
+      compile(work)
+      output, status = eunit(work, ErlangBuild.eunit_spec([FIXTURE_PATH], 'halting_test'))
+      assert_equal 0, status.exitstatus, output
+      refute status.success?, output
+    end
+  end
+
   private
 
   def compile(work)
@@ -45,7 +56,7 @@ class EunitCancelTest < Minitest::Test
   end
 
   def eunit(work, spec)
-    Open3.capture2e('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                    '-eval', ErlangBuild.eunit_eval(spec), chdir: work, stdin_data: '')
+    ErlangBuild.capture_eunit('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                              '-eval', ErlangBuild.eunit_eval(spec), chdir: work, stdin_data: '')
   end
 end

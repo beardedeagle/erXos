@@ -30,7 +30,7 @@ class ErxUsbHidTest < Minitest::Test
   # the cases' own waits (WAIT_MS and the storm case's 30 s), and any explicit {timeout, N,
   # ...} to 12 N s, so a loaded host fails no case that would pass and a seeded fault's
   # case fails on its own error.
-  EUNIT_OPTIONS = '[verbose, {scale_timeouts, 12}]'
+  TIMEOUT_SCALE = 12
   HID = 'erlang/apps/erx_usb/src/erx_usb_hid.erl'
   CORE = 'erlang/apps/erx_usb/src/erx_hid_core.erl'
 
@@ -74,7 +74,6 @@ class ErxUsbHidTest < Minitest::Test
   def test_the_cases_pass
     output, status = run_cases({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_each_seeded_fault_fails_its_case
@@ -94,10 +93,10 @@ class ErxUsbHidTest < Minitest::Test
   def run_cases(replaced)
     Dir.mktmpdir('erx-usb-hid-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell',
-                      '-kernel', 'logger_level', 'none', '-pa', work,
-                      '-eval', "halt(case eunit:test(erx_usb_hid_tests, #{EUNIT_OPTIONS}) of ok -> 0; _ -> 1 end)",
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell',
+                                '-kernel', 'logger_level', 'none', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_usb_hid_tests', scale_timeouts: TIMEOUT_SCALE),
+                                chdir: work, stdin_data: '')
     end
   end
 end

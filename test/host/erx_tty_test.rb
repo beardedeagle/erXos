@@ -112,7 +112,6 @@ class ErxTtyTest < Minitest::Test
   def test_the_cases_and_the_exploration_pass
     output, status = eunit(File.binread(File.join(ROOT, SOURCE)))
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_ignoring_vmin_readies_a_read_early = assert_fault_fails(:vmin_ignored)
@@ -187,9 +186,9 @@ class ErxTtyTest < Minitest::Test
       ErlangBuild.compile(work, applications: %w[erx erx_session], tests: CASES,
                                 replaced: { SOURCE => module_text })
 
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      'halt(case eunit:test(erx_tty_tests, [verbose]) of ok -> 0; _ -> 1 end).',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('erx_tty_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

@@ -38,7 +38,6 @@ class ErxServesTest < Minitest::Test
   def test_the_cases_pass
     output, status = eunit({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_each_seeded_fault_is_caught
@@ -58,9 +57,9 @@ class ErxServesTest < Minitest::Test
   def eunit(replaced)
     Dir.mktmpdir('erx-serves-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      'halt(case eunit:test(erx_serves_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('erx_serves_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

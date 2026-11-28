@@ -29,7 +29,6 @@ class Erx9pTest < Minitest::Test
   def test_codec_cases_pass_under_eunit
     output, status = eunit(File.binread(File.join(ROOT, BUILT_CODEC)))
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_a_table_with_a_wrong_error_number_fails_the_cases
@@ -107,9 +106,9 @@ class Erx9pTest < Minitest::Test
   def eunit(codec_text)
     Dir.mktmpdir('erx-9p-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { BUILT_CODEC => codec_text })
-      Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_9p_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_9p_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

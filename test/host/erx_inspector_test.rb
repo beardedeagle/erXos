@@ -170,7 +170,7 @@ class ErxInspectorTest < Minitest::Test
   def eunit(suite)
     run = eunit_run(suite)
     assert run.passed, run.text
-    assert_match(/All \d+ tests passed/, run.report)
+    assert_match(ErlangBuild::EUNIT_SUMMARY, run.report)
   end
 
   # Compiles the applications and the suites, with replaced as ErlangBuild.compile takes it,
@@ -180,9 +180,9 @@ class ErxInspectorTest < Minitest::Test
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
       report, errors, status = Open3.capture3('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell',
                                               '-kernel', 'logger', LOGGER_TO_STDERR, '-pa', work,
-                                              '-eval', "halt(case eunit:test(#{suite}, [verbose]) of ok -> 0; _ -> 1 end)",
+                                              '-eval', ErlangBuild.eunit_eval(suite, keep_log: true),
                                               chdir: work, stdin_data: '')
-      EunitRun.new(passed: status.success?, report: report, text: "#{report}\n--- standard error ---\n#{errors}")
+      EunitRun.new(passed: ErlangBuild.eunit_passed?(report, status), report: report, text: "#{report}\n--- standard error ---\n#{errors}")
     end
   end
 end

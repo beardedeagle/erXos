@@ -22,7 +22,6 @@ class ErxPipeSrvTest < Minitest::Test
   def test_the_server_performs_the_steps
     text, ok = run_eunit(File.read(File.join(ROOT, SERVER)))
     assert ok, text
-    assert_match(/All \d+ tests passed/, text)
   end
 
   # A seeded fault, the EUnit case that must catch it, and the edit that plants it.
@@ -61,9 +60,9 @@ class ErxPipeSrvTest < Minitest::Test
   def run_eunit(server)
     Dir.mktmpdir('erx-pipe-srv-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { SERVER => server })
-      eval_text = 'halt(case eunit:test(erx_pipe_srv_tests, [verbose]) of ok -> 0; _ -> 1 end).'
-      text, status = Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell',
-                                     '-pa', work, '-eval', eval_text, chdir: work, stdin_data: '')
+      eval_text = ErlangBuild.eunit_eval('erx_pipe_srv_tests')
+      text, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell',
+                                               '-pa', work, '-eval', eval_text, chdir: work, stdin_data: '')
       [text, status.success?]
     end
   end

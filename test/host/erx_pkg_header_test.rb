@@ -12,6 +12,7 @@ require_relative '../../tools/lib/erx/generated'
 require_relative '../../tools/lib/erx/runner'
 require_relative '../../tools/fuzz/package_seeds'
 require_relative '../fixtures/elf_fixture'
+require_relative '../fixtures/erlang_build'
 
 # Runs the EUnit cases of the package decoder, erx_pkg_header, and of the hash tree's
 # layout, erx_verity_tree (test/erlang/erx_pkg_header_tests.erl), and of the packages the
@@ -65,8 +66,7 @@ class ErxPkgHeaderTest < Minitest::Test
     files = cases.to_h { |sample, _answer| ["#{sample.name}.bin", sample.prefix] }
     lines = cases.map { |sample, answer| "{\"#{sample.name}\", #{sample.length}, #{term(answer)}}.\n" }
     output, status = eunit(:erx_pkg_header_tests, files.merge('cases.term' => lines.join))
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 
   def test_packed_apps_decode_sign_and_verify_under_eunit
@@ -204,9 +204,9 @@ class ErxPkgHeaderTest < Minitest::Test
                                        stdin_data: '')
       return [output, status] unless status.success?
 
-      Open3.capture2e({ 'ERX_PKG_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
-                      '-noshell', '-pa', work, '-eval', "eunit:test(#{module_name}, [verbose]), halt().",
-                      stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_PKG_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
+                                '-noshell', '-pa', work, '-eval', ErlangBuild.eunit_eval(module_name),
+                                stdin_data: '')
     end
   end
 end

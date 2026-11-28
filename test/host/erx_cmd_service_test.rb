@@ -23,8 +23,7 @@ class ErxCmdServiceTest < Minitest::Test
   NO_CHECK = "act({Name, Command, false, _Settings}, false, _State, _Row) when Name =:= <<>> ->"
 
   def test_service_cases_pass_under_eunit
-    output = eunit({})
-    assert_match(/All \d+ tests passed/, output)
+    eunit({})
   end
 
   def test_the_cases_catch_a_command_that_skips_the_enabled_check
@@ -40,9 +39,9 @@ class ErxCmdServiceTest < Minitest::Test
     Dir.mktmpdir('erx-cmd-service-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
 
-      output, status = Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                                       '-eval', 'halt(case eunit:test(erx_cmd_service_tests, [verbose]) of ok -> 0; _ -> 1 end).',
-                                       chdir: work, stdin_data: '')
+      output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                                 '-eval', ErlangBuild.eunit_eval('erx_cmd_service_tests'),
+                                                 chdir: work, stdin_data: '')
       assert_equal passes, status.success?, output
       output
     end

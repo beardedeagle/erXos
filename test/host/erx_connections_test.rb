@@ -102,14 +102,14 @@ class ErxConnectionsTest < Minitest::Test
   def eunit(work, mod)
     output, ok = eunit_run(work, mod)
     assert ok, output
-    assert_match(/(All \d+ tests passed|Test passed)/, output)
+    assert_match(ErlangBuild::EUNIT_SUMMARY, output)
   end
 
   def eunit_run(work, mod)
-    output, status = Open3.capture2e(Erx::HostOs.nif_search_environment(work), 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell',
-                                     '-pa', work, '-eval',
-                                     "halt(case eunit:test(#{mod}, [verbose]) of ok -> 0; _ -> 1 end).",
-                                     chdir: work, stdin_data: '')
+    output, status = ErlangBuild.capture_eunit(Erx::HostOs.nif_search_environment(work), 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell',
+                                               '-pa', work, '-eval',
+                                               ErlangBuild.eunit_eval(mod),
+                                               chdir: work, stdin_data: '')
     [output, status.success?]
   end
 

@@ -131,8 +131,7 @@ class ErxPcieWalkTest < Minitest::Test
 
   def test_walk_place_and_ecam_cases_pass_under_eunit
     output, status = run_cases({})
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 
   def test_each_seeded_fault_fails_its_case
@@ -148,16 +147,13 @@ class ErxPcieWalkTest < Minitest::Test
 
   private
 
-  # The modules' text, any replaced, compiled with the cases, then the cases run, the
-  # logger silenced first, so no log line of the enumerator splits a case from its verdict.
+  # The modules' text, any replaced, compiled with the cases, then the cases run.
   def run_cases(replaced)
     Dir.mktmpdir('erx-pcie-walk-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      modules = CASES.join(', ')
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', "logger:set_primary_config(level, none), " \
-                      "halt(case eunit:test([#{modules}], [verbose]) of ok -> 0; _ -> 1 end)",
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval("[#{CASES.join(', ')}]"),
+                                chdir: work, stdin_data: '')
     end
   end
 end

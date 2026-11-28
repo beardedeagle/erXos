@@ -29,8 +29,7 @@ class ErxConsoleReadsTest < Minitest::Test
 
   def test_the_cases_pass
     output, status = eunit(LOAD_GROUP)
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 
   def test_a_group_without_edit_72_fails
@@ -95,11 +94,9 @@ class ErxConsoleReadsTest < Minitest::Test
                                 replaced: replaced)
       # Stock group and line editor, in the seeded run, wherever they would load from.
       LineEditor::MODULES.each { |m| File.delete(File.join(work, "#{m}.beam")) } if load.empty?
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-user', 'erx_test_user',
-                      '-pa', work, '-eval',
-                      "logger:set_primary_config(level, none), #{load}" \
-                      'halt(case eunit:test(erx_console_reads_tests, [verbose]) of ok -> 0; _ -> 1 end).',
-                      chdir: work, stdin_data: '')
+      eval = ErlangBuild.eunit_eval('erx_console_reads_tests', before: "logger:set_primary_config(level, none), #{load}")
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-user', 'erx_test_user',
+                                '-pa', work, '-eval', eval, chdir: work, stdin_data: '')
     end
   end
 end

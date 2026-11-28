@@ -53,7 +53,6 @@ class ErxBtLinkProcTest < Minitest::Test
   def test_link_process_cases_pass_under_eunit
     output, status = run_cases({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_each_seeded_fault_fails_its_case
@@ -78,10 +77,10 @@ class ErxBtLinkProcTest < Minitest::Test
     stand_ins = HOST_BYTES.transform_values { |path| File.binread(File.join(ErlangBuild::ROOT, path)) }
     Dir.mktmpdir('erx-bt-link-proc-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: stand_ins.merge(replaced))
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-kernel', 'logger', '[{handler, default, undefined}]',
-                      '-eval', 'halt(case eunit:test([erx_bt_link_proc_tests], [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-kernel', 'logger', '[{handler, default, undefined}]',
+                                '-eval', ErlangBuild.eunit_eval('[erx_bt_link_proc_tests]'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

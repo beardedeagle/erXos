@@ -42,7 +42,6 @@ class ErxInputCodecTest < Minitest::Test
   def test_eunit_cases_pass
     output, status = eunit({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_a_slot_without_its_upper_bound_fails_the_cases
@@ -124,9 +123,9 @@ class ErxInputCodecTest < Minitest::Test
   def eunit(replaced)
     Dir.mktmpdir('erx-input-codec-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx], tests: TESTS, replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      'halt(case eunit:test(erx_input_codec_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('erx_input_codec_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

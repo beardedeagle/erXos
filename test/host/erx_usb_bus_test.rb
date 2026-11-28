@@ -36,7 +36,7 @@ class ErxUsbBusTest < Minitest::Test
   DRIVE_RECORDS = %w[-erx_record drive usb 0 -erx_record drive usb 1].freeze
   # Every EUnit timeout scaled by 12: the default per-case timeout from 5 s to 60 s, above
   # the cases' own waits (WAIT_MS), and any explicit {timeout, N, ...} to 12 N s.
-  EUNIT_OPTIONS = '[verbose, {scale_timeouts, 12}]'
+  TIMEOUT_SCALE = 12
   BUS = 'erlang/apps/erx_usb/src/erx_usb_bus.erl'
   CORE = 'erlang/apps/erx_usb/src/erx_usb_bus_core.erl'
   SUP = 'erlang/apps/erx_usb/src/erx_usb.erl'
@@ -120,7 +120,6 @@ class ErxUsbBusTest < Minitest::Test
   def test_the_cases_pass
     output, status = run_cases({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_each_seeded_fault_fails_its_case
@@ -141,10 +140,10 @@ class ErxUsbBusTest < Minitest::Test
   def run_cases(replaced)
     Dir.mktmpdir('erx-usb-bus-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell',
-                      '-kernel', 'logger_level', 'none', '-pa', work, *DRIVE_RECORDS,
-                      '-eval', "halt(case eunit:test(erx_usb_bus_tests, #{EUNIT_OPTIONS}) of ok -> 0; _ -> 1 end)",
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell',
+                                '-kernel', 'logger_level', 'none', '-pa', work, *DRIVE_RECORDS,
+                                '-eval', ErlangBuild.eunit_eval('erx_usb_bus_tests', scale_timeouts: TIMEOUT_SCALE),
+                                chdir: work, stdin_data: '')
     end
   end
 end

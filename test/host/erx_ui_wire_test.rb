@@ -38,8 +38,8 @@ class ErxUIWireTest < Minitest::Test
   def test_generated_wire_cases_pass_under_eunit
     in_erlang do |work|
       output = run!(ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                    'halt(case eunit:test(erx_ui_wire_tests, [verbose]) of ok -> 0; _ -> 1 end)', chdir: work)
-      assert_match(/All \d+ tests passed/, output)
+                    ErlangBuild.eunit_eval('erx_ui_wire_tests'), chdir: work)
+      assert_match(ErlangBuild::EUNIT_SUMMARY, output)
     end
   end
 
@@ -51,7 +51,7 @@ class ErxUIWireTest < Minitest::Test
     refute_equal source, seeded, 'the seed must take the escape out'
     in_erlang(replaced: { BUILT_WIRE => seeded }) do |work|
       output, status = Open3.capture2e(*timed([ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                                               'halt(case eunit:test(erx_ui_wire_tests, [verbose]) of ok -> 0; _ -> 1 end)']),
+                                               ErlangBuild.eunit_eval('erx_ui_wire_tests')]),
                                        chdir: work, stdin_data: '')
       refute status.success?, output
       assert_match(/texts_are_written_escaped_test\.\.\.\*failed\*/, output)

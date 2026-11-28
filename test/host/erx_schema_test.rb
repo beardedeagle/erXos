@@ -36,11 +36,10 @@ class ErxSchemaTest < Minitest::Test
     Dir.mktmpdir('erx-schema-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: ["test/erlang/#{suite}.erl"],
                           replaced: { SCHEMA => module_text })
-      output, status = Open3.capture2e('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                                       '-eval', "halt(case eunit:test(#{suite}, [verbose]) of ok -> 0; _ -> 1 end)",
-                                       chdir: work, stdin_data: '')
+      output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                                 '-eval', ErlangBuild.eunit_eval(suite),
+                                                 chdir: work, stdin_data: '')
       assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
     end
   end
 end

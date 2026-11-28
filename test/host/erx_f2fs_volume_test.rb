@@ -168,7 +168,6 @@ class ErxF2fsVolumeTest < Minitest::Test
   def test_eunit_cases_pass
     output, status = eunit({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   SEEDS.each_with_index do |seed, index|
@@ -191,9 +190,9 @@ class ErxF2fsVolumeTest < Minitest::Test
     Dir.mktmpdir('erx-f2fs-volume-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx erx_files erx_blk erx_f2fs], tests: TESTS,
                                 replaced: replaced)
-      Open3.capture2e({ 'ERX_F2FS_CORPUS' => CORPUS, 'ERX_DEPS_LOCK' => LOCK }, 'gtimeout', '-k', '10', '300',
-                      ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval', ErlangBuild.eunit_eval(ErlangBuild.eunit_spec([VOLUME_TESTS], only)),
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_F2FS_CORPUS' => CORPUS, 'ERX_DEPS_LOCK' => LOCK }, 'gtimeout', '-k', '10', '300',
+                                ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval', ErlangBuild.eunit_eval(ErlangBuild.eunit_spec([VOLUME_TESTS], only)),
+                                chdir: work, stdin_data: '')
     end
   end
 end

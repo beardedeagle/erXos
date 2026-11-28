@@ -75,7 +75,6 @@ class ErxFatDirTest < Minitest::Test
   def test_the_cases_pass
     output, status = eunit({}, 'erx_fat_dir_tests')
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   # The ownership check's directories waiting to be walked are bounded: seeded to 2,
@@ -106,9 +105,9 @@ class ErxFatDirTest < Minitest::Test
     Dir.mktmpdir('erx-fat-dir-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
       environment = { 'ERX_FAT_IMAGES' => self.class.images, 'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT) }
-      Open3.capture2e(environment, 'gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', "halt(case eunit:test(#{tests}, [verbose]) of ok -> 0; _ -> 1 end)",
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit(environment, 'gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval(tests),
+                                chdir: work, stdin_data: '')
     end
   end
 end

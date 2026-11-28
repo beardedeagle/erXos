@@ -5,6 +5,7 @@
 require 'minitest/autorun'
 require 'open3'
 require 'tmpdir'
+require_relative '../fixtures/erlang_build'
 
 # Runs the EUnit cases of test/erlang/inet_dns_tests.erl against the tree's inet_dns,
 # otp/lib/kernel/src/inet_dns.erl, loaded over the kernel's, so the run is -nostick.
@@ -20,17 +21,15 @@ class InetDnsTest < Minitest::Test
       output, status = Open3.capture2e(ENV.fetch('ERX_ERLC'), '-I', File.join(KERNEL, 'src'),
                                        '-I', File.join(KERNEL, 'include'), '-o', work, SOURCE, TESTS, stdin_data: '')
       assert status.success?, output
-      output, status = Open3.capture2e('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-nostick',
-                                       '-pa', work, '-eval', eval_text, chdir: work, stdin_data: '')
+      output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell',
+                                                 '-nostick', '-pa', work, '-eval', eval_text, chdir: work, stdin_data: '')
       assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
     end
   end
 
   private
 
   def eval_text
-    'code:purge(inet_dns), {module, inet_dns} = code:load_abs("inet_dns"), ' \
-      'halt(case eunit:test(inet_dns_tests, []) of ok -> 0; _ -> 1 end).'
+    ErlangBuild.eunit_eval('inet_dns_tests', before: 'code:purge(inet_dns), {module, inet_dns} = code:load_abs("inet_dns"), ')
   end
 end

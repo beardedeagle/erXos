@@ -25,9 +25,8 @@ class ErxConsoleShellTest < Minitest::Test
   def test_first_shell_cases_pass_under_eunit
     Dir.mktmpdir('erx-console-shell-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS)
-      output, status = erl(work, 'halt(case eunit:test(erx_console_shell_tests, [verbose]) of ok -> 0; _ -> 1 end)')
-      assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
+      output, status = erl(work, ErlangBuild.eunit_eval('erx_console_shell_tests'))
+      assert ErlangBuild.eunit_passed?(output, status), output
     end
   end
 

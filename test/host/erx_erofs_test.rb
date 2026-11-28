@@ -7,6 +7,7 @@ require 'open3'
 require 'tmpdir'
 require_relative '../../tools/lib/erx/generated'
 require_relative '../../tools/lib/erx/app_package'
+require_relative '../fixtures/erlang_build'
 
 # Runs test/erlang/erx_erofs_tests.erl, the EUnit cases of the EROFS reader and its
 # funnel, and of its open files, erx_erofs_file, against erx_erofs, erx_erofs_file and
@@ -30,7 +31,6 @@ class ErxErofsTest < Minitest::Test
   def test_reader_cases_pass_under_eunit
     output, status = eunit
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   private
@@ -42,10 +42,10 @@ class ErxErofsTest < Minitest::Test
       return [output, status] unless status.success?
 
       write_verity_cases(work)
-      Open3.capture2e({ 'ERX_EROFS_FIXTURES' => FIXTURES, 'ERX_VERITY_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
-                      '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_erofs_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_EROFS_FIXTURES' => FIXTURES, 'ERX_VERITY_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
+                                '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_erofs_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 

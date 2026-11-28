@@ -58,7 +58,6 @@ class ErxStorageLoginKeysTest < Minitest::Test
   def test_the_cases_pass
     output, status = eunit(File.read(File.join(ROOT, CORE)))
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   FAULTS.each_with_index do |fault, index|
@@ -80,10 +79,10 @@ class ErxStorageLoginKeysTest < Minitest::Test
   def eunit(core_text)
     Dir.mktmpdir('erx-login-keys-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { CORE => core_text })
-      Open3.capture2e({ 'ERX_FAT_VOLUMES' => self.class.volumes },
-                      'gtimeout', '-k', '10', '180', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      'halt(case eunit:test(erx_storage_login_keys_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_FAT_VOLUMES' => self.class.volumes },
+                                'gtimeout', '-k', '10', '180', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('erx_storage_login_keys_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

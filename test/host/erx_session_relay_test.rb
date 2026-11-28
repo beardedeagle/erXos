@@ -89,8 +89,7 @@ class ErxSessionRelayTest < Minitest::Test
 
   def test_the_cases_pass
     output, status = eunit({})
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 
   FAULTS.each_key do |name|
@@ -112,12 +111,11 @@ class ErxSessionRelayTest < Minitest::Test
   def eunit(replaced)
     Dir.mktmpdir('erx-session-relay-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx erx_session], tests: CASES, replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      # The relays the cases kill and the seeds crash would log reports
-                      # into the lines the faults' cases are matched in.
-                      'logger:set_primary_config(level, none), ' \
-                      'halt(case eunit:test(erx_session_relay_tests, [verbose]) of ok -> 0; _ -> 1 end).',
-                      chdir: work, stdin_data: '')
+      # The relays the cases kill and the seeds crash would log reports into the lines the
+      # faults' cases are matched in, which eunit_eval's silenced log handler prevents.
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('erx_session_relay_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

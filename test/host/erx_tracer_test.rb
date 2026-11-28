@@ -50,7 +50,6 @@ class ErxTracerTest < Minitest::Test
   def test_every_case_passes
     output, status = eunit({})
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   SEEDS.each do |name, seed|
@@ -70,9 +69,9 @@ class ErxTracerTest < Minitest::Test
   def eunit(replaced)
     Dir.mktmpdir('erx-tracer-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx], tests: TESTS, replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_tracer_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_tracer_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

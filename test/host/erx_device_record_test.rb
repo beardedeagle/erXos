@@ -17,11 +17,10 @@ class ErxDeviceRecordTest < Minitest::Test
   def test_device_record_cases_pass_under_eunit
     Dir.mktmpdir('erx-device-record-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS)
-      output, status = Open3.capture2e('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                                       '-eval', 'halt(case eunit:test(erx_device_record_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                                       chdir: work, stdin_data: '')
+      output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                                 '-eval', ErlangBuild.eunit_eval('erx_device_record_tests'),
+                                                 chdir: work, stdin_data: '')
       assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
     end
   end
 end

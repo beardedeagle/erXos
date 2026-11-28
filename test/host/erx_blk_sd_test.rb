@@ -112,8 +112,7 @@ class ErxBlkSdTest < Minitest::Test
       %w[erx_blk_sd_card_tests erx_blk_sd_host_tests erx_blk_write_sd_tests erx_blk_sd_issue_tests
          erx_blk_sd_start_tests erx_blk_sd_events_tests].each do |cases|
         output, status = eunit(work, cases)
-        assert status.success?, output
-        assert_match(/All \d+ tests passed|Test passed/, output)
+        assert ErlangBuild.eunit_passed?(output, status), output
       end
     end
   end
@@ -135,8 +134,8 @@ class ErxBlkSdTest < Minitest::Test
   private
 
   def eunit(work, cases)
-    Open3.capture2e('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                    '-eval', "halt(case eunit:test(#{cases}, []) of ok -> 0; _ -> 1 end)",
-                    chdir: work, stdin_data: '')
+    ErlangBuild.capture_eunit('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                              '-eval', ErlangBuild.eunit_eval(cases),
+                              chdir: work, stdin_data: '')
   end
 end

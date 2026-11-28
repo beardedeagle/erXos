@@ -31,7 +31,7 @@ TESTS = %w[erx_pipe_tests erx_pipe_explore erx_pipe_explore_tests].map { |name| 
   def test_the_cases_and_the_exploration_pass
     output = run_eunit(File.read(File.join(ROOT, MODULE)))
     assert output.success?, output.text
-    assert_match(/All \d+ tests passed/, output.text)
+    assert_match(ErlangBuild::EUNIT_SUMMARY, output.text)
   end
 
   # docs/design-pipes.md's seed: one reader never hears that a writer went,
@@ -152,9 +152,9 @@ def assert_caught(exact, faulty, property)
     Dir.mktmpdir('erx-pipe-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { MODULE => source })
       env = depth ? { 'ERX_PIPE_EXPLORE_DEPTH' => depth } : {}
-      eval_text = 'halt(case eunit:test([erx_pipe_tests, erx_pipe_explore_tests]) of ok -> 0; _ -> 1 end).'
-      text, status = Open3.capture2e(env, 'gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell',
-                                     '-pa', work, '-eval', eval_text, chdir: work, stdin_data: '')
+      eval_text = ErlangBuild.eunit_eval('[erx_pipe_tests, erx_pipe_explore_tests]')
+      text, status = ErlangBuild.capture_eunit(env, 'gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell',
+                                               '-pa', work, '-eval', eval_text, chdir: work, stdin_data: '')
       Result.new(success?: status.success?, text: text)
     end
   end

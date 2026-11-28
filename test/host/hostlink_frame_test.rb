@@ -170,9 +170,8 @@ class HostlinkFrameTest < Minitest::Test
   def test_erlang_layer_passes_the_vectors_under_eunit
     Dir.mktmpdir('erx-hostlink-frame-test') do |work|
       compile(work, 'test/erlang/erx_hostlink_frame_tests.erl')
-      output, status = erl(work, '-eval', 'halt(case eunit:test(erx_hostlink_frame_tests) of ok -> 0; _ -> 1 end).')
-      assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
+      output, status = erl(work, '-eval', ErlangBuild.eunit_eval('erx_hostlink_frame_tests'))
+      assert ErlangBuild.eunit_passed?(output, status), output
     end
   end
 

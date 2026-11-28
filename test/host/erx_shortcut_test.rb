@@ -5,6 +5,7 @@
 require 'minitest/autorun'
 require 'open3'
 require 'tmpdir'
+require_relative '../fixtures/erlang_build'
 
 # Runs erXos's shell shortcuts on stock's emulator (ERX_ERL and ERX_ERLC,
 # which make check supplies): test/erlang/erx_shortcut_tests.erl, the
@@ -37,9 +38,8 @@ class ErxShortcutTest < Minitest::Test
     in_build do |work, ours|
       compile(work, TESTS)
       output, status = erl(work, ours, '-noshell', '-pa', work,
-                           '-eval', 'halt(case eunit:test(erx_shortcut_tests) of ok -> 0; _ -> 1 end).')
-      assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
+                           '-eval', ErlangBuild.eunit_eval('erx_shortcut_tests'))
+      assert ErlangBuild.eunit_passed?(output, status), output
     end
   end
 

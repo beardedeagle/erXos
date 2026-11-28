@@ -21,7 +21,7 @@ class ErxDrawRefTest < Minitest::Test
   SEED = ['{false, true} -> mul255(M, 255 - Da);', '{false, true} -> mul255(M, Da);'].freeze
 
   def test_eunit_cases_pass
-    assert_match(/All \d+ tests passed/, eunit(File.binread(File.join(ROOT, REFERENCE))))
+    assert_match(ErlangBuild::EUNIT_SUMMARY, eunit(File.binread(File.join(ROOT, REFERENCE))))
   end
 
   def test_a_seeded_change_to_one_operation_fails_the_cases
@@ -36,9 +36,9 @@ class ErxDrawRefTest < Minitest::Test
   def eunit(reference)
     Dir.mktmpdir('erx-draw-ref-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { REFERENCE => reference })
-      output, = Open3.capture2e('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                                '-eval', 'eunit:test(erx_draw_ref_tests, [verbose]), halt(0)',
-                                chdir: work, stdin_data: '')
+      output, = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                          '-eval', ErlangBuild.eunit_eval('erx_draw_ref_tests'),
+                                          chdir: work, stdin_data: '')
       output
     end
   end

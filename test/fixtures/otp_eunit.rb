@@ -4,6 +4,7 @@
 
 require 'fileutils'
 require 'open3'
+require_relative 'erlang_build'
 
 # Runs an EUnit module against modules of the tree's OTP compiled from source with stock's
 # compiler (ERX_ERLC) on stock's emulator (ERX_ERL), -nostick so that they replace its own.
@@ -39,7 +40,7 @@ module OtpEunit
                                      chdir: work, stdin_data: '')
     report_path = File.join(work, 'eunit.out')
     report = File.exist?(report_path) ? File.read(report_path) : ''
-    Result.new(passed: status.success? && report.match?(/All \d+ tests passed/), output: output + report)
+    Result.new(passed: ErlangBuild.eunit_passed?(report, status), output: output + report)
   end
 
   # Where path is compiled from: the tree's file, or the text replaced gives it, written
@@ -63,9 +64,9 @@ module OtpEunit
   # reports to eunit.out.
   def self.eval_text(late, test_module)
     modules = late.map { |path| File.basename(path, '.erl') }.join(', ')
-    "[{module, M} = begin code:purge(M), code:load_abs(\"late/\" ++ atom_to_list(M)) end || M <- [#{modules}]], " \
-      '{ok, Out} = file:open("eunit.out", [write]), group_leader(Out, self()), ' \
-      "halt(case eunit:test(#{test_module}, [verbose]) of ok -> 0; _ -> 1 end)."
+    before = "[{module, M} = begin code:purge(M), code:load_abs(\"late/\" ++ atom_to_list(M)) end || M <- [#{modules}]], " \
+             '{ok, Out} = file:open("eunit.out", [write]), group_leader(Out, self()), '
+    ErlangBuild.eunit_eval(test_module, keep_log: true, before: before)
   end
 
   private_class_method :source_path, :include_flags, :eval_text

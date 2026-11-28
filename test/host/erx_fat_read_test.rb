@@ -77,7 +77,6 @@ end
   def test_the_cases_pass
     output, status = eunit(File.read(File.join(ROOT, CORE)))
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   FAULTS.each_with_index do |fault, index|
@@ -99,10 +98,10 @@ end
   def eunit(core_text)
     Dir.mktmpdir('erx-fat-read-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { CORE => core_text })
-      Open3.capture2e({ 'ERX_FAT_VOLUMES' => self.class.volumes },
-                      'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      'halt(case eunit:test(erx_fat_read_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_FAT_VOLUMES' => self.class.volumes },
+                                'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval('erx_fat_read_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

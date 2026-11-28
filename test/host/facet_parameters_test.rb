@@ -242,10 +242,10 @@ class FacetParametersTest < Minitest::Test
       File.binwrite(File.join(work, 'unreadable-device-past-the-table.bin'), line_past_the_table)
       ErlangBuild.compile(work, applications: %w[erx_domain], tests: TESTS)
       build_nif(work, sources.to_h { |path, text| [path, File.join(work, File.basename(path)).tap { |copy| File.write(copy, text) }] })
-      output, = Open3.capture2e(Erx::HostOs.nif_search_environment(work), 'gtimeout', '-k', '10', '120',
-                                ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                                'halt(case eunit:test(erx_facet_parameters_tests, [verbose]) of ok -> 0; _ -> 1 end).',
-                                chdir: work, stdin_data: '')
+      output, = ErlangBuild.capture_eunit(Erx::HostOs.nif_search_environment(work), 'gtimeout', '-k', '10', '120',
+                                          ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                          ErlangBuild.eunit_eval('erx_facet_parameters_tests'),
+                                          chdir: work, stdin_data: '')
       output
     end
   end

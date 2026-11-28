@@ -73,8 +73,7 @@ class ErxPngTest < Minitest::Test
 
   def test_cases_pass_under_eunit
     output, status = run_cases({}, eunit_command)
-    assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
+    assert ErlangBuild.eunit_passed?(output, status), output
   end
 
   def test_fuzz_target_runs_clean
@@ -100,7 +99,7 @@ class ErxPngTest < Minitest::Test
 
   private
 
-  def eunit_command = 'halt(case eunit:test([erx_png_tests, erx_inflate_tests], [verbose]) of ok -> 0; _ -> 1 end)'
+  def eunit_command = ErlangBuild.eunit_eval('[erx_png_tests, erx_inflate_tests]')
 
   def fuzz_command = "erx_png_fuzz:rounds(1, #{FUZZ_ROUNDS}), halt(0)"
 

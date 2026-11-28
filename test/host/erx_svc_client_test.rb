@@ -42,8 +42,7 @@ class ErxSvcClientTest < Minitest::Test
   ].map { |fields| Seed.new(*fields) }.freeze
 
   def test_client_cases_pass_under_eunit
-    output = eunit(source)
-    assert_match(/All \d+ tests passed/, output)
+    eunit(source)
   end
 
   def test_each_seeded_client_fails_its_case
@@ -62,9 +61,9 @@ class ErxSvcClientTest < Minitest::Test
     Dir.mktmpdir('erx-svc-client-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { CLIENT => client },
                                 defines: %w[TEST])
-      output, status = Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                                       '-eval', 'halt(case eunit:test(erx_svc_client_tests, [verbose]) of ok -> 0; _ -> 1 end).',
-                                       chdir: work, stdin_data: '')
+      output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                                 '-eval', ErlangBuild.eunit_eval('erx_svc_client_tests'),
+                                                 chdir: work, stdin_data: '')
       assert_equal passes, status.success?, output
       output
     end

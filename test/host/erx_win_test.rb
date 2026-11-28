@@ -9,6 +9,7 @@ require 'tmpdir'
 require_relative '../../tools/lib/erx/generated'
 require_relative '../../tools/lib/erx/host_os'
 require_relative '../../tools/lib/erx/memdraw_build'
+require_relative '../fixtures/erlang_build'
 
 # Runs test/erlang/erx_win_core_tests.erl, the readers and lines of erx_win_core,
 # test/erlang/erx_win_tests.erl, erx_win with erx_pixels against erx_winfs, erx_window
@@ -173,8 +174,7 @@ class ErxWinTest < Minitest::Test
   def test_client_cases
     build
     text, status = eunit(TESTS)
-    assert status.success?, text
-    assert_match(/All \d+ tests passed/, text)
+    assert ErlangBuild.eunit_passed?(text, status), text
   end
 
   def test_each_seeded_fault_fails_its_case
@@ -233,10 +233,10 @@ class ErxWinTest < Minitest::Test
   # and failed_cases would charge that case's failure to the case before it.
   def eunit(modules, directory: @directory)
     environment = Erx::MemdrawBuild::CLEAN_ENVIRONMENT.merge(Erx::HostOs.nif_search_environment(directory))
-    Open3.capture2e(environment, 'gtimeout', '-k', '10', DEADLINE_SECONDS, File.join(OTP, 'bin/erl'),
-                    '-noshell', '-kernel', 'logger_level', 'none', '-pa', directory, '-eval',
-                    "case eunit:test([#{modules.join(', ')}], [verbose]) of ok -> halt(0); _ -> halt(1) end.",
-                    chdir: directory, stdin_data: '')
+    ErlangBuild.capture_eunit(environment, 'gtimeout', '-k', '10', DEADLINE_SECONDS, File.join(OTP, 'bin/erl'),
+                              '-noshell', '-kernel', 'logger_level', 'none', '-pa', directory, '-eval',
+                              ErlangBuild.eunit_eval("[#{modules.join(', ')}]"),
+                              chdir: directory, stdin_data: '')
   end
 
   # The stand-ins, and erx_win with its fids drawn from a counter of stock's emulator.

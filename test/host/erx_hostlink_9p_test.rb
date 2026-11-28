@@ -32,7 +32,6 @@ class ErxHostlink9pTest < Minitest::Test
   def test_the_bridge_passes_under_eunit
     output, status = eunit
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_a_bridge_that_passes_nofid_through_is_caught
@@ -48,9 +47,9 @@ class ErxHostlink9pTest < Minitest::Test
   def eunit(seeded = {})
     Dir.mktmpdir('erx-hostlink-9p-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: seeded)
-      Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_hostlink_9p_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_hostlink_9p_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

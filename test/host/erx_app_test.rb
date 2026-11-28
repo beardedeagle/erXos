@@ -7,6 +7,7 @@ require 'minitest/autorun'
 require 'open3'
 require 'tmpdir'
 require_relative '../../tools/lib/erx/generated'
+require_relative '../fixtures/erlang_build'
 
 # Runs the EUnit cases of an app's session, erx_app over a fixture /app
 # (test/erlang/erx_app_tests.erl), on stock's emulator (ERX_ERL and ERX_ERLC, which make
@@ -74,10 +75,9 @@ class ErxAppTest < Minitest::Test
     Dir.mktmpdir('erx-app-test') do |work|
       FIXTURES.each { |directory, fixture| build(File.join(work, directory), **fixture) }
       erlc(work, faulted(work, fault), REPORT, TESTS)
-      Open3.capture2e({ 'ERX_APP_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
-                      '-noshell', '-pa', work, '-eval',
-                      'case eunit:test(erx_app_tests, [verbose]) of ok -> halt(0); _ -> halt(1) end.',
-                      stdin_data: '', chdir: work)
+      ErlangBuild.capture_eunit({ 'ERX_APP_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
+                                '-noshell', '-pa', work, '-eval', ErlangBuild.eunit_eval('erx_app_tests'),
+                                stdin_data: '', chdir: work)
     end
   end
 

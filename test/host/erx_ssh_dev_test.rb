@@ -95,8 +95,7 @@ class ErxSshDevTest < Minitest::Test
   def test_the_daemon_admits_root_with_the_login_key_alone
     in_build do |work|
       output, status = eunit(work)
-      assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
+      assert ErlangBuild.eunit_passed?(output, status), output
     end
   end
 
@@ -153,7 +152,7 @@ class ErxSshDevTest < Minitest::Test
   def eunit(work)
     cases = File.join(work, 'cases')
     Dir.mkdir(cases)
-    erl(work, 'halt(case eunit:test(erx_ssh_dev_tests, [verbose]) of ok -> 0; _ -> 1 end).',
+    erl(work, ErlangBuild.eunit_eval('erx_ssh_dev_tests'),
         env: { 'ERX_SSH_DEV_WORK' => cases })
   end
 

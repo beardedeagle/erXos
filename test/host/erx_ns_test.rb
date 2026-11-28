@@ -114,7 +114,6 @@ class ErxNsTest < Minitest::Test
   def test_writer_cases_pass_under_eunit
     output, status = eunit
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_a_resolution_that_marks_no_entry_is_caught
@@ -193,10 +192,10 @@ class ErxNsTest < Minitest::Test
                                 replaced: { LOG => LOG_STUB, CONNECTIONS => CONNECTIONS_STUB,
                                             FILE_REMOTE => file_remote, **seeded }, includes: INCLUDES)
       write_package(work)
-      Open3.capture2e({ 'ERX_EROFS_FIXTURES' => FIXTURES, 'ERX_VERITY_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
-                      '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_ns_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit({ 'ERX_EROFS_FIXTURES' => FIXTURES, 'ERX_VERITY_CASES' => work }, 'gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'),
+                                '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_ns_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 

@@ -20,11 +20,10 @@ class ErxSourceTest < Minitest::Test
     Dir.mktmpdir('erx-source-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx], tests: TESTS)
 
-      output, status = Open3.capture2e('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                                       '-eval', 'halt(case eunit:test(erx_source_tests) of ok -> 0; _ -> 1 end).',
-                                       chdir: work, stdin_data: '')
+      output, status = ErlangBuild.capture_eunit('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                                 '-eval', ErlangBuild.eunit_eval('erx_source_tests'),
+                                                 chdir: work, stdin_data: '')
       assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
     end
   end
 end

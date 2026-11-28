@@ -6,6 +6,7 @@ require 'fileutils'
 require 'minitest/autorun'
 require 'open3'
 require 'tmpdir'
+require_relative '../fixtures/erlang_build'
 
 # Runs test/erlang/erx_ssh_edits_tests.erl, the host tests of erXos's edits to
 # OTP's ssh (docs/design-ssh.md, "Edits to OTP's ssh" and "Verification"), on
@@ -63,7 +64,6 @@ class ErxSshEditsTest < Minitest::Test
     in_build do |work|
       output, status = eunit(work)
       assert status.success?, output
-      assert_match(/All \d+ tests passed/, output)
     end
   end
 
@@ -116,9 +116,9 @@ class ErxSshEditsTest < Minitest::Test
     ebin = File.join(work, 'ssh')
     # erl's -pa puts the last directory it is given first on the code path.
     path = [first, ebin, work].compact.reverse
-    Open3.capture2e({ 'ERX_SSH_EBIN' => ebin, 'ERX_SSH_NOSTRICT_EBIN' => File.join(work, 'nostrict') },
-                    'gtimeout', '-k', '10', '600', ENV.fetch('ERX_ERL'), '-noshell', '-pa', *path,
-                    '-eval', 'halt(case eunit:test(erx_ssh_edits_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                    chdir: work, stdin_data: '')
+    ErlangBuild.capture_eunit({ 'ERX_SSH_EBIN' => ebin, 'ERX_SSH_NOSTRICT_EBIN' => File.join(work, 'nostrict') },
+                              'gtimeout', '-k', '10', '600', ENV.fetch('ERX_ERL'), '-noshell', '-pa', *path,
+                              '-eval', ErlangBuild.eunit_eval('erx_ssh_edits_tests'),
+                              chdir: work, stdin_data: '')
   end
 end

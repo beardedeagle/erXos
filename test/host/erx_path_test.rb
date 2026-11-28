@@ -6,6 +6,7 @@ require 'minitest/autorun'
 require 'open3'
 require 'tmpdir'
 require_relative '../../tools/lib/erx/generated'
+require_relative '../fixtures/erlang_build'
 
 # Runs test/erlang/erx_path_tests.erl, the EUnit cases of the path resolver, against
 # erx_path compiled from source with warnings as errors on stock's emulator (ERX_ERL and
@@ -26,7 +27,6 @@ class ErxPathTest < Minitest::Test
   def test_resolver_cases_pass_under_eunit
     output, status = eunit(File.read(SOURCES.first))
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_a_resolver_that_ignores_the_nofollow_mark_is_caught
@@ -49,9 +49,9 @@ class ErxPathTest < Minitest::Test
                                        *SOURCES.drop(1), stdin_data: '')
       return [output, status] unless status.success?
 
-      Open3.capture2e('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
-                      '-eval', 'halt(case eunit:test(erx_path_tests, [verbose]) of ok -> 0; _ -> 1 end)',
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
+                                '-eval', ErlangBuild.eunit_eval('erx_path_tests'),
+                                chdir: work, stdin_data: '')
     end
   end
 end

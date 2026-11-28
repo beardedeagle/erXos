@@ -8,6 +8,7 @@ require 'open3'
 require 'tmpdir'
 require_relative '../../tools/lib/erx/host_os'
 require_relative '../../tools/lib/erx/memdraw_build'
+require_relative '../fixtures/erlang_build'
 
 # Runs test/erlang/erx_winfs_tests.erl: erx_winfs, erx_window, erx_screen and erx_fb_sup's
 # start of erx_winfs, with the erx_fs grants of erx_files, erx_input_reader over a file
@@ -87,8 +88,7 @@ class ErxWinfsTest < Minitest::Test
 
   def test_window_system_cases
     text, status = eunit('erx_winfs_tests')
-    assert status.success?, text
-    assert_match(/All \d+ tests passed/, text)
+    assert ErlangBuild.eunit_passed?(text, status), text
   end
 
   # docs/design-display.md, "Verification and testing", the window system: an erx_winfs that
@@ -150,8 +150,7 @@ class ErxWinfsTest < Minitest::Test
   # docs/design-display.md, "The display device": the follower's cases over model grants.
   def test_input_follower_cases
     text, status = eunit('erx_input_follower_tests')
-    assert status.success?, text
-    assert_match(/All \d+ tests passed/, text)
+    assert ErlangBuild.eunit_passed?(text, status), text
   end
 
   # A follower that leaves a tree's readers running when its grant ends starts the
@@ -212,9 +211,8 @@ class ErxWinfsTest < Minitest::Test
                                    '-o', @directory, *sources, stdin_data: '')
     assert status.success?, text
     environment = Erx::MemdrawBuild::CLEAN_ENVIRONMENT.merge(Erx::HostOs.nif_search_environment(@directory))
-    Open3.capture2e(environment, 'gtimeout', '-k', '10', DEADLINE_SECONDS, File.join(OTP, 'bin/erl'),
-                    '-noshell', '-pa', @directory, '-eval',
-                    "case eunit:test(#{tests}, [verbose]) of ok -> halt(0); _ -> halt(1) end.",
-                    chdir: @directory, stdin_data: '')
+    ErlangBuild.capture_eunit(environment, 'gtimeout', '-k', '10', DEADLINE_SECONDS, File.join(OTP, 'bin/erl'),
+                              '-noshell', '-pa', @directory, '-eval', ErlangBuild.eunit_eval(tests),
+                              chdir: @directory, stdin_data: '')
   end
 end

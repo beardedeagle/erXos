@@ -31,8 +31,8 @@ class ErxDrawCodecTest < Minitest::Test
   def test_eunit_cases_pass
     in_erlang do |work|
       output = run!(ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                    'halt(case eunit:test(erx_draw_codec_tests, [verbose]) of ok -> 0; _ -> 1 end)', chdir: work)
-      assert_match(/All \d+ tests passed/, output)
+                    ErlangBuild.eunit_eval('erx_draw_codec_tests'), chdir: work)
+      assert_match(ErlangBuild::EUNIT_SUMMARY, output)
     end
   end
 

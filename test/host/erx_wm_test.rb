@@ -96,7 +96,6 @@ class ErxWmTest < Minitest::Test
   def test_policy_and_wctl_cases_pass_under_eunit
     output, status = eunit(nil)
     assert status.success?, output
-    assert_match(/All \d+ tests passed/, output)
   end
 
   def test_showing_every_application_window_fails_the_single_property = assert_mutant_fails(:every_window_shown)
@@ -144,9 +143,9 @@ class ErxWmTest < Minitest::Test
       replaced = mutant ? { "#{SOURCE_DIRECTORY}/#{mutant.file}" => edited(mutant) } : {}
       ErlangBuild.compile(work, applications: %w[erx_display], tests: TESTS.map { |name| "test/erlang/#{name}.erl" },
                           replaced: replaced)
-      Open3.capture2e('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                      "halt(case eunit:test([#{TESTS.join(', ')}], [verbose]) of ok -> 0; _ -> 1 end).",
-                      chdir: work, stdin_data: '')
+      ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
+                                ErlangBuild.eunit_eval("[#{TESTS.join(', ')}]"),
+                                chdir: work, stdin_data: '')
     end
   end
 
