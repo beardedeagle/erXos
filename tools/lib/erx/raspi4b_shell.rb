@@ -202,10 +202,11 @@ module Erx
     # The words the harness gives a TCG boot (docs/design-fiasco.md, "The watchdog"). The
     # model runs only under TCG, and its loader path takes no command line of QEMU's.
     MODEL_WORDS = ProductionImage::Run::COMMAND_LINES.fetch('tcg')
-    # The /chosen/bootargs of a model tree that carries an entry's command line: the TCG
-    # words, then the entry's line as the board's firmware passes its cmdline.txt, which
-    # keeps the release watchdog's defaults on the board.
-    def self.model_line(line) = "#{MODEL_WORDS} #{line}"
+    # The /chosen/bootargs of every model boot: the TCG words, then the entry's command
+    # line where the boot has one, as the board's firmware passes its cmdline.txt. The
+    # entry's line comes last, so a word it repeats wins; the board boots the entry's line
+    # alone and keeps the release watchdog's defaults.
+    def self.model_line(line) = [MODEL_WORDS, line].compact.join(' ')
 
     # The system domain's line for configured domain NAME ended by a memory fault and
     # restarted.
@@ -311,8 +312,8 @@ module Erx
       boot_files = laid.set.files
       inputs = { image: File.join(boot_files, BootPartition::KERNEL), stub: patched_stub(File.join(boot_files, BootPartition::ARMSTUB)) }
       set_line = File.file?(File.join(boot_files, BootPartition::CMDLINE)) ? File.read(File.join(boot_files, BootPartition::CMDLINE)) : nil
-      dtb = named_tree(located_dtb, NativeBench.entry_command_line(set_line, BENCH_NAME))
-      report = boot(inputs, dtb: dtb, points: bench_checkpoints(laid), machine_end: true)
+      line = NativeBench.entry_command_line(set_line, BENCH_NAME)
+      report = boot(inputs, dtb: located_dtb, line: line, points: bench_checkpoints(laid), machine_end: true)
       check_bench_boot(File.binread(report.fetch(:serial)))
       report
     end
@@ -365,7 +366,7 @@ module Erx
       set_inputs = { image: File.join(boot_files, BootPartition::KERNEL), stub: patched_stub(File.join(boot_files, BootPartition::ARMSTUB)) }
       directory = OutputDirectory.prepare(root: @root, path: File.join(@root, 'build/qemu', "raspi4b-system-set-#{Process.pid}"))
       timed_out = begin
-        boot(set_inputs, dtb: named_tree(located_dtb, line), points: system_set_checkpoints(laid, name), machine_end: true,
+        boot(set_inputs, dtb: located_dtb, line: line, points: system_set_checkpoints(laid, name), machine_end: true,
                          disks: [QemuPlan::Disk.new(path: card)], directory: directory)
         nil
       rescue TranscriptTimeout => e
@@ -603,12 +604,13 @@ module Erx
       path
     end
 
-    # A copy of the model's tree whose /chosen/bootargs is line behind the TCG words
-    # (model_line), as the firmware writes an entry's cmdline.txt there.
-    def named_tree(model, line)
-      path = File.join(OutputDirectory.prepare(root: @root, path: File.join(@root, STUB_DIRECTORY)), 'bench-named.dtb')
-      FileUtils.cp(model, path)
-      @runner.run(['fdtput', '-p', '-t', 's', path, '/chosen', 'bootargs', self.class.model_line(line)], name: 'raspi4b-bench-bootargs', deadline: 30)
+    # A copy of tree, the one every boot takes, whose /chosen/bootargs is model_line(line):
+    # the TCG words, then an entry's command line where the boot has one, as the firmware
+    # writes an entry's cmdline.txt there. The trees boot passes in carry no bootargs.
+    def boot_tree(tree, line)
+      path = File.join(OutputDirectory.prepare(root: @root, path: File.join(@root, STUB_DIRECTORY)), 'model-boot.dtb')
+      FileUtils.cp(tree, path)
+      @runner.run(['fdtput', '-p', '-t', 's', path, '/chosen', 'bootargs', self.class.model_line(line)], name: 'raspi4b-bootargs', deadline: 30)
       path
     end
 
@@ -696,10 +698,10 @@ module Erx
       raise Error, "raspi4b: the card's sector #{PROBE_SECTOR} does not hold the probe's bytes after the run" unless found == PROBE_BYTES
     end
 
-    def boot(inputs, dtb:, points:, machine_end:, disks: [], firmware: nil, display: nil, directory: nil)
+    def boot(inputs, dtb:, points:, machine_end:, line: nil, disks: [], firmware: nil, display: nil, directory: nil)
       check_loads(inputs)
       report = Qemu.new(root: @root, runner: @runner, program: @qemu)
-                   .run(platform: @platform, accel: 'tcg', cpus: CPUS, image: inputs.fetch(:image), stub: inputs.fetch(:stub), dtb: dtb,
+                   .run(platform: @platform, accel: 'tcg', cpus: CPUS, image: inputs.fetch(:image), stub: inputs.fetch(:stub), dtb: boot_tree(dtb, line),
                         memory_mib: @machine.memory_mib, hostlink: QemuPlan::NO_HOSTLINK, checkpoints: points, machine_end: machine_end,
                         disks: disks, firmware: firmware, display: display, directory: directory)
       { serial: report.fetch('serial_log'), seconds: report.fetch('elapsed_seconds') }.freeze

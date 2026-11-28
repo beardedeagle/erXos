@@ -743,6 +743,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
     (a super carrier reserved and committed at start, or the root's calls on its own table run
     in the calling thread), or no service body stays long, as the stepped teardown does for a
     stop.
+  - Four CPUs see a gap too: the `blk` system set under QEMU `raspi4b`, TCG, 4 CPUs, booted
+    with the release defaults `1,5,60` (Apple M3 Max, QEMU 11.1.3), ended with "the watchdog's
+    pet was missed" at 405.6 s uptime, 5.63 s after the last pet, 83 s after the last log
+    line, while the storage domain ran the benchmark; the pcie, network and bt domains had
+    been torn down and restarted from 26 s to 322 s, the model's expected ends. Nothing
+    attributes this gap either. Serial log and crash record:
+    `~/erxos-history/bench/blk-2026-11-28/qemu-raspi4b-tcg-pet-missed-serial.log.gz`.
 * [Medium] Fiasco backend, `erx_fiasco_vm_task_shed` (`liberx/backend/fiasco/vm.c`): that no
   page of a teardown piece returns to the pool while the task maps it rests on the caller
   unmapping the piece by flexpages before `erx_backend_vm_shed` runs with no effects, an order

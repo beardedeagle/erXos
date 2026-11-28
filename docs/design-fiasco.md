@@ -3481,8 +3481,8 @@ never yields holds the pet for as long as it holds its normal scheduler, so ERTS
 boot, on a dirty CPU scheduler (edit 76 of [design-runtime.md](design-runtime.md#the-edits-outside-syserxos)). Until the first pet the boot races `B` alone, from the watchdog thread's start, which covers ERTS's start,
 `init` and `kernel`'s start up to that process. A hang in any of them ends the machine with a crash record at `B`, as it should.
 
-The root itself never pets on ERTS's behalf: a pet must mean that schedulers run and timers fire. The harness gives QEMU `-append` from one table: TCG
-`erx.watchdog=1,30,600`, HVF the defaults, deterministic runs `erx.det=1`. A run's own deadline is at least `B + P + 60` seconds, so a stuck boot ends in the
+The root itself never pets on ERTS's behalf: a pet must mean that schedulers run and timers fire. The harness gives QEMU `-append` from one table, and `raspi4b`, whose loader takes no `-append`, the same words at the head of its tree's
+`/chosen/bootargs`: TCG `erx.watchdog=1,30,600`, HVF the defaults, deterministic runs `erx.det=1`. A run's own deadline is at least `B + P + 60` seconds, so a stuck boot ends in the
 crash record rather than in the harness's kill: the deadline counts from QEMU's launch and `B` from the later start of the watchdog thread, a missed
 `B` is seen at the next tick (`watchdog.c:159-163`), and the record takes time to print. The 60 is a test margin, not a promise about the boot. The time to the first pet is about the time to `erx_console`'s banner, which `production_image`'s report holds under both accelerators. A first pet past 60 seconds under HVF is a finding to explain, not a number to raise.
 
