@@ -1333,7 +1333,8 @@ structure and the rule, after writing nothing:
    `valid_node_count`, every log's next block free ([F 39]), and every
    log's segment, when it holds a valid block, of the log's own type, so
    the pack's summaries of it and its SIT entry describe blocks of one
-   kind: a bound Linux leaves out.
+   kind: fsck's check that a current log's segment has its log's type
+   ([T 75]), limited to a segment that holds a valid block.
 5. **The current node logs' summaries**, from the pack, or for a
    read-write mount rebuilt from their segments' footers ([F 31]); a
    read-only mount writes no summary and needs none of them.

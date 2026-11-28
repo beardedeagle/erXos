@@ -827,8 +827,9 @@ resume(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec := S
         false ->
             case element(NextSegno + 1, Sit) of
                 #{type := Type} when NextSegno =:= Segno -> put_log(State, Type, Next);
-                %% Empty: the mount refuses a log's segment that holds a
-                %% valid block of another type, and Stranded one past it.
+                %% Empty: the mount refuses a log's own segment that holds a
+                %% valid block of another type (own_type/2, exact type), and a
+                %% later segment holding one took the Stranded branch above.
                 #{} -> enter(put_log(State, Type, Next), Type, NextSegno)
             end
     end.

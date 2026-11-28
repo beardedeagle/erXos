@@ -528,6 +528,9 @@ check_sit(#{valid_node_count := Nodes, valid_block_count := Valid} = Header, Sit
             {sit, log_next_block}),
     require(lists:all(fun(Log) -> own_type(Sit, Log) end, logs(Header)), {sit, log_type}).
 
+%% The exact type, not only node or data: erx_f2fs_core:state/2 enters an
+%% empty segment of another type, which would discard live summaries if
+%% this allowed one of the same kind.
 own_type(Sit, {Type, Segment, _Offset, _Alloc}) ->
     case element(Segment + 1, Sit) of
         #{valid_blocks := 0} -> true;
