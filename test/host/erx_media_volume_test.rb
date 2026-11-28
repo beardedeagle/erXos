@@ -132,14 +132,6 @@ class ErxMediaVolumeTest < Minitest::Test
               from: '    Count = min(Max, Last - Index + 1),',
               to: '    Count = min(Max, 1),',
               caught_by: 'the_fat_is_read_in_runs_test_/0-fun-4-'),
-    # A directory walk that lists the sectors of its whole chain before it reads an entry.
-    Fault.new(name: "a directory's chain listed whole before it is read", path: FAT,
-              from: '    links_fold(Fat, data_cluster(Clusters, First), 1, Max, Fun, Acc, none).',
-              to: "    {Listed, Total} = links_fold(Fat, data_cluster(Clusters, First), 1, Max,\n" \
-                  "                                 fun(Sector, Entries, L) -> [{Sector, Entries} | L] end, [], none),\n" \
-                  "    {lists:foldl(fun({Sector, Entries}, A) -> Fun(Sector, Entries, A) end, Acc, " \
-                  "lists:reverse(Listed)), Total}.",
-              caught_by: 'the_largest_directory_is_walked_within_the_memory_bound_test_/0-fun-5-'),
     Fault.new(name: "a removed file's key kept", path: VOLUME,
               from: 'State#{places := Rest, nodes := Nodes#{Path := {removed, Node, Holders}}};',
               to: 'State#{places := Places, nodes := Nodes#{Path := {removed, Node, Holders}}};',

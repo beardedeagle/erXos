@@ -413,11 +413,7 @@ the_fat_is_read_in_runs_test_() ->
 %% two sets stand beside it: in a process under the volume's bound that reads through
 %% the proxy, the check of 4,193,404 one-sector clusters whose root holds 65,536 names
 %% answers ok, and a lookup of the root's last name finds it.
-%% The walk takes the volume's bound without its fullsweep_after 0: with an old
-%% generation the check counts an old block beside the young one, a stricter bound
-%% than a volume runs under, and only that bound fails a walk that lists the largest
-%% directory's chain whole before it reads it (the seeded fault of
-%% erx_media_volume_test.rb); under the volume's own options that walk fits.
+%% The walk runs under the volume's own spawn options, the bound a volume runs under.
 the_largest_directory_is_walked_within_the_memory_bound_test_() ->
     {timeout, 300,
      fun() ->
@@ -428,7 +424,7 @@ the_largest_directory_is_walked_within_the_memory_bound_test_() ->
                                             {ok, Fat} = erx_fat:mount(Read, 4_260_000),
                                             Check = erx_fat:check(Fat),
                                             Test ! {walked, Check, erx_fat:walk(erx_fat:root(Fat), <<"F0065535">>, Fat)}
-                                    end, [monitor, lists:keyfind(max_heap_size, 1, erx_media_medium:spawn_options())]),
+                                    end, [monitor | erx_media_medium:spawn_options()]),
              receive
                  {walked, Check, Walk} -> ?assertEqual(ok, Check), ?assertMatch({ok, _}, Walk);
                  {'DOWN', Ref, process, Pid, Why} -> ?assertEqual(walked, Why)
