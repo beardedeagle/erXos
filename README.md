@@ -438,10 +438,10 @@ Eshell V17.1.1 (type help(). for help)
 * The USB domain's mass-storage function serves a Bulk-Only USB stick as a
   medium: it reads the capacity and hands reads, writes and flushes to the
   medium's block transport, and it logs one line when a medium is served
-  and one when it ends. On the Pi 4 the function serves a stick as `disk0`
-  and its sectors read right, at 5.7 MB/s, but a write to it lands the
-  wrong bytes and is not answered, and the stick does not come back from
-  the port reset that follows ([todo-usb.md](docs/todo-usb.md)). On
+  and one when it ends. On the Pi 4 the function serves a stick as `disk0`,
+  whose sectors read and write right; the SanDisk stick there starts
+  without the class's reset, after which it never answers its first
+  write, as a [device quirk](docs/design-usb.md#device-quirks) records. On
   QEMU `virt` the `usb` suite serves a `usb-storage` stick beside the
   keyboard, reads its sectors, writes, reads back and flushes them through
   the medium's transport, ejects its medium and unplugs it; host tests
@@ -454,10 +454,9 @@ Eshell V17.1.1 (type help(). for help)
   drive's mounts, its status showing the medium `idle ejected` and the
   stick's volume unchanged. On the Pi 4 the
   media domain gives a stick the drive `disk0` too and shows its partition
-  table in `/media/disk0/status`, and it probes and mounts a stick's FAT32
-  volume; reading a FAT volume there has not been seen on the board yet,
-  since the scratch stick's one volume carries a FAT sector that a wrong
-  write left behind.
+  table in `/media/disk0/status`, and mounts a stick's FAT32 volume, on
+  which a file load writes and reads back exact, though slowly
+  ([todo-storage.md](docs/todo-storage.md)).
 
 **Networking**
 

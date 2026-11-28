@@ -5,11 +5,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
-* [Medium] USB, the Pi 4's SanDisk Cruzer Fit (0781:5571) after trouble: its port's reset is now its only
+* [Medium] USB, the Pi 4's SanDisk Cruzer Fit (0781:5571) after trouble: its port's reset is its only
   recovery (`no_bot_reset`, design-usb.md, "Recovery") and every BOT function's restart path. A forced
   `reset_port` end on a healthy stick brought it back as its next instance, writing rightly
-  (`~/erxos-history/pi-stick-restart-2026-11-28`); whether it comes back from a wedged write, where an
-  earlier round saw addressing fail with `{address, transaction_error}` and `medium none` until a reboot, is
+  (`~/erxos-history/pi-stick-restart-2026-11-28`); whether it comes back from a wedged write, where one
+  board run saw addressing fail with `{address, transaction_error}` and `medium none` until a reboot, is
   unconfirmed. Plant a wedge on the board (a write cancelled mid data-out) and confirm the reattach.
 * [Medium] USB, `test/erlang/erx_usb_bus_core_tests.erl`: the BOT replacement case decides the model's pipe
   resets and its device's state from the core's own answer (a peek at the end's actions, a changed
@@ -219,12 +219,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   [design-usb.md](design-usb.md#who-holds-a-controller); [plan.md](plan.md#track-u-usb), part (c)): a USB keyboard
   works on the board through the BCM2711 bridge driver, the VL805 and `erx_xhci`. Still open: the PCIe domain's
   25 MiB is QEMU virt's measurement and the USB domain's 32 MiB and the media domain's 25 MiB and 50 mcpu are
-  measured nowhere, so measure all three on the board; a stick's FAT volume read at `/media/disk0/s1` is not yet
-  seen on the board (the scratch stick's FAT32 volume probed as `fat` and mounted read-only for its dirty flag,
-  and listing it answered `eio`, its first FAT's sector 0 being wrong as the write item above says; a clean
-  volume needs writes that land right, or a stick written on a host); the stick reads at 5.7 MB/s in 1 MiB
-  reads and 221 random 4 KiB reads a second (p50 4.5 ms), slow for a USB stick, so look at how a 1 MiB read
-  is split into transfers;
+  measured nowhere, so measure all three on the board; a stick's FAT32 volume at `/media/disk0/s1` is written
+  and read back exact on the board but slowly, which [todo-storage.md](todo-storage.md) records; the raw stick
+  reads 64 KiB in 5.25 ms and 4 KiB in 1.57 ms (medians, with IMOD written), slow for a USB stick: each
+  Bulk-Only step after the CBW still takes about 0.4 ms, the driver's own round trip (interrupt, event, the next
+  post), and a transfer moves at most the 32 KiB bulk buffer, so look at both
+  (`~/erxos-history/pi-xhci-imod-2026-11-28`);
   the VL805's line against the bridge's `interrupt-map` is not checked at boot (see "a closed place's line against
   the tree" in [todo-liberx.md](todo-liberx.md)); the controller's level-line handling is host-tested
   (`a_level_line_neither_storms_nor_loses_an_event_test`) and not yet seen under load on the board; the
