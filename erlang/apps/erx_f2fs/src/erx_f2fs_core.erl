@@ -94,6 +94,8 @@ every change since the checkpoint and no summary a commit replaced.
 %% The free sections a step leaves the checkpoint after it, one for each log
 %% that checkpoint writes and one more (docs/design-f2fs.md, "The room rule").
 -define(CHECKPOINT_SECTIONS, 3).
+%% A well-formed node: a nid and a generation, both non-negative integers.
+-define(IS_REF(Nid, Generation), is_integer(Nid), Nid >= 0, is_integer(Generation), Generation >= 0).
 %% A summary entry no block holds yet.
 -define(NO_SUMMARY, #{nid => 0, version => 0, ofs_in_node => 0}).
 %% The links an inode holds at most, emlink at 2^32 - 1 (docs/design-f2fs.md,
@@ -197,25 +199,32 @@ file_ref(#{footer := #{ino := Ino}, i_generation := Generation}) -> {Ino, Genera
 -spec largest_ref() -> node_ref().
 largest_ref() -> {16#ffffffff, 16#ffffffff}.
 
--doc "Node's nid, which a failed read of its inode is logged under.".
+-doc """
+Node's nid, which a failed read of its inode is logged under. A term that
+is no node, which presented/3 answers stale, is logged under nid 0.
+""".
 -spec ref_nid(node_ref()) -> non_neg_integer().
-ref_nid({Nid, _Generation}) -> Nid.
+ref_nid({Nid, Generation}) when ?IS_REF(Nid, Generation) -> Nid;
+ref_nid(_Malformed) -> 0.
 
 -doc """
 The inode Node names, read as inode/3 reads it, or stale when Node's file
 was freed: its nid is free, holds another inode's node, or holds an inode
 of another generation. Node was built from a valid inode of this volume,
-so in this mount those states mean only that. The one way from a node a
-caller presents to its inode.
+so in this mount those states mean only that. A term that is no node (a
+pair of non-negative integers) names no file and is stale too, so a node a
+peer sends malformed answers an error. The one way from a node a caller
+presents to its inode.
 """.
 -spec presented(volume(), node_ref(), blocks()) -> result(erx_f2fs_codec:inode()) | stale.
-presented(Volume, {Nid, Generation}, Blocks) ->
+presented(Volume, {Nid, Generation}, Blocks) when ?IS_REF(Nid, Generation) ->
     case inode(Volume, Nid, Blocks) of
         {ok, #{i_generation := Generation}} = Found -> Found;
         {ok, #{}} -> stale;
         {error, {nat, Gone}} when Gone =:= free; Gone =:= owner -> stale;
         Other -> Other
-    end.
+    end;
+presented(_Volume, _Malformed, _Blocks) -> stale.
 
 -doc """
 The slot of file block Block of Inode, a file with an address array:

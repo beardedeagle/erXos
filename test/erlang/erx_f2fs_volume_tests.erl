@@ -426,9 +426,6 @@ a_failed_read_answers_eio_test() ->
 
 %%% Requests over the core's fixtures
 
-%% Request through erx_f2fs_request's moves over the fixture {Volume,
-%% Blocks}, each step's needs answered from Blocks: the reply, or
-%% {failed, Nid, Failure}.
 %% The node of inode Ino on a view, as a walk answers it.
 at({Volume, Blocks}, Ino) ->
     {ok, Inode} = erx_f2fs_core:inode(Volume, Ino, Blocks),
@@ -439,6 +436,9 @@ opened(View, Ino, Flags) ->
     {ok, Handle} = requested(View, {open, at(View, Ino), Flags}),
     Handle.
 
+%% Request through erx_f2fs_request's moves over the fixture {Volume,
+%% Blocks}, each step's needs answered from Blocks: the reply, or
+%% {failed, Nid, Failure}.
 requested({Volume, Blocks}, Request) ->
     moved(erx_f2fs_request:start(Request, Volume), Volume, Blocks).
 
@@ -894,7 +894,8 @@ an_open_to_read_needs_the_owners_read_bit_test() ->
     [?assertEqual({error, eacces}, requested(View, {open, at(View, Ino), Flags}))
      || View <- [WriteOnly, writable(WriteOnly)], Flags <- [0, ?ERX_P9_O_APPEND]],
     {Ino, Readable} = erx_f2fs_core_tests:fixture_file_mode(8#100400),
-    ?assertMatch({ok, _}, requested(Readable, {open, at(Readable, Ino), 0})).
+    {ok, Reader} = requested(Readable, {open, at(Readable, Ino), 0}),
+    ?assertEqual({error, ebadf}, requested(writable(Readable), {write, {Reader, 0, <<"x">>}})).
 
 %% A walk through a directory needs the owner's x bit, as erx_ramfs_core's
 %% does, whoever walks: a directory without it, whatever its group's and
@@ -1351,7 +1352,8 @@ namespace_refusals_test() ->
     ?assertEqual({ok, 2, 0}, erx_f2fs:write(Appends, 9, <<"aa">>, Volume)),
     ?assertMatch({ok, #{size := 2}}, erx_f2fs:getattr(A, Volume)),
     ?assertEqual(ok, erx_f2fs:unlink(Root, <<"a">>, file, Volume)),
-    ?assertMatch({ok, _, _, _}, Make(Root, <<"t">>, {file, 8#644, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_TRUNC})),
+    {ok, _, _, Truncating} = Make(Root, <<"t">>, {file, 8#644, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_TRUNC}),
+    ?assertEqual({error, ebadf}, erx_f2fs:read(Truncating, 0, 1, Volume)),
     ?assertEqual(ok, erx_f2fs:unlink(Root, <<"t">>, file, Volume)),
     ?assertEqual({error, enametoolong}, Make(Root, binary:copy(<<"z">>, 256), {file, 8#644, 0})),
     ?assertEqual({error, enotdir}, Make(F, <<"x">>, {file, 8#644, 0})),
@@ -1553,6 +1555,19 @@ stale_nodes_and_handles_never_reach_the_file_at_their_nid_test() ->
     ?assertEqual({ok, <<"new">>}, erx_f2fs:read(NewHandle, 0, 16, Volume)),
     stop(Volume).
 
+%% A node a peer sends malformed is no node of any file, so the requests
+%% that present one (a hard link's target, a setattr's node) answer estale
+%% and the volume stays up.
+a_malformed_node_answers_estale_test() ->
+    {Volume, _Device} = start_on(fresh(), read_write),
+    Root = root_of(Volume),
+    [begin
+         ?assertEqual({Bad, {error, estale}}, {Bad, erx_f2fs:make(Root, <<"l">>, {link, Bad}, Volume)}),
+         ?assertEqual({Bad, {error, estale}}, {Bad, erx_f2fs:setattr({node, Bad}, #{mode => 8#444}, Volume)})
+     end || Bad <- [not_a_node, {1, 2, 3}, {-1, 0}, {1, foo}, {foo, 1}, {1.0, 1}]],
+    ?assertMatch({ok, _, _, _}, erx_f2fs:make(Root, <<"alive">>, {file, 8#644, 0}, Volume)),
+    stop(Volume).
+
 %%% Crafted images
 
 %% Medium as Patch(Core, Read) leaves it: a read-write mount whose core
@@ -1576,12 +1591,12 @@ inode_patch(Node, Change) ->
             erx_f2fs_core:put_node(Core, Ino, {inode, Change(Inode)})
     end.
 
-%% Medium after Make(Volume, Root) made its files on a read-write mount,
-%% and Make's answer.
 %% The nid of Node, for a crafted patch of the core or a match on what a
 %% mount lists.
 nid(Node) -> erx_f2fs_core:ref_nid(Node).
 
+%% Medium after Make(Volume, Root) made its files on a read-write mount,
+%% and Make's answer.
 made_on(Medium, Make) ->
     {Volume, Device} = start_on(Medium, read_write),
     Made = Make(Volume, root_of(Volume)),
