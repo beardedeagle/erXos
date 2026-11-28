@@ -48,9 +48,11 @@ checkpoint whole, and the restart mounts it.
 
 A read-write volume runs the checkpoint timer of "What is durable when":
 a tick every period from its mount, 30 s unless start_link is given
-another, on which the volume, between two requests, checkpoints what the
-epoch holds, if anything. So a change no fsync commits is durable within
-one period of being made, whichever request, release or step made it,
+another, on which the volume checkpoints what the epoch holds, if
+anything: between two requests, or, when the tick falls due while a
+request runs, before that request's next step. So a change no fsync
+commits is durable within about one period of being made, whichever
+request, release or step made it and however long a request runs,
 and a volume with nothing to commit writes nothing.
 
 A read-write volume keeps the holds of "The interface" in its core state:
@@ -347,7 +349,7 @@ handle_cast(_Request, State) ->
 %% messages, a tick's among them, are dropped.
 -doc false.
 handle_info({timeout, Tick, checkpoint}, #{tick := Tick} = State) ->
-    case committed(ticked(State)) of
+    case tocked(State) of
         {ok, Committed} -> {noreply, Committed};
         {error, eio} -> {stop, eio, State}
     end;
@@ -369,6 +371,10 @@ after_release(State) ->
 %% committed/1 checkpoints only a changed one.
 ticked(#{period := Period} = State) ->
     State#{tick => erlang:start_timer(Period, self(), checkpoint)}.
+
+%% What a tick that fell due calls for: a checkpoint, when the epoch changed
+%% anything, and the next tick.
+tocked(State) -> committed(ticked(State)).
 
 %% Every orphan no grant holds freed by reap steps: {ok, State}, or {ended,
 %% State} when a checkpoint between the steps failed. An orphan whose
@@ -407,9 +413,9 @@ moved(checkpoint, State) ->
         {error, eio} -> {ended, {error, eio}, State}
     end;
 moved({write, _Ino, _Placed, _Size, _Reply} = Write, State) ->
-    stored(fun(S) -> tried(Write, S) end, State, first);
+    stored(fun(S) -> tried(Write, S) end, State);
 moved({change, Change, Answer}, State) ->
-    case stored(fun(S) -> applied(Change, S) end, State, first) of
+    case stored(fun(S) -> applied(Change, S) end, State) of
         {{error, _}, _State1} = Refused -> Refused;
         {ended, _Reply, _State1} = Ended -> Ended;
         {Made, State1} -> moved(Answer(Made), State1)
@@ -421,7 +427,7 @@ moved({and_then, First, Next}, State) ->
         {_Done, State1} -> moved(Next, State1)
     end;
 moved({steps, Change, Next} = Steps, State) ->
-    case stored(fun(S) -> applied(Change, S) end, State, first) of
+    case stored(fun(S) -> applied(Change, S) end, State) of
         {more, State1} -> moved(Steps, State1);
         {done, State1} -> moved(Next, State1);
         Other -> Other
@@ -451,6 +457,27 @@ committed(#{core := Core} = State) ->
 %% step past the space the volume offers answers enospc at once, as a
 %% checkpoint frees none of it. Nothing is written or adopted before the
 %% step is admitted.
+%%
+%% Every step starts at stored/2, which first takes the checkpoint of a tick
+%% that fell due while the request ran: a step's start is a boundary a
+%% checkpoint may fall on, as made_room/3's does, so however many steps a
+%% request takes, no tick waits for its answer. The tick's message, left in
+%% the mailbox, is a stray once the state names the next tick. A state with
+%% no tick, a read-only volume's or a mount's before its checkpoint, has
+%% none due.
+stored(Attempt, #{tick := Tick} = State) ->
+    case erlang:read_timer(Tick) of
+        false ->
+            case tocked(State) of
+                {ok, Committed} -> stored(Attempt, Committed, first);
+                {error, eio} -> {ended, {error, eio}, State}
+            end;
+        _Left ->
+            stored(Attempt, State, first)
+    end;
+stored(Attempt, State) ->
+    stored(Attempt, State, first).
+
 stored(Attempt, State, Try) ->
     case Attempt(State) of
         {ok, Core, Writes, Files, Reply, State1} ->

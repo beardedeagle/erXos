@@ -1078,7 +1078,9 @@ checkpoint, waits for a checkpoint instead, which makes the whole tree
 durable as it stands. So `sync; rename(a, b); fsync(b)` leaves `b`, and
 no `a`, after any later cut.
 
-A checkpoint runs at least every 30 s while anything is dirty, when the
+A checkpoint runs at least every 30 s while anything is dirty, the
+volume taking a tick that falls due during a long request before that
+request's next step rather than after its answer, when the
 epoch's charge or its dirty state reaches its bound, when the cleaner
 needs prefree sections
 freed, at an `fsync` that a record cannot express, and on the durability

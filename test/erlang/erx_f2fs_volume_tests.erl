@@ -690,7 +690,8 @@ landed({Partition, Blocks}, Writes) -> {Partition, maps:merge(Blocks, maps:from_
 %% A block device over Medium that also writes and flushes, recording every
 %% write and flush in the order it served them, for the crash states; once
 %% told to fail reads, writes or flushes, it answers each eio and records
-%% nothing.
+%% nothing; once told {slow, Ms}, it serves each read Ms milliseconds a
+%% block late.
 recorder(Medium) -> spawn_link(fun() -> recorder_loop(Medium, [], none) end).
 
 recorder_loop(Medium, Journal, Failing) ->
@@ -699,6 +700,10 @@ recorder_loop(Medium, Journal, Failing) ->
             gen_server:reply(From, {error, eio}),
             recorder_loop(Medium, Journal, Failing);
         {'$gen_call', From, {read, Sector, Count}} ->
+            case Failing of
+                {slow, Ms} -> timer:sleep(Ms * Count * ?SECTOR div ?BLOCK);
+                _ -> ok
+            end,
             First = Sector * ?SECTOR div ?BLOCK,
             gen_server:reply(From, {ok, << <<(block(Medium, A))/binary>>
                                            || A <- lists:seq(First, First + Count * ?SECTOR div ?BLOCK - 1) >>}),
@@ -941,6 +946,53 @@ idle_writes(Volume, Device) ->
     _ = sys:get_state(Volume),
     {_Medium1, After} = gen_server:call(Device, journal),
     lists:nthtail(length(Before), After).
+
+%% A tick that falls due while a long request runs is taken between that
+%% request's steps, not after its answer: a truncate of 200 nodes, four
+%% steps whose node reads take longer than the period, leaves a checkpoint
+%% that lists nodes its later steps free and holds another file's unsynced
+%% write ("What is durable when").
+an_overdue_tick_is_taken_between_a_long_requests_steps_test_() ->
+    {timeout, 300,
+     fun() ->
+             {Medium, F} =
+                 made_on(fresh(), fun(Volume, Root) ->
+                                          {F, H} = file(Volume, Root, <<"f">>),
+                                          ok = marked(Volume, H, [{B, 16#77} || B <- sparse_blocks(200)]),
+                                          _ = file(Volume, Root, <<"g">>),
+                                          F
+                                  end),
+             {Volume, Device} = start_timed(Medium, 4 * ?TEST_PERIOD),
+             {ok, Handle} = erx_f2fs:open(node(Volume, [<<"g">>]), ?ERX_P9_O_RDWR, Volume),
+             Written = binary:copy(<<16#3c>>, 1000),
+             ?assertEqual({ok, 1000, 0}, erx_f2fs:write(Handle, 0, Written, Volume)),
+             {Mounted, _Journal} = gen_server:call(Device, journal),
+             ok = gen_server:call(Device, {failing, {slow, 10}}),
+             Test = self(),
+             _ = spawn_link(fun() -> Test ! {truncated, erx_f2fs:setattr({node, F}, #{size => 0}, Volume)} end),
+             During = checkpoint_after(Device, version(Mounted)),
+             ?assertEqual(ok, receive {truncated, Answer} -> Answer end),
+             ok = gen_server:call(Device, {failing, none}),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {Truncated, _} = gen_server:call(Device, journal),
+             %% The checkpoint fell between the truncate's steps: it lists
+             %% nodes of f's that the truncate's last steps free.
+             #{valid_node_count := Freed} = counts_on(Truncated),
+             ?assertMatch(#{valid_node_count := Held} when Held > Freed, counts_on(During)),
+             ?assertEqual(Written, file_on(During, [<<"g">>]))
+     end}.
+
+%% The medium once Device's checkpoint version passes Version, polled once
+%% a timer period for at most 200 periods.
+checkpoint_after(Device, Version) -> checkpoint_after(Device, Version, 200).
+
+checkpoint_after(Device, Version, Polls) ->
+    {Medium, _Journal} = gen_server:call(Device, journal, infinity),
+    case version(Medium) of
+        V when V > Version -> Medium;
+        V when Polls =:= 0 -> error({no_checkpoint, Version, V});
+        _ -> timer:sleep(?TEST_PERIOD), checkpoint_after(Device, Version, Polls - 1)
+    end.
 
 %%% What a write refuses, cuts and ends
 
