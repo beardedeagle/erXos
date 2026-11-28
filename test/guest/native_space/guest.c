@@ -116,6 +116,20 @@ say_count(const char *name, uint64_t value)
 	say("\n");
 }
 
+/* Names a step of a case that did not hold, so a failure shows which; returns ok. */
+static bool
+say_step(const char *name, const char *step, bool ok)
+{
+	if (!ok) {
+		say("erx: space: ");
+		say(name);
+		say(": ");
+		say(step);
+		say(" FAILED\n");
+	}
+	return (ok);
+}
+
 /* A task made from the program with its image, whose first thread has not started, and a range reserved there. */
 static bool
 task_make(uint64_t *space, uint64_t addr, uint64_t pages)
@@ -935,37 +949,57 @@ case_made(void)
 static void
 case_budget_held(void)
 {
+	static const char name[] = "budget_held";
 	const uint64_t before = erx_fiasco_vm_free_pages();
 	uint64_t gate = ERX_CAP_NULL, budget = ERX_CAP_NULL, group = ERX_CAP_NULL, space = ERX_CAP_NULL;
 	uint64_t mem = ERX_CAP_NULL, copy, thread, pc, label, deadline;
 	erx_fault_t record;
-	bool passed = erx_gate_create(0, &gate) == ERX_OK && erx_gate_bind(gate, ERX_CAP_SELF_THREAD, 0) == ERX_OK &&
-	    erx_budget_create(ERX_CAP_SELF, ERX_BUDGET_WALL, 64, 64, &budget) == ERX_OK &&
-	    erx_group_create(budget, 0, &group) == ERX_OK && erx_mem_create(budget, PAGE, 0, &mem) == ERX_OK &&
-	    erx_space_create(budget, ERX_CAP_SELF, gate, HELD_LABEL, 0, TASK_CAP_LIMIT, &space) == ERX_OK &&
-	    erx_image_map(space, 0, program_entry, &pc) == ERX_OK;
+	bool passed = say_step(name, "objects",
+		    erx_gate_create(0, &gate) == ERX_OK && erx_gate_bind(gate, ERX_CAP_SELF_THREAD, 0) == ERX_OK &&
+		    erx_budget_create(ERX_CAP_SELF, ERX_BUDGET_WALL, 64, 64, &budget) == ERX_OK &&
+		    erx_group_create(budget, 0, &group) == ERX_OK && erx_mem_create(budget, PAGE, 0, &mem) == ERX_OK &&
+		    erx_space_create(budget, ERX_CAP_SELF, gate, HELD_LABEL, 0, TASK_CAP_LIMIT, &space) == ERX_OK &&
+		    erx_image_map(space, 0, program_entry, &pc) == ERX_OK);
 
 	item_put(0, budget, ERX_HR_ALLOC | ERX_HR_DESTROY, true);
 	item_put(1, group, ERX_HR_ATTACH | ERX_HR_SIGNAL, true);
-	passed = passed && erx_cap_pass(ERX_CAP_SELF, space, 2) == ERX_OK && item_typed(0, ERX_K_BUDGET, ERX_HR_ALLOC) &&
-	    item_typed(1, ERX_K_GROUP, ERX_HR_ATTACH | ERX_HR_SIGNAL) && handle_close(budget) == ERX_ESTALE &&
-	    handle_close(group) == ERX_ESTALE;
+	passed = passed && say_step(name, "pass", erx_cap_pass(ERX_CAP_SELF, space, 2) == ERX_OK);
+	passed = passed && say_step(name, "items_typed",
+		    item_typed(0, ERX_K_BUDGET, ERX_HR_ALLOC) && item_typed(1, ERX_K_GROUP, ERX_HR_ATTACH | ERX_HR_SIGNAL));
+	passed = passed && say_step(name, "moved_stale",
+		    handle_close(budget) == ERX_ESTALE && handle_close(group) == ERX_ESTALE);
 	erx_fiasco_launch_set_registers(program_pc, FIRST_TAG << SLOT_SHIFT | MODE_FIRST);
-	passed = passed && erx_thread_create(0, space, 0, ERX_THREAD_CLASS_WORKER, &thread) == ERX_OK &&
-	    erx_thread_start(thread) == ERX_OK;
+	passed = passed && say_step(name, "thread_start",
+		    erx_thread_create(0, space, 0, ERX_THREAD_CLASS_WORKER, &thread) == ERX_OK &&
+		    erx_thread_start(thread) == ERX_OK);
 
-	/* The space's stop and the budget's end are one request, so the object stays until both are done. */
+	/*
+	 * The space's stop and the budget's end are one request, so the object stays until both
+	 * are done. The end runs beside this loop and frees every entry naming the object, so a
+	 * copy made just before it is already gone at its close, which answers ERX_ESTALE; the
+	 * object is then gone, and no further copy is made.
+	 */
 	deadline = erx_fiasco_clock_ns() + WAIT_NS;
 	while (passed && erx_cap_dup(mem, &copy) == ERX_OK) {
-		passed = handle_close(copy) == ERX_OK && erx_fiasco_clock_ns() < deadline;
+		const int closed = handle_close(copy);
+
+		if (closed == ERX_ESTALE) {
+			passed = say_step(name, "stale_copy_ends", erx_cap_dup(mem, &copy) == ERX_ESTALE);
+			break;
+		}
+		passed = say_step(name, "copy_close", closed == ERX_OK) &&
+		    say_step(name, "budget_end_in_time", erx_fiasco_clock_ns() < deadline);
 		if (passed)
 			root_sleep(SHORT_NS);
 	}
-	passed = passed && erx_object_destroy(mem) == ERX_ESTALE && erx_object_destroy(space) == ERX_ESTALE &&
-	    !record_wait(erx_fiasco_clock_ns() + SETTLE_NS, &record, &label);
-	passed = handle_close(mem) == ERX_ESTALE && handle_close(space) == ERX_ESTALE && handle_close(gate) == ERX_OK && passed;
+	passed = passed && say_step(name, "mem_stale", erx_object_destroy(mem) == ERX_ESTALE);
+	passed = passed && say_step(name, "space_stale", erx_object_destroy(space) == ERX_ESTALE);
+	passed = passed && say_step(name, "no_record", !record_wait(erx_fiasco_clock_ns() + SETTLE_NS, &record, &label));
+	passed = say_step(name, "closes",
+		    handle_close(mem) == ERX_ESTALE && handle_close(space) == ERX_ESTALE && handle_close(gate) == ERX_OK) &&
+	    passed;
 	say_count("held_free_pages", erx_fiasco_vm_free_pages());
-	say_case("budget_held", passed && erx_fiasco_vm_free_pages() == before);
+	say_case(name, say_step(name, "pages", erx_fiasco_vm_free_pages() == before) && passed);
 }
 
 /*
