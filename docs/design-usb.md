@@ -2065,10 +2065,13 @@ events, two wraps of the event ring, where FreeBSD's `xhci_interrupt_poll`
 stops (`xhci.c:1138`, `:1167-1176`), and acknowledges the line too.
 What it leaves is read by the next pass: each `complete/2` writes `ERDP`
 with its event handler busy bit (EHB), which clears it (xHCI 5.5.2.3.3,
-p. 428), and a controller sets `IMAN`'s interrupt pending again once its
-moderation counter is 0, EHB is clear and its event ring is not empty
-(4.17.2, pp. 290-293; 5.5.2.2, Table 5-39, p. 426), so the acknowledged
-line is asserted again. An
+p. 428), and a controller sets `IMAN`'s interrupt pending again while its
+moderation counter is 0, EHB is clear and its event ring is not empty, as
+4.17.2 reads (p. 290, Figure 4-22 p. 291) and FreeBSD relies on, so the
+acknowledged line is asserted again. 4.17.5's list (p. 296) names only
+the edges that set it, the ring turning non-empty and the counter
+reaching 0; a controller that keeps only those would leave the events
+until the next one arrives. An
 interrupt before the controller runs is held, not
 acknowledged: a line the firmware left asserted, as the VL805's INTx
 may be, stays masked until the install has reset the controller, and
@@ -2436,9 +2439,8 @@ writes `ERDP`, at the ledger's consumer position, with the busy bit
 after the events a decision consumed, as FreeBSD does
 (`xhci.c:1192-1196`) and the event ring's rules ask (4.9.4, p. 181).
 Writing the busy bit 1 clears it (5.5.2.3.3, p. 428), which lets the
-controller interrupt again for events still on the ring (5.5.2.2,
-Table 5-39, p. 426); a write that left it set would leave every later
-event unsignalled.
+controller interrupt again for events still on the ring (4.17.2, p. 290);
+a write that left it set would leave every later event unsignalled.
 
 **The event ring cannot fill.** A full event ring stops the controller's
 rings until software advances `ERDP` and costs an entry for the error

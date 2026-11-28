@@ -153,13 +153,14 @@ complete/2 with `{completed, Result}`: each transfer's or command's
 completion is handled as `{complete, Tag, Code, Extra}` and each port's
 event goes to the bus process as `{port_event, Port}`; a non-empty batch
 asks to `complete` again, and an empty one to `ack` the line, so a
-level-triggered line is left deasserted (4.17.2, p. 296). A pass stops
+level-triggered line is left deasserted (4.17.3, pp. 293-294). A pass stops
 once it has read `xhci_events_per_interrupt` events, two wraps of the
 event ring, where FreeBSD's poll stops too (xhci.c:1138, :1167-1176), and
 acknowledges the line; what is left is read by the next pass, since each
 complete writes ERDP with its event handler busy bit, which clears it
 (5.5.2.3.3, p. 428), and the controller then interrupts again while its
-event ring is not empty (4.17.2, pp. 290-293; 5.5.2.2, p. 426). The process
+event ring is not empty, as 4.17.2 reads (p. 290; docs/design-usb.md,
+"Events"). The process
 feeds the core no `interrupt` between a `complete` and its `{completed,
 Result}`, so passes never overlap.
 

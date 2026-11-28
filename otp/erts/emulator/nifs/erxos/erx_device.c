@@ -2887,7 +2887,7 @@ trb_ring_acquire(queue_record_t *record, uint32_t *count)
 
 /*
  * ERDP at the event ring's consumer position `dequeue`, low word then high, with its busy bit
- * written 1, which clears it (xHCI 1.2, 5.5.2.3.3, p. 429): the controller then raises the next
+ * written 1, which clears it (xHCI 1.2, 5.5.2.3.3, p. 428): the controller then raises the next
  * interrupt. ERX_EINVAL for a position the table cannot state, a bug of the form's core.
  */
 static int

@@ -1446,45 +1446,58 @@ an_interrupt_pass_is_bounded_test() ->
     ?assertMatch({_, [{read, [usbsts, iman]}]}, erx_xhci_core:step(interrupt, 0, S34)).
 
 %% A level-triggered line, the Pi 4's INTx (docs/design-usb.md, "Interrupts" and "Events"),
-%% explored to a fixed point against the interrupter's rules (xHCI 1.2, 4.17.2, pp.
-%% 290-293; 4.17.5, p. 296; 5.5.2.2, Table 5-39, p. 426; 5.5.2.3.3, p. 428): the
-%% controller sets IMAN.IP, and with it ERDP's event handler busy bit (EHB), once its
-%% moderation counter is 0, EHB is clear and the event ring is not empty; setting IP loads
-%% the counter, and so does the core's IMAN write that clears IP, and a loaded counter
-%% reaches 0 at any later point; the line is asserted while IP is set (4.17.3, pp. 293-294).
-%% Each complete is the NIF's: it reads at most ?LEVEL_BATCH events and writes ERDP past
-%% them with EHB written 1, which clears it. IMAN.IE stays set. The platform's interrupt
-%% controller delivers an asserted line only while it is unmasked, masking it until the
-%% core's ack. The process's order is kept (erx_xhci's moduledoc): a step's actions are
-%% performed in order and their answers stepped before the answers still waiting, and an
-%% interrupt is taken only when nothing is left to perform or step. The controller writes
-%% ?LEVEL_EVENTS single events and one burst of a pass's bound, each at any point between
-%% two actions, so a pass can reach xhci_events_per_interrupt with events still on the
-%% ring (the core sees only counts, so the ring's 512 entries are not modelled). At every
-%% interrupt no more interrupts have been taken than events written, or the line storms;
-%% and once neither the process nor the controller has a move left, the ring is empty and
-%% the line unmasked, or an event is lost.
+%% explored to a fixed point.
+%%
+%% The controller (xHCI 1.2): it sets IMAN.IP, and with it ERDP's event handler busy bit
+%% (EHB), whenever its moderation counter has stopped at 0, EHB is clear and the event ring
+%% is not empty, the reading of 4.17.2 (p. 290, Figure 4-22 p. 291) and of Table 5-39's
+%% IMODI row (5.5.2.2, p. 426) that the design rests on; 4.17.5's list (p. 296) names only
+%% the edges of IPE and of the counter, and under it alone a bounded pass's leftovers
+%% would wait (docs/todo-usb.md). IPE is taken as "the ring is not empty", since no TRB
+%% erXos posts sets BEI. Setting IP loads the counter, and so does the core's IMAN write
+%% that clears IP; a loaded counter stops at any later point. The line is asserted while
+%% IP is set (4.17.3, pp. 293-294); IMAN.IE stays set.
+%%
+%% The NIF: each complete reads at most ?LEVEL_BATCH events, the NIF's
+%% ERX_DEVICE_COMPLETE_ENTRIES, and writes ERDP past them with EHB written 1, which clears
+%% it (5.5.2.3.3, p. 428).
+%%
+%% The platform: its interrupt controller delivers an asserted line only while it is
+%% unmasked, masking it until the core's ack. The process's order is kept (erx_xhci's
+%% moduledoc): a step's actions are performed in order and their answers stepped before
+%% the answers still waiting, and an interrupt is taken only when nothing is left to
+%% perform or step.
+%%
+%% The controller writes ?LEVEL_EVENTS single events and one burst of a pass's bound,
+%% each at any point between two actions, so a pass can reach xhci_events_per_interrupt
+%% with events still on the ring (the core sees only counts, so the ring's 512 entries are
+%% not modelled). The properties: at every interrupt no more interrupts have been taken
+%% than events written, or the line storms; and once neither the process nor the
+%% controller has a move left, the ring is empty and the line unmasked, or an event is
+%% lost.
 -define(LEVEL_EVENTS, 2).
--define(LEVEL_BATCH, 256).
+-define(LEVEL_BATCH, 32).
 %% abi/formats/xhci.txt's xhci_events_per_interrupt.
 -define(LEVEL_BOUND, 1024).
 
 a_level_line_neither_storms_nor_loses_an_event_test() ->
-    Seen = level_explore([level_start(true)], #{}),
-    ?assert(lists:any(fun(#{full := Full}) -> Full end, maps:keys(Seen))).
+    Seen = level_explore([level_start(always)], #{}),
+    ?assert(lists:any(fun(#{left_at_bound := Left}) -> Left end, maps:keys(Seen))).
 
-%% The seeded fault: ERDP written with EHB 0 leaves the handler busy, so what a full pass
-%% leaves on the ring raises no interrupt.
-a_dequeue_leaving_the_handler_busy_loses_an_event_test() ->
-    ?assertError({event_lost_or_line_masked, _}, level_explore([level_start(false)], #{})).
+%% The seeded fault: ERDP's busy bit written 1 only by a complete that empties the ring,
+%% as a handler that polls its leftovers would (4.17.2, Figure 4-24, p. 293), so what a
+%% pass leaves at its bound raises no interrupt.
+a_dequeue_leaving_the_handler_busy_loses_a_bounded_pass_leftover_test() ->
+    ?assertError({event_lost_or_line_masked, #{left_at_bound := true}},
+                 level_explore([level_start(when_empty)], #{})).
 
-%% ClearsBusy: whether a complete's ERDP write clears EHB. `passed` counts the events the
-%% current pass has read, and `full` records a pass acknowledged at its bound with events
-%% left on the ring.
+%% ClearsBusy: whether a complete's ERDP write clears EHB `always` or only `when_empty`.
+%% `pass_read` counts the events the current pass has read, and `left_at_bound` records a
+%% pass acknowledged at its bound with events left on the ring.
 level_start(ClearsBusy) ->
-    #{core => running(), ip => 0, ehb => 0, counter => 0, ring => 0, masked => false, todo => [],
-      answers => [], queue => [], left => ?LEVEL_EVENTS, burst => true, made => 0, taken => 0,
-      passed => 0, full => false, clears_busy => ClearsBusy}.
+    #{core => running(), ip => 0, ehb => 0, counter => stopped, ring => 0, masked => false,
+      todo => [], answers => [], queue => [], left => ?LEVEL_EVENTS, burst => true, made => 0,
+      taken => 0, pass_read => 0, left_at_bound => false, clears_busy => ClearsBusy}.
 
 level_explore([], Seen) ->
     Seen;
@@ -1500,20 +1513,20 @@ level_next(M) ->
         Next -> Next
     end.
 
-%% The controller's moves: an event written while one is still to come, the burst while
-%% it is, and a loaded moderation counter reaching 0.
+%% The controller's moves: a single event written while one is still to come, the burst
+%% written while it has not been, and a loaded moderation counter stopping.
 level_controller(M = #{left := Left, burst := Burst, counter := Counter}) ->
     [level_written(1, M#{left := Left - 1}) || Left > 0] ++
         [level_written(?LEVEL_BOUND, M#{burst := false}) || Burst] ++
-        [level_signal(M#{counter := 0}) || Counter =:= loaded].
+        [level_signal(M#{counter := stopped}) || Counter =:= counting].
 
 level_written(Count, M = #{ring := Ring, made := Made}) ->
     level_signal(M#{ring := Ring + Count, made := Made + Count}).
 
-%% IP and EHB set, and the counter loaded, once the counter is 0, EHB is clear and the
-%% ring holds an event (5.5.2.2, Table 5-39, p. 426).
-level_signal(M = #{counter := 0, ehb := 0, ring := Ring}) when Ring > 0 ->
-    M#{ip := 1, ehb := 1, counter := loaded};
+%% IP and EHB set, and the counter loaded, once the counter has stopped, EHB is clear and
+%% the ring holds an event.
+level_signal(M = #{counter := stopped, ehb := 0, ring := Ring}) when Ring > 0 ->
+    M#{ip := 1, ehb := 1, counter := counting};
 level_signal(M) ->
     M.
 
@@ -1536,23 +1549,27 @@ level_step(Event, M = #{core := Core}) ->
     {Next, Actions} = erx_xhci_core:step(Event, 0, Core),
     M#{core := Next, todo := Actions}.
 
-%% Performs Action against the controller and its line, with the answers it gives.
+%% Performs Action against the controller and its line, with the answers it gives. IP is
+%% write-one-to-clear: an IMAN write while it is clear changes nothing, so it falls to the
+%% plain write.
 level_perform({read, [usbsts, iman]}, M = #{ip := Ip}) ->
     {M, [{read, #{usbsts => Ip * 16#8, iman => 16#2 bor Ip}}]};
 level_perform({write, iman, Word}, M = #{ip := 1}) when Word band 16#1 =:= 16#1 ->
-    {M#{ip := 0, counter := loaded}, []};
+    {M#{ip := 0, counter := counting}, []};
 level_perform({write, _Register, _Word}, M) ->
     {M, []};
-level_perform(complete, M = #{ring := Ring, ehb := Ehb, passed := Passed, clears_busy := ClearsBusy}) ->
+level_perform(complete, M = #{ring := Ring, ehb := Ehb, pass_read := PassRead, clears_busy := ClearsBusy}) ->
     Read = min(Ring, ?LEVEL_BATCH),
-    Busy = case ClearsBusy of
-               true -> 0;
-               false -> Ehb
+    Busy = case {ClearsBusy, Ring - Read} of
+               {always, _} -> 0;
+               {when_empty, 0} -> 0;
+               {when_empty, _} -> Ehb
            end,
-    {level_signal(M#{ring := Ring - Read, ehb := Busy, passed := Passed + Read}),
+    {level_signal(M#{ring := Ring - Read, ehb := Busy, pass_read := PassRead + Read}),
      [{completed, {ok, lists:duplicate(Read, {port, 1})}}]};
-level_perform(ack, M = #{ring := Ring, passed := Passed, full := Full}) ->
-    {M#{masked := false, passed := 0, full := Full orelse (Passed >= ?LEVEL_BOUND andalso Ring > 0)}, []};
+level_perform(ack, M = #{ring := Ring, pass_read := PassRead, left_at_bound := Left}) ->
+    {M#{masked := false, pass_read := 0,
+        left_at_bound := Left orelse (PassRead >= ?LEVEL_BOUND andalso Ring > 0)}, []};
 level_perform({bus, _Answer}, M) ->
     {M, []};
 level_perform(Action, M) ->
