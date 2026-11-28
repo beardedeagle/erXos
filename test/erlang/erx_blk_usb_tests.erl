@@ -15,11 +15,11 @@
 -define(CAPACITY, 100).
 -define(LUN, 0).
 
-%% A stand-in function: it answers every request with success and tells Test what it ran,
+%% A stand-in function: it answers every request, handed by request/4, with success and tells Test what it ran,
 %% and forwards a drive grant's end of a medium.
 function(Test) ->
     receive
-        {'$gen_call', From, {request, Ref, Request}} ->
+        {'$gen_cast', {request, From, _Accepted, Ref, Request}} ->
             Test ! {ran, Ref, Request},
             gen_server:reply(From, answer(Request)),
             function(Test);
@@ -105,7 +105,7 @@ a_medium_that_cannot_flush_answers_enotsup_at_its_window_test() ->
 
 no_flush_function(Test) ->
     receive
-        {'$gen_call', From, {request, _Ref, {flush, _Lun}}} ->
+        {'$gen_cast', {request, From, _Accepted, _Ref, {flush, _Lun}}} ->
             gen_server:reply(From, {error, no_flush}),
             no_flush_function(Test)
     end.
@@ -118,4 +118,41 @@ granted(Grant, Tries) ->
     case erx_blk_drive:window(Grant) of
         {ok, Window} -> {ok, Window};
         {error, no_medium} when Tries > 0 -> timer:sleep(10), granted(Grant, Tries - 1)
+    end.
+
+%% Two requests at once to one transport, against a function that holds each one it is
+%% handed: the second reaches the function while the first is still held, stamped with its
+%% arrival at the transport, so the engine's answer bound counts from that arrival and not
+%% from the first one's answer. Each caller gets the answer the function gives it.
+a_second_request_reaches_the_function_stamped_at_its_arrival_test() ->
+    Test = self(),
+    Function = spawn_link(fun() -> holding(Test) end),
+    Ref = make_ref(),
+    Transport = transport(Function, Ref, none),
+    First = gen_server:send_request(Transport, {write, 0, <<1:(?SECTOR * 8)>>}),
+    {FirstFrom, _, {write, ?LUN, 0, _}} = held(Ref),
+    Before = erlang:monotonic_time(millisecond),
+    Second = gen_server:send_request(Transport, {write, 1, <<2:(?SECTOR * 8)>>}),
+    {SecondFrom, Stamp, {write, ?LUN, 1, _}} = held(Ref),
+    After = erlang:monotonic_time(millisecond),
+    ?assert(Before =< Stamp andalso Stamp =< After),
+    gen_server:reply(SecondFrom, {error, {device, deadline}}),
+    gen_server:reply(FirstFrom, ok),
+    ?assertEqual({reply, {error, {device, deadline}}}, gen_server:wait_response(Second, 5000)),
+    ?assertEqual({reply, ok}, gen_server:wait_response(First, 5000)),
+    exit(Transport, shutdown),
+    unlink(Function),
+    exit(Function, kill).
+
+%% A stand-in function that answers nothing itself: it tells Test of each request it is
+%% handed, with the caller's reply address and the acceptance time the request carries.
+holding(Test) ->
+    receive
+        {'$gen_cast', {request, From, Accepted, Ref, Request}} -> Test ! {held, From, Accepted, Ref, Request}
+    end,
+    holding(Test).
+
+held(Ref) ->
+    receive {held, From, Stamp, Ref, Request} -> {From, Stamp, Request}
+    after 2000 -> error(not_handed_to_the_function)
     end.

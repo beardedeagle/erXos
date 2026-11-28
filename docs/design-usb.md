@@ -3579,7 +3579,11 @@ the chokepoint rule `device-posters` holds as it holds
 with a seeded violation. HID and hubs use no bulk-out pipe, so the rule
 costs them nothing.
 
-**Deadlines** are the BOT core's, one owner for every request: a request
+**Deadlines** are the BOT core's, one owner for every request. A
+request's acceptance is its call's arrival at the transport, which hands
+it to the function at once with the caller's reply address and never
+waits on one, so the core's queue is the one place a request waits and
+the function answers the caller. A request
 still queued 10 s after its acceptance is answered `{error, {device,
 deadline}}` and never sent; an issued request not complete 28 s after
 its acceptance (`erx_blk_request:answer_by/1`), its bulk transfers,

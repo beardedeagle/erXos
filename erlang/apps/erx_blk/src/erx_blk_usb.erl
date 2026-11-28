@@ -26,10 +26,14 @@
 %% with Detail a sense's three integers, no_sense, reset, short, gone or deadline, and
 %% no_flush for a flush of a medium that cannot flush.
 %%
-%% One request is with the function at a time. The function's call is not timed out here:
-%% the engine answers every request within 28 s of its acceptance (erx_blk_request:answer_by/1),
-%% inside erx_blk's own call timeout, and the function's end ends this process with
-%% `shutdown`, whether its monitor or a call in progress observes it.
+%% It never waits on a request: each call that passes the bounds is handed to the function
+%% as it arrives, with the caller's reply address, and the function answers the caller
+%% itself. The request is accepted, and stamped, at that arrival (erx_usb_bot:request/4),
+%% so a second caller waits only in the engine's queue, whose deadlines count from its
+%% arrival here: the engine answers every request within 28 s of it
+%% (erx_blk_request:answer_by/1), inside erx_blk's own call timeout, and one past its issue
+%% limit is answered unsent. The function's end ends this process with `shutdown` through
+%% its monitor, which ends every call in progress with it.
 
 -module(erx_blk_usb).
 -behaviour(gen_server).
@@ -61,16 +65,16 @@ init(Medium = #{function := Function, lun := Lun, ref := Ref, capacity := Capaci
     {ok, Medium}.
 
 -doc false.
-handle_call({read, Sector, Count}, _From, M = #{lun := Lun}) ->
-    {reply, checked(Sector, Count, M, fun() -> request({read, Lun, Sector, Count}, M) end), M};
-handle_call({write, Sector, Data}, _From, M = #{lun := Lun}) when is_binary(Data),
-                                                                   byte_size(Data) rem ?ERX_SCSI_BLOCK_LENGTH =:= 0 ->
+handle_call({read, Sector, Count}, From, M = #{lun := Lun}) ->
+    checked(Sector, Count, From, {read, Lun, Sector, Count}, M);
+handle_call({write, Sector, Data}, From, M = #{lun := Lun}) when is_binary(Data),
+                                                                  byte_size(Data) rem ?ERX_SCSI_BLOCK_LENGTH =:= 0 ->
     Count = byte_size(Data) div ?ERX_SCSI_BLOCK_LENGTH,
-    {reply, checked(Sector, Count, M, fun() -> request({write, Lun, Sector, Data}, M) end), M};
+    checked(Sector, Count, From, {write, Lun, Sector, Data}, M);
 handle_call({write, _Sector, _Data}, _From, M) ->
     {reply, {error, bad_count}, M};
-handle_call(flush, _From, M = #{lun := Lun}) ->
-    {reply, request({flush, Lun}, M), M};
+handle_call(flush, From, M = #{lun := Lun}) ->
+    handed(From, {flush, Lun}, M);
 handle_call(info, _From, M = #{capacity := Capacity, flush := Flush, detail := Detail}) ->
     {reply, {ok, #{transport => usb_bot, capacity => Capacity, max_sectors => ?MAX_SECTORS, flush => Flush,
                    detail => Detail}}, M}.
@@ -96,20 +100,15 @@ format_status(Status) ->
 medium_facts(M = #{lun := _, capacity := _, flush := _}) -> maps:with([lun, capacity, flush], M);
 medium_facts(_State) -> hidden.
 
-%% Send the request only if its sectors are one request on the medium, by the transports'
-%% one check (erx_blk_request:range/4).
-checked(Sector, Count, #{capacity := Capacity}, Send) ->
+%% Hand the request on only if its sectors are one request on the medium, by the
+%% transports' one check (erx_blk_request:range/4).
+checked(Sector, Count, From, Request, M = #{capacity := Capacity}) ->
     case erx_blk_request:range(Sector, Count, ?MAX_SECTORS, Capacity) of
-        ok -> Send();
-        Refused -> Refused
+        ok -> handed(From, Request, M);
+        Refused -> {reply, Refused, M}
     end.
 
-%% The function's call has no timeout, so it exits only when the function has ended. That
-%% end ends this process with `shutdown`, as its monitor would, so no crash report carries
-%% the call's arguments, a write's sectors among them.
-request(Request, #{function := Function, ref := Ref}) ->
-    try
-        erx_usb_bot:request(Function, Ref, Request)
-    catch
-        exit:{_FunctionEnd, {gen_server, call, _Arguments}} -> exit(shutdown)
-    end.
+%% The request handed to the function, accepted now; the function answers From.
+handed(From, Request, M = #{function := Function, ref := Ref}) ->
+    ok = erx_usb_bot:request(Function, From, Ref, Request),
+    {noreply, M}.

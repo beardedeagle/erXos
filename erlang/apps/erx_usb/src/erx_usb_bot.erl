@@ -36,9 +36,12 @@ engine as the medium's end, so the unit's readiness sequence finds the
 medium again under a fresh reference, and the function and its other
 units run on.
 
-**Requests.** A transport hands each block request to request/3, which
-the engine queues under the caller's reply address; the answer is the
-engine's.
+**Requests.** A transport hands each block request to request/4 as its
+call arrives, with that call's reply address, and goes on to its next
+call; request/4 stamps the request's acceptance then, so the engine's
+deadlines count from the call's arrival at the transport. The engine
+queues it, and the function answers the caller itself with the engine's
+answer. The function's own requests are accepted as it makes them.
 
 **End.** A rung of the recovery ladder that fails, or an operation that
 needs recovery twice, ends the function with
@@ -85,7 +88,7 @@ transport's `detail`, escaped wherever it is shown.
 
 -behaviour(gen_server).
 
--export([start_link/1, request/3]).
+-export([start_link/1, request/4]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
 
 -include("generated/erx_abi.hrl").
@@ -123,10 +126,10 @@ transport's `detail`, escaped wherever it is shown.
 start_link(Start) ->
     gen_server:start_link(?MODULE, Start, []).
 
--doc "Runs Request for the medium Ref through Function's engine, and answers the engine's answer.".
--spec request(pid(), erx_usb_bot_core:medium_ref(), erx_usb_bot_core:request()) -> erx_usb_bot_core:reply().
-request(Function, Ref, Request) ->
-    gen_server:call(Function, {request, Ref, Request}, infinity).
+-doc "Hands Request for the medium Ref to Function's engine, accepted now, and returns at once; Function answers From with the engine's answer, by gen_server:reply/2.".
+-spec request(pid(), gen_server:from(), erx_usb_bot_core:medium_ref(), erx_usb_bot_core:request()) -> ok.
+request(Function, From, Ref, Request) ->
+    gen_server:cast(Function, {request, From, monotonic_ms(), Ref, Request}).
 
 %% ---------------------------------------------------------------------------
 %% gen_server callbacks
@@ -138,11 +141,14 @@ init(#{function := #{interface := Interface, quirks := Quirks}, control := Contr
     {ok, #bot{interface = Interface, control = Control, in = In, out = Out, places = Places,
               engine = erx_usb_bot_core:new(Quirks, Run)}}.
 
+%% The function answers no call: a transport hands it requests by request/4.
 -doc false.
-handle_call({request, Ref, Request}, From, B) ->
-    run([{request, {call, From}, Ref, Request}], B).
+handle_call(_Request, _From, B) ->
+    {reply, {error, einval}, B}.
 
 -doc false.
+handle_cast({request, From, Accepted, Ref, Request}, B) ->
+    run([{request, {call, From}, Ref, Request, Accepted}], B);
 handle_cast(_Request, B) ->
     {noreply, B}.
 
@@ -205,7 +211,7 @@ course({unserved, Reason}) -> {unserved, erx_report:reason_name(Reason)};
 course(inquiring) -> inquiring;
 course(_Unit) -> hidden.
 
-message_kind({request, _Ref, Request}) -> {request, erx_report:reason_name(Request)};
+message_kind({'$gen_cast', {request, _From, _Accepted, _Ref, Request}}) -> {request, erx_report:reason_name(Request)};
 message_kind(Message) -> erx_report:reason_name(Message).
 
 %% ---------------------------------------------------------------------------
@@ -230,7 +236,7 @@ traced(Now, Event, Actions, Trace) ->
 
 %% Each step by kind: atoms, integers, tags and sizes alone, never a binary, a sector number
 %% or what the device sent, as format_status/1 and erx_blk_usb's view hide them.
-event_kind({request, _From, _Ref, Request}) -> {request, request_kind(Request)};
+event_kind({request, _From, _Ref, Request, _Accepted}) -> {request, request_kind(Request)};
 event_kind({transfer, Tag, {ok, Moved}}) when is_binary(Moved) -> {transfer, Tag, ok, byte_size(Moved)};
 event_kind({transfer, Tag, {ok, Moved}}) when is_integer(Moved) -> {transfer, Tag, ok, Moved};
 event_kind({transfer, Tag, {error, Reason}}) -> {transfer, Tag, error, erx_report:reason_name(Reason)};
@@ -307,7 +313,7 @@ act({answer, {unit, Lun}, Reply}, B = #bot{units = Units}) ->
     advance(Lun, unit(maps:get(Lun, Units), Reply), B);
 act({units, Count}, B) ->
     Luns = lists:seq(0, Count - 1),
-    {[{request, {unit, Lun}, none, {inquiry, Lun}} || Lun <- Luns],
+    {[own(Lun, none, {inquiry, Lun}) || Lun <- Luns],
      B#bot{units = maps:from_keys(Luns, inquiring)}};
 act({medium_ended, Lun, Ref}, B = #bot{units = Units}) ->
     case maps:get(Lun, Units) of
@@ -369,9 +375,9 @@ effect(Lun, wait, B = #bot{units = Units}) ->
     {[], B#bot{units = Units#{Lun := Unit#{poll => Timer}}}};
 effect(Lun, {ask, ready}, B = #bot{units = Units}) ->
     #{Lun := #{ref := Ref}} = Units,
-    {[{request, {unit, Lun}, none, {ready, Lun, Ref}}], B};
+    {[own(Lun, none, {ready, Lun, Ref})], B};
 effect(Lun, {ask, Command}, B) ->
-    {[{request, {unit, Lun}, none, {Command, Lun}}], B};
+    {[own(Lun, none, {Command, Lun})], B};
 effect(Lun, serve, B = #bot{units = Units, places = Places}) ->
     Unit = #{ref := Ref} = maps:get(Lun, Units),
     case erx_usb_places_sup:occupy_drive(Places, self()) of
@@ -406,10 +412,10 @@ log_medium_ended(Lun, Reason) ->
 poll(Lun, B = #bot{units = Units}) ->
     case maps:get(Lun, Units) of
         Unit = #{state := waiting} ->
-            run([{request, {unit, Lun}, none, {test_unit_ready, Lun}}],
+            run([own(Lun, none, {test_unit_ready, Lun})],
                 B#bot{units = Units#{Lun := Unit#{state := polling}}});
         #{state := serving, ref := Ref} ->
-            run([{request, {unit, Lun}, Ref, {test_unit_ready, Lun}}], B)
+            run([own(Lun, Ref, {test_unit_ready, Lun})], B)
     end.
 
 %% ---------------------------------------------------------------------------
@@ -417,6 +423,9 @@ poll(Lun, B = #bot{units = Units}) ->
 %% ---------------------------------------------------------------------------
 
 monotonic_ms() -> erlang:monotonic_time(millisecond).
+
+%% A request of the function's own, for its unit Lun, accepted as it is made.
+own(Lun, Medium, Request) -> {request, {unit, Lun}, Medium, Request, monotonic_ms()}.
 
 %% One tick timer, at the engine's next deadline.
 schedule(Deadline, B = #bot{tick = Old}) ->

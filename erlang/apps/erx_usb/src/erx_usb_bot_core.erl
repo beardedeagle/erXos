@@ -104,9 +104,13 @@ of its medium.
 A flush of a medium that cannot flush is answered `{error, no_flush}`,
 never `ok`.
 
+Each request carries the time it was accepted, by its transport as the call
+arrived (erx_usb_bot:request/4) or by the function for its own, so its
+deadlines count from that arrival however long it took to reach the engine.
 A request still queued once its worst case, blk_in_flight_ms (abi/formats/blk.txt) for
 every request, would no longer end within blk_answer_ms of its acceptance, 10 s after it,
-is answered `{error, {device, deadline}}` and never sent. One issued and
+is answered `{error, {device, deadline}}` and never sent, as is one that reaches
+the engine at that moment or after. One issued and
 still not complete blk_answer_ms after its acceptance
 (erx_blk_request:answer_by/1), its retries, sense and recovery included,
 is answered the same in whatever phase, and ends its unit's medium; a
@@ -182,7 +186,7 @@ restarts.
                | {error, {device, {sense, byte(), byte(), byte()} | no_sense | reset | short | gone | deadline}}.
 
 -type event() :: start
-               | {request, Id :: term(), medium_ref() | none, request()}
+               | {request, Id :: term(), medium_ref() | none, request(), Accepted :: integer()}
                | {transfer, Tag :: non_neg_integer(), {ok, binary() | non_neg_integer()} | {error, term()}}
                | {reset_pipe, ok | {error, term()}}
                | {control, {ok, binary()} | {error, term()}}
@@ -387,9 +391,13 @@ on(_Event, _Now, State = #{phase := stopped}) ->
     {State, []};
 on(start, Now, State = #{phase := new}) ->
     start(Now, State);
-on({request, Id, Medium, Request}, Now, State = #{queue := Queue}) ->
-    Entry = #{id => Id, medium => Medium, request => Request, accepted => Now},
-    next(Now, State#{queue := queue:in(Entry, Queue)});
+%% A request queued is swept at once as the queue is, so one that arrives past its issue
+%% limit is answered unsent, never admitted by an idle engine.
+on({request, Id, Medium, Request, Accepted}, Now, State = #{queue := Queue}) ->
+    Entry = #{id => Id, medium => Medium, request => Request, accepted => Accepted},
+    {Swept, Expired} = expire_queued(Now, State#{queue := queue:in(Entry, Queue)}),
+    {Next, Actions} = next(Now, Swept),
+    {Next, Expired ++ Actions};
 on({transfer, Tag, Result}, Now, State = #{phase := Phase, op := #{tag := Tag}}) when ?ON_BULK(Phase) ->
     transferred(Phase, Result, Now, State);
 on({transfer, _StaleTag, _Result}, _Now, State) ->

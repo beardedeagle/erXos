@@ -177,7 +177,7 @@ events(State, Model = #{pending := Pending, script := Script, cursor := Cursor, 
               end,
     Next = [begin
                 {Medium, Request} = lists:nth(Cursor, Script),
-                {{request, Cursor, Medium, Request}, submitted, Now}
+                {{request, Cursor, Medium, Request, Now}, submitted, Now}
             end || submits(Pending), Cursor =< length(Script)],
     Late = [{{transfer, Tag, {error, stopped}}, stale, Now} || Tag <- [maps:get(stale, Model)], Tag =/= none],
     Answers ++ Next ++ Late ++ late_steps(Model) ++ function_ends(Model).
@@ -743,12 +743,24 @@ a_read_succeeds_only_whole_test() ->
     ?assertEqual([{ok, Data}], Answer([{data, Data}, {csw, 1025, 0}, ok, ok, ok, ok, {data, Data}, {csw, 0, 0}])),
     ?assertEqual({in, 1024}, erx_usb_bot_core:data_phase(Read)).
 
+%% A request carries its acceptance at the transport, and the engine counts its deadlines
+%% from there: one that reaches even an idle engine at its issue limit or after, 28 s less
+%% the 18 s worst case, is answered deadline and never sent, so no write answered an error
+%% reaches the device afterwards.
+a_request_reaching_the_engine_past_its_issue_limit_is_never_sent_test() ->
+    {Ready, Ref} = ready(started(), 0, true),
+    Write = {write, 0, 0, <<1>>},
+    ?assertMatch({_, [{command, _, Write}]}, erx_usb_bot_core:step({request, w, Ref, Write, 0}, 9999, Ready)),
+    {Refused, [{answer, w, {error, {device, deadline}}}]} =
+        erx_usb_bot_core:step({request, w, Ref, Write, 0}, 10000, Ready),
+    ?assertEqual(infinity, erx_usb_bot_core:deadline(Refused)).
+
 the_deadlines_are_the_cores_test() ->
     {Ready, Ref} = ready(started(), 0, true),
     %% An attempt whose transfer is still posted 8 s after its CBW climbs the ladder from
     %% the cancel of that transfer; a request queued behind it 10 s is answered unsent.
     {Busy, [{command, Tag, _}]} = step({request, a, Ref, {test_unit_ready, 0}}, Ready),
-    {Queued, []} = erx_usb_bot_core:step({request, b, Ref, {test_unit_ready, 0}}, 1000, Busy),
+    {Queued, []} = erx_usb_bot_core:step({request, b, Ref, {test_unit_ready, 0}, 1000}, 1000, Busy),
     ?assertEqual(8000, erx_usb_bot_core:deadline(Queued)),
     ?assertMatch({_, []}, erx_usb_bot_core:step(tick, 7999, Queued)),
     {Cancelling, [{reset_pipe, out}]} = erx_usb_bot_core:step(tick, 8000, Queued),
@@ -1007,6 +1019,8 @@ the_scsi_decoders_take_their_relevant_bytes_test() ->
 %% ---------------------------------------------------------------------------------------
 %% Helpers.
 
+%% At time 0; a request written without its acceptance time is accepted as it is stepped.
+step({request, Id, Medium, Request}, State) -> step({request, Id, Medium, Request, 0}, State);
 step(Event, State) -> erx_usb_bot_core:step(Event, 0, State).
 
 %% An engine started with Get Max LUN naming two units.

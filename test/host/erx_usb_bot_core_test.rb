@@ -30,7 +30,9 @@ require_relative '../fixtures/erlang_build'
 # so a device a class reset breaks is sent one, and the run's byte dropped from the tag,
 # so a replacement's tags are its predecessor's. One more seeds the transport contract's
 # answer bound (erx_blk_request:answer_by/1) counted as the worst case alone, so an issued
-# request fails 18 s after its acceptance instead of 28 s.
+# request fails 18 s after its acceptance instead of 28 s, and one the sweep of a request
+# as it is queued, so a request that reaches an idle engine past its issue limit, counted
+# from its acceptance at the transport, is sent.
 class ErxUsbBotCoreTest < Minitest::Test
   APPLICATIONS = %w[erx_usb].freeze
   CORE = 'erlang/apps/erx_usb/src/erx_usb_bot_core.erl'
@@ -115,7 +117,13 @@ class ErxUsbBotCoreTest < Minitest::Test
     Seed.new(fault: 'an issued request failed at its worst case, not the answer bound',
              anchor: 'case Now >= erx_blk_request:answer_by(Accepted) of',
              replacement: 'case Now >= Accepted + ?ERX_BLK_IN_FLIGHT_MS of',
-             test: 'the_deadlines_are_the_cores_test')
+             test: 'the_deadlines_are_the_cores_test'),
+    Seed.new(fault: 'a request queued unswept, so one past its issue limit is sent',
+             anchor: "    {Swept, Expired} = expire_queued(Now, State\#{queue := queue:in(Entry, Queue)}),\n" \
+                     "    {Next, Actions} = next(Now, Swept),\n" \
+                     '    {Next, Expired ++ Actions};',
+             replacement: '    next(Now, State#{queue := queue:in(Entry, Queue)});',
+             test: 'a_request_reaching_the_engine_past_its_issue_limit_is_never_sent_test')
   ].freeze
 
   def test_bot_core_cases_pass_under_eunit
