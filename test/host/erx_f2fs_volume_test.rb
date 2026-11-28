@@ -197,7 +197,20 @@ class ErxF2fsVolumeTest < Minitest::Test
     Seed.new(fault: "a move's next part run on the state before its first", source: VOLUME,
              anchor: '        {_Done, State1} -> moved(Next, State1)',
              replacement: '        {_Done, _State1} -> moved(Next, State)',
-             caught_by: 'a_truncate_the_room_rule_stops_keeps_its_size_and_the_next_frees_the_rest_test_')
+             caught_by: 'a_truncate_the_room_rule_stops_keeps_its_size_and_the_next_frees_the_rest_test_'),
+    Seed.new(fault: "a freed inode's nid handed out again before the commit that records it free", source: CORE,
+             anchor: 'freed = (State3#state.freed)#{Ino => Generation}}}',
+             replacement: 'freed = (State3#state.freed)#{Ino => Generation}, ' \
+                          'pool = gb_sets:add(Ino, State3#state.pool)}}',
+             caught_by: 'freed_nids_return_at_the_next_commit_and_survive_every_cut_test_'),
+    Seed.new(fault: "a new inode at a freed inode's nid keeping its generation", source: CORE,
+             anchor: '#{Nid := Last} -> Last + 1;',
+             replacement: '#{Nid := Last} -> Last;',
+             caught_by: 'freed_nids_return_at_the_next_commit_and_survive_every_cut_test_'),
+    Seed.new(fault: 'the generation taken from the epoch alone', source: CORE,
+             anchor: '#{Nid := Last} -> Last + 1;',
+             replacement: '#{Nid := _Last} -> Version + 1;',
+             caught_by: 'freed_nids_return_at_the_next_commit_and_survive_every_cut_test_')
   ].freeze
 
   def test_eunit_cases_pass

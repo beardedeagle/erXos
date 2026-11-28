@@ -102,13 +102,23 @@ every change since the checkpoint and no summary a commit replaced.
 %% The nodes one step frees at most (docs/design-f2fs.md, "Processes and ownership").
 -define(FREE_NODES, 64).
 
-%% nid_cursor is the lowest nid the free nid scan has not passed, and freed
-%% each nid whose inode was freed in this mount, with that inode's
-%% i_generation; no nid of freed is handed out again in the mount. holds
+%% The NAT blocks the free nid scan reads as one need (docs/design-f2fs.md,
+%% "The volume state").
+-define(NAT_RUN, 32).
+
+%% The free nid pool (docs/design-f2fs.md, "The volume state"): nid_cursor
+%% is the first nid of the NAT block the scan reads next, pool the free
+%% nids below it, a gb_set, and pending the nids freed since the
+%% checkpoint, a gb_set no step takes from, which committed/3 empties into
+%% the pool. The cursor moves by whole NAT blocks. freed holds the freed
+%% generations: each nid whose inode was freed in this mount and that no
+%% inode has taken since, with that inode's i_generation; a node other than
+%% an inode taking the nid keeps the entry. holds
 %% maps {Grant, Nid} to {Walked, Opens}, the holds Grant places on node
 %% Nid: whether its walks hold it and how many of its opens do.
 -record(state, {volume, logs, free, summaries, sit_dirty, nodes, dentries, counts, orphans,
-                allocated, nid_cursor = 0, freed = #{}, holds = #{}}).
+                allocated, nid_cursor = 0, pool = gb_sets:new(), pending = gb_sets:new(),
+                freed = #{}, holds = #{}}).
 
 -doc "The NAT journal's entries by nid, read only by this module.".
 -opaque nat() :: #{non_neg_integer() => erx_f2fs_codec:nat_entry()}.
@@ -893,8 +903,9 @@ State with node Nid of inode Ino at Address (docs/design-f2fs.md,
 every count a node block is in. A node that comes into being, its entry
 NULL_ADDR before, adds one to valid_node_count, valid_block_count and
 its inode's i_blocks, and an inode one to valid_inode_count; a freed
-node, Address NULL_ADDR, takes away exactly that and bumps its entry's
-version ([F 33]); a node that moves changes no count. The inode whose
+node, Address NULL_ADDR, takes away exactly that, bumps its entry's
+version ([F 33]) and leaves its nid pending, out of the free nid pool
+until the next commit ([R 25]); a node that moves changes no count. The inode whose
 i_blocks changes must be dirty.
 """.
 -spec set_node(state(), non_neg_integer(), non_neg_integer(), non_neg_integer(), blocks()) ->
@@ -903,15 +914,16 @@ set_node(State, Nid, Ino, Address, Blocks) ->
     run(fun() ->
                 #{block_addr := Old, version := Version} = Entry = nat_entry(State, Nid, Blocks),
                 Delta = weight(Address) - weight(Old),
-                Bumped = case Delta of
-                             -1 -> (Version + 1) band 16#ff;
-                             _ -> Version
-                         end,
+                {Bumped, Pending} = case Delta of
+                                        -1 -> {(Version + 1) band 16#ff, gb_sets:add(Nid, State#state.pending)};
+                                        _ -> {Version, State#state.pending}
+                                    end,
                 #state{volume = #{nat := Nat} = Volume} = State1 =
                     mark(unmark(State, Old), Address, #{nid => Nid, version => 0, ofs_in_node => 0}),
-                State2 = State1#state{volume = Volume#{nat := Nat#{Nid => Entry#{block_addr := Address,
-                                                                               ino := Ino,
-                                                                               version := Bumped}}}},
+                State2 = State1#state{pending = Pending,
+                                      volume = Volume#{nat := Nat#{Nid => Entry#{block_addr := Address,
+                                                                                 ino := Ino,
+                                                                                 version := Bumped}}}},
                 Counts = [{valid_node_count, Delta}, {valid_block_count, Delta}] ++
                     [{valid_inode_count, Delta} || Nid =:= Ino],
                 case Delta of
@@ -1101,18 +1113,22 @@ State once a checkpoint whose header is Header, in the pack at Pack, has
 committed (docs/design-f2fs.md, "Checkpoints"): the epoch's dirty state
 cleared, the summaries the six logs' alone, and the free set every
 section with no live block that no log holds, so the sections the epoch
-emptied join it here and nowhere else.
+emptied join it here and nowhere else, as the pending nids the scan has
+passed join the free nid pool; those it has not it finds free itself.
 """.
 -spec committed(state(), erx_f2fs_codec:checkpoint(), non_neg_integer()) -> state().
 committed(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec := S}, sit := Sit} = Volume,
-                 summaries = Summaries} = State, Header, Pack) ->
+                 summaries = Summaries, nid_cursor = Cursor, pool = Pool, pending = Pending} = State,
+          Header, Pack) ->
     LogSegments = [(A - Main) div ?BLOCKS_PER_SEG || A <- logs(State)],
     LogSections = [Segno div S || Segno <- LogSegments],
     Free = [Sec || Sec <- lists:seq(0, tuple_size(Sit) div S - 1),
                    not lists:member(Sec, LogSections), empty_section(Sit, S, Sec)],
     State#state{volume = Volume#{checkpoint := Header, pack => Pack, nat := #{}},
                 free = Free, summaries = maps:with(LogSegments, Summaries),
-                sit_dirty = [], nodes = #{}, dentries = #{}, allocated = 0}.
+                sit_dirty = [], nodes = #{}, dentries = #{}, allocated = 0,
+                pool = gb_sets:union(Pool, gb_sets:filter(fun(Nid) -> Nid < Cursor end, Pending)),
+                pending = gb_sets:new()}.
 
 %%% The namespace
 
@@ -1170,8 +1186,9 @@ made(State0, {create, Dir, Name, Kind, Mode}, Time, Blocks) ->
     State1 = directory_to_change(State0, Dir, Blocks),
     {Nid, State2} = new_nid(State1, Blocks),
     #{i_uid := Uid, i_gid := Gid} = inode_of(State2, Dir),
-    State3 = ok(set_node(put_node(State2, Nid, {inode, new_inode(State2, Nid, Kind, Mode, Uid, Gid,
-                                                                  {Dir, Name}, Time)}),
+    Inode = new_inode(State2, Nid, Kind, Mode, Uid, Gid, {Dir, Name}, Time),
+    Taken = State2#state{freed = maps:remove(Nid, State2#state.freed)},
+    State3 = ok(set_node(put_node(Taken, Nid, {inode, Inode}),
                          Nid, Nid, ?ERX_F2FS_NEW_ADDR, Blocks)),
     State4 = case Kind of
                  directory -> linked(edit_area(State3, Nid, 0, fun(_Empty) -> dots(Nid, Dir) end, Blocks),
@@ -1294,12 +1311,16 @@ parented(Inode, _Name) ->
 %% A new inode at Nid (docs/design-f2fs.md, "Inodes"): the codec's blank
 %% inode with Kind's mode and links, a directory one dentry block's size
 %% and depth 1 at i_dir_level 0, a symlink its target inline ("Operations"),
-%% the times Time, and i_generation the low
-%% 32 bits of the version of the checkpoint that commits it. No nid of
-%% this mount's freed inodes is handed out again, so no two inodes at one
-%% nid share a generation in the mount.
-new_inode(#state{volume = #{superblock := Super, checkpoint := #{checkpoint_ver := Version}}},
+%% the times Time, and i_generation one more than the freed generation at
+%% Nid, else the low 32 bits of the version of the checkpoint that commits
+%% it. A freed nid waits for the next commit, so a nid takes one new inode
+%% an epoch and no two inodes at one nid share a generation in the mount.
+new_inode(#state{volume = #{superblock := Super, checkpoint := #{checkpoint_ver := Version}}, freed = Freed},
           Nid, Kind, Mode, Uid, Gid, Name, Time) ->
+    Generation = case Freed of
+                     #{Nid := Last} -> Last + 1;
+                     #{} -> Version + 1
+                 end,
     {Type, Links, Size, Depth} = case Kind of
                                      regular -> {?ERX_F2FS_MODE_REG, 1, 0, 0};
                                      directory -> {?ERX_F2FS_MODE_DIR, 2, ?BLOCK_SIZE, 1};
@@ -1309,7 +1330,7 @@ new_inode(#state{volume = #{superblock := Super, checkpoint := #{checkpoint_ver 
                                                        i_uid := Uid, i_gid := Gid, i_links := Links,
                                                        i_size := Size,
                                                        i_current_depth := Depth,
-                                                       i_generation := (Version + 1) band 16#ffffffff},
+                                                       i_generation := Generation band 16#ffffffff},
     parented(stamped(bodied(Super, Inode, Kind), [atime, mtime, ctime], Time), Name).
 
 %% A new inode's body: a symlink's target as the codec's inline data, which
@@ -1529,21 +1550,51 @@ dirty_node(#state{nodes = Nodes} = State, Kind, Ino, Nid, Offset, Blocks) ->
             put_node(State, Nid, {Kind, tuple_to_list(Words), Footer})
     end.
 
-%% The lowest nid at or past the scan's cursor whose NAT entry is empty and
-%% that no inode of this mount held, and State with the cursor past it; the
-%% NAT entry it takes makes it used from then on ([R 25]).
-new_nid(#state{nid_cursor = Cursor, volume = #{superblock := Super}} = State, Blocks) ->
-    Nid = first_free_nid(State, Super, Cursor, erx_f2fs_codec:nat_capacity(Super), Blocks),
-    {Nid, State#state{nid_cursor = Nid + 1}}.
+%% The free nid pool's lowest nid and State without it, the pool filled by
+%% the scan first when it is empty (docs/design-f2fs.md, "The volume
+%% state"); the NAT entry the new node takes makes it used from then on.
+new_nid(State0, Blocks) ->
+    #state{pool = Pool} = State = filled(State0, Blocks),
+    {Nid, Rest} = gb_sets:take_smallest(Pool),
+    {Nid, State#state{pool = Rest}}.
 
-first_free_nid(_State, _Super, Nid, Capacity, _Blocks) when Nid >= Capacity ->
-    fail({refused, enospc});
-first_free_nid(#state{freed = Freed} = State, Super, Nid, Capacity, Blocks) ->
-    case erx_f2fs_codec:valid_nid(Super, Nid) andalso not is_map_key(Nid, Freed) andalso
-        maps:get(block_addr, nat_entry(State, Nid, Blocks)) =:= ?ERX_F2FS_NULL_ADDR of
-        true -> Nid;
-        false -> first_free_nid(State, Super, Nid + 1, Capacity, Blocks)
+%% State whose pool holds a nid: the scan takes every free nid of the NAT
+%% block at its cursor, a block at a time, and moves the cursor to the next
+%% block's first nid; the NAT's end refuses with enospc. A nid at or past
+%% the cursor is free when it is valid, its NAT entry is empty and no step
+%% freed it since the checkpoint ([R 25]); one below is free only in the
+%% pool.
+filled(#state{pool = Pool, nid_cursor = Cursor, pending = Pending,
+              volume = #{superblock := Super}} = State, Blocks) ->
+    Capacity = erx_f2fs_codec:nat_capacity(Super),
+    case gb_sets:is_empty(Pool) of
+        false ->
+            State;
+        true ->
+            require(Cursor < Capacity, {refused, enospc}),
+            Index = Cursor div ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK,
+            End = min(Capacity, (Index + 1) * ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK),
+            Free = [Nid || {Nid, #{block_addr := ?ERX_F2FS_NULL_ADDR}} <- nat_block_entries(State, Index, Capacity, Blocks),
+                           Nid >= Cursor, Nid < End, erx_f2fs_codec:valid_nid(Super, Nid),
+                           not gb_sets:is_member(Nid, Pending)],
+            filled(State#state{nid_cursor = End, pool = gb_sets:from_list(Free)}, Blocks)
     end.
+
+%% Each nid of the NAT's block Index with its entry as it stands, the block
+%% decoded once. A block not among Blocks is needed with the ?NAT_RUN - 1
+%% blocks after it, so a scan past full blocks runs its step again once a
+%% run rather than once a block.
+nat_block_entries(#state{volume = #{superblock := Super, checkpoint := Header, nat := Nat}},
+                  Index, Capacity, Blocks) ->
+    Address = fun(I) -> erx_f2fs_codec:current_block(nat, Super, Header, I) end,
+    Last = min(Index + ?NAT_RUN, (Capacity + ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK - 1) div ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK) - 1,
+    Run = case is_map_key(Address(Index), Blocks) of
+              true -> [Address(Index)];
+              false -> [Address(I) || I <- lists:seq(Index, Last)]
+          end,
+    [Block | _] = fetch(Blocks, Run),
+    [{Nid, maps:get(Nid, Nat, Entry)}
+     || {Nid, Entry} <- lists:enumerate(Index * ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK, ok(erx_f2fs_codec:nat_block(Block)))].
 
 %%% Freeing
 

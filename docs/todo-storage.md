@@ -915,10 +915,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   directories, unlinks, removes directories, renames and sets attributes, appends through a handle
   opened with O_APPEND, makes symlinks and hard links, each change adopted through the room rule. A
   write or a size into an inline file answers `enotsup` until its package lands
-  ([design-f2fs.md](design-f2fs.md#operations)). An
-  inode's nid freed in a mount is never handed out again in it, while a direct or indirect node's
-  freed by a truncate may be: the free nid pool's recycling and the freed generations are not built
-  ([design-f2fs.md](design-f2fs.md#the-interface)). An orphan whose freeing fails a check or a read
+  ([design-f2fs.md](design-f2fs.md#operations)).
+  The freed generations are not admitted against their share, and the bound of 2^32 epochs a mount
+  admits is not kept ([design-f2fs.md](design-f2fs.md#inodes)). A step that finds the NAT out of
+  free nids answers `enospc` even when freed nids wait for the next commit, rather than
+  checkpointing and running again ([design-f2fs.md](design-f2fs.md#the-volume-state)).
+  An orphan whose freeing fails a check or a read
   stays one for the mount, logged, and the next read-write mount frees it again and refuses the
   volume (`eintegrity`) when that freeing fails too, a failed read included, which the
   interface's errors would answer `eio`; a mount whose orphans the room rule leaves no room to free
@@ -927,21 +929,31 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   room again. A pruning
   step bounds the nodes it frees but not the summary blocks of the segments their blocks lie in,
   which it reads ([design-f2fs.md](design-f2fs.md#one-process-owns-a-volume)). A Linux inline directory is refused with
-  `enotsup`, not converted ([design-f2fs.md](design-f2fs.md#directories)). The free nid scan reads
-  the NAT one block per step from a cursor. The room
+  `enotsup`, not converted ([design-f2fs.md](design-f2fs.md#directories)). The room
   rule's charge is not kept, so the walk's 512-block bound is a constant in erx_f2fs_mount rather than
   derived from it ([design-f2fs.md](design-f2fs.md#the-room-rule)). The walk does not apply the
   inode-checksum rule, which only replay needs.
+* [High] security, F2FS handles name a nid, not a file (erx_f2fs_request, erx_f2fs_volume): a
+  handle is `{Nid, Access}` and a node its nid, and no request checks the inode's `i_generation`
+  or that the asking grant holds the nid. A freed inode's nid is handed out again after the
+  next commit, so a released handle or node presented again reaches the new file at that nid,
+  past its open's permission check. Only the 9P layer's fid table, not yet built over this
+  volume, keeps released handles from being presented. Fix by construction: carry the
+  generation in handles and walk results and refuse a mismatch, or refuse a nid the grant holds
+  no walk or open on ([design-f2fs.md](design-f2fs.md#inodes)).
 * [Medium] storage, F2FS namespace operations' open review findings (erx_f2fs_core, erx_f2fs_request):
-  the free nid scan restarts its step for every NAT block it reads, quadratic on a crafted or full
-  NAT, until the design's free nid pool keeps each block's free nids; a crafted inode with no links,
+  the free nid scan's progress does not outlive a need: a step runs again from the cursor it
+  started at once per run of 32 NAT blocks it reads, so a full or crafted NAT of N blocks costs
+  about N^2/64 block decodes and holds all N blocks in the step, and an `enospc` at the NAT's end
+  keeps no cursor, so the next allocation scans again; a crafted inode with no links,
   or a directory with fewer than two, has its count driven below them; a new inode takes its
   parent's uid and gid, which the design does not state. A change that leaves a Linux inline file or
   directory inline (rename, mode, link, unlink to an orphan) is checked only by the codec's and the
   fuzz target's write-back round trips; a volume test over an inline fixture, and an inline image in
   the oracle guest's set that fsck.f2fs checks after erXos rewrote it, are still to write; nor does
   a test drive a crafted i_links near 0xffffffff to emlink. Regression test still to write: a freed
-  image inode above the scan's cursor, which the freed set alone keeps from a new inode
+  image inode in a NAT block the free nid scan has not reached, which only its pending mark keeps
+  from a new inode until the commit
   ([design-f2fs.md](design-f2fs.md#directories)).
 * [Medium] test, F2FS checkpoint writer's remaining table rows and seeds: a property that every valid
   block's summary names its owner after each commit, with the "SSA blocks written only for the

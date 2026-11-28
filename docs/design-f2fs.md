@@ -636,9 +636,24 @@ The state is one record that `erx_f2fs_core` alone constructs:
   durable view ([The mount checkpoint](#read-write-mounts-the-mount-checkpoint))
   and that from then on only a commit adds to and only a log takes from,
   and the count of blocks allocated in the epoch;
-* **the free nid pool** (nids whose committed NAT entry is empty and that
-  no step has taken since the checkpoint, [R 25]), which hands out the
-  nids freed in this mount first, and **the freed generations**: for
+* **the free nid pool**: valid nids whose committed NAT entry is empty
+  and that no step has taken since the checkpoint ([R 25]), handed out
+  lowest first. A nid the scan has passed is in the pool or used; one it
+  has not is used or free by its NAT entry alone. When the pool is empty,
+  the scan fills it with every free nid of the NAT block at its cursor
+  and moves the cursor to the next block; it reads the NAT from the
+  cursor's block on in runs of 32 blocks, so a step that scans past full
+  blocks runs again once a run rather than once a block, and the NAT's
+  end answers `enospc`. **A freed nid is pending until the commit that
+  records it free**: a node or an inode that a step frees, by one rule
+  for both, leaves its nid out of the pool for the rest of the epoch,
+  and the commit adds it to the pool when the scan has passed it, else
+  leaves it for the scan, which finds its entry empty. A nid reused
+  before that commit would have two owners after a cut: the committed
+  checkpoint's NAT still names the freed node at it, and a record
+  replayed onto it names the new one; and a nid takes at most one new
+  inode an epoch, which the generations below rely on;
+* **the freed generations**: for
   each nid whose inode was freed since the mount and that no inode has
   taken since, that inode's `i_generation` ([Inodes](#inodes));
 * **the orphans**: inodes with no link whose freeing has not ended,

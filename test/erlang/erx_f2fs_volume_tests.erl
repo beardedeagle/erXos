@@ -522,6 +522,8 @@ oracle_written([Directory]) ->
                   end, [{"namespace", Made(fun namespace_workload/2)}, {"names", Made(fun names_workload/2)},
                         {"levels", Made(fun levels_workload/2)}, {"truncate", Made(fun truncate_workload/2)},
                         {"links", Made(fun(V, R) -> {Paths, _Links} = links_workload(V, R), Paths end)},
+                        {"nids", Made(fun(Volume, Root) -> _ = nid_churn_workload(Volume, Root),
+                                                           paths(Volume, Root) end)},
                         {"orphan", fun() -> {Mid, _A} = orphan_between_steps(), {Mid, paths_on(Mid)} end}]).
 
 %% oracle_churn_seed([Directory]) writes to Directory, as seed.img, the
@@ -1396,8 +1398,8 @@ counts_return_after_removal_test() ->
     ?assertEqual(2, Links(Root)),
     stop(Volume).
 
-%% A nid whose inode was freed in the mount is not handed out again in it,
-%% so a node or handle that named the freed inode never names another.
+%% A nid whose inode was freed is not handed out again in the epoch that
+%% freed it, and a handle that named the freed inode names no file.
 a_freed_nid_is_not_handed_out_again_test() ->
     {Volume, _Device} = start_on(fresh(), read_write),
     Root = root_of(Volume),
@@ -1409,6 +1411,94 @@ a_freed_nid_is_not_handed_out_again_test() ->
     ?assertNotEqual(F, G),
     ?assertEqual({error, eio}, erx_f2fs:read(Handle, 0, 1, Volume)),
     stop(Volume).
+
+%% The file block whose write makes a file's first direct node: past every
+%% inode's address array.
+-define(CHURN_BLOCK, 1000).
+
+%% Three rounds on Volume below Root of two files made, each with a direct
+%% node, committed by an fsync, then removed and freed, with a file made in
+%% the same epoch before the fsync that commits the freeing. No file made
+%% in the epoch that freed a nid takes it; each later round's inodes take
+%% the nids the round before freed, lowest first, each with the freed
+%% inode's i_generation plus one (docs/design-f2fs.md, "The volume state"
+%% and "Inodes"). The paths each fsync commits, their bytes digested, from
+%% what the rounds wrote: a walk would hold the files it reads, and a held
+%% file is not freed.
+nid_churn_workload(Volume, Root) ->
+    {_Freed, _Kept, Snapshots} =
+        lists:foldl(fun(Round, Acc) -> churn_round(Volume, Root, Round, Acc) end, {[], [], []}, [1, 2, 3]),
+    ?assertEqual(hd(Snapshots), digested(paths(Volume, Root))),
+    lists:reverse(Snapshots).
+
+churn_round(Volume, Root, Round, {Freed, Kept, Snapshots}) ->
+    Made = [begin
+                {ok, Nid, {_, _, Path}, Handle} = erx_f2fs:make(Root, churn_name(Round, K),
+                                                                 {file, 8#644, ?ERX_P9_O_RDWR}, Volume),
+                ok = marked(Volume, Handle, [{0, Round}, {?CHURN_BLOCK, K}]),
+                {Nid, Path bsr 32, Handle}
+            end || K <- [1, 2]],
+    Taken = [{Nid, Generation} || {Nid, Generation, _} <- Made],
+    [?assertEqual({reused, [{Nid, (Generation + 1) band 16#ffffffff} || {Nid, Generation} <- Freed]},
+                  {reused, Taken}) || Freed =/= []],
+    [{_, _, First} | _] = Made,
+    ?assertEqual(ok, erx_f2fs:fsync(First, Volume)),
+    Removed = [{[churn_name(Round, K)], churned(Round, K)} || K <- [1, 2]],
+    [begin
+         ?assertEqual(ok, erx_f2fs:unlink(Root, churn_name(Round, K), file, Volume)),
+         ok = erx_f2fs:clunk(Handle, Volume),
+         ok = erx_f2fs:forget(Nid, Volume)
+     end || {K, {Nid, _, Handle}} <- lists:zip([1, 2], Made)],
+    Name = <<"kept", (integer_to_binary(Round))/binary>>,
+    {Other, Handle} = file(Volume, Root, Name),
+    ok = marked(Volume, Handle, [{0, 10 + Round}, {?CHURN_BLOCK, 9}]),
+    ?assertEqual({in_the_freeing_epoch, false},
+                 {in_the_freeing_epoch, lists:keymember(Other, 1, Taken)}),
+    ?assertEqual(ok, erx_f2fs:fsync(Handle, Volume)),
+    Kept1 = [{[Name], churned(10 + Round, 9)} | Kept],
+    {Taken, Kept1, [digested(lists:sort(Kept1)), digested(lists:sort(Removed ++ Kept)) | Snapshots]}.
+
+churn_name(Round, K) -> <<"r", (integer_to_binary(Round))/binary, "-", (integer_to_binary(K))/binary>>.
+
+%% A churned file's bytes: block 0 filled with First, ?CHURN_BLOCK with Last
+%% and zeros between.
+churned(First, Last) ->
+    <<(binary:copy(<<First>>, ?BLOCK))/binary, 0:((?CHURN_BLOCK - 1) * ?BLOCK * 8),
+      (binary:copy(<<Last>>, ?BLOCK))/binary>>.
+
+%% Paths with each file's bytes as their SHA-256.
+digested(Paths) ->
+    [{Path, case Bytes of
+                directory -> directory;
+                _ -> crypto:hash(sha256, Bytes)
+            end} || {Path, Bytes} <- Paths].
+
+%% The nid churn's rounds in one mount, and every crash state of what the
+%% volume wrote mounts at one of its checkpoints with the paths that
+%% checkpoint committed: the empty root at the mounted one and the mount
+%% checkpoint, each fsync's from it on.
+freed_nids_return_at_the_next_commit_and_survive_every_cut_test_() ->
+    {timeout, 900,
+     fun() ->
+             Medium = fresh(),
+             V0 = version(Medium),
+             {Volume, Device} = start_on(Medium, read_write),
+             Snapshots = nid_churn_workload(Volume, root_of(Volume)),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {After, Journal} = gen_server:call(Device, journal),
+             Last = V0 + 1 + length(Snapshots),
+             ?assertEqual(Last, version(After)),
+             ?assertEqual(lists:last(Snapshots), digested(paths_on(After))),
+             cuts(Medium, Journal, fun(Crashed) ->
+                                           V = version(Crashed),
+                                           ?assert(V >= V0 andalso V =< Last),
+                                           Expected = case V - V0 of
+                                                          N when N =< 1 -> [];
+                                                          N -> lists:nth(N - 1, Snapshots)
+                                                      end,
+                                           ?assertEqual({V, Expected}, {V, digested(paths_on(Crashed))})
+                                   end)
+     end}.
 
 %%% Crafted images
 
