@@ -2908,8 +2908,9 @@ and does not add application-state rollback.
     manifest's rows set to 5 within 600 s (`restarts` and
     `restart_period_s` in `config/manifest/development.txt`). A developer
     whose loads keep ending a domain sees one log line for each end;
-    past the intensity the domain is left down and shown so in the
-    inspector, and a load that names it names no domain and gets
+    past the intensity the domain's next start is held until it is due
+    ([design-recovery.md](design-recovery.md#restarts-are-paced)), and
+    a load that names it while it is down names no domain and gets
     `{error, scope}`. A domain the manifest marks `required`, as no
     development row is, ends the machine instead.
 * **What is already current** is the loading runtime's fact, never the
@@ -3653,8 +3654,8 @@ never reused within a boot
 while a name passes to a later domain once its holder ends
 ([The host link](#the-host-link)), so a stop that comes late stops
 nothing. The specification's next domain boots its release as built;
-one that its restart intensity left down stays down until it is started
-again, as after any other cause of its ends.
+one that its restart intensity holds stays down until its held start is
+due, as after any other cause of its ends.
 `load -d DOMAIN -r` sends it ([One load, three routes](#one-load-three-routes)).
 
 **When `erx_code` ends.** Overlays live only in `erx_code`, so its

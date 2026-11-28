@@ -294,7 +294,7 @@ shows when the next start is due, and each start is one log line
 resets the machine where another would be held, since the machine does
 not run without it. Leaving a domain down instead would turn a flaky
 card or controller into a dead subsystem until reboot, which a headless
-board cannot repair. No `ctl` word starts a domain that is down: a held
+board cannot repair. A row whose `restarts` is 0 declares a domain started once, at boot, and is the one configured domain never started again. No `ctl` word starts a domain that is down: a held
 domain starts by itself, and such a word, with its grammar, fuzz case
 and authority, comes with the first consumer that cannot wait out a
 period.
@@ -687,10 +687,11 @@ The gaps between the code and this model, by stack:
   starts it again (`erx_session/src/erx_ssh_dev.erl:112-150`): after a
   network domain restart a headless board has no remote access until
   reboot.
-* **Domains.** A configured domain past `restarts 5` in
-  `restart_period_s 600` is left down and nothing starts it again
-  (`erx_domain_srv.erl:1792-1812`); a restart the library refuses is
-  logged and not retried (`docs/todo-domains.md`).
+* **Domains.** A configured domain past `restarts` in
+  `restart_period_s` is held as above (`erx_domain_core:restart/5`,
+  `erx_domain_srv:restart/6`), but the inspector does not show when its
+  next start is due, and a restart the library refuses is logged and
+  not retried (`docs/todo-domains.md`).
 
 ## Where design and code disagree
 

@@ -5,6 +5,20 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Medium] Bluetooth, `erx_bt_line_tx` and `erx_bt_host_sup` (`erlang/apps/erx_bt/src/`): the line's
+  writer ends at its first failed write of `data` or `ctl` within milliseconds of its start, and nothing
+  holds it, so a controller that never answers, as on QEMU's `raspi4b` model, which has no Bluetooth chip
+  behind UART0, spends the host group's 5 restarts in 60 s in about half a second and ends the domain at
+  each start. docs/design-recovery.md, "A driver lives at least its hold" and the Bluetooth table, asks
+  for the group's restart to be held; give the controller group a hold, as `erx_net_driver` has, and
+  derive the supervisor's intensity from it.
+* [Medium] bleuart, `erx_bleuart` (`erlang/apps/erx_bleuart/src/erx_bleuart.erl:10-12`) and the start
+  rows (`erlang/apps/erx_starter/src/erx_starter_row.erl:29-33`): `erx_gatt_serial`'s attach answered
+  `unavailable` while the Bluetooth domain restarts ends `nus`'s handler, which ends the permanent
+  application and its session, and the start row past its intensity is a row that is down
+  (`erx_starter_sup.erl:38-40`). docs/design-recovery.md, "Services that listen", has a facet's client follow
+  the facet's successor; either the handler waits for the registry or start rows are paced as configured
+  domains are (`erx_domain_core:restart/5`).
 * [Low] Bluetooth tests, `erx_bt_group_test.rb` (test/erlang/erx_bt_group_tests.erl): the seeded fault for
   `a_link_held_at_its_start_is_cut_at_its_backlog_test` once passed instead of failing under a host loaded by parallel
   QEMU runs, then failed as expected when rerun alone, so the case depends on timing.

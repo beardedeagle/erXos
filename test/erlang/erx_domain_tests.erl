@@ -196,15 +196,32 @@ inspect_scope_test() ->
      || {Principal, Roots, Development, Scope} <- Cases].
 
 %% Restarts after ends that were not boot timeouts: at most 2 within 10 s, as OTP
-%% counts them, whether the domain had reported ready or was still booting.
+%% counts them, whether the domain had reported ready or was still booting. Past that
+%% a row is held, never left down (docs/design-recovery.md, "A domain is paced too"):
+%% its next start is due when the oldest counted restart leaves the period, and the
+%% held start counts from when it is due. A row allowed no restarts is started once,
+%% at boot, and never again.
 restart_test() ->
     Core0 = erx_domain_core:new(<<"erxos">>),
     Two = #{restarts => 2, period_s => 10},
-    {yes, Core1} = erx_domain_core:restart(0, Two, ready, 100, Core0),
-    {yes, Core2} = erx_domain_core:restart(0, Two, running, 105, Core1),
-    {no, Core3} = erx_domain_core:restart(0, Two, ready, 109, Core2),
-    {yes, _} = erx_domain_core:restart(0, Two, ready, 110, Core3),
-    {no, _} = erx_domain_core:restart(1, Two#{restarts := 0}, ready, 100, Core0).
+    {now, Core1} = erx_domain_core:restart(0, Two, ready, 100, Core0),
+    {now, Core2} = erx_domain_core:restart(0, Two, running, 105, Core1),
+    {{at, 110}, Core3} = erx_domain_core:restart(0, Two, ready, 109, Core2),
+    {{at, 115}, Core4} = erx_domain_core:restart(0, Two, running, 111, Core3),
+    {now, _} = erx_domain_core:restart(0, Two, ready, 125, Core4),
+    {now, _} = erx_domain_core:restart(0, Two, ready, 110, Core2),
+    {never, _} = erx_domain_core:restart(1, Two#{restarts := 0}, ready, 100, Core0).
+
+%% A row of boot timeouts past the intensity is held restart_period_s after its last
+%% end, at each end, until a boot that reached ready ends the row.
+timeouts_past_the_intensity_are_held_test() ->
+    Core0 = erx_domain_core:new(<<"erxos">>),
+    Two = #{restarts => 2, period_s => 10},
+    {now, Core1} = erx_domain_core:restart(0, Two, stopping, 100, Core0),
+    {now, Core2} = erx_domain_core:restart(0, Two, stopping, 200, Core1),
+    {{at, 310}, Core3} = erx_domain_core:restart(0, Two, stopping, 300, Core2),
+    {{at, 410}, Core4} = erx_domain_core:restart(0, Two, stopping, 400, Core3),
+    {now, _} = erx_domain_core:restart(0, Two, ready, 500, Core4).
 
 %% The answers to ends at the times and boots of Ends, in turn, from no restarts.
 answers(Intensity, Ends) ->
@@ -215,7 +232,7 @@ answers(Intensity, Ends) ->
 
 %% A boot that hangs is stopped only at each boot timeout, so its restarts come a boot
 %% timeout apart: however far apart, 5 restarts that timed out in a row are the limit,
-%% and the sixth timeout leaves it down.
+%% and the sixth timeout reaches the limit.
 timeouts_in_a_row_are_the_limit_test() ->
     Five = #{restarts => 5, period_s => 1},
     [?assertEqual({Apart, [yes, yes, yes, yes, yes, no]},
@@ -308,10 +325,10 @@ configured_boot_timeout_test_() ->
      {timeout, 30, fun configured_boot_timeout/0}}.
 
 %% A configured row whose boot hangs, on a machine with a boot timeout of 1 s, is
-%% stopped at each timeout and restarted 5 times in a row, then left down: six starts,
-%% and no seventh, though its restart period of 1 s is shorter than the time between
-%% them.
-hung_row_left_down_test_() ->
+%% stopped at each timeout and restarted 5 times in a row, though its restart period
+%% of 1 s is shorter than the time between them; past that it is held, not left down:
+%% the seventh start comes, its restart period after the sixth start's end.
+hung_row_held_test_() ->
     {setup,
      fun() ->
              persistent_term:put({erx_domain_fake_lib, boot},
@@ -330,9 +347,9 @@ hung_row_left_down_test_() ->
              stop_service(Started),
              persistent_term:erase({erx_domain_fake_lib, boot})
      end,
-     {timeout, 60, fun hung_row_left_down/0}}.
+     {timeout, 60, fun hung_row_held/0}}.
 
-hung_row_left_down() ->
+hung_row_held() ->
     %% Each start: configure, open, export, start, then at its timeout stop, close,
     %% disconnect and retire.
     Starts = [begin
@@ -343,12 +360,14 @@ hung_row_left_down() ->
                   Id
               end || _ <- lists:seq(0, 5)],
     ?assertEqual(lists:seq(5, 10), Starts),
-    ?assertEqual(timeout, next_call()).
+    Ended = erlang:monotonic_time(millisecond),
+    ?assertEqual({configured, 11, 0}, next_call()),
+    ?assert(erlang:monotonic_time(millisecond) - Ended >= 500).
 
 %% A configured row allowed one restart in 600 s, whose first boot hangs and whose later
 %% boots report ready (erx_domain_fake_lib's slow): the timeout restarts it, and a boot
 %% that reached ready ends the timeouts in a row, so that boot's end restarts it again;
-%% the next end, within the period, leaves it down.
+%% the next end, within the period, holds it for the rest of the period.
 ready_boot_ends_the_timeouts_test_() ->
     {setup,
      fun() ->

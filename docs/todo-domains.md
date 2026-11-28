@@ -99,6 +99,17 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Medium] domain service, `erx_domain_srv:restart/6` and `erx_domain_core:restart/5`: a held start
+  is only an untracked `{held_start, Row}` timer, which starts the row unconditionally; one start per
+  hold holds because only the row's own end arms it. Keep the hold in the core's state (`Row => {Due,
+  Ref}`), start only on a matching ref, and have the inspector show when the next start is due from that
+  fact (docs/design-recovery.md, "A domain is paced too"). A held start that `start_configured/2` fails
+  (`quota`, `name_taken` after a request took the row's name during the hold) leaves the row down
+  instead of holding it again, and the manifest admits a domain row's `restart_period_s 0`
+  (`abi/manifest.txt` ranges only `starts[].restart_period_s`), under which a row of timeouts is held
+  0 s; range it from 1. Older prose still says a configured domain past its intensity stays down:
+  docs/design-recovery.md's context, docs/design-pcie.md's restart passages, design-live.md's failure
+  table, design-pinctrl.md and todo-fiasco.md.
 * [Medium] manifest check, `tools/lib/erx/manifest.rb` against `liberx/system/dom_boot_view.c` `boot_devices` (the unit test after its device loop): the domain library's boot view refuses devices of two units that share a register page (by 4 KiB page) or an interrupt line, but the Ruby manifest check admits them, so a manifest the build check proves is refused at boot; `manifest_check_test.rb`'s USB and block fixtures passed the check with the stick on display's line 60 and the block rows on the line unit's page, until the drive-record test ran the view over them, and `/third@0` (`test_a_block_drive_s_holder_holding_anything_else_is_refused`'s platform) still shares `spare_block_row`'s page and line in another unit. Two implementations of one rule; fix by construction as for `dom_grant_fits` above.
 * [Medium] manifest check, `tools/lib/erx/manifest.rb` against `liberx/system/dom_core.c` `dom_grant_fits` (:222, used at :494): the domain library holds a session's CPU grant within its principal's, but the Ruby manifest check does not, so a manifest whose session share exceeds the users share passes the build and is refused at boot (only the C planner in `dom_planner_test.rb` caught it when the users share dropped to 0.9). Two implementations of one rule; fix by construction: one source the C planner and the Ruby check both take, or the check runs the planner.
 * [Low] manifest check, `tools/lib/erx/manifest.rb` `GRANT_CHECKERS` and `check_network_grants`: the checker inventory lists key names alone, so a declaration naming `net_grant` with a key it lists but of another kind or cardinality (an identifier set `buffers`, say) counts as consumed though no clause reads it; and `check_net_ports` takes the facets of the net interface, not those of the services naming `net_grant`, against design-abi.md ("Services, facets and their parameter schemas": each facet goes to the checker its service names, never to one that picks facets by interface). Key the inventory by key, kind and cardinality, and hand `check_net_ports` the facets its checker name selects.
@@ -175,10 +186,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   show both through its escaping.
 * [Low] domain service, `erx_domain_srv:restart/6` and `liberx/system/dom_boot_view.c`: a
   configured domain the manifest marks `required` (`mf_domain_flags`, `abi/manifest.txt`) is
-  left down beyond its restart intensity like any other, where design-system.md "Boot failure"
+  held beyond its restart intensity like any other, where design-system.md "Boot failure"
   ends the machine. The boot view's configured row carries no flags, so `erx_domain_lib`'s
-  `configured()` cannot say `required`, and the service's `{no, Next}` answer logs "left down"
-  for every domain. No manifest marks a domain `required` yet, and leaving it down fails safe.
+  `configured()` cannot say `required`, and the service's `{at, Due}` answer holds every
+  domain. No manifest marks a domain `required` yet, and holding it fails safe.
   Carry the flag into the row and end the machine on it, with the end's reason in the log and a
   host test of the decision.
 * [Low] domain service, `erx_domain_srv:session_start/3`: a start's `display` may name any

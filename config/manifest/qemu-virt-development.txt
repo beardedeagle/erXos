@@ -211,7 +211,7 @@
 #
 # The storage, network, web, display, PCIe, USB and media domains restart at most 5 times in 600 s, where a restart
 # after a boot timeout counts, however long ago, until a boot that reached ready ends, so a boot
-# that hangs, stopped only at each timeout, is left down after 5 restarts in a row whatever the
+# that hangs, stopped only at each timeout, is held 600 s after each end past 5 restarts in a row whatever the
 # machine's boot timeout (docs/design-system.md, "Boot").
 share web
   quota_ns 1500000

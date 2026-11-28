@@ -331,14 +331,41 @@ ended(Id, End, Slogan, Now, #{domains := Domains, deaths := Deaths} = State) ->
     end.
 
 -doc """
-Whether configured row Row restarts at Now, in seconds, within Intensity
-(intensity/4), after one of its domains ended in life Life (ended/5),
-recording this restart if it does.
+When configured row Row starts again after one of its domains ended in life
+Life (ended/5) at Now, in seconds: now while Intensity (intensity/4) allows it,
+and past it {at, Due}, held, never left down (docs/design-recovery.md, "A
+domain is paced too"). Due is when the oldest restart that still counts leaves
+the period, and after a row of boot timeouts, which time does not age, a period
+after this end. The restart is recorded, a held one at Due, so a held start
+counts from when it is due, and the history keeps no more than Intensity's
+restarts. A row whose restarts is 0 declares a domain started once, at boot, and
+is answered never.
 """.
--spec restart(non_neg_integer(), intensity(), life(), integer(), state()) -> {yes | no, state()}.
-restart(Row, Intensity, Life, Now, #{restarts := History} = State) ->
-    {Answer, Kept} = intensity(maps:get(Row, History, []), Intensity, reached(Life), Now),
+-spec restart(non_neg_integer(), intensity(), life(), integer(), state()) ->
+          {now | {at, integer()} | never, state()}.
+restart(_Row, #{restarts := 0}, _Life, _Now, State) ->
+    {never, State};
+restart(Row, #{restarts := Restarts, period_s := PeriodS} = Intensity, Life, Now,
+        #{restarts := History} = State) ->
+    Reached = reached(Life),
+    {Answer, Kept} =
+        case intensity(maps:get(Row, History, []), Intensity, Reached, Now) of
+            {yes, Counted} ->
+                {now, Counted};
+            {no, Counted} ->
+                Due = due(Counted, PeriodS, Now),
+                {{at, Due}, lists:sublist([record(Reached, Due) | Counted], Restarts)}
+        end,
     {Answer, State#{restarts := History#{Row => Kept}}}.
+
+%% When a held start is due, from the restarts that still count, newest first: when the
+%% oldest leaves the period, or a period from Now if the oldest is a boot timeout, which
+%% only a boot that reached ready ends.
+due(Counted, PeriodS, Now) ->
+    case lists:reverse(Counted) of
+        [Oldest | _] when is_integer(Oldest) -> Oldest + PeriodS;
+        _ -> Now + PeriodS
+    end.
 
 %% How far an ended domain's boot got, from its life at its end: a stopping domain is
 %% one stopped at its boot timeout (stopping/2).
@@ -360,7 +387,9 @@ after any other end counts for period_s seconds. A boot that hangs is stopped
 only at each timeout, so its restarts come a boot timeout apart, and counting
 them by time would restart it without end on a machine whose boot timeout is
 long against period_s / restarts. Counted this way, a boot that hangs every
-time is left down after restarts restarts in a row, whatever the boot timeout.
+time reaches the limit after restarts restarts in a row, whatever the boot
+timeout; past it restart/5 holds a configured row, and the console gives its
+login up for the system shell.
 """.
 -spec intensity([restart()], intensity(), reached(), integer()) -> {yes | no, [restart()]}.
 intensity(Earlier, #{restarts := Restarts, period_s := PeriodS}, Reached, Now) ->

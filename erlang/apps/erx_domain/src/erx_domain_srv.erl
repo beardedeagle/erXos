@@ -754,6 +754,9 @@ handle_info({timeout, Timer, {release_wait, Principal}}, State) ->
     {noreply, release_timed_out(Principal, Timer, State)};
 handle_info({timeout, _Timer, release_held}, State) ->
     {noreply, release_held(State)};
+handle_info({timeout, _Timer, {held_start, Row}}, #{configured := Configured} = State) ->
+    #{Row := Entry} = Configured,
+    {noreply, start_configured(Entry, State)};
 handle_info({timeout, _Timer, {boot_timeout, Id}}, #{core := Core} = State) ->
     %% Ids are never reused, so the timer of a domain that reported ready or ended finds
     %% it ready or gone. A domain stopping for its timeout takes no late report
@@ -1791,10 +1794,11 @@ disconnect(Lib, Connection) ->
 
 %% A configured domain's end is one log line (docs/design-system.md, "Boot failure" and
 %% the failure table): the domain's name and id, Info as in {domain_down, Id, Info}, for a
-%% fault where it struck (Where, erx_domain_core:fault_where/2), and whether the service
-%% starts it again or, its restart intensity spent, leaves it down, which is a warning,
-%% since nothing starts it again. The restart intensity bounds the lines' rate. Life is the
-%% domain's at its end, which says how far its boot got (erx_domain_core:restart/5).
+%% fault where it struck (Where, erx_domain_core:fault_where/2), and when the service starts
+%% it again: now, or, its restart intensity spent, once its next start is due, which is a
+%% warning, and the timer {held_start, Row} starts it then (docs/design-recovery.md, "A
+%% domain is paced too"). The restart intensity and the hold bound the lines' rate. Life is
+%% the domain's at its end, which says how far its boot got (erx_domain_core:restart/5).
 restart(request, _Id, _Life, _Info, _Where, State) ->
     State;
 restart({session, _Template}, _Id, _Life, _Info, _Where, State) ->
@@ -1802,12 +1806,17 @@ restart({session, _Template}, _Id, _Life, _Info, _Where, State) ->
 restart({configured, Row}, Id, Life, Info, Where, #{core := Core, configured := Configured} = State) ->
     #{Row := #{name := Name, restarts := Restarts, restart_period_s := Period} = Entry} = Configured,
     Intensity = #{restarts => Restarts, period_s => Period},
-    case erx_domain_core:restart(Row, Intensity, Life, erlang:monotonic_time(second), Core) of
-        {yes, Next} ->
+    Now = erlang:monotonic_time(second),
+    case erx_domain_core:restart(Row, Intensity, Life, Now, Core) of
+        {now, Next} ->
             log_end(notice, Name, Id, Info, Where, "restarting it"),
             start_configured(Entry, State#{core := Next});
-        {no, Next} ->
-            log_end(warning, Name, Id, Info, Where, "left down"),
+        {{at, Due}, Next} ->
+            log_end(warning, Name, Id, Info, Where, io_lib:format("restarting it in ~b s", [Due - Now])),
+            _ = erlang:start_timer((Due - Now) * 1000, self(), {held_start, Row}),
+            State#{core := Next};
+        {never, Next} ->
+            log_end(notice, Name, Id, Info, Where, "its row allows no restarts"),
             State#{core := Next}
     end.
 
