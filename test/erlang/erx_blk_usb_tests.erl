@@ -19,7 +19,7 @@
 %% and forwards a drive grant's end of a medium.
 function(Test) ->
     receive
-        {'$gen_cast', {request, From, _Accepted, Ref, Request}} ->
+        {'$gen_cast', {request, From, Ref, Request, _Accepted}} ->
             Test ! {ran, Ref, Request},
             gen_server:reply(From, answer(Request)),
             function(Test);
@@ -105,7 +105,7 @@ a_medium_that_cannot_flush_answers_enotsup_at_its_window_test() ->
 
 no_flush_function(Test) ->
     receive
-        {'$gen_cast', {request, From, _Accepted, _Ref, {flush, _Lun}}} ->
+        {'$gen_cast', {request, From, _Ref, {flush, _Lun}, _Accepted}} ->
             gen_server:reply(From, {error, no_flush}),
             no_flush_function(Test)
     end.
@@ -144,11 +144,23 @@ a_second_request_reaches_the_function_stamped_at_its_arrival_test() ->
     unlink(Function),
     exit(Function, kill).
 
+%% A function that ends while it holds a request ends its transport, and with it the
+%% caller's call, at once and not at erx_blk's call timeout.
+a_function_that_ends_holding_a_request_ends_the_call_test() ->
+    Test = self(),
+    Function = spawn(fun() -> holding(Test) end),
+    Ref = make_ref(),
+    Transport = transport(Function, Ref, none),
+    Call = gen_server:send_request(Transport, {read, 0, 1}),
+    {_From, _Stamp, {read, ?LUN, 0, 1}} = held(Ref),
+    exit(Function, kill),
+    ?assertMatch({error, {shutdown, _}}, gen_server:wait_response(Call, 5000)).
+
 %% A stand-in function that answers nothing itself: it tells Test of each request it is
 %% handed, with the caller's reply address and the acceptance time the request carries.
 holding(Test) ->
     receive
-        {'$gen_cast', {request, From, Accepted, Ref, Request}} -> Test ! {held, From, Accepted, Ref, Request}
+        {'$gen_cast', {request, From, Ref, Request, Accepted}} -> Test ! {held, From, Accepted, Ref, Request}
     end,
     holding(Test).
 

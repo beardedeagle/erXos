@@ -129,7 +129,7 @@ start_link(Start) ->
 -doc "Hands Request for the medium Ref to Function's engine, accepted now, and returns at once; Function answers From with the engine's answer, by gen_server:reply/2.".
 -spec request(pid(), gen_server:from(), erx_usb_bot_core:medium_ref(), erx_usb_bot_core:request()) -> ok.
 request(Function, From, Ref, Request) ->
-    gen_server:cast(Function, {request, From, monotonic_ms(), Ref, Request}).
+    gen_server:cast(Function, {request, From, Ref, Request, monotonic_ms()}).
 
 %% ---------------------------------------------------------------------------
 %% gen_server callbacks
@@ -147,7 +147,7 @@ handle_call(_Request, _From, B) ->
     {reply, {error, einval}, B}.
 
 -doc false.
-handle_cast({request, From, Accepted, Ref, Request}, B) ->
+handle_cast({request, From, Ref, Request, Accepted}, B) ->
     run([{request, {call, From}, Ref, Request, Accepted}], B);
 handle_cast(_Request, B) ->
     {noreply, B}.
@@ -211,7 +211,7 @@ course({unserved, Reason}) -> {unserved, erx_report:reason_name(Reason)};
 course(inquiring) -> inquiring;
 course(_Unit) -> hidden.
 
-message_kind({'$gen_cast', {request, _From, _Accepted, _Ref, Request}}) -> {request, erx_report:reason_name(Request)};
+message_kind({'$gen_cast', {request, _From, _Ref, Request, _Accepted}}) -> {request, erx_report:reason_name(Request)};
 message_kind(Message) -> erx_report:reason_name(Message).
 
 %% ---------------------------------------------------------------------------

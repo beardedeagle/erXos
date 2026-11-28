@@ -277,10 +277,8 @@ step(Event, Now, State) ->
 deadline(#{phase := stopped}) ->
     infinity;
 deadline(#{queue := Queue, op := Op, phase := Phase, until := Until}) ->
-    Queued = case queue:peek(Queue) of
-                 {value, #{accepted := Accepted}} -> [wait_limit(Accepted)];
-                 empty -> []
-             end,
+    %% Each producer stamps its own requests, so the queue is not in stamp order.
+    Queued = [wait_limit(Accepted) || #{accepted := Accepted} <- queue:to_list(Queue)],
     Issued = case Op of
                  #{entry := #{accepted := Since}} -> [erx_blk_request:answer_by(Since)];
                  none -> []
@@ -377,7 +375,8 @@ read_capacity_16(_Bytes) -> {error, short}.
 %% meets a bulk phase with no operation and cancels that transfer as any overdue one;
 %% requests queued past their deadline are answered unsent. overdue/2 comes last, as it
 %% can stop the function. Past expire/2, every operation and queued request is within its
-%% deadlines for the rest of the step.
+%% deadlines for the rest of the step; a request the step queues is swept as it is queued
+%% (on/3), since it carries its own acceptance time.
 expire(_Now, State = #{phase := stopped}) ->
     {State, []};
 expire(Now, State) ->
@@ -391,7 +390,7 @@ on(_Event, _Now, State = #{phase := stopped}) ->
     {State, []};
 on(start, Now, State = #{phase := new}) ->
     start(Now, State);
-%% A request queued is swept at once as the queue is, so one that arrives past its issue
+%% A request is queued and the queue swept again, so a request that arrives past its issue
 %% limit is answered unsent, never admitted by an idle engine.
 on({request, Id, Medium, Request, Accepted}, Now, State = #{queue := Queue}) ->
     Entry = #{id => Id, medium => Medium, request => Request, accepted => Accepted},

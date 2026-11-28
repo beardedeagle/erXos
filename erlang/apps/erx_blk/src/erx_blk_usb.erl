@@ -74,7 +74,7 @@ handle_call({write, Sector, Data}, From, M = #{lun := Lun}) when is_binary(Data)
 handle_call({write, _Sector, _Data}, _From, M) ->
     {reply, {error, bad_count}, M};
 handle_call(flush, From, M = #{lun := Lun}) ->
-    handed(From, {flush, Lun}, M);
+    hand(From, {flush, Lun}, M);
 handle_call(info, _From, M = #{capacity := Capacity, flush := Flush, detail := Detail}) ->
     {reply, {ok, #{transport => usb_bot, capacity => Capacity, max_sectors => ?MAX_SECTORS, flush => Flush,
                    detail => Detail}}, M}.
@@ -104,11 +104,11 @@ medium_facts(_State) -> hidden.
 %% transports' one check (erx_blk_request:range/4).
 checked(Sector, Count, From, Request, M = #{capacity := Capacity}) ->
     case erx_blk_request:range(Sector, Count, ?MAX_SECTORS, Capacity) of
-        ok -> handed(From, Request, M);
+        ok -> hand(From, Request, M);
         Refused -> {reply, Refused, M}
     end.
 
 %% The request handed to the function, accepted now; the function answers From.
-handed(From, Request, M = #{function := Function, ref := Ref}) ->
+hand(From, Request, M = #{function := Function, ref := Ref}) ->
     ok = erx_usb_bot:request(Function, From, Ref, Request),
     {noreply, M}.

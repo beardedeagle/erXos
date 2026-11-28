@@ -397,7 +397,9 @@ a_function_status_shows_no_medium_bytes_test() ->
         configured([1]),
         _ = transport(),
         [Function] = functions(erx_usb_bot),
-        refute_shown(erx_usb_bot, Function, fun(Data) -> {request, make_ref(), {write, 0, 3, Data}} end,
+        refute_shown(erx_usb_bot, Function, fun(Data) ->
+                                                      {'$gen_cast', {request, {self(), make_ref()}, make_ref(), {write, 0, 3, Data}, 0}}
+                                              end,
                      {request, write})
     end).
 
