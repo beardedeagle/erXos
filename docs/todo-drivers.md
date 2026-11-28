@@ -73,7 +73,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   stopped at its 64-word bound is continued at once, and a line's driver hands each drain up as read, so a
   device whose `RXFE` never sets, or a line faster than its owner, puts 64-byte messages in the owner's
   mailbox without bound; pace a line's continued drains by its owner's consumption, as the console's store
-  does. The continuation in `send/2`'s full-FIFO wait has no test, since QEMU never sets `TXFF`.
+  does. A UART that is not there reads as zeros and so never sets `RXFE`: `erx_hostlink` over QEMU
+  `raspi4b`'s absent UART3 held about 47,000 queued messages by its third 30 s sample, and the system
+  domain's heap grew until ERTS ended the machine
+  (`~/erxos-history/bench/blk-2026-11-28/qemu-raspi4b-tcg-hostlink-probe-serial.log.gz` and
+  `qemu-raspi4b-tcg-system-oom-serial.log.gz`). The model's boots ask for no host link
+  (`Raspi4bShell::HOSTLINK`), so on the model only a failing UART floods a line's owner. The continuation in `send/2`'s full-FIFO wait has no test, since QEMU never sets `TXFF`.
 * [Low] erx_uart, `erx_mini_uart` does not check LCR.DLAB, with which its IER writes would change the
   divisor; refuse to start with DLAB set.
 * [Medium] 1b-I's stage (a) (docs/research-rpi4-board-pass.md), the board pass, the framebuffer

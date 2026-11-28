@@ -1659,7 +1659,12 @@ zeros, as a native boot's does. `raspi4b`'s, which the model's tree
 carries, starts with the words the harness gives every TCG boot,
 `erx.watchdog=1,30,600` ([design-fiasco.md](design-fiasco.md#the-watchdog));
 the entry's `cmdline.txt`, which the board boots, keeps the release
-defaults. The transcript waits for the `done` or
+defaults. The model's line leaves out the entry's host link word, since
+the model has no UART3, the board's host link
+([design-platforms.md](design-platforms.md#bring-up-under-qemu)): a
+system domain told `erx.hostlink=1` there would drive `erx_hostlink` over
+registers that read as zeros, a receive FIFO that never empties, until
+its heap ends the machine. The transcript waits for the `done` or
 `deadline` form, as `NativeBench.checkpoints` waits for a bench root's,
 and the module's reset ends QEMU under `-no-reboot`. Nothing is typed,
 and `bench blk`'s `--print-input` and `--import` go: a board's `blk`

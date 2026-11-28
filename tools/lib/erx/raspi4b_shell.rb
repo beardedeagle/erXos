@@ -202,11 +202,25 @@ module Erx
     # The words the harness gives a TCG boot (docs/design-fiasco.md, "The watchdog"). The
     # model runs only under TCG, and its loader path takes no command line of QEMU's.
     MODEL_WORDS = ProductionImage::Run::COMMAND_LINES.fetch('tcg')
+    # The model's host link, the one every boot's plan takes: none. The board's host link
+    # is UART3, which QEMU's model does not have (the boot log shows its registers read
+    # as zeros; docs/design-platforms.md, "Bring-up under QEMU").
+    HOSTLINK = QemuPlan::NO_HOSTLINK
     # The /chosen/bootargs of every model boot: the TCG words, then the entry's command
     # line where the boot has one, as the board's firmware passes its cmdline.txt. The
     # entry's line comes last, so a word it repeats wins; the board boots the entry's line
-    # alone and keeps the release watchdog's defaults.
-    def self.model_line(line) = [MODEL_WORDS, line].compact.join(' ')
+    # alone and keeps the release watchdog's defaults. The line keeps the host link's word
+    # only when the model has a host link (HOSTLINK), as QemuPlan puts it on a kernel line:
+    # asked for with no UART behind it, the system domain would drive erx_hostlink over
+    # registers that read as zeros, a receive FIFO that never empties, whose bytes fill the
+    # host link process's heap until the system domain ends the machine. The line is split
+    # on spaces alone, as the root splits it, so the model boots a malformed word as the
+    # board does.
+    def self.model_line(line)
+      words = line.to_s.split(/ /)
+      words = words.reject { |word| word == QemuPlan::HOSTLINK_WORD } if HOSTLINK == QemuPlan::NO_HOSTLINK
+      [MODEL_WORDS, *words].join(' ')
+    end
 
     # The system domain's line for configured domain NAME ended by a memory fault and
     # restarted.
@@ -702,7 +716,7 @@ module Erx
       check_loads(inputs)
       report = Qemu.new(root: @root, runner: @runner, program: @qemu)
                    .run(platform: @platform, accel: 'tcg', cpus: CPUS, image: inputs.fetch(:image), stub: inputs.fetch(:stub), dtb: boot_tree(dtb, line),
-                        memory_mib: @machine.memory_mib, hostlink: QemuPlan::NO_HOSTLINK, checkpoints: points, machine_end: machine_end,
+                        memory_mib: @machine.memory_mib, hostlink: HOSTLINK, checkpoints: points, machine_end: machine_end,
                         disks: disks, firmware: firmware, display: display, directory: directory)
       { serial: report.fetch('serial_log'), seconds: report.fetch('elapsed_seconds') }.freeze
     end

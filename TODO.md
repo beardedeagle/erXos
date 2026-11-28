@@ -50,7 +50,7 @@ goes to the document of the subsystem its component pointer names.
 * [Network](docs/todo-network.md#stopgap-replacements): the network stack (`erx_net`), WiFi and HTTPS clients.
   2 items (2 Medium).
 * [Drivers and platforms](docs/todo-drivers.md#stopgap-replacements): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, the platforms and boards.
-  52 items (3 High, 29 Medium, 20 Low).
+  53 items (3 High, 30 Medium, 20 Low).
 * [Shell and programs](docs/todo-shell.md#stopgap-replacements): the command shell (rc), programs, the console line and the terminal.
   4 items (1 Medium, 3 Low).
 * [Apps and the start service](docs/todo-apps.md#stopgap-replacements): applications and packages, the demo apps.
@@ -68,14 +68,6 @@ goes to the document of the subsystem its component pointer names.
 
 ## Bugs by subsystem
 
-* [High] bench, the `blk` system set under QEMU `raspi4b` TCG (`bench/erx_bench_boot.erl`,
-  `tools/erx bench blk --platform raspi4b`): the system domain's ERTS ends the machine with
-  `eheap_alloc: Cannot allocate 212907632 bytes of memory (of type "heap")` at 928 s uptime,
-  about 890 s after the benchmark stopped `erx_lfs_sup`, before any answer line; the same set
-  under the release watchdog defaults missed a pet at 405 s instead. Which system-domain
-  process grows a 200 MiB heap is not yet read; the shell-driven run of the same benchmark
-  finished in 345 s. Logs: `~/erxos-history/bench/blk-2026-11-28/qemu-raspi4b-tcg-system-oom-serial.log.gz`
-  and `qemu-raspi4b-tcg-pet-missed-serial.log.gz` beside it.
 * [Runtime](docs/todo-runtime.md#bugs-by-subsystem): ERTS and OTP, musl and the C library seam, the device NIF, time, tracing, crypto and the runtime build.
   187 items (2 High, 91 Medium, 94 Low).
 * [erXos's kernel](docs/todo-kernel.md#bugs-by-subsystem): erXos's own kernel (Phase 2, Track K): the C17 cores, the chokepoint checks, the scheduler and the kernel ABI generator.
@@ -93,7 +85,7 @@ goes to the document of the subsystem its component pointer names.
 * [Bluetooth](docs/todo-bluetooth.md#bugs-by-subsystem): the Bluetooth host and controller, GATT and the security manager.
   5 items (1 Medium, 4 Low).
 * [Drivers and platforms](docs/todo-drivers.md#bugs-by-subsystem): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, the platforms and boards.
-  54 items (2 High, 29 Medium, 23 Low).
+  54 items (1 High, 30 Medium, 23 Low).
 * [Shell and programs](docs/todo-shell.md#bugs-by-subsystem): the command shell (rc), programs, the console line and the terminal.
   91 items (45 Medium, 46 Low).
 * [Sessions and SSH](docs/todo-session.md#bugs-by-subsystem): sessions, SSH, the vault and login.
