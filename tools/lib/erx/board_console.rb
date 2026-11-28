@@ -62,6 +62,7 @@ module Erx
 
       begin
         Socket.tcp(found[:host], port, resolv_timeout: CONNECT_SECONDS, connect_timeout: CONNECT_SECONDS).tap(&:binmode)
+              .tap { |socket| socket.setsockopt(Socket::IPPROTO_TCP, Socket::TCP_NODELAY, 1) }
       rescue SystemCallError, SocketError, IO::TimeoutError => e
         raise Error, "bench: the console #{LineEscape.escape(endpoint)} cannot be reached: #{e.class.name.split('::').last}"
       end
@@ -116,13 +117,14 @@ module Erx
     # The events of the console's next read, waiting no later than until (the clock's
     # seconds): its whole lines and cut bytes, [Quiet] when nothing came by then, or
     # [Stop] when the console closed. wake, an outstanding ssh's output pipe, is waited on
-    # too: what it gives is dropped, and at its end it is closed, which tells the run ssh
-    # has exited however quiet the console is; that read gives no events.
+    # too, in the same read as the console: what it gives is dropped, and at its end it is
+    # closed, which tells the run ssh has exited however busy or quiet the console is.
     def read(until_at, wake: nil)
       wait = until_at - @clock.call
       ready = wait.positive? ? IO.select([@io, (wake unless wake&.closed?)].compact, nil, nil, wait)&.first : nil
       return [BoardWalk::Quiet.new(at: @clock.call)] unless ready
-      return woken(wake) unless ready.include?(@io)
+      woken(wake) if ready.include?(wake)
+      return [] unless ready.include?(@io)
 
       chunk = @io.read_nonblock(CHUNK, exception: false)
       return [] if chunk == :wait_readable

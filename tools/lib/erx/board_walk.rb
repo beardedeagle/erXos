@@ -204,12 +204,12 @@ module Erx
 
     # A line naming the running entry: a bench entry's done or deadline form ends it; a
     # typed entry's is its run's first naming line, which starts the end deadline, or its
-    # run's form, which ends it, once its last step was typed.
+    # run's done form, which ends it, once its last step was typed.
     def running_named(plan, state, form, at)
       return form ? ended(plan, state, at) : state unless plan.typed?(state.position)
 
       case [state.wait, form]
-      in [:run | :done, String] then ended(plan, state, at)
+      in [:run | :done, 'done'] then ended(plan, state, at)
       in [:run, nil] then state.with(wait: :done, deadline: at + plan.deadlines.end_seconds)
       else state
       end
