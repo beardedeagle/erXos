@@ -190,7 +190,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   [plan.md](plan.md)). It blocks 0.2, which ships erXos's F2FS in its 0.2 form
   and no littlefs: every `fsync` a checkpoint, and a volume another writer left with a
   roll-forward chain refused at mount; erXos's `fsync` records and the replay of chains follow
-  0.2 ([plan.md](plan.md#m13-erxoss-f2fs)).
+  0.2 ([plan.md](plan.md#m13-erxoss-f2fs)). The switch itself is designed in
+  [design-f2fs.md](design-f2fs.md#replacing-littlefs): `erx_storage_data` in `erx_lfs_sup`'s place, owning the
+  partition's trees, subtree rule and mount step; `erx_f2fs` taking a root path and subtree rules in its grant's
+  arguments; the deletions and the tests listed there.
 * [Medium] production image, `tools/lib/erx/production_image.rb`: OTP's and musl's archives are attributed whole, though `libz`, `libzstd`, `libepcre` and `libryu` carry their own licenses. `libbeam.a`'s littlefs objects (and, in the BeamAsm flavour, asmjit's) are the one exception, by a hand-written case in `emulator_license` (`EMULATOR_ARCHIVE`) that nothing checks against the build: moving `lfs.o` out of `OS_OBJS` drops or misplaces littlefs's notice and its stopgap status silently. Replace the case with one table of the imports each archive holds, take each import's grant and notice from `config/provenance/import-notices.json`, and check the archive's members at pack time, as `CoreArchive::Built.objects` does for the boot cores.
 * [Low] production image, `ProductionImage#catalog`: the build record lists Fiasco's QEMU virt
   bootstrap even when the image's first stage is the board's (`Fiasco#first_stage_path`), and a build

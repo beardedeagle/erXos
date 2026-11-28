@@ -2047,42 +2047,184 @@ clean room's facts too.
 
 ## Replacing littlefs
 
-Until the replacement, littlefs 2.11.3 serves the data partition, as a NIF behind the `erx_fs`
-callback module `erx_lfs` of the `erx_storage` application
-(`erlang/apps/erx_storage/src/erx_lfs.erl`): an owner process takes the
-callbacks' requests one at a time, and a worker runs littlefs's
-operations, whose block callbacks the owner sends to the data window with
-`gen_server:send_request/2`. `fsync` is littlefs's file sync followed by
-the window's flush (`erx_lfs.erl` l.244-262). Any block failure ends the
-owner, and its supervisors, at a restart intensity of 0, end the storage
-domain, whose restart mounts the volume afresh
-(`erx_storage_sup.erl`). The installation formats the volume on the host
-with `tools/host/lfs_format.c` through `Erx::DataVolume`
-(`tools/lib/erx/data_volume.rb`), at the layout's minimum size, and the
-rest of a fresh volume is zeros; littlefs has no first boot
-([design-storage.md](design-storage.md#read-write-storage)).
+The switch makes erXos's F2FS the file system of the data partition and
+of the vault's partition, in littlefs's place, and deletes littlefs. 0.2
+ships it, in the 0.2 form of [plan.md](plan.md#m13-erxoss-f2fs): every
+`fsync` asks for a checkpoint ([fsync](#fsync)), and a mount that meets a
+roll-forward chain, which only another writer leaves, refuses the volume
+instead of replaying it. Records and their replay follow 0.2 and change
+nothing in this section. The switch comes after gate G13 has found
+erXos's F2FS at parity with littlefs over the file-semantics corpus
+([Verification](#verification)).
 
-The seam is the `erx_fs` callback module and the storage domain's
-supervisor: `erx_storage_sup`'s data child changes from `erx_lfs_sup` to
-`erx_f2fs_sup`, of the `erx_f2fs` application the storage domain's
-release carries, whose `format/2` makes the volumes on the first boot,
-and the medium writers stop formatting and write the fresh flags instead
-([design-storage.md](design-storage.md#the-first-boot)). Nothing above `erx_fs` sees the change, and the mount
-shows `f2fs` where it showed `littlefs`. At gate G13, which decides the
-replacement before 0.2 ([plan.md](plan.md#m13-erxoss-f2fs)), `erx_lfs`, the littlefs
-NIF, `littlefs/`, `tools/host/lfs_format.c`, `Erx::DataVolume` and
-littlefs's dependency row are deleted.
+### What littlefs does today
 
-Nothing littlefs wrote is converted: an installation creates both
-partitions afresh, and an update whose storage formats differ from the
-running system's is refused
-([design-storage.md](design-storage.md#system-updates)). The design needs
-nothing more for the move: no reader of littlefs volumes, no format
-marker beyond the superblock's magic, which a littlefs volume does not
-carry, so a release with F2FS fails the mount of a littlefs partition as
-it fails any partition that holds no volume; the installation that
-brings F2FS sets both fresh flags, so its first boot formats both
-partitions.
+* **The storage domain.** `erx_storage_sup` starts `erx_lfs_sup` as its
+  data child (`erlang/apps/erx_storage/src/erx_storage_sup.erl`
+  l.59-64). That supervisor, `one_for_all` at intensity 0, starts the
+  owner `erx_lfs` on the block service's data window, the grant that
+  mounts the `data` tree at `/data`, and a mint for each tree the
+  domain's declaration names (`erx_lfs_sup.erl` l.44-56). Its end ends
+  the storage domain, whose restart mounts afresh.
+* **The NIF.** `erx_lfs` is the `erx_fs` callback module and the owner;
+  a worker calls `erx_littlefs`, the NIF of
+  `otp/erts/emulator/nifs/erxos/erx_littlefs_nif.c`, each operation on a
+  dirty I/O scheduler, and littlefs's block callbacks reach the window
+  through the owner (`erx_lfs.erl`, its module documentation). littlefs
+  is built into the emulator's archive with the geometry of
+  `erx_littlefs.h` (`otp/erts/emulator/Makefile.in` l.1033), and the
+  import list lets that NIF alone wait inside a callback
+  (`otp/erts/emulator/sys/erxos/imports.txt` l.156-159).
+* **The partition's layout**, which is not littlefs's at all, lives in
+  `erx_lfs` too: the trees `data`, `packages`, `home`, `bt_state` and
+  `ssh_state` (`trees/0`, l.645), the rule that roots a facet row's tree
+  within them, `installed` within `packages` and the grantee's home
+  within `home` (`subtree/3`, l.658-664), and the directories each mount
+  makes (`roots/0`, l.668), a home being made by its grant's start.
+* **The format** is the host's: `Erx::DataVolume.format` builds
+  `tools/host/lfs_format.c`, and every medium writer places its blocks
+  (`tools/lib/erx/block_device.rb`, `boot_partition.rb`, `pi_medium.rb`,
+  `release_medium.rb`, `tools/build_site.rb`).
+  `tools/fuzz/lfs_image_fuzz.c` fuzzes images under the NIF's
+  configuration.
+
+erXos's F2FS already has what the switch needs of a file system: its
+callback module `erx_f2fs`, each callback one call to the volume process
+(`erx_f2fs_volume:start_link(Window, #{allowance, mode})`), with one
+tree, `data`, at the volume's root; and `erx_f2fs_format:plan/2`, which
+`Erx::DataVolume.f2fs` runs on the host's stock OTP for the tests.
+
+### The switch
+
+The construction is one move: **the data partition's layout belongs to
+the storage domain, and the file system is one callback module and one
+volume process.** One module of `erx_storage`, `erx_storage_data`, takes
+`erx_lfs_sup`'s place as `erx_storage_sup`'s data child and owns
+everything the storage domain decides about the partition: the trees and
+where each lies, the subtree rule, the directories a mount makes, and
+the mount step of [the first boot](design-storage.md#the-first-boot)
+(format a fresh window, mount, clear the flag; otherwise mount, and on
+failure `eintegrity`, or the recovery option's format). It starts one
+`erx_f2fs_volume` on the data window, read-write but on a trial boot,
+and then the grant and the mints exactly as `erx_lfs_sup` does, under the
+same `one_for_all` at intensity 0, each over `erx_f2fs`.
+
+`erx_f2fs` stays a file system and learns nothing of homes or packages.
+A grant's arguments become the volume, the path of the grant's root
+within it and the subtree rules the storage domain hands it: a map from
+a facet row's tree to a function of the grantee that answers the path
+the grant roots at, or `einval`. `erx_f2fs:subtree/3` applies the map,
+and a drive's F2FS volume, whose arguments carry no rules, refuses every
+row's tree, as `erx_fs_grants`' default does for a module without
+`subtree/3` ([design-drives.md](design-drives.md)). After each
+read-write mount the mount step makes every tree's directory that is
+absent before the grant starts, as `erx_lfs` does, so the format makes
+the root alone and stays the plan it is; a home's grant makes its home
+at its start. A read-only mount makes nothing.
+
+Everything littlefs needed C for then disappears rather than moving: no
+NIF, no worker beside the owner, no dirty scheduler, no deadline on a
+callback (`DEADLINE_MS` in `erx_lfs.erl`), since the volume process asks the
+window itself, no import-list entry, no host format.
+The storage domain runs Erlang alone above the block device's shim. What
+a client sees is the same tree with another type: `mount` shows `/data`
+as `f2fs`, and `statfs` answers `p9_magic`'s `f2fs` member, so the
+`littlefs` member of `abi/protocols/9p.txt` goes, since no server
+answers it. The probe of `abi/formats/probe.txt` keeps the name
+`littlefs`, since a drive may still carry such a volume, which it names
+and refuses ([design-drives.md](design-drives.md)).
+
+The vault's storage domain runs the same mount step on the vault's
+window, as [the first boot](design-storage.md#the-first-boot) states.
+
+### A littlefs partition
+
+A data partition that a build before the switch left holds a littlefs
+volume, and nothing in the switch reads it. littlefs writes no F2FS
+magic at either superblock's place, so `erx_f2fs_mount` refuses the
+partition as it refuses any that holds no volume: `eintegrity`, a log
+line naming the superblock's magic as the failed check, nothing written,
+and the storage domain ended, held after its row's restarts with its
+death record ([design-storage.md](design-storage.md#read-write-storage)).
+No code recognises littlefs on the data partition or converts its
+files; an installation re-creates the partition in one of the two ways
+the first boot already has:
+
+* the medium written again, whose packer sets both fresh flags, so the
+  next boot formats both partitions; or
+* one boot with `erx.data=format`, which formats the data partition
+  after its warning line, for a board whose card should keep its other
+  partitions, such as one that boots its builds over the network. The
+  option is removed again once `/data` mounts.
+
+The storage domain's other trees, `system` and `login_keys`, end with it
+while `/data` refuses, as they do for any data partition that fails its
+mount; the guide's recovery section says which of the two remedies
+applies.
+
+### What littlefs's release contract held
+
+littlefs's release contract bound a C stopgap in a release. erXos's F2FS
+is no stopgap, so its commitments are those of this document and of
+[design-storage.md](design-storage.md#read-write-storage), and it holds
+no release contract of its own. Each commitment littlefs's held lands
+here:
+
+| Commitment littlefs held | Under erXos's F2FS |
+| --- | --- |
+| **Placement**: the NIF in the storage domain's runtime alone; no system release names `erx_storage` | the volume process in the storage domain alone. The release build's check that no system release names the storage domain's applications (`tools/lib/erx/release_files.rb`, its storage line) stays, for its other reason: no system domain parses a volume or holds the block device |
+| **Input**: the partition's bytes through littlefs's own checks; `lfs_image_fuzz.c` at its full budget | the codec's bounded decoders and the walk bounded by the geometry ([Security](#security)); `tools/fuzz/erx_f2fs.rb` at its full budget with every seeded fault of [Reading the medium](#reading-the-medium) |
+| **Requests**: the NIF's argument decoding bounds every path, size and offset before C sees it | requests reach only Erlang, through the grant processes of `erx_fs`, whose decoding the 9P codec's and the grant's fuzz targets cover (`tools/fuzz/erx_9p.rb`, `erx_fs_grant.rb`), and sequences of operations are the workloads of [Testing on the host](#testing-on-the-host), checked against the reference model. No request reaches memory a defect could corrupt |
+| **Failure**: any crash, assertion or failed block request ends the storage domain, restarted within its row's intensity; a directory cycle fails its request | the same ending, by the same supervisors and the same row ([Failure handling](#failure-handling)); no cycle check is needed, since every traversal is bounded by the volume's geometry ([Security](#security)) |
+| **Durability**: a file synced before a cut is present after it | every acknowledged `fsync`, each a checkpoint in the 0.2 form, mounts after a cut: the power-cut harness on the host and the power-cut tests of M6 and 1b-I |
+| **Grants**: each client one tree, a home only its user's | unchanged: the trees and the rule are `erx_storage_data`'s, the same as `erx_lfs`'s |
+| **Keys**: the vault's keys never in the storage domain; a memory defect in littlefs reaches the whole machine through the block device's DMA | the first unchanged. The second disappears: Erlang writes nowhere but its own heap, so a crafted partition or request reaches only the volume's own window |
+
+So one limitation of littlefs's goes for good, a memory error steered by
+a crafted partition into every domain's memory, and the others stay as
+limitations of the design that the release notes state: a crafted or
+corrupt partition, or a request sequence that crashes the volume
+process, ends the storage domain, and with it `/data`, `system` and
+`login_keys`, until its restart mounts again; a partition that fails
+every mount stays unavailable and is formatted only by a fresh flag or
+`erx.data=format`; and any failed block request ends the domain.
+
+### What the switch deletes
+
+* `littlefs/`, `erx_lfs`, `erx_lfs_sup`, `erx_littlefs`, the NIF and its
+  header, their rules in `otp/erts/emulator/Makefile.in` and the
+  `[only_erx_littlefs_nif]` entry of the import list;
+* `tools/host/lfs_format.c`, its `PackTools` recipe, `Erx::DataVolume`'s
+  littlefs format (its `f2fs` stays, for the host tests), and every
+  medium writer's placement of a volume: each writes the fresh sector
+  instead ([design-storage.md](design-storage.md#the-first-boot));
+* `tools/fuzz/lfs_image_fuzz.c` and `lfs_image_target.rb`, and the
+  `lfs_image` entry of the gate baseline;
+* littlefs's rows: its dependency row in [design.md](design.md), its
+  entry in `config/provenance/import-notices.json`, its source tree in
+  `tools/lib/erx/runtime.rb` and the checks' lists, and the attribution
+  of littlefs's license in the emulator's archive
+  (`tools/lib/erx/production_image.rb`);
+* littlefs's sections of [design-stopgap.md](design-stopgap.md) and its
+  `TODO.md` item, which the switch closes.
+
+### Tests of the switch
+
+| Case | Seeded failure, and what it shows |
+| --- | --- |
+| On the host, `erx_storage_data` over `erx_f2fs` on a test window: a home grant reaches only its user's home, a session of a second user opening a file of the first user's home gets `enoent`, and a grant at the volume's root through a row's tree is refused (the cases of `erx_littlefs_tests`, moved) | the home rule answering the volume's root: the first case fails |
+| On the host, a partition whose blocks 0 and 1 carry littlefs's superblock name at byte 8, the probe's own test image, over a window that fails every write: the mount step answers `eintegrity` and writes nothing, with no fresh flag and no recovery option | a mount step that formats on any failed mount: its first write fails the case |
+| On the host, every tree's directory exists after the first mount of a fresh volume, and a second mount makes nothing | the make step run before the mount: the first case fails |
+| The driver domains suite: the volume process killed ends the storage domain, whose restart mounts `/data` with a file written earlier | `erx_storage_data` at intensity 1, restarting the volume inside the domain: the suite's incarnation line does not change |
+| The block device suite's power cut, on a medium whose fresh flags are set: the first boot formats, the synced file is there after the cut with its digest, and the unsynced one is absent or a prefix | `fsync` answering `ok` before its checkpoint: the synced file is missing |
+| The Raspberry Pi 4 shell suite under QEMU: root's file under `/data` is found in the card's data partition, scanned to its grown end | the same seed |
+| On the host, `erx_cmd_mount_tests`: the `/data` line of `mount` shows `f2fs`; on the board, the medium boot's `dmesg \| grep` case (`tools/lib/erx/medium_boot.rb`) finds the data partition's mount line | the type's name dropped from `erx_cmd_mount:type_name/1`: the line shows no type |
+| `tools/fuzz/erx_f2fs.rb` at its full `check-fuzz` budget, clean, before the release | its seeded faults, each failing it as [Reading the medium](#reading-the-medium) lists |
+
+The first boot's own tests are
+[design-storage.md](design-storage.md#verification-and-testing)'s, and
+that the storage domain's memory row covers the format of the largest
+card is among them.
 
 ## Failure handling
 

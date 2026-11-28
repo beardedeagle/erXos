@@ -378,6 +378,21 @@ and the block driver itself. This is a limitation of development
 builds, since no release ships littlefs: erXos's F2FS, in Erlang, replaces it at
 the switch of milestone M13 and `littlefs/` and its NIF are deleted then.
 
+The switch is small because littlefs never owned the partition's
+layout, only its bytes. Which trees the partition holds, where each
+lies, how a facet row roots a grant within them and how a mount is
+made are the storage domain's, and at the switch they move out of
+littlefs's callback module into one storage module, `erx_storage_data`,
+which starts erXos's F2FS volume process where the owner and the
+worker ran. The F2FS callback module stays a plain file system: the
+storage domain hands it each grant's root and its rules for homes and
+packages. Everything littlefs needed C for, the NIF, the dirty
+scheduler and the host formatter, goes, and a card that still carries
+a littlefs volume is simply a partition with no F2FS on it: its mount
+fails like any other, and the card is written again, or booted once
+with `erx.data=format`
+([design-f2fs.md](../design-f2fs.md#replacing-littlefs)).
+
 ### 16.3.3 Who reaches `/data`
 
 The volume is the files service `data`, and its `packages/` directory is

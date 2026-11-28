@@ -1868,7 +1868,9 @@ versions: an installation re-creates what an earlier build wrote, and
 state that does not parse is refused with a diagnostic, never misread. So
 the data partition and the vault's partition, which littlefs serves until
 erXos's F2FS, are created afresh by the installation that brings erXos's
-F2FS, and an update whose release reads another storage format than the
+F2FS, or by one boot with `erx.data=format`; the mount refuses a littlefs
+partition as one that holds no volume
+([design-f2fs.md](design-f2fs.md#replacing-littlefs)). An update whose release reads another storage format than the
 running system's is refused, since its trial could not read the partitions
 ([design-storage.md](design-storage.md#system-updates)). Two rules that
 look alike are not compatibility and stay: the update path refuses a

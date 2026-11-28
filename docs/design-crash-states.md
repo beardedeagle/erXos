@@ -550,9 +550,9 @@ these:
 
 A later file system plugs in the same way: F2FS's `fsync`, for one,
 acknowledges its file, so writing two files and syncing one promises
-nothing of the other. littlefs is a stopgap and is not a target of this
-design; its release contract governs it
-([design-stopgap.md](design-stopgap.md#release-contract)).
+nothing of the other. littlefs is a stopgap that no release ships and is
+not a target of this design; erXos's F2FS replaces it
+([design-f2fs.md](design-f2fs.md#replacing-littlefs)).
 
 ### The checks of one state
 

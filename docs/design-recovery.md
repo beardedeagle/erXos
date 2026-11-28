@@ -433,8 +433,8 @@ The rest follows:
   the next walk mounts the medium afresh from its next window
   ([design-drives.md](design-drives.md#failure-handling)); no volume can
   take another's notice, since there is no notice to take. littlefs's
-  next request fails and the storage domain ends, under its release
-  contract ([design-stopgap.md](design-stopgap.md#release-contract)). Any other holder fails
+  next request fails and the storage domain ends, as erXos's F2FS's does in its
+  place ([design-f2fs.md](design-f2fs.md#replacing-littlefs)). Any other holder fails
   its operation. Each file system already recovers from a removal, since
   a stick can be pulled anyway; the model adds no second path and no new
   answer.
@@ -559,7 +559,7 @@ says otherwise.
 | an SD card | `cancel` (stop command), `device_reset` twice (the start sequence again, CID compared), `controller_reset` | `driver_restart`, held | every clean window; a clean volume notices nothing |
 | virtio-blk | a request deadline; `device_reset` (the device's reset and its queue set up again) | `driver_restart`, held | as for SD |
 | a FAT volume in the media domain | none of its own: its window carries the transport's rungs | its window's end at a break that finds it unclean: every volume of the medium ends and mounts afresh at the next walk | its mount point; files open before the end answer `eio` |
-| littlefs on `/data` | none of its own | its window's end at a break that finds it unclean, or a failed request, ends the storage domain under its release contract ([design-stopgap.md](design-stopgap.md#release-contract)) | across a break or a driver restart that finds its window clean with nothing outstanding, everything; across a domain restart, what the medium holds |
+| littlefs on `/data` | none of its own | its window's end at a break that finds it unclean, or a failed request, ends the storage domain, as it does under erXos's F2FS ([design-f2fs.md](design-f2fs.md#what-littlefss-release-contract-held)) | across a break or a driver restart that finds its window clean with nothing outstanding, everything; across a domain restart, what the medium holds |
 
 A FAT volume mounted again after its window ended with unflushed
 changes finds its dirty flag set. Its mount clears the flag and mounts
