@@ -74,6 +74,12 @@ module Erx
     # (docs/design-bluetooth.md, "The Bluetooth domain"). crypto runs no process, so its
     # start only marks it started.
     SCRIPT_STARTS = { 'bt' => %w[crypto].freeze }.freeze
+    # The applications a script only loads, by the script's name, beyond LOADED. The
+    # session script loads erx_fat and erx_media, which the media and storage scripts
+    # start, so newfs_msdos runs their pure functions as its plan's verdict
+    # (docs/design-newfs-msdos.md, "A plan, and the readers' verdict on it") and no drive
+    # process or FAT server starts in a session.
+    SCRIPT_LOADS = { 'session' => %w[erx_fat erx_media].freeze }.freeze
 
     NAME = 'erxos'
     BOOT_DEADLINE = 120
@@ -144,7 +150,9 @@ module Erx
     #   (DOMAIN_IMAGE_ONLY), which it only loads, so that a principal can run OTP's ssh
     #   daemon in its own session (docs/design-ssh.md, "Stages", stage 1) and fetch over
     #   HTTPS (docs/design-crypto.md, "Releases"), and no session runs ssh's supervisors
-    #   unasked. A session template's arguments set the base's network client's `grant`
+    #   unasked; and FAT's read core, erx_fat, and the drives' readers, erx_media, which
+    #   it only loads too (SCRIPT_LOADS), for newfs_msdos's verdict on a plan
+    #   (docs/design-newfs-msdos.md). A session template's arguments set the base's network client's `grant`
     #   key when it is granted the network. It also starts the client side of the display
     #   (DomainStartup::DISPLAY_CLIENT): a session template may hold a display's grant
     #   (root's display_root), and its programs' window buffers come from erx_win's
@@ -225,7 +233,7 @@ module Erx
     # load, as every session template's -eval starts it once the domain holds its facets.
     RELEASE_SCRIPTS = { 'erts' => DOMAIN_BASE,
                         'session' => [*SESSION_BASE, *DOMAIN_IMAGE_ONLY, *DomainStartup::DISPLAY_CLIENT,
-                                      'erx_web_line', 'erx_tty_line'].freeze,
+                                      'erx_fat', 'erx_media', 'erx_web_line', 'erx_tty_line'].freeze,
                         'storage' => [*DOMAIN_BASE, 'erx_blk', 'erx_fat', 'erx_storage', 'erx_f2fs'].freeze,
                         'network' => [*DOMAIN_BASE, 'erx_net'].freeze,
                         'web' => [*DOMAIN_BASE, 'erx_web'].freeze,
@@ -271,12 +279,13 @@ module Erx
     end
 
     # Whether the boot script named script starts an application it holds: every one but
-    # those it only loads (LOADED), unless the script starts it all the same
-    # (SCRIPT_STARTS). release_entry writes each start type by it and DomainBoot#started
-    # reports by it, so what the checked context records a script starts is what the
-    # script's release file says.
+    # those it only loads (LOADED and its SCRIPT_LOADS), unless the script starts it all
+    # the same (SCRIPT_STARTS). release_entry writes each start type by it and
+    # DomainBoot#started reports by it, so what the checked context records a script
+    # starts is what the script's release file says.
     def self.started?(application, script:) =
-      !LOADED.include?(application) || SCRIPT_STARTS.fetch(script, []).include?(application)
+      ![*LOADED, *SCRIPT_LOADS.fetch(script, [])].include?(application) ||
+      SCRIPT_STARTS.fetch(script, []).include?(application)
     # Every application a test image's domain boot script may take, in release order.
     TEST_APPLICATIONS = [*APPLICATIONS, *ErlangApps::TEST_ONLY].freeze
 

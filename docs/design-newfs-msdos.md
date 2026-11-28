@@ -308,7 +308,8 @@ guess. The plan is accepted only when both hold:
    `{none, [V]}`, V the whole file: the medium has no table.
 2. `erx_media_volume:reading(Reads, FileSectors)` answers `format => fat`,
    the type `layout/2` chose and `mount => rw`. Reads holds the sector
-   function, a run function over it, and a flush that answers `ok`.
+   function, a run function over it with the longest run it takes, and a
+   flush that answers `ok`.
 
 `reading/2` is the media domain's own decision for a volume, the probe
 call at `erx_media_volume.erl:340` and `mounted/4`, taking the three
@@ -873,7 +874,7 @@ fails on any difference.
 | --- | --- |
 | every golden case through `plan/2`, `report/1` and `sector/2`: the second line FreeBSD's; the first line FreeBSD's with the count that FreeBSD's second line gives by the specification's formula, `(sectors - reserved - FATs * FAT size - root sectors) / C`; the hash FreeBSD's, on FAT32 after bytes 510 and 511 of sectors 2 and 8 are cleared; each FAT12 case and each verdict case refused, FreeBSD's refusals refused | the alignment loop run once, so a two-pass case differs; `<` for `=<` at 6,000 sectors in the size table, so the 6,000-sector case differs; the second pass's metadata sum taken without the FATs counted twice, so the short-count case is accepted; the FAT estimate without the FATs' own sectors, so a sweep case differs |
 | every golden FAT32 case: sectors 0, 1, 2, 6, 7 and 8 end in `55 AA`, 1 and 7 carry FSInfo's lead and structure signatures, 2 and 8 are zero elsewhere | sector 8 written unsigned |
-| the verdict: 4,160 sectors with the defaults, 131,072 with `-F 32 -c 1`, 131,596 with `-F 16 -c 2`, `-O EXFAT`, and `-F 32` on 2^28 sectors are each refused with their message, before any open | `plan/2` returning the layout without asking the readers, so all five are accepted |
+| the verdict: 4,160 sectors with the defaults, 131,072 with `-F 32 -c 1`, 131,596 with `-F 16 -c 2`, `-O EXFAT`, `-s` one sector past the file, and the defaults on 2^29 sectors (256 GiB; on 2^28 a default FAT32 volume stays within the bound) are each refused with their message, before any open | `plan/2` returning the layout without asking the readers, so all six are accepted |
 | stale signatures: a RAM medium holding a UFS2 magic at byte 263,516 and littlefs's at byte 4,104 is formatted `-F 16 -c 2` at 8 MiB; the media domain's own reading of the medium then gives `fat`, no `also`, mounted `rw` | the written set without the probe's sectors, so the probe selects `ufs` |
 | each refused option, value and operand: status 1, a message naming it, the file not opened (its hash and length unchanged) | `-k 2` accepted and ignored |
 | `-r 9` on FAT32 accepted, its first FAT's entries intact; `-r 8` refused with `need 9`; `-c 64` accepted, `-c 128` and `-b 65536` refused | the reserved minimum taken as FreeBSD's 7, so `-r 7` is accepted and its first FAT begins with FSInfo; the cluster limit taken as 128 |
@@ -907,9 +908,8 @@ checked by tools that share no code with erXos:
 
 * fsimg's verify, on every host;
 * macOS's `fsck_msdos -n`, on macOS hosts at the milestone gate, with
-  the macOS version recorded. Whether it accepts a regular file is
-  unverified until its first run; if it does not, the image is attached
-  as a disk image instead;
+  the macOS version recorded. It checks a regular file as it is (macOS
+  27.0.1);
 * FreeBSD's `fsck_msdosfs -n` in the oracle guest at the milestone gate,
   each image attached as a disk of its own, which must exit 0.
 

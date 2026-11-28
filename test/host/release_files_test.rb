@@ -165,7 +165,7 @@ class ReleaseFilesTest < Minitest::Test
       started = Erx::ReleaseFiles.domain_boot(name, applications: applications).applications
                                  .select { |application| Erx::ReleaseFiles.started?(application, script: name) }
       started.each_with_index do |application, index|
-        missing = required_applications(application, held: applications) - started.take(index)
+        missing = required_applications(application, held: started) - started.take(index)
         assert_empty missing, "the #{name} script starts #{application} without what it requires"
       end
     end
@@ -186,8 +186,11 @@ class ReleaseFilesTest < Minitest::Test
   end
 
   # The applications application's resource file lists, but for an optional one that held,
-  # the script's applications, lacks: OTP starts an optional application first only when
-  # the release has it. The lists are atoms, which the scan reads whole.
+  # the applications the script starts, lacks: OTP starts an optional application first
+  # only when the release has it, and a start requires only the applications that are not
+  # optional (application_controller's find_missing_dependency), so one the script only
+  # loads, as the session script loads erx_fat for newfs_msdos, is not required started.
+  # The lists are atoms, which the scan reads whole.
   def required_applications(application, held:)
     text = File.read(Erx::ReleaseFiles.app_resource(root: ROOT, application: application))
     listed = ->(key) { text[/\{#{key},\s*\[([^\]]*)\]/m, 1].to_s.scan(/[a-z][a-z0-9_]*/) }
@@ -339,6 +342,20 @@ class ReleaseFilesTest < Minitest::Test
     release = boot_release_file('session')
     assert_includes release, "{erx_bt_client,\"#{VERSION}\"}", 'the session script carries erx_bt_pair'
     refute_match(/\{erx_bt,/, release, 'the session script starts no Bluetooth stack')
+  end
+
+  # newfs_msdos, a command of every session's shell, runs FAT's read core and the
+  # drives' readers as its plan's verdict (docs/design-newfs-msdos.md), so the session
+  # script carries erx_fat and erx_media but only loads them (SCRIPT_LOADS): no drive
+  # process or FAT server starts in a session, while the media script starts both.
+  def test_the_session_script_only_loads_the_fat_core_and_the_drives_readers
+    domain_entries(Erx::ReleaseFiles.domain([Erx::ProductionImage.domain_boot('session')]))
+    release = boot_release_file('session')
+    %w[erx_fat erx_media].each do |application|
+      assert_includes release, "{#{application},\"#{VERSION}\",load}", "the session script only loads #{application}"
+    end
+    refute Erx::ReleaseFiles.started?('erx_media', script: 'session')
+    assert Erx::ReleaseFiles.started?('erx_media', script: 'media'), 'the media script starts the drives'
   end
 
   # The ntpd script only loads erx_ntpd, which the ntpd template's -eval starts once

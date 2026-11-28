@@ -761,6 +761,20 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   mbr|gpt`, `add -t fat32|efi`, `show` and `destroy`, for a stick that must carry a partition table
   for a reader that requires one. `newfs_msdos` formats a stick whole without a table. Design it when
   somebody needs it.
+* [Medium] storage, `newfs_msdos`'s remaining parts ([design-newfs-msdos.md](design-newfs-msdos.md)):
+  the FreeBSD 15.1 goldens (`test/fixtures/newfs_msdos/freebsd-15.1.txt`) and the host test over
+  them, with the property test over random options; the FAT server's boot-sector and FSInfo readers
+  moved onto `abi/formats/fat.txt`; erXos's two test images beside fsimg's for every suite that reads
+  `ERX_FAT_IMAGES`; FreeBSD's `fsck_msdosfs -n` in the oracle guest at the milestone gate; and the
+  `usb` QEMU case. The command, its verdict and its host tests are built.
+* [Low] shell, `newfs_msdos` outside a session (`erx_cmd_newfs_msdos`): the system release and
+  the app template's release ship erx_shell but neither erx_fat nor erx_media, so the command is
+  listed there and ends `internal fault` (before any open) instead of being refused, against
+  `tools/lib/erx/command_needs.rb`'s rule that a command never runs to crash on a module its
+  release lacks. Extend the shell's refusal (`-erx_needs`) to a command's library applications.
+* [Low] storage, the FAT-size figure in `newfs_msdos`'s refusal (`erx_cmd_newfs_msdos:message/2`)
+  restates `erx_fat`'s FAT-size rule to print "which need N"; have admission's `fat_size` refusal
+  carry the needed count.
 * [Medium] storage, clearing a FAT volume's dirty flag at mount
   ([design-fsck-fat.md](design-fsck-fat.md#clearing-the-flag-at-mount)): `erx_fat_check`'s
   first-finding mode in the volume process, the clean write, and its host test. Build it once

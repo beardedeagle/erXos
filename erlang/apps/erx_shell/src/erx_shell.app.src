@@ -15,7 +15,9 @@
 %% runs a shell but answers eacces where the domain holds no `net` facet; and
 %% erx_domain and erx_starter, whose trees reboot, halt and service reach
 %% directly in the system shell (docs/design-shell.md, "Interfaces"); and
-%% erx_bt_client, a library: btpair reads the pairing window through its erx_bt_pair.
+%% erx_bt_client, a library: btpair reads the pairing window through its erx_bt_pair;
+%% and erx_fat and erx_media, whose pure functions newfs_msdos runs as its plan's
+%% verdict (docs/design-newfs-msdos.md), and which a session's release only loads.
 %% Every session release ships it. The system release does not, and there the shell
 %% refuses btpair before it starts, since the system domain holds no `bluetooth`
 %% facet. Only
@@ -42,6 +44,7 @@
              erx_cmd_mkdir,
              erx_cmd_mount,
              erx_cmd_mv,
+             erx_cmd_newfs_msdos,
              erx_cmd_ntpctl,
              erx_cmd_ping,
              erx_cmd_ps,
@@ -70,6 +73,6 @@
              erx_shell_runner,
              erx_shell_script]},
   {registered, []},
-  {applications, [kernel, stdlib, erx, erx_net_client, erx_domain, erx_starter, erx_bt_client]},
-  {optional_applications, [erx_net_client, erx_domain, erx_starter, erx_bt_client]},
+  {applications, [kernel, stdlib, erx, erx_net_client, erx_domain, erx_starter, erx_bt_client, erx_fat, erx_media]},
+  {optional_applications, [erx_net_client, erx_domain, erx_starter, erx_bt_client, erx_fat, erx_media]},
   {env, []}]}.

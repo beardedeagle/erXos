@@ -64,7 +64,8 @@ the command's (erx_cmd_newfs_msdos:plan/2): this module states none of their rul
 It holds no file, clock or process; the command finds the size and the time.
 """.
 
--export([layout/2, sector/2, extent/1, written/2, type/1, report/2, message/1, fat16_hint/3]).
+-export([layout/2, sector/2, extent/1, written/2, type/1, clusters/1, fat_sectors/1, report/2, message/1,
+         fat16_hint/3]).
 -export_type([options/0, layout/0, refusal/0, run/0]).
 
 -include("generated/erx_abi.hrl").
@@ -425,6 +426,14 @@ boot_code() ->
 -spec type(layout()) -> 16 | 32.
 type(#layout{type = Type}) -> Type.
 
+-doc "The volume's count of clusters, K: what its boot sector describes.".
+-spec clusters(layout()) -> pos_integer().
+clusters(#layout{clusters = Clusters}) -> Clusters.
+
+-doc "The sectors of each of the volume's FATs.".
+-spec fat_sectors(layout()) -> pos_integer().
+fat_sectors(Layout) -> maps:get(fat_sectors, regions(Layout)).
+
 -doc """
 The bytes of sector N of the volume, for any N below its size: one of the kinds of
 the module's doc, and zero for every sector that is none of them.
@@ -499,13 +508,14 @@ output, FreeBSD's (mkfs_msdos.c:604-607 and print_bpb, :1016-1041) with the
 volume's count of clusters in the first; and FreeBSD's warnings, each a line
 without the command's name, for standard error.
 """.
--spec report(layout(), unicode:chardata()) -> {iodata(), [iodata()]}.
+-spec report(layout(), iodata()) -> {iodata(), [iodata()]}.
 report(Layout = #layout{type = Type, clusters = Clusters, warnings = Warnings}, Path) ->
     #{bpb := Bpb} = Boot = Layout#layout.boot,
     #{sec_per_clus := PerCluster} = Bpb,
     Sectors = Clusters * PerCluster,
-    First = io_lib:format("~ts: ~b sector~s in ~b FAT~b cluster~s (~b bytes/cluster)~n",
-                          [Path, Sectors, plural(Sectors), Clusters, Type, plural(Clusters), PerCluster * ?SECTOR]),
+    %% The path's bytes go out as the user gave them, whatever their encoding.
+    First = [Path, io_lib:format(": ~b sector~s in ~b FAT~b cluster~s (~b bytes/cluster)~n",
+                                 [Sectors, plural(Sectors), Clusters, Type, plural(Clusters), PerCluster * ?SECTOR])],
     {[First, print_bpb(Type, Boot)], [warning(Warning) || Warning <- Warnings]}.
 
 plural(1) -> "";
