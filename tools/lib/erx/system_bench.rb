@@ -229,24 +229,33 @@ module Erx
     # A typed set: the posix image of docs/design-bench.md, "How erXos runs the program",
     # built through PosixBench for the board's platform with erx_bench_boot added under
     # GUEST_PATH, laid out as a system set is, its line starting only announce/0. One set
-    # serves every typed benchmark; the walk types the one it runs.
+    # serves every typed benchmark; the walk types the one it runs. accel (a key of
+    # PeerBench::DEADLINE_FACTORS) is the one fact behind both run deadlines: the one the
+    # program is compiled with and the laid set's, which the walk holds the run to. The
+    # board's walk runs native; the QEMU stand-in's runs under TCG.
     class TypedSets < Sets
       def initialize(**options) = super(**options, start_words: SystemBench.start_words(TYPED_START_WORDS))
 
-      def call(name, jobs: 4)
+      def call(name, accel:, jobs: 4)
         raise Error, "bench: #{name} is not a typed benchmark" unless SystemBench.typed?(name)
 
         build = File.join(@root, 'build', "typed-bench-#{@platform.name}")
         code = OutputDirectory.prepare(root: @root, path: ProductionImage.clear_directory(root: @root, path: File.join(build, 'code')))
-        added = entries(code, [File.join(@root, 'bench', "#{STARTER}.erl")], ABI::Codec.new(ABI::Generator.plan(root: @root).schema))
         built = PosixBench.build(root: @root, runner: @runner, compiler: @compiler, linker: @linker, platform: @platform,
-                                 accel: 'native', added: added)
+                                 accel: accel, added: starter(code))
         directory = OutputDirectory.fresh(root: @root, path: File.join(@root, NativeBench::BoardSets::DIRECTORY, 'typed'))
         set = BootPartition.lay_out_set(root: @root, runner: @runner, platform: @platform, build_kind: BuildKind::DEVELOPMENT,
                                         bootable: built.fetch(:built).single, directory: directory, compiler: @compiler,
                                         linker: @linker, kernel_words: @words)
-        Laid.new(set: set, image: built.fetch(:built), deadline_seconds: PeerBench.run_deadline('native'), root_flags: nil,
+        Laid.new(set: set, image: built.fetch(:built), deadline_seconds: PeerBench.run_deadline(accel), root_flags: nil,
                  image_beams: { STARTER => Digest::SHA256.file(File.join(code, "#{STARTER}.beam")).hexdigest })
+      end
+
+      private
+
+      # The image's added entry: STARTER compiled into code.
+      def starter(code)
+        entries(code, [File.join(@root, 'bench', "#{STARTER}.erl")], ABI::Codec.new(ABI::Generator.plan(root: @root).schema))
       end
     end
   end

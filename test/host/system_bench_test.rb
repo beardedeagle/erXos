@@ -188,6 +188,35 @@ class SystemBenchTest < Minitest::Test
     assert_raises(Erx::Error) { Erx::SystemBench.steps('blk', cpus: 4, boot_name: name) }
   end
 
+  # The typed set's accelerator is one fact (docs/design-bench.md, "the typed set under
+  # QEMU"): it chooses both the program's compiled run deadline and the laid run's
+  # deadline, so a TCG walk gets TCG's factor on both and the board's walk the native one.
+  def test_the_typed_sets_accelerator_sets_both_run_deadlines
+    platform = Erx::Platform.load(root: File.expand_path('../..', __dir__), name: 'raspi4b')
+    flags = {}
+    build = lambda do |accel:, added:, **|
+      flags[accel] = Erx::PosixBench.flags(accel: accel) if added == :added
+      { built: Struct.new(:single).new('bootable'), flags: flags.fetch(accel) }
+    end
+    laid = replaced(Erx::PosixBench, :build, build) do
+      replaced(Erx::BootPartition, :lay_out_set, ->(**) { :set }) do
+        %w[native tcg].to_h { |accel| [accel, typed_set(platform).call('posix', accel: accel)] }
+      end
+    end
+    assert_equal [300, 900], laid.values_at('native', 'tcg').map(&:deadline_seconds)
+    laid.each { |accel, set| assert_includes flags.fetch(accel), "-DERX_PEER_RUN_DEADLINE_S=#{set.deadline_seconds}u" }
+  end
+
+  # TypedSets under the scratch root whose starter is a stand-in beam, so no compiler runs.
+  def typed_set(platform)
+    Erx::SystemBench::TypedSets.new(root: @scratch, platform: platform).tap do |sets|
+      sets.define_singleton_method(:starter) do |code|
+        File.write(File.join(code, "#{Erx::SystemBench::STARTER}.beam"), 'beam')
+        :added
+      end
+    end
+  end
+
   def test_a_typed_set_starts_only_the_announcement
     assert_equal %w[erx.arg=-pa erx.arg=/test/bench erx.arg=-run erx.arg=erx_bench_boot erx.arg=announce],
                  Erx::SystemBench.start_words(Erx::SystemBench::TYPED_START_WORDS)
