@@ -32,7 +32,11 @@
 -define(CLIP, clip).
 -define(SYSTEM, 1).
 -define(SESSION, 10).
--define(ROOT, 1).
+%% The fids a case makes: the root is 0, and every other one comes from
+%% erlang:unique_integer([positive]), which test/host/erx_win_test.rb also gives erx_win
+%% for its windows' fids. Unique integers never repeat in a node and positive ones start
+%% at 1, so on the display's grant no fid a case makes is one a window holds.
+-define(ROOT, 0).
 -define(WAIT, 5000).
 -define(WINDOW_DEV, [<<"null">>, <<"tty">>, <<"urandom">>, <<"zero">>, <<"draw">>, <<"ctl">>, <<"kbd">>,
                      <<"mouse">>, <<"wctl">>, <<"label">>]).
@@ -53,7 +57,7 @@ with_dev(Case) ->
 
 %% The window, its connection and the tree's grant, as erx_session_export:start_window/1 makes
 %% them, presented once, but for the window's name, Name, which the cases walk to, the tree's end, which
-%% with_dev/1 brings about rather than the test process's, and the link to the connection; fid 1 is attached to the root.
+%% with_dev/1 brings about rather than the test process's, and the link to the connection; fid ?ROOT is attached to the root.
 dev(Name) ->
     ok = erx_fs_version:init(),
     {ok, Window} = erx_win:open(?SERVICE, #{name => Name}),
@@ -87,7 +91,7 @@ replied(Alias, Wait) ->
 %% A walk of Path from Grant's root fid into a new fid: the fid, or the walk's error,
 %% enoent for one that stopped short.
 walk(Grant, Path) ->
-    Fid = erlang:unique_integer([positive]) rem 16#7fffffff + 2,
+    Fid = erlang:unique_integer([positive]),
     case call(Grant, {walk, ?ROOT, Fid, Path}) of
         {ok, Qids} when length(Qids) =:= length(Path) -> {ok, Fid};
         {ok, _Short} -> {error, enoent};
