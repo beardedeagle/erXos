@@ -64,8 +64,8 @@ a drive's raw sectors, and nothing more. The FAT server's test images
 all come from one writer, fsimg, so a defect in fsimg's output and a
 matching blind spot in erXos's reader can hide each other. One such
 defect is known. fsimg puts FAT32's FSInfo at sector 1 and the backup
-boot sector at 6 (fsimg `specs/design-fat-writer.md`, "Geometry and
-allocation", at commit `b6c1ea25`), and leaves sector 2 zero. FreeBSD's
+boot sector at 6 (the section on geometry and allocation of fsimg's
+`specs/design-fat-writer.md` at commit `b6c1ea25`), and leaves sector 2 zero. FreeBSD's
 `fsck_msdosfs` reads FSInfo as two sectors and requires the last four
 bytes of both to be `00 00 55 AA` (`boot.c:206-215`), so it reports
 fsimg's FAT32 images as `Invalid signature in fsinfo block`.
