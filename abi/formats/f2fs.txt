@@ -393,3 +393,7 @@ layout erx_f2fs_dir_entry packed_le 1 11
   field name_len u16 8
   field file_type u8 10
 limit f2fs_name_slot_size u32 8
+# erXos's own bound, not on the medium and not from the facts record: the
+# most files whose versions a read-write volume keeps apart from its
+# mount's value (docs/design-f2fs.md, "Nodes and identity").
+limit f2fs_versions_max u32 1024

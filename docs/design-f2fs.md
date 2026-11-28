@@ -687,7 +687,8 @@ would pass the charge does. The freed generations are the one part a
 checkpoint does not empty: they are admitted entry by entry, and when
 they would pass their own share the volume ends after its next commit,
 as at the bound of 2^32 epochs ([Inodes](#inodes)), and the restart
-begins a new life without them.
+begins a new life without them. The files' versions are kept for at most
+`f2fs_versions_max` files ([Nodes and identity](#the-interface)).
 
 ### Allocation
 
@@ -1769,7 +1770,11 @@ nothing above the callback module changes.
   or a rename, the ".." of a directory that a rename moves to another
   parent among them, draws a new value for that file when the step is
   adopted, which the volume keeps by nid until the file's freeing ends,
-  before the nid is handed out again. Which files a step changed is read
+  before the nid is handed out again. It keeps such values for at most
+  `f2fs_versions_max` files (`abi/formats/f2fs.txt`): a step that would
+  keep more makes the value it draws the one every file takes and keeps
+  none apart, so every file's version changes, which only makes a client
+  read again what it holds, and no value names two states of a file. Which files a step changed is read
   off the inodes, nodes and dentry blocks it makes dirty, as the core
   makes them, never listed beside the step. A read, a rename of the file
   itself and a setattr of its mode or times leave its version. A make

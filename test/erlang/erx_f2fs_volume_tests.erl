@@ -1368,6 +1368,42 @@ a_moved_directorys_version_follows_its_parent_entry_test() ->
     ?assertEqual([], [Old || {Old, New} <- lists:zip(Before, After), Old =:= New]),
     stop(Volume).
 
+%% A volume keeps the versions of at most f2fs_versions_max files apart from
+%% its mount's: writing as many files as that, after the makes that change
+%% only their directory, empties what it keeps at the last write, and
+%% through it every write still gives the file it changed a version above
+%% any it had, as files no step since changed take one too ("Nodes and
+%% identity").
+a_volumes_kept_versions_stay_bounded_test_() ->
+    {timeout, 600,
+     fun() ->
+             ok = erx_fs_version:init(),
+             {Volume, _Device} = start_on(fresh(), read_write),
+             Root = root_of(Volume),
+             Kept = fun() -> #{versions := {_Stamp, Changed}} = sys:get_state(Volume), map_size(Changed) end,
+             Files = [file(Volume, Root, <<"f", (integer_to_binary(I))/binary>>)
+                      || I <- lists:seq(1, ?ERX_F2FS_VERSIONS_MAX)],
+             ?assertEqual(1, Kept()),
+             Made = data_version(Volume, Root),
+             Written = [begin
+                            Before = data_version(Volume, F),
+                            ?assertEqual({ok, 1, 0}, erx_f2fs:write(Handle, 0, <<"x">>, Volume)),
+                            After = data_version(Volume, F),
+                            ?assert(After > Before),
+                            {After, Kept()}
+                        end || {F, Handle} <- Files],
+             {[FirstWritten | _], Sizes} = lists:unzip(Written),
+             ?assertEqual(?ERX_F2FS_VERSIONS_MAX, lists:max(Sizes)),
+             ?assertEqual(0, lists:last(Sizes)),
+             [{First, FirstHandle} | _] = Files,
+             ?assert(data_version(Volume, Root) > Made),
+             Renewed = data_version(Volume, First),
+             ?assert(Renewed > FirstWritten),
+             ?assertEqual({ok, 1, 1}, erx_f2fs:write(FirstHandle, 1, <<"y">>, Volume)),
+             ?assert(data_version(Volume, First) > Renewed),
+             stop(Volume)
+     end}.
+
 %% A file the volume has not changed since its mount has the mount's
 %% version, a new file among them, even when its nid was a changed file's
 %% that was freed: the freed file's version leaves with its reap, and the

@@ -76,7 +76,9 @@ The volume keeps its files' versions ("Nodes and identity"): one value
 drawn from the domain's counter at the mount, which every file it has not
 changed takes, and a value drawn when a step is adopted for each file
 whose data, size or entries erx_f2fs_core answers the step changed, which
-the file keeps until its reap. A request reads them through its reader
+the file keeps until its reap; a step that would keep more than
+f2fs_versions_max files' values makes its value the one every file takes
+and keeps none apart. A request reads them through its reader
 (erx_f2fs_request:reader/2). A
 counter that can draw no more fails the mount, or refuses the step, eio.
 """.
@@ -289,9 +291,10 @@ reader(#{volume := Volume, versions := Versions}) ->
 
 %% The volume's file versions (docs/design-files.md, "Identity and
 %% version"), {Stamp, Changed}, read and built only by the four functions
-%% below: a file the volume has not changed since its mount has version
-%% Stamp, drawn from the domain's counter at the mount, before the volume
-%% meets any file; one it changed has the value drawn when the step that
+%% below: a file the volume has not changed since its mount, or since
+%% Changed was last emptied, has version Stamp, drawn from the domain's
+%% counter at the mount, before the volume meets any file, or when Changed
+%% was emptied; one it changed since has the value drawn when the step that
 %% changed it was adopted, kept in Changed by nid until the file is freed.
 %% A file that takes a freed file's nid starts at Stamp, as the freed file
 %% may have; its qid differs from the freed file's by the i_generation the
@@ -309,13 +312,23 @@ mount_versions() ->
 version_of({Stamp, Changed}) -> fun(Nid) -> maps:get(Nid, Changed, Stamp) end.
 
 %% Versions with one value drawn for Files, the files a step changed; a
-%% step that changed none draws nothing.
+%% step that changed none draws nothing. Changed holds at most
+%% f2fs_versions_max files: a step that would pass that makes its value
+%% the new Stamp and empties Changed, so every file's version changes,
+%% which only makes a client read again what it holds, and no value names
+%% two states of a file, as each is drawn once.
 drawn_for([], Versions) ->
     {ok, Versions};
 drawn_for(Files, {Stamp, Changed}) ->
     case drawn() of
-        {ok, Version} -> {ok, {Stamp, maps:merge(Changed, maps:from_keys(Files, Version))}};
-        {error, eio} -> {error, eio}
+        {ok, Version} ->
+            Kept = maps:merge(Changed, maps:from_keys(Files, Version)),
+            case map_size(Kept) > ?ERX_F2FS_VERSIONS_MAX of
+                true -> {ok, {Version, #{}}};
+                false -> {ok, {Stamp, Kept}}
+            end;
+        {error, eio} ->
+            {error, eio}
     end.
 
 %% Versions once file Ino is freed.
