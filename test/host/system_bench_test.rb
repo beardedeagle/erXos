@@ -188,8 +188,8 @@ class SystemBenchTest < Minitest::Test
     assert_raises(Erx::Error) { Erx::SystemBench.steps('blk', cpus: 4, boot_name: name) }
   end
 
-  # The typed set's accelerator is one fact (docs/design-bench.md, "the typed set under
-  # QEMU"): it chooses both the program's compiled run deadline and the laid run's
+  # The typed set's accelerator is one fact (docs/design-bench.md, "The program rows'
+  # tests", the row for the typed set under QEMU): it chooses both the program's compiled run deadline and the laid run's
   # deadline, so a TCG walk gets TCG's factor on both and the board's walk the native one.
   def test_the_typed_sets_accelerator_sets_both_run_deadlines
     platform = Erx::Platform.load(root: File.expand_path('../..', __dir__), name: 'raspi4b')
