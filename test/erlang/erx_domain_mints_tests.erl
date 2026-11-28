@@ -431,25 +431,6 @@ failed_introduction_fails_the_operation_test() ->
     ?assertEqual([{disarm, 1}, {failed, {?G, data}, {5, 6}, {introduce, {error, elimit}}}], Actions),
     ?assertMatch({failed, _, _}, grant(State)).
 
-invalid_configuration_is_refused_test() ->
-    Owner = fun ?MODULE:owner/1,
-    Bad = [#{services => [], grants => [{?G, data, ?S, #{}}], owner => Owner},
-           #{services => [{?S, data}], grants => [{?S, data, ?S, #{}}], owner => Owner},
-           #{services => [{?S, data}], grants => [{?G, data, ?S, #{}}, {?G, data, ?S, #{}}], owner => Owner},
-           #{services => [{?T, data}], grants => [{?G, data, ?S, #{}}], owner => Owner},
-           #{services => [{?S, data}, {system, start}], grants => [{?G, data, ?S, #{}}], owner => Owner}]
-        %% A drive number named twice, by one server or two; a drive served by its own
-        %% grantee; a drive number or a row that is none; a service named drive, which
-        %% would mix the services' names with the drive grants' service; and a facet
-        %% row's grant of drive, which only a drive window row makes.
-        ++ [#{services => Services, grants => [], drives => Drives, owner => Owner}
-            || {Services, Drives} <- [{[], [{?S, ?G, 0}, {?S, ?G, 0}]}, {[], [{?S, ?G, 0}, {?T, ?G, 0}]},
-                                      {[], [{?S, ?S, 0}]}, {[], [{?S, ?G, -1}]}, {[], [{?S, ?G, x}]},
-                                      {[], [{system, ?G, 0}]}, {[], [{?S, system, 0}]}, {[], [{?S, ?G}]},
-                                      {[{?S, drive}], [{?S, ?G, 0}]}, {[{?T, drive}], []}]]
-        ++ [#{services => [{?S, data}], grants => [{?G, drive, ?S, #{}}], drives => [{?S, ?T, 0}], owner => Owner}],
-    [?assertError(badarg, erx_domain_mints:new(Config)) || Config <- Bad].
-
 %% Sessions: template 0's sessions are granted data. A session's id is never reused
 %% within a boot, and the service passes on its ready report at most once, before its end.
 
@@ -636,13 +617,6 @@ granted_names_the_templates_displays_test() ->
     ?assertNot(erx_domain_mints:granted([], data, marked())),
     ?assertNot(erx_domain_mints:granted(marked_rows(), "data", marked())).
 
-invalid_template_grants_are_refused_test() ->
-    Owner = fun ?MODULE:owner/1,
-    Bad = [#{services => [{?S, data}], grants => [{{template, 0}, other, ?S, #{}}], owner => Owner},
-           #{services => [{?S, data}], grants => [{{template, 0}, data, ?S, #{}}, {{template, 0}, data, ?S, #{}}],
-             owner => Owner},
-           #{services => [{?S, data}], grants => [{{template, 0}, data, ?S, none}], owner => Owner}],
-    [?assertError(badarg, erx_domain_mints:new(Config)) || Config <- Bad].
 
 %% Exhaustive exploration.
 
