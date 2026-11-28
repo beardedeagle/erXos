@@ -361,8 +361,8 @@ case_revoke(void)
 		    erx_fiasco_task_join_until(spaces[slot], erx_fiasco_clock_ns() + WAIT_NS, &status) == ERX_OK &&
 		    status == REVOKE_STATUS;
 	}
-	passed = passed && erx_vm_release(ERX_CAP_SELF, signal_addr, PAGE) == ERX_OK && handle_close(mem) == ERX_OK &&
-	    handle_close(signal) == ERX_OK && erx_object_destroy(gate) == ERX_OK && handle_close(gate) == ERX_OK &&
+	passed = passed && erx_vm_release(ERX_CAP_SELF, signal_addr, PAGE) == ERX_OK && handle_close(mem) == ERX_ESTALE &&
+	    handle_close(signal) == ERX_OK && erx_object_destroy(gate) == ERX_OK && handle_close(gate) == ERX_ESTALE &&
 	    erx_fiasco_vm_free_pages() == before;
 	say_case("revoke", passed);
 }
@@ -431,7 +431,7 @@ case_gate_queue(void)
 	    erx_fiasco_task_join(first, &status) == ERX_OK && status == 7 &&
 	    erx_fiasco_task_join(third, &status) == ERX_OK && status == 8 &&
 	    erx_gate_bind(other, ERX_CAP_SELF_THREAD, 0) == ERX_ESTALE;
-	passed = passed && handle_close(other) == ERX_OK && handle_close(gate) == ERX_OK &&
+	passed = passed && handle_close(other) == ERX_ESTALE && handle_close(gate) == ERX_OK &&
 	    erx_fiasco_vm_free_pages() == before;
 	say_case("gate_queue", passed);
 }
@@ -663,7 +663,7 @@ case_budget_calls(void)
 	    erx_object_info(ERX_CAP_SELF, ERX_INFO_BUDGET, 0, &report, sizeof(report)) == ERX_OK && report.reported == 0 &&
 	    report.used != 0;
 	passed = passed && handle_close(budget) == ERX_OK && erx_object_destroy(carved) == ERX_ESTALE &&
-	    erx_object_destroy(mem) == ERX_ESTALE && handle_close(carved) == ERX_OK && handle_close(mem) == ERX_OK;
+	    erx_object_destroy(mem) == ERX_ESTALE && handle_close(carved) == ERX_ESTALE && handle_close(mem) == ERX_ESTALE;
 	say_case("budget_calls", passed && erx_fiasco_vm_free_pages() == before);
 }
 
@@ -704,10 +704,11 @@ case_budget_destroy(void)
 	    erx_object_destroy(shared) == ERX_ESTALE && erx_object_destroy(side) == ERX_ESTALE &&
 	    erx_object_destroy(link) == ERX_ESTALE && erx_object_destroy(deep) == ERX_ESTALE &&
 	    erx_object_destroy(deep_side) == ERX_ESTALE && erx_object_destroy(own) == ERX_ESTALE;
-	passed = passed && handle_close(space) == ERX_OK && handle_close(gate) == ERX_OK && handle_close(shared) == ERX_OK &&
-	    handle_close(side) == ERX_OK && handle_close(link) == ERX_OK &&
-	    handle_close(deep) == ERX_OK && handle_close(deep_side) == ERX_OK && handle_close(own) == ERX_OK &&
-	    handle_close(outer) == ERX_OK && erx_vm_release(ERX_CAP_SELF, signal_addr, PAGE) == ERX_OK &&
+	/* The destroys freed every entry naming what went, so each close finds none. */
+	passed = passed && handle_close(space) == ERX_ESTALE && handle_close(gate) == ERX_ESTALE &&
+	    handle_close(shared) == ERX_ESTALE && handle_close(side) == ERX_ESTALE && handle_close(link) == ERX_ESTALE &&
+	    handle_close(deep) == ERX_ESTALE && handle_close(deep_side) == ERX_ESTALE && handle_close(own) == ERX_ESTALE &&
+	    handle_close(outer) == ERX_ESTALE && erx_vm_release(ERX_CAP_SELF, signal_addr, PAGE) == ERX_OK &&
 	    handle_close(signal) == ERX_OK;
 	say_count("budget_free_pages", erx_fiasco_vm_free_pages());
 	say_case("budget_destroy", passed && erx_fiasco_vm_free_pages() == before);
@@ -962,7 +963,7 @@ case_budget_held(void)
 	}
 	passed = passed && erx_object_destroy(mem) == ERX_ESTALE && erx_object_destroy(space) == ERX_ESTALE &&
 	    !record_wait(erx_fiasco_clock_ns() + SETTLE_NS, &record, &label);
-	passed = handle_close(mem) == ERX_OK && handle_close(space) == ERX_OK && handle_close(gate) == ERX_OK && passed;
+	passed = handle_close(mem) == ERX_ESTALE && handle_close(space) == ERX_ESTALE && handle_close(gate) == ERX_OK && passed;
 	say_count("held_free_pages", erx_fiasco_vm_free_pages());
 	say_case("budget_held", passed && erx_fiasco_vm_free_pages() == before);
 }
@@ -1043,7 +1044,7 @@ case_copy(uint32_t first)
 	if (dst_addr != 0)
 		passed = erx_vm_release(ERX_CAP_SELF, dst_addr, size) == ERX_OK && passed;
 	passed = passed && erx_object_destroy(src) == ERX_OK && erx_mem_copy(dst, 0, src, 0, sizeof(uint64_t)) == ERX_ESTALE;
-	passed = (src == 0 || handle_close(src) == ERX_OK) && (dst == 0 || handle_close(dst) == ERX_OK) &&
+	passed = (src == 0 || handle_close(src) == ERX_ESTALE) && (dst == 0 || handle_close(dst) == ERX_OK) &&
 	    (slice == 0 || handle_close(slice) == ERX_OK) && passed;
 	say_case("copy", passed && erx_fiasco_vm_free_pages() == before);
 }
@@ -1323,7 +1324,7 @@ image_task_run(uint32_t entry, uint64_t budget, uint64_t argument)
 	if (!image_task_start(entry, budget, gate, 0, argument, &space) ||
 	    erx_fiasco_task_join_until(space, erx_fiasco_clock_ns() + WAIT_NS, &status) != ERX_OK)
 		status = INT64_MIN;
-	if (erx_object_destroy(gate) != ERX_OK || handle_close(gate) != ERX_OK)
+	if (erx_object_destroy(gate) != ERX_OK)
 		status = INT64_MIN;
 	return (status);
 }
@@ -1350,7 +1351,7 @@ case_image_shared(uint32_t entry)
 	erx_fault_t record;
 	bool passed = erx_budget_create(ERX_CAP_SELF, ERX_BUDGET_WALL, 64, 64, &budget) == ERX_OK &&
 	    image_task_run(entry, budget, MODE_DATA) == 0 && erx_object_destroy(budget) == ERX_OK &&
-	    handle_close(budget) == ERX_OK && erx_gate_create(0, &quiet) == ERX_OK;
+	    erx_gate_create(0, &quiet) == ERX_OK;
 
 	steady = erx_fiasco_vm_free_pages();
 	before = steady;
@@ -1377,11 +1378,11 @@ case_image_shared(uint32_t entry)
 	    record_wait(erx_fiasco_clock_ns() + WAIT_NS, &record, &label) &&
 	    exit_record_is(&record, IMAGE_LABEL, label, IMAGE_STATUS) &&
 	    erx_fiasco_task_join_until(writer, erx_fiasco_clock_ns() + WAIT_NS, &status) == ERX_OK &&
-	    status == IMAGE_STATUS && erx_object_destroy(gate) == ERX_OK && handle_close(gate) == ERX_OK;
+	    status == IMAGE_STATUS && erx_object_destroy(gate) == ERX_OK;
 	code_after = passed ? image_task_run(entry, ERX_CAP_SELF, MODE_CODE_READ) : INT64_MIN;
 	passed = passed && code_after == code_before && erx_fiasco_vm_free_pages() == steady;
 	if (quiet != ERX_CAP_NULL)
-		passed = erx_object_destroy(quiet) == ERX_OK && handle_close(quiet) == ERX_OK && passed;
+		passed = erx_object_destroy(quiet) == ERX_OK && passed;
 	say_case("image_shared", passed);
 }
 

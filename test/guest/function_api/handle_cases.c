@@ -66,11 +66,14 @@ function_api_case_generations(void)
 	    erx_mem_create(0, 2 * PAGE, 0, &next) != ERX_OK)
 		return (false);
 	return (map_two_pages(first) == ERX_ESTALE && map_two_pages(aged) == ERX_ESTALE &&
-	    handle_close(first) == ERX_OK && handle_close(aged) == ERX_OK && erx_object_destroy(next) == ERX_OK &&
-	    handle_close(next) == ERX_OK);
+	    handle_close(first) == ERX_ESTALE && handle_close(aged) == ERX_ESTALE && erx_object_destroy(next) == ERX_OK &&
+	    handle_close(next) == ERX_ESTALE);
 }
 
-/* A handle to a destroyed object is ERX_ESTALE, and stays so once its record holds a new object. */
+/*
+ * A handle to a destroyed object is ERX_ESTALE, its entry freed by the destroy, so a close
+ * of it is ERX_ESTALE too; and it stays so once its record holds a new object.
+ */
 bool
 function_api_case_stale_handle(void)
 {
@@ -84,8 +87,8 @@ function_api_case_stale_handle(void)
 	if (erx_mem_create(0, 2 * PAGE, 0, &successor) != ERX_OK)
 		return (false);
 	return (map_two_pages(gone) == ERX_ESTALE && erx_object_destroy(gone) == ERX_ESTALE &&
-	    handle_close(gone) == ERX_OK && handle_close(gone) == ERX_ESTALE && erx_object_destroy(gone) == ERX_ESTALE &&
-	    erx_object_destroy(successor) == ERX_OK && handle_close(successor) == ERX_OK);
+	    handle_close(gone) == ERX_ESTALE && erx_object_destroy(successor) == ERX_OK &&
+	    handle_close(successor) == ERX_ESTALE);
 }
 
 /*
@@ -129,5 +132,5 @@ function_api_case_dup_and_close(void)
 	held = erx_vm_free_pages();
 	return (erx_object_destroy(mapped) == ERX_OK && erx_vm_free_pages() == held + cost &&
 	    erx_vm_map(ERX_CAP_SELF, addr, PAGE, mapped, 0, ERX_PROT_RW) == ERX_ESTALE &&
-	    erx_vm_release(ERX_CAP_SELF, addr, PAGE) == ERX_OK && handle_close(mapped) == ERX_OK);
+	    erx_vm_release(ERX_CAP_SELF, addr, PAGE) == ERX_OK && handle_close(mapped) == ERX_ESTALE);
 }

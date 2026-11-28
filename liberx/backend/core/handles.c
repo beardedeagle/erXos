@@ -74,10 +74,11 @@ erx_backend_object_take(erx_backend_grow_table_t *objects, uint32_t kind, uint32
 	return (ERX_OK);
 }
 
-void
+bool
 erx_backend_object_free(erx_backend_grow_table_t *objects, uint32_t index)
 {
 	erx_backend_object_t *const record = erx_backend_object_at(objects, index);
+	const bool held = record->handles != 0;
 
 	record->handles = 0;
 	record->mappings = 0;
@@ -85,10 +86,11 @@ erx_backend_object_free(erx_backend_grow_table_t *objects, uint32_t index)
 	record->kept = 0;
 	if (record->generation == UINT32_MAX) {
 		record->kind = ERX_BACKEND_OBJECT_RETIRED;
-		return;
+		return (held);
 	}
 	record->generation++;
 	record->kind = ERX_BACKEND_OBJECT_FREE;
+	return (held);
 }
 
 void
@@ -208,6 +210,19 @@ erx_backend_handles_close_all(erx_backend_grow_table_t *objects, erx_backend_han
 		entry_close(objects, handles, number, &freed, &index);
 		if (freed)
 			unheld(index);
+	}
+}
+
+void
+erx_backend_handles_reap(erx_backend_grow_table_t *objects, erx_backend_handles_t *handles)
+{
+	for (uint32_t number = 1; number <= entries_usable(handles); number++) {
+		const erx_backend_handle_entry_t *const entry = entry_slot(handles, number - 1);
+		uint32_t index;
+		bool freed;
+
+		if (entry->object != 0 && !entry_live(objects, entry))
+			entry_close(objects, handles, number, &freed, &index);
 	}
 }
 

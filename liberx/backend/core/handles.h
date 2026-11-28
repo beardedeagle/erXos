@@ -25,10 +25,12 @@
  * Two generations, each advanced by the one free that changes it. A close advances the
  * entry's, so the value its holder had names nothing from then on; a record's free
  * advances the record's, so an entry made for the object that went names nothing
- * either, until its holder closes it. An entry or a record that reaches the last value
- * of its generation retires at its free and is never taken again, so no generation
- * wraps back to a value a holder may still keep. Free entries are taken first in,
- * first out, and a table grows by a page only when none is free.
+ * either; the reap frees such an entry in whichever table holds it, as K25 of
+ * docs/design-kernel.md has a deletion clear every slot naming the object. An entry or
+ * a record that reaches the last value of its generation retires at its free and is
+ * never taken again, so no generation wraps back to a value a holder may still keep.
+ * Free entries are taken first in, first out, and a table grows by a page only when
+ * none is free.
  *
  * Every use of a handle goes through erx_backend_handle_find, or erx_backend_handle_close
  * for the holder's own entry, and so through the one lookup: the entry's number within
@@ -109,9 +111,10 @@ int	erx_backend_object_take(erx_backend_grow_table_t *objects, uint32_t kind, ui
 
 /*
  * Frees a live record: every entry naming it is stale from now on. A record at its
- * last generation is retired and never taken again.
+ * last generation is retired and never taken again. Returns whether any entry still
+ * named it, so that the caller reaps (erx_backend_handles_reap).
  */
-void	erx_backend_object_free(erx_backend_grow_table_t *objects, uint32_t index);
+bool	erx_backend_object_free(erx_backend_grow_table_t *objects, uint32_t index);
 
 /*
  * Returns a record no entry has ever named, as a create that failed leaves it, to free
@@ -177,6 +180,15 @@ int	erx_backend_handle_close(erx_backend_grow_table_t *objects, erx_backend_hand
  */
 void	erx_backend_handles_close_all(erx_backend_grow_table_t *objects, erx_backend_handles_t *,
 	    void (*unheld)(uint32_t index));
+
+/*
+ * Frees every entry in use whose object has gone, its record no longer live at the
+ * generation the entry was made for, in entry order. Each frees as a close frees it:
+ * its generation advanced and the entry at the free list's tail, or retired at its last
+ * generation. No record's holders change, since an entry whose object went holds none,
+ * whatever object its record holds now.
+ */
+void	erx_backend_handles_reap(erx_backend_grow_table_t *objects, erx_backend_handles_t *);
 
 /* Gives the table's pages back; its entries must all have been closed. */
 void	erx_backend_handles_clear(erx_backend_handles_t *);

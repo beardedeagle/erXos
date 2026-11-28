@@ -31,7 +31,7 @@ int	erx_fiasco_object_task_open(uint32_t task, uint32_t cap_limit) ERX_WARN_UNUS
 /*
  * A task's end, once its space is gone: closes every handle it held, and marks the
  * objects whose last handle that was and every object it created, wherever handles to
- * them remain, for erx_fiasco_object_drain to end; their handles then answer ERX_ESTALE.
+ * them remain, for erx_fiasco_object_drain to end, which frees every entry naming them.
  */
 void	erx_fiasco_object_task_close(uint32_t task);
 
@@ -61,14 +61,17 @@ int	erx_fiasco_object_find(uint32_t task, uint64_t handle, uint32_t kind, uint32
 
 /*
  * An object's end: its mappings go from every space, what it holds goes, then its
- * record, leaving every entry naming it stale.
+ * record, leaving every entry naming it stale for erx_fiasco_object_drain to free.
  */
 void	erx_fiasco_object_end(uint32_t index);
 
 /*
  * Ends the records a task's end left marked: what its handles' close freed and what it
- * created. The service runs it after each request, fault and teardown piece, before it
- * answers or receives, so no record ends inside a task's end.
+ * created; then, if an object that went had holders, frees every entry naming such an
+ * object in every task's table (erx_backend_handles_reap), as K25 of
+ * docs/design-kernel.md has a deletion clear every slot naming the object. The service
+ * runs it after each request, fault and teardown piece, before it answers or receives,
+ * so no record ends inside a task's end, and no holder sees an entry whose object went.
  */
 void	erx_fiasco_object_drain(void);
 
@@ -100,6 +103,9 @@ int	erx_fiasco_cap_pass_body(uint32_t task, uint32_t caller, const erx_fiasco_ca
  * erx_fiasco_test_object_age says; 0 for a task with no table.
  */
 uint32_t	erx_fiasco_object_handles_used(uint32_t task);
+
+/* How many entries every task's handle table has in use, together. */
+uint32_t	erx_fiasco_object_handles_used_all(void);
 
 #ifdef ERX_FIASCO_TEST_HOOKS
 /*

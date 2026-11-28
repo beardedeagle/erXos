@@ -261,8 +261,8 @@ the domain's task
   conveys the right to destroy.
 * **A destroyed object's handle names nothing.** Each entry records
   its object's generation, which a destroy advances, so every other
-  holder's entry answers `ERX_ESTALE` until closed, and never names
-  the object that takes the record next.
+  holder's entry answers `ERX_ESTALE` and is freed before the destroy
+  answers, and never names the object that takes the record next.
 * **Handles flow only down.** A holder passes a handle from its own
   table only into a space it created
   ([chapter 8](08-kernel-interface.md#845-why-handles-flow-only-down)),

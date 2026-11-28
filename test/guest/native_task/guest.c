@@ -185,8 +185,7 @@ case_write_refused(void)
 		result = erx_fiasco_task_join(space, &status);
 	counted = erx_fiasco_test_pool_slots_gone() && erx_fiasco_vm_free_pages() == before &&
 	    erx_fiasco_test_pool_free() == pairs;
-	if (gate != ERX_CAP_NULL && (erx_object_destroy(gate) != ERX_OK ||
-	    erx_cap_close((erx_cap_t){ .raw = gate }) != ERX_OK))
+	if (gate != ERX_CAP_NULL && erx_object_destroy(gate) != ERX_OK)
 		result = ERX_EINVAL;
 	say_status(status);
 	say_case("write_refused", result == ERX_OK && status == 0 && counted);

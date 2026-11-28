@@ -11,8 +11,8 @@ require_relative '../fixtures/generated_tree'
 
 # The object records and handle tables on the host: the driver test/fixtures/handles_driver.c
 # runs the fixed cases (a value used after its entry is taken again, an entry's retirement,
-# the reuse order, the limit and the pool, every refusal of the lookup, a close after the
-# object's destroy, a creator's handle to another task's thread in a table of 1000 entries), then replays every sequence of creates, dups, closes, destroys and the
+# the reuse order, the limit and the pool, every refusal of the lookup, the reap after the
+# object's destroy, a creator's handle to another task's thread in a table of 1000 entries), then replays every sequence of creates, dups, closes, destroys, reaps and the
 # aging hook up to a fixed depth against a model. Each mutant below seeds a bug the core could
 # have, and the driver must name it. liberx/backend/core/handles.c is the core under test.
 class HandlesTest < Minitest::Test
@@ -79,6 +79,13 @@ class HandlesTest < Minitest::Test
     ],
     'a keep ignored' => ["\treturn (record->handles == 0 && record->mappings == 0 && record->kept == 0);\n",
                        "\treturn (record->handles == 0 && record->mappings == 0);\n", 'a kept record went unreferenced'],
+    'a reap that never runs' => ["\t\tif (entry->object != 0 && !entry_live(objects, entry))\n", "\t\tif (entry == NULL)\n",
+                                 'a destroyed object\'s entry stayed taken'],
+    'a reap that does not advance the generation' => [
+      "\t\t\tentry_close(objects, handles, number, &freed, &index);\n",
+      "\t\t\t{ (void)freed; (void)index; entry_slot(handles, number - 1)->object = 0; entry_append(handles, number); }\n",
+      'a reaped entry\'s old value names the new object'
+    ],
     'a freed record taken while retired' => ["\twhile (found < capacity && erx_backend_object_at(objects, found)->kind != ERX_BACKEND_OBJECT_FREE)\n",
                                            "\twhile (found < capacity && erx_backend_object_at(objects, found)->kind > ERX_BACKEND_OBJECT_RETIRED)\n",
                                            'a handle answers otherwise than the model']

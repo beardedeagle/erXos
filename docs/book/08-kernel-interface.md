@@ -523,9 +523,10 @@ from the root's own mapping of that page. So one unmap of the root's
 page removes it from every other space at once
 (`erx_fiasco_vm_object_revoke` in `vm.c`). Then the root frees the
 record and bumps its generation. Every other holder's entry still names
-the record at the old generation, so it answers `ERX_ESTALE` until its
-holder closes it, and it never names whatever object takes the record
-next. Nobody had to find the holders, and none of them can reach the
+the record at the old generation, so it answers `ERX_ESTALE`, and
+before the destroy answers, one sweep of every task's table frees each
+entry whose record has moved on, so it never names whatever object takes
+the record next. Nobody had to find the holders, and none of them can reach the
 object again.
 
 An object also goes without a destroy: when its last handle and its
@@ -545,9 +546,10 @@ from then on, even after the entry is taken again for another object.
 Free entries are taken first in, first out, not lowest first as UNIX
 file descriptors are, and an entry whose generation reaches its last
 value, 2^40 - 1, retires and is never taken again, so no value comes
-back to name a new object. The close takes a holder off the record only
-when the record is still at the entry's generation, so closing a stale
-entry never costs the record's next object a holder.
+back to name a new object. Freeing an entry takes a holder off the record
+only when the record is still at the entry's generation, so the sweep
+that frees a destroyed object's entries never costs the record's next
+object a holder.
 
 So the use-after-close bug, a program using a value after closing it,
 fails with `ERX_ESTALE` in every service call instead of reaching
@@ -594,15 +596,16 @@ entry's index, one base past the per-thread slots plus the index, with
 Fiasco's read right alone, so the holder rings and acknowledges but
 never binds. An entry whose rights hold neither trigger nor ack gets
 no capability. A close empties the slot, and a destroy deletes the
-Fiasco object, which empties every holder's slot at once; the entry
-stays taken until its holder closes it, so the slot stays empty. The
+Fiasco object, which empties every holder's slot at once, and the sweep
+frees the entry, so the slot stays empty until a later entry takes that
+index. The
 ring and the ack (`erx_irq_trigger` and `erx_irq_ack` in
 `service_stubs.c`) compute the slot from the handle's number and
 invoke it, with no request to the root, and an empty slot answers
 `ERX_ESTALE`. In the root the same window of slots comes first, and
 its gate, its interrupt objects and each task's run lie past it, in
 one layout derived at build time (`root_layout.h`). Only a direct use after
-a close is unchecked, because Fiasco checks the slot alone.
+a close or a destroy is unchecked, because Fiasco checks the slot alone.
 
 ### 8.4.5 Why handles flow only down
 
@@ -620,12 +623,13 @@ stateDiagram-v2
   Mapped --> Passed: unmap
   Passed --> Stale: creator destroys the object
   Passed --> Free: holder closes its handle
-  Stale --> Free: holder closes its handle
+  Stale --> Free: the root frees it before the destroy answers
   Free --> Held: the entry is reused, under a new generation
 ```
 
 *Figure 8.3. A handle's life in one holder's table. A destroy by the
-creator makes every holder's entry stale at once. A close frees the
+creator makes every holder's entry stale at once, and the root frees
+every such entry before it answers. A close frees the
 entry and advances its generation, so when a later object takes it,
 the old value still answers `ERX_ESTALE` (section 8.4.3).*
 

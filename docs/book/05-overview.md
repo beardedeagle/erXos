@@ -210,8 +210,8 @@ handle table for that domain. Its entry names an object, such as an
 address space, a thread or a device's interrupt, and records the
 object's **generation**, a count that grows each time the root
 service frees an object's record. So when an object is destroyed,
-every handle to it answers `ERX_ESTALE` until it is closed, and never
-names whatever object comes next. The handle's value also carries
+every handle to it answers `ERX_ESTALE`, its entry freed in whichever
+table holds it, and never names whatever object comes next. The handle's value also carries
 its entry's own generation, which a close advances, so a program that
 uses a number after its own close gets `ERX_ESTALE` too, even once the
 entry, reused first in, first out, names another object. Each entry

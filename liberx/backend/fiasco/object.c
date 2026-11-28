@@ -56,6 +56,8 @@ static erx_backend_grow_table_t object_records;
 static erx_backend_grow_table_t object_tables;
 /* Whether a record may be marked to end, so the drain has work. */
 static bool object_marked;
+/* Whether an object with holders went, so the drain has entries to free. */
+static bool object_reap;
 
 const char *
 erx_fiasco_object_init(void)
@@ -106,7 +108,9 @@ erx_fiasco_object_task_close(uint32_t task)
  * mark more records, so the drain sweeps again until a sweep starts from no mark; each
  * task ends once, so the sweeps are bounded. A sweep's own end may take a marked record
  * first, and a freed record carries no mark. A group still marked when its home has
- * threads goes with that home, as at a last close (object_unheld).
+ * threads goes with that home, as at a last close (object_unheld). Then every entry
+ * naming an object that went is freed, in every table; a freed entry takes no holder off
+ * any record, so the reap ends nothing and runs once.
  */
 void
 erx_fiasco_object_drain(void)
@@ -122,6 +126,11 @@ erx_fiasco_object_drain(void)
 			object_unheld(index);
 		}
 	}
+	if (!object_reap)
+		return;
+	object_reap = false;
+	for (uint32_t task = 0; task < erx_backend_grow_table_capacity(&object_tables); task++)
+		erx_backend_handles_reap(&object_records, object_handles_of(task));
 }
 
 int
@@ -170,6 +179,16 @@ erx_fiasco_object_handles_used(uint32_t task)
 	const erx_backend_handles_t *const handles = object_handles_of(task);
 
 	return (handles != NULL ? erx_backend_handles_used(handles) : 0);
+}
+
+uint32_t
+erx_fiasco_object_handles_used_all(void)
+{
+	uint32_t used = 0;
+
+	for (uint32_t task = 0; task < erx_backend_grow_table_capacity(&object_tables); task++)
+		used += erx_backend_handles_used(object_handles_of(task));
+	return (used);
 }
 
 /* The lookup with no right needed: no call names the right it needs. */
@@ -479,7 +498,8 @@ erx_fiasco_object_end(uint32_t index)
 		record->mappings = 0;
 	}
 	object_release(index);
-	erx_backend_object_free(&object_records, index);
+	if (erx_backend_object_free(&object_records, index))
+		object_reap = true;
 }
 
 #ifdef ERX_FIASCO_TEST_HOOKS

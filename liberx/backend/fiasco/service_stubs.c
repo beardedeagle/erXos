@@ -660,7 +660,8 @@ erx_irq_bind(uint64_t irq, uint64_t group, uint64_t label)
  * slot the handle's number fixes, and make no request (docs/design-fiasco.md, "Handles").
  * Number 0 names no entry, and an empty slot is a closed, destroyed or never-placed entry's,
  * which Fiasco refuses: both are ERX_ESTALE. The generation is not checked here, so a value
- * whose entry was closed and taken again reaches the new entry's object (FD1).
+ * whose entry was closed, or freed by its object's destroy, and taken again reaches the new
+ * entry's object (FD1).
  */
 static l4_cap_idx_t
 irq_slot(uint64_t irq)

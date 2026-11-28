@@ -2156,7 +2156,7 @@ code_value_give(uint32_t id, uint64_t value)
  * A drop whose destroy the backend refuses: row's first value is swapped
  * for a handle the root holds to a page it has already destroyed, which the
  * backend answers ERX_ESTALE. The drop answers the refusal and keeps the
- * row; the live value is put back and the stale handle closed.
+ * row; the live value is put back, and the destroy has freed the stale handle's entry.
  */
 static bool
 code_drop_refused(uint32_t id, erx_dom_code_t *row)
@@ -2170,14 +2170,12 @@ code_drop_refused(uint32_t id, erx_dom_code_t *row)
 		return (false);
 	status = erx_cap_dup(gone, &stale);
 	(void)erx_object_destroy(gone);
-	(void)erx_cap_close((erx_cap_t){ .raw = gone });
 	if (status != ERX_OK)
 		return (false);
 	row->objects[0] = stale;
 	status = erx_dom_lib_code_drop(&lib, id, 1);
 	kept = row->objects[0] == stale;
 	row->objects[0] = live;
-	(void)erx_cap_close((erx_cap_t){ .raw = stale });
 	say_count("code_drop_refused", (uint64_t)status);
 	return (status == ERX_ESTALE && kept);
 }
@@ -2307,7 +2305,9 @@ waiters_end(const uint32_t *ids, const uint32_t *system)
  * system connection's; a self-connection is refused, and a disconnect frees
  * the row once; a second connection takes the next labels and no page. Then a connect refused at each step in
  * turn, before the step and once it has made its object, is undone with the
- * pool, the handles and the rows as they were. Last, the domains end, and
+ * pool, the rows and the handles as they were, in every table: the destroys of
+ * the undo free the entries a refused connect's installs left in a party's
+ * table, which the party never learns. Last, the domains end, and
  * the pool and the handles are those of before the case.
  */
 static void
@@ -2318,7 +2318,7 @@ case_link(uint32_t program)
 	erx_dom_linked_t linked = { 0 };
 	uint32_t ids[2], system[2], steps = 0;
 	uint64_t pages, warm;
-	uint32_t handles, rows;
+	uint32_t handles, all, rows;
 	bool passed;
 
 	/* Two domains alive at once grow the service's task tables first, which they keep; not counted. */
@@ -2368,6 +2368,7 @@ case_link(uint32_t program)
 
 	pages = erx_fiasco_vm_free_pages();
 	handles = handles_used();
+	all = erx_fiasco_object_handles_used_all();
 	rows = rows_used();
 	for (uint32_t step = 0; passed && step < 2 * ERX_DOM_LINK_STEPS; step++) {
 		lib.fail_step = step / 2;
@@ -2376,7 +2377,7 @@ case_link(uint32_t program)
 		passed = erx_dom_lib_connect(&lib, ids[0], ids[1], ERX_LANE_MIN, ERX_LANE_MIN, 2 * ERX_PAGE_SIZE,
 		    ids[1], &linked) == ERX_ENOMEM &&
 		    lib.failed_at == step / 2 && erx_fiasco_vm_free_pages() == pages && handles_used() == handles &&
-		    rows_used() == rows;
+		    erx_fiasco_object_handles_used_all() == all && rows_used() == rows;
 		steps = passed ? step + 1 : step;
 	}
 	lib.fail_step = UINT32_MAX;

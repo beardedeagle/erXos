@@ -904,32 +904,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `erx_vm_free_pages` reports 0 while commits through the service still succeed, an
   invented count that `api.h`'s exact contract does not allow; it should answer
   `ERX_ENOTSUP` (the call needs a status return) or the domain budget's room.
-* [High] Fiasco backend, `liberx/backend/fiasco/object.c` and `liberx/backend/core/handles.h`
-  (residual of K25): a destroyed object's entries in other tables stay taken until their
-  holder closes them, and a party closes only the entries a delivered `connection_up` named
-  to it. Two authorized paths leave entries no one will close. (1) A connect whose plan
-  installs A's three lane handles (`erx_dom_grants`, `liberx/system/dom_core.c`) and is then
-  refused at B's install, B's table being full, is undone by destroying the connection's
-  budgets (`erx_dom_lib_connect`, `set_undo` in `liberx/system/dom_apply.c`), which leaves
-  A's entries taken, and A is never told: its three, or with a pixel area B reads, its
-  four and B's three when B's area install is the one refused; each repeated
-  introduction while B stays full takes as many more. (2) A connection installed into A
-  whose `connection_up` still waits in the domain service, for A's answer to an earlier
-  record of that peer name or for A's init to report ready, and whose peer then ends, is
-  torn down with A `untold` (`erx_domain_links.erl`, `start_closing`), so A never learns
-  the three or four values; each restart of such a peer takes more of A's
-  table. Both exhaust a domain's handle table through operations another domain causes.
-  erXos's kernel clears every slot at the delete, so neither exists there; on Fiasco the
-  entry stays taken on purpose, so that a holder's ring through a deleted bell's handle
-  reaches no IRQ the root places at its slot later (design-fiasco.md, "Handles", FD1). The
-  fix is a decision: clear entries at the delete in the Fiasco backend as K25 does, or let
-  the domain library withdraw what it installed in a party until that party's
-  `connection_up` is delivered, with `erx_cap_pass` from a space it created into its own
-  (design-kernel.md, "Passes between two tables"), which design-fiasco.md's
-  [Passing a handle](design-fiasco.md#passing-a-handle) leaves out for want of a consumer.
-  The library's own close after a destroy relies on the Fiasco backend's stale entries:
-  under K25 that close names a freed slot, so the Phase 2 library must not close what a
-  delete already cleared.
+* [Low] Domain library, `liberx/system/dom_apply.c` (`set_undo`, `set_close_under` and the
+  other closes that follow an `erx_object_destroy`): the destroy already freed every entry
+  naming what went, in every table (K25; on Fiasco the root's reap), so each such close
+  answers `ERX_ESTALE` and does nothing. Delete those closes, so the library never closes
+  what a delete cleared.
 * [Low] liberx Fiasco backend, `liberx/backend/fiasco/service_task.c` (around line 354): `erlang:halt/1`
   with a slogan in the system domain writes no crash record, since the root task's own stop takes the end
   path with no fault; [design-system.md](design-system.md) "The crash record" gives a halt the cause

@@ -191,7 +191,7 @@ on a laptop before it defines the process. Do the same.
 
 | Before | After |
 | --- | --- |
-| Stale-reference safety is guaranteed via generation-tagged handle resolution. | A domain names a kernel object by a handle, a small number. When the object is destroyed, every handle to it answers `ERX_ESTALE` until its holder closes it. It never names whatever object comes next. |
+| Stale-reference safety is guaranteed via generation-tagged handle resolution. | A domain names a kernel object by a handle, a small number. When the object is destroyed, every handle to it answers `ERX_ESTALE`, and its entry is freed in whichever table holds it. It never names whatever object comes next. |
 
 **Explain before use: background boxes.** When a chapter needs an idea
 from outside erXos (virtual memory, a capability, an Erlang link,

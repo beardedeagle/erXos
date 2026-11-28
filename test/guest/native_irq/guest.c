@@ -25,6 +25,7 @@
 #include "liberx/backend/fiasco/group.h"
 #include "liberx/backend/fiasco/launcher.h"
 #include "liberx/backend/fiasco/log.h"
+#include "liberx/backend/fiasco/object.h"
 #include "liberx/backend/fiasco/park.h"
 #include "liberx/backend/fiasco/root_layout.h"
 #include "liberx/backend/fiasco/root_open.h"
@@ -480,39 +481,50 @@ case_closed_handle(void)
 }
 
 /*
- * The destroyed handle (docs/design-fiasco.md, "The release's cases"): after the creator's
- * destroy, a holder's ring and its service call both answer ERX_ESTALE. Its entry stays
- * taken until its own close, so no new entry takes its number and its slot stays empty
- * however many entries are made after.
+ * The destroyed handle (docs/design-fiasco.md, "The release's cases"): the creator's destroy
+ * frees every entry naming the doorbell, the holder's copy included, before it answers, as
+ * K25 has a deletion clear every slot naming the object. The root's table counts neither
+ * entry after it; the copy's ring finds its slot empty and its service call finds no entry,
+ * and a close of either value finds none, each ERX_ESTALE. When a new doorbell's copy takes
+ * the copy's entry again it holds a new generation, so the old value's service call is still
+ * ERX_ESTALE; its ring would now reach the new doorbell, which FD1 accepts.
  */
 static void
 case_destroyed_handle(void)
 {
 	static uint64_t dups[DESTROYED_DUPS];
+	const uint32_t before = erx_fiasco_object_handles_used(ERX_FIASCO_TASK_ROOT);
 	uint64_t made, copy, other;
+	uint64_t again;
+	uint32_t taken;
 
 	if (erx_irq_create(0, 0, ERX_IRQ_SOFT, 0, &made, NULL) != ERX_OK || erx_cap_dup(made, &copy) != ERX_OK)
 		fail("erx: irq: the doorbell and its copy were not made FAILED\n");
 	if (erx_object_destroy(made) != ERX_OK)
 		fail("erx: irq: the doorbell was not destroyed FAILED\n");
-	if (erx_irq_trigger(copy) != ERX_ESTALE || erx_irq_bind(copy, ERX_CAP_SELF, LABEL_OTHER) != ERX_ESTALE)
+	if (erx_fiasco_object_handles_used(ERX_FIASCO_TASK_ROOT) != before)
+		fail("erx: irq: a destroyed doorbell's entries stayed taken FAILED\n");
+	if (erx_irq_trigger(copy) != ERX_ESTALE || erx_irq_bind(copy, ERX_CAP_SELF, LABEL_OTHER) != ERX_ESTALE ||
+	    erx_cap_close((erx_cap_t){ .raw = copy }) != ERX_ESTALE || erx_cap_close((erx_cap_t){ .raw = made }) != ERX_ESTALE)
 		fail("erx: irq: a destroyed doorbell's holder reached it FAILED\n");
 	if (erx_irq_create(0, 0, ERX_IRQ_SOFT, 0, &other, NULL) != ERX_OK)
 		fail("erx: irq: no doorbell after the destroy FAILED\n");
-	for (uint32_t at = 0; at < DESTROYED_DUPS; at++) {
-		if (erx_cap_dup(other, &dups[at]) != ERX_OK)
+	/* The new doorbell's entry, or one of its copies', takes the copy's number again. */
+	again = other;
+	for (taken = 0; ERX_BACKEND_HANDLE_NUMBER(again) != ERX_BACKEND_HANDLE_NUMBER(copy) && taken < DESTROYED_DUPS; taken++) {
+		if (erx_cap_dup(other, &dups[taken]) != ERX_OK)
 			fail("erx: irq: the new doorbell was not duplicated FAILED\n");
-		if (ERX_BACKEND_HANDLE_NUMBER(dups[at]) == ERX_BACKEND_HANDLE_NUMBER(copy))
-			fail("erx: irq: a destroyed doorbell's entry was taken again FAILED\n");
+		again = dups[taken];
 	}
-	if (erx_irq_trigger(copy) != ERX_ESTALE)
-		fail("erx: irq: a destroyed doorbell's slot holds an object FAILED\n");
-	for (uint32_t at = 0; at < DESTROYED_DUPS; at++)
+	if (ERX_BACKEND_HANDLE_NUMBER(again) != ERX_BACKEND_HANDLE_NUMBER(copy) || again == copy)
+		fail("erx: irq: a destroyed doorbell's entry was not taken again at a new generation FAILED\n");
+	if (erx_irq_bind(copy, ERX_CAP_SELF, LABEL_OTHER) != ERX_ESTALE)
+		fail("erx: irq: a destroyed doorbell's value reached the new doorbell FAILED\n");
+	for (uint32_t at = 0; at < taken; at++)
 		if (erx_cap_close((erx_cap_t){ .raw = dups[at] }) != ERX_OK)
 			fail("erx: irq: a copy of the new doorbell was not closed FAILED\n");
-	if (erx_object_destroy(other) != ERX_OK || erx_cap_close((erx_cap_t){ .raw = other }) != ERX_OK ||
-	    erx_cap_close((erx_cap_t){ .raw = made }) != ERX_OK || erx_cap_close((erx_cap_t){ .raw = copy }) != ERX_OK)
-		fail("erx: irq: the destroyed doorbells' entries were not closed FAILED\n");
+	if (erx_object_destroy(other) != ERX_OK || erx_fiasco_object_handles_used(ERX_FIASCO_TASK_ROOT) != before)
+		fail("erx: irq: the new doorbell's entry outlived its destroy FAILED\n");
 	say("erx: irq: a destroyed handle answers stale\n");
 }
 
@@ -538,7 +550,7 @@ check_object_space(void)
 		fail("erx: irq: the largest window that fits was refused FAILED\n");
 	(void)erx_space_stop(space, 0);
 	(void)erx_fiasco_task_join(space, &ignored);
-	if (erx_object_destroy(gate) != ERX_OK || erx_cap_close((erx_cap_t){ .raw = gate }) != ERX_OK)
+	if (erx_object_destroy(gate) != ERX_OK)
 		fail("erx: irq: the space's fault gate did not go FAILED\n");
 	reason = erx_fiasco_test_object_space_probe(irq_soft);
 	if (reason != NULL)
@@ -666,8 +678,7 @@ holder_run(const uint64_t objects[HOLDER_HANDLES])
 		fail("erx: irq: the holder's first thread did not start FAILED\n");
 	if (erx_fiasco_task_join(task, &status) != ERX_OK)
 		fail("erx: irq: the holder was not joined FAILED\n");
-	/* The group went with its home, so the handle is stale; its close only frees the entry. */
-	(void)erx_cap_close((erx_cap_t){ .raw = group });
+	/* The group went with its home, which freed the handle's entry too. */
 	return (status);
 }
 
@@ -794,7 +805,7 @@ bind_objects(void)
 	if (erx_group_create(0, 0, &group) != ERX_OK)
 		fail("erx: irq: no group FAILED\n");
 	root_group = group;
-	/* A second group has no home, so nothing holds it but its handle, which its destroy leaves stale. */
+	/* A second group has no home, so nothing holds it but its handle, whose entry its destroy frees. */
 	if (erx_group_create(0, 0, &gone) != ERX_OK || erx_irq_bind(0, gone, 1) != ERX_ESTALE ||
 	    erx_object_destroy(gone) != ERX_OK)
 		fail("erx: irq: a second group was not a homeless record FAILED\n");

@@ -170,9 +170,10 @@ compares the two generations
 (`liberx/backend/core/handles.h`, `handles.c`).
 
 So when an object is destroyed, every handle to it, in every task,
-answers `ERX_ESTALE` ("stale": the object this handle named is gone)
-until its holder closes it. No holder needs to be told, so no holder
-can be missed. A record whose generation reaches its largest value is
+answers `ERX_ESTALE` ("stale": the object this handle named is gone),
+and before the destroy answers, the root frees every entry that named
+it, in every task's table, by one sweep that compares the same two
+generations. No holder needs to be told, so no holder can be missed. A record whose generation reaches its largest value is
 retired and never used again, so a stale handle never names a
 successor object. **Built.**
 

@@ -5,9 +5,10 @@
 
 /*
  * A host driver for liberx/backend/core/handles.c. It replays every sequence of
- * creates, dups, closes, destroys and one aging hook up to a fixed depth on a table of
+ * creates, dups, closes, destroys, reaps and one aging hook up to a fixed depth on a table of
  * three entries, and after each step checks every value the table ever handed out,
  * and some it never did, against a model: each object has a serial, a destroy ends it,
+ * a reap frees, in entry order, every entry whose object a destroy ended,
  * an entry's generation advances at each close and the entry retires at its last one,
  * free entries are taken first in, first out, and a value is good exactly while its
  * entry is in use at its generation and its object lives. The hook sets the lowest free
@@ -15,7 +16,7 @@
  * values, as the Fiasco backend's test hook does for records, so a sequence that reuses
  * either meets its retirement. Then the fixed cases: a value used after its entry is
  * taken again, an entry's retirement, the reuse order, the limit and the pool running
- * dry, every refusal of the lookup, and a close after the object's destroy. Prints
+ * dry, every refusal of the lookup, and the reap after a destroy. Prints
  * "ok: N checks" or fails with the case and what disagreed.
  */
 
@@ -42,6 +43,7 @@ typedef enum op {
 	OP_DUP,
 	OP_CLOSE,
 	OP_DESTROY,
+	OP_REAP,
 	OP_AGE
 } op_t;
 
@@ -322,6 +324,12 @@ apply(erx_backend_grow_table_t *objects, erx_backend_handles_t *handles, model_t
 			model->live[model->entry[step->number - 1] - 1] = false;
 		}
 		return;
+	case OP_REAP:
+		erx_backend_handles_reap(objects, handles);
+		for (number = 1; number <= LIMIT; number++)
+			if (model->entry[number - 1] != 0 && !model->live[model->entry[number - 1] - 1])
+				model_release(model, number);
+		return;
 	case OP_AGE:
 		age(objects, handles, model);
 		return;
@@ -359,6 +367,8 @@ explore(uint32_t depth)
 	path[depth] = (step_t){ .op = OP_CREATE };
 	explore(depth + 1);
 	path[depth] = (step_t){ .op = OP_AGE };
+	explore(depth + 1);
+	path[depth] = (step_t){ .op = OP_REAP };
 	explore(depth + 1);
 	for (size_t op = 0; op < sizeof(entry_ops) / sizeof(entry_ops[0]); op++)
 		for (uint32_t number = 1; number <= LIMIT; number++) {
@@ -632,34 +642,58 @@ case_refusals(void)
 }
 
 /*
- * A close of an entry whose object was destroyed, after the record is taken again for
- * a new object: the entry frees, and the new object keeps every holder.
+ * The reap after a destroy, with the destroyed object's record already taken again for
+ * a new object, as K25 has a deletion clear every slot naming the object: the creator's
+ * entry and another table's entry to the object that went are both freed, so neither
+ * table counts them and each old value answers ERX_ESTALE to a find and to a close; the
+ * new object keeps every holder; and the other table's freed entry, taken again, gives
+ * a value its old one does not equal.
  */
 static void
-case_close_after_destroy(void)
+case_reap_after_destroy(void)
 {
 	erx_backend_grow_table_t objects;
-	erx_backend_handles_t handles;
+	erx_backend_handles_t creator, other;
 	uint32_t index, again, found = UINT32_MAX;
-	uint64_t gone, kept;
+	uint64_t gone, theirs = 0, kept, kept_theirs = 0, fresh = 0;
 	bool freed = true;
-	int status;
 
-	open_tables(&objects, &handles, 4, "close_after_destroy");
-	gone = create(&objects, &handles, ERX_BACKEND_OBJECT_MEMORY, &index);
+	open_tables(&objects, &creator, 4, "reap_after_destroy");
+	erx_backend_handles_init(&other, 2, &source);
+	gone = create(&objects, &creator, ERX_BACKEND_OBJECT_MEMORY, &index);
+	check(erx_backend_handle_add(&objects, &other, index, RIGHTS, &theirs) == ERX_OK && theirs == value_of(1, 0),
+	    "the other table's add failed", theirs);
 	erx_backend_object_free(&objects, index);
-	kept = create(&objects, &handles, OTHER_KIND, &again);
+	kept = create(&objects, &creator, OTHER_KIND, &again);
 	check(again == index, "the record was not taken again", again);
-	check(erx_backend_handle_find(&objects, &handles, gone, ERX_BACKEND_OBJECT_ANY, 0, &found) == ERX_ESTALE,
+	check(erx_backend_handle_add(&objects, &other, again, RIGHTS, &kept_theirs) == ERX_OK &&
+	    kept_theirs == value_of(2, 0), "the other table's second add failed", kept_theirs);
+	check(erx_backend_handle_find(&objects, &other, theirs, ERX_BACKEND_OBJECT_ANY, 0, &found) == ERX_ESTALE,
 	    "a destroyed object's entry names the new one", found);
-	status = erx_backend_handle_close(&objects, &handles, gone, &freed, &found);
-	check(erx_backend_object_at(&objects, again)->handles == 1, "the new object lost a holder",
+	erx_backend_handles_reap(&objects, &creator);
+	erx_backend_handles_reap(&objects, &other);
+	check(erx_backend_handles_used(&creator) == 1 && erx_backend_handles_used(&other) == 1,
+	    "a destroyed object's entry stayed taken", erx_backend_handles_used(&other));
+	check(erx_backend_object_at(&objects, again)->handles == 2, "the new object lost a holder",
 	    erx_backend_object_at(&objects, again)->handles);
-	check(status == ERX_OK && !freed, "the stale entry's close misjudged the record", found);
-	check(erx_backend_handle_find(&objects, &handles, kept, OTHER_KIND, 0, &found) == ERX_OK && found == again,
-	    "the new object's handle went with the stale one", kept);
-	close_last(&objects, &handles, kept);
-	close_tables(&objects, &handles);
+	check(erx_backend_handle_find(&objects, &creator, gone, ERX_BACKEND_OBJECT_ANY, 0, &found) == ERX_ESTALE &&
+	    erx_backend_handle_find(&objects, &other, theirs, ERX_BACKEND_OBJECT_ANY, 0, &found) == ERX_ESTALE &&
+	    erx_backend_handle_close(&objects, &other, theirs, &freed, &found) == ERX_ESTALE,
+	    "a reaped entry's value answers otherwise than ERX_ESTALE", theirs);
+	check(erx_backend_handle_find(&objects, &other, kept_theirs, OTHER_KIND, 0, &found) == ERX_OK && found == again,
+	    "the new object's handle went with the reap", kept_theirs);
+	check(erx_backend_handle_close(&objects, &other, kept_theirs, &freed, &found) == ERX_OK && !freed,
+	    "a close of one of two handles failed", kept_theirs);
+	check(erx_backend_handle_add(&objects, &other, again, RIGHTS, &fresh) == ERX_OK, "the other table's add failed",
+	    fresh);
+	check(erx_backend_handle_find(&objects, &other, theirs, OTHER_KIND, 0, &found) == ERX_ESTALE,
+	    "a reaped entry's old value names the new object", found);
+	check(fresh == value_of(1, 1), "the reaped entry was not taken first", fresh);
+	check(erx_backend_handle_close(&objects, &other, fresh, &freed, &found) == ERX_OK && !freed,
+	    "a close of one of two handles failed", fresh);
+	erx_backend_handles_clear(&other);
+	close_last(&objects, &creator, kept);
+	close_tables(&objects, &creator);
 }
 
 /*
@@ -709,7 +743,7 @@ main(void)
 	case_retirement();
 	case_limits_and_pool();
 	case_refusals();
-	case_close_after_destroy();
+	case_reap_after_destroy();
 	case_thread_handle_names_no_entry();
 	current_case = "sequences";
 	explore(0);

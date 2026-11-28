@@ -163,7 +163,7 @@ protect_faults(void)
 	    bench_record_wait(erx_fiasco_clock_ns() + PATIENCE_NS, &record, &label) && label == FAULT_LABEL &&
 	    record.kind == ERX_FAULT_EXIT && record.status == FAULT_STATUS);
 	if (!ended || erx_fiasco_task_join_until(space, erx_fiasco_clock_ns() + PATIENCE_NS, &status) != ERX_OK ||
-	    status != record.status || erx_object_destroy(gate) != ERX_OK || handle_close(gate) != ERX_OK)
+	    status != record.status || erx_object_destroy(gate) != ERX_OK)
 		bench_fail("erx: bench: the disposable task did not end FAILED\n");
 	return (faulted);
 }

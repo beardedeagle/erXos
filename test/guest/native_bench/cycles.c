@@ -66,8 +66,7 @@ bench_cycles_probe(const erx_pack_view_t *pack)
 	    bench_record_wait(erx_fiasco_clock_ns() + PATIENCE_NS, &record, &label) && label == PROBE_LABEL &&
 	    record.kind == ERX_FAULT_EXIT && record.status == PROBE_STOPPED);
 	if (!ended || erx_fiasco_task_join_until(space, erx_fiasco_clock_ns() + PATIENCE_NS, &status) != ERX_OK ||
-	    status != record.status || erx_object_destroy(gate) != ERX_OK ||
-	    erx_cap_close((erx_cap_t){ .raw = gate }) != ERX_OK)
+	    status != record.status || erx_object_destroy(gate) != ERX_OK)
 		bench_fail("erx: bench: the cycle probe did not end FAILED\n");
 	return (probe_answer(&answer));
 }
