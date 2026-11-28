@@ -407,9 +407,10 @@ issued, a request has the whole bound, so a card or a guest briefly
 slower than the worst case fails nothing that can still be answered
 in time. The rule is one pure function pair, `erx_blk_request`'s
 `issue_by/2` and `answer_by/1`, which every transport calls with its
-own worst case. Virtio and USB, whose worst case is erXos's own 18 s
-and no specification's, also fail a request still incomplete 18 s
-after its issue, which the issue rule keeps within the 28 s.
+own worst case, and every transport fails an issued request still
+incomplete at `answer_by/1`, 28 s after its acceptance. On virtio and
+USB, whose worst case is erXos's own 18 s and no specification's, that
+worst case decides only how long a request may wait to be issued.
 
 On virtio and USB this is 10 s of waiting for every request. On the
 SD controller a request may wait as long as its own worst case leaves

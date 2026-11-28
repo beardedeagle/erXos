@@ -17,7 +17,7 @@ limit blk_call_timeout_ms u32 30000
 limit blk_answer_ms u32 28000
 # The worst case of every request on virtio-blk and USB, whose specifications bound no
 # device's time, and of a discard on every transport, so each waits at most
-# blk_answer_ms - blk_in_flight_ms, 10 s. virtio-blk and USB also fail a request still
-# not complete blk_in_flight_ms after its issue, which the issue rule keeps within
-# blk_answer_ms of its acceptance.
+# blk_answer_ms - blk_in_flight_ms, 10 s, before its issue. It sets only when a request may
+# still be issued: once issued, a request on these transports, as on every other, fails at
+# blk_answer_ms after its acceptance.
 limit blk_in_flight_ms u32 18000

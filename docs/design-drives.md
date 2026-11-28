@@ -504,7 +504,7 @@ checks at the head of its queue:
    admission is closed where commands are issued, so no race between
    senders passes it.
 2. **The issued requests finish.** A request already issued to the
-   device completes, or fails at its in-flight bound, before the issuing
+   device completes, or fails at its answer bound, before the issuing
    process takes anything queued behind the step; a failure at the bound
    ends the device process, and with it every window, as any such
    failure does.

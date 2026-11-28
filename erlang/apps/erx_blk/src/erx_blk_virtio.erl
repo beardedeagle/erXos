@@ -24,14 +24,14 @@
 %% failed: Detail is ioerr, unsupp, {status, N} or {length, N} from what the device wrote
 %% (erx_blk_request:decode/2), deadline for a request, never posted, still held behind the
 %% full queue once its worst case, blk_in_flight_ms for every request, would no longer end
-%% within blk_answer_ms of its acceptance, and broken or in_flight_bound
-%% for every request the process holds when the device breaks its queue or leaves a posted
-%% request incomplete blk_in_flight_ms after its post (abi/formats/blk.txt,
-%% docs/design-storage.md, "Data model"). Each held request carries the time it was
-%% accepted and each posted one the time it was posted, the deadlines are derived from
-%% those, and one timer wakes the process at the earliest of them.
+%% within blk_answer_ms of its acceptance, and broken or answer_bound for every request the
+%% process holds when the device breaks its queue or leaves a posted request incomplete
+%% blk_answer_ms after its acceptance (erx_blk_request:issue_by/2 and answer_by/1,
+%% abi/formats/blk.txt, docs/design-storage.md, "Data model"). Each request, held or
+%% posted, carries the time it was accepted, the deadlines are derived from it, and one
+%% timer wakes the process at the earliest of them.
 %%
-%% A broken queue or a missed in-flight bound ends the process with a shutdown, which, as
+%% A broken queue or a missed answer bound ends the process with a shutdown, which, as
 %% any end of the device process, ends erx_blk_sup and the storage domain; the domain's
 %% restart resets the device and mounts its file systems afresh. The process posts nothing
 %% after either, so no completion the device writes later reaches a new request: the new
@@ -61,17 +61,17 @@
 %% plain request set otherwise.
 -define(WANTED, (1 bsl ?ERX_VIRTIO_BLK_F_FLUSH)).
 -define(GENERATION_TRIES, 4).
-%% The transport contract's bounds (abi/formats/blk.txt), in milliseconds of the monotonic
-%% clock: every request's worst case is IN_FLIGHT_MS, since virtio bounds no device's time,
-%% and a posted one still incomplete IN_FLIGHT_MS after its post fails the device.
--define(IN_FLIGHT_MS, ?ERX_BLK_IN_FLIGHT_MS).
+%% Every request's worst case, in milliseconds of the monotonic clock (abi/formats/blk.txt),
+%% since virtio bounds no device's time: it sets how long a request may be held before it
+%% is posted. A posted one still incomplete at erx_blk_request:answer_by/1 fails the device.
+-define(WORST_MS, ?ERX_BLK_IN_FLIGHT_MS).
 
 -type op() :: {read, non_neg_integer(), pos_integer()} | {write, non_neg_integer(), binary()} | flush.
 -type ms() :: integer().
 
 %% dev, irq, queue, capacity and features are fixed once init/1 returns; tag is
 %% the next request's tag; pending maps each posted tag to its caller, what to decode and
-%% when it was posted; waiting holds the requests the full queue turned away, oldest
+%% when it was accepted; waiting holds the requests the full queue turned away, oldest
 %% first, each with when it was accepted; timer is the one wake-up, at the earliest
 %% deadline those times give (next_deadline/1), or none.
 -record(state, {dev, irq, queue, capacity :: non_neg_integer(), features :: non_neg_integer(),
@@ -163,7 +163,7 @@ handle_cast(_Other, State) ->
 %% lands after the drain fires the line again, then unmask the line before draining, for
 %% the same reason, and answer whatever the device returned. A delivery may be spurious, which drains nothing.
 %% The deadlines due now are acted on first, so a completion that arrives after its
-%% request's in-flight bound answers nothing and no held request is posted past it.
+%% request's answer bound answers nothing and no held request is posted past it.
 handle_info({erx_irq, Dev, ?IRQ_LINE}, State = #state{dev = Dev}) ->
     Status = erx_device:read(Dev, interrupt_status),
     ok = erx_device:write(Dev, interrupt_ack, Status band 3),
@@ -208,12 +208,12 @@ hold(From, Op, Accepted, State = #state{waiting = Waiting}) ->
         false -> {reply, {error, busy}, State}
     end.
 
-%% One post at Now, of a read, a write or a flush, through erx_blk_write, the one module
-%% that posts and so the one write path. A posted request waits in pending under its tag
-%% for its completion, with Now, from which its in-flight bound runs. A flush posted now
+%% One post, of a read, a write or a flush accepted at Accepted, through erx_blk_write, the
+%% one module that posts and so the one write path. A posted request waits in pending under
+%% its tag for its completion, with Accepted, from which its answer bound runs. A flush posted now
 %% covers every write answered before it, since a write is answered only once the device
 %% has completed it.
-post(From, Op, Now, State = #state{dev = Dev, queue = Queue, capacity = Capacity, tag = Tag, pending = Pending}) ->
+post(From, Op, Accepted, State = #state{dev = Dev, queue = Queue, capacity = Capacity, tag = Tag, pending = Pending}) ->
     {Posted, Request} =
         case Op of
             {read, Sector, Count} ->
@@ -225,7 +225,7 @@ post(From, Op, Now, State = #state{dev = Dev, queue = Queue, capacity = Capacity
         end,
     case Posted of
         ok -> {posted, State#state{tag = (Tag + 1) band 16#ffffffffffffffff,
-                                   pending = Pending#{Tag => {From, Request, Now}}}};
+                                   pending = Pending#{Tag => {From, Request, Accepted}}}};
         {error, full} -> full;
         {error, broken} -> broken;
         {error, Reason} -> {refused, Reason}
@@ -248,7 +248,7 @@ drain(State = #state{dev = Dev, queue = Queue}, Now) ->
 %% that names none is dropped.
 answer({Tag, Bytes}, State = #state{pending = Pending}) ->
     case maps:take(Tag, Pending) of
-        {{From, Request, _Posted}, Rest} ->
+        {{From, Request, _Accepted}, Rest} ->
             gen_server:reply(From, device(erx_blk_request:decode(Request, Bytes))),
             State#state{pending = Rest};
         error ->
@@ -261,8 +261,8 @@ answer({Tag, Bytes}, State = #state{pending = Pending}) ->
 device({error, Detail}) -> {error, {device, Detail}};
 device(Result) -> Result.
 
-%% The held requests, oldest first, posted at Now while the queue takes them; one past its
-%% wait limit is answered deadline instead, never posted.
+%% The held requests, oldest first, posted while the queue takes them; one past its wait
+%% limit at Now is answered deadline instead, never posted.
 resume(State = #state{waiting = Waiting}, Now) ->
     case queue:out(Waiting) of
         {empty, _} ->
@@ -273,12 +273,12 @@ resume(State = #state{waiting = Waiting}, Now) ->
                     gen_server:reply(From, {error, {device, deadline}}),
                     resume(State#state{waiting = Rest}, Now);
                 false ->
-                    resume_post(From, Op, Rest, State, Now)
+                    resume_post(From, Op, Accepted, Rest, State, Now)
             end
     end.
 
-resume_post(From, Op, Rest, State, Now) ->
-    case post(From, Op, Now, State#state{waiting = Rest}) of
+resume_post(From, Op, Accepted, Rest, State, Now) ->
+    case post(From, Op, Accepted, State#state{waiting = Rest}) of
         {posted, Next} ->
             resume(Next, Now);
         full ->
@@ -292,30 +292,31 @@ resume_post(From, Op, Rest, State, Now) ->
 
 %% A held request's wait limit, from the contract's issue rule and its worst case: the
 %% moment from which it is answered deadline, never posted.
-wait_limit(Accepted) -> erx_blk_request:issue_by(Accepted, ?IN_FLIGHT_MS).
+wait_limit(Accepted) -> erx_blk_request:issue_by(Accepted, ?WORST_MS).
 
 late(Accepted, Now) -> Now >= wait_limit(Accepted).
 
-%% The deadlines due at Now: a posted request past its in-flight bound fails the device;
+%% The deadlines due at Now: a posted request past its answer bound fails the device;
 %% otherwise the held requests past their wait limit are answered deadline.
 tick(State, Now) ->
     case due(State, Now) of
-        in_flight_bound ->
-            fail(in_flight_bound, [], State);
+        answer_bound ->
+            fail(answer_bound, [], State);
         {Late, Next} ->
             lists:foreach(fun(From) -> gen_server:reply(From, {error, {device, deadline}}) end, Late),
             {noreply, Next}
     end.
 
-%% What the deadlines decide at Now, without effects: in_flight_bound when a posted request
-%% has been in flight for the bound, else the callers of the held requests past their wait
+%% What the deadlines decide at Now, without effects: answer_bound when a posted request
+%% is past its answer bound, else the callers of the held requests past their wait
 %% limit and the state without them. The held requests are oldest first, so those past it
 %% are a prefix.
--spec due(#state{}, ms()) -> in_flight_bound | {[gen_server:from()], #state{}}.
+-spec due(#state{}, ms()) -> answer_bound | {[gen_server:from()], #state{}}.
 due(State = #state{pending = Pending, waiting = Waiting}, Now) ->
-    case lists:any(fun({_From, _Request, Posted}) -> Now - Posted >= ?IN_FLIGHT_MS end, maps:values(Pending)) of
+    case lists:any(fun({_From, _Request, Accepted}) -> Now >= erx_blk_request:answer_by(Accepted) end,
+                   maps:values(Pending)) of
         true ->
-            in_flight_bound;
+            answer_bound;
         false ->
             {Late, Held} = lists:splitwith(fun({_From, _Op, Accepted}) -> late(Accepted, Now) end,
                                            queue:to_list(Waiting)),
@@ -323,16 +324,16 @@ due(State = #state{pending = Pending, waiting = Waiting}, Now) ->
     end.
 
 %% The earliest deadline the state holds, as a monotonic time in milliseconds: each posted
-%% request's in-flight bound and the oldest held request's wait limit; infinity when it
+%% request's answer bound and the oldest held request's wait limit; infinity when it
 %% holds none.
 -spec next_deadline(#state{}) -> ms() | infinity.
 next_deadline(#state{pending = Pending, waiting = Waiting}) ->
-    InFlight = [Posted + ?IN_FLIGHT_MS || {_From, _Request, Posted} <- maps:values(Pending)],
+    Posted = [erx_blk_request:answer_by(Accepted) || {_From, _Request, Accepted} <- maps:values(Pending)],
     Held = case queue:peek(Waiting) of
                {value, {_From, _Op, Accepted}} -> [wait_limit(Accepted)];
                empty -> []
            end,
-    lists:min([infinity | InFlight ++ Held]).
+    lists:min([infinity | Posted ++ Held]).
 
 %% A callback's result with the timer set to the state's earliest deadline: kept when that
 %% deadline is the one it is set for, otherwise cancelled and set again.
@@ -356,12 +357,12 @@ cancel(none) -> ok;
 cancel({_Deadline, Ref}) -> erlang:cancel_timer(Ref, [{async, true}, {info, false}]).
 
 %% The device failed: it broke its queue, a completion it wrote not matching what was in
-%% flight, or left a posted request incomplete past its in-flight bound. Every request in
+%% flight, or left a posted request incomplete past its answer bound. Every request in
 %% flight or held, and the callers in Unqueued, whose requests the broken queue refused,
 %% are answered {device, Detail}, since none of their completions can be believed, and the
 %% process ends (moduledoc): the storage domain's restart resets the device.
 fail(Detail, Unqueued, State = #state{pending = Pending, waiting = Waiting}) ->
-    Callers = Unqueued ++ [From || {From, _Request, _Posted} <- maps:values(Pending)]
+    Callers = Unqueued ++ [From || {From, _Request, _Accepted} <- maps:values(Pending)]
         ++ [From || {From, _Op, _Accepted} <- queue:to_list(Waiting)],
     lists:foreach(fun(From) -> gen_server:reply(From, {error, {device, Detail}}) end, Callers),
     {Reason, Line} = ending(Detail),
@@ -369,7 +370,7 @@ fail(Detail, Unqueued, State = #state{pending = Pending, waiting = Waiting}) ->
     {stop, {shutdown, Reason}, State#state{pending = #{}, waiting = queue:new()}}.
 
 ending(broken) -> {broken_queue, "the device broke its queue"};
-ending(in_flight_bound) -> {in_flight_bound, "a request passed its in-flight bound"}.
+ending(answer_bound) -> {answer_bound, "a request passed its answer bound"}.
 
 now_ms() ->
     erlang:monotonic_time(millisecond).

@@ -32,7 +32,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
         which tells the grant as `erx_blk_usb` does. The decisions go into a pure module with the
         full, held and broken cases todo-drivers.md asks for, tested by name, and the restart
         handoff's row of design-drives.md's host tests runs over it. A hung device's end is bounded
-        only by the transport contract's in-flight bound, 18 s past issue, which ends the device
+        only by the transport contract's answer bound, 28 s past acceptance, which ends the device
         process and every window with it ([design-storage.md](design-storage.md#data-model)); virtio-blk
         keeps the same bound (`erx_blk_virtio`). The same bound bounds the held asks: they
         are those of holders that restarted during one end, each answered at the window's end.

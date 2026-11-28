@@ -3232,7 +3232,7 @@ operation's issue deadline, so the block contract's bound of 28 s from
 acceptance holds whatever the retries do
 ([design-storage.md](design-storage.md#data-model)). An attempt whose
 bulk transfer is still posted `usb_bot_attempt_ms` (8 s) after its CBW
-is cancelled at rung 1, which leaves time inside the 18 s issue deadline
+is cancelled at rung 1, which leaves time inside the 28 s answer bound
 for one more attempt after a wedge. The retried outcomes are the wire's:
 a stalled CBW or CSW that stays stalled, an invalid or not meaningful
 CSW, a phase error and an attempt past its bound; and the sense keys
@@ -3510,7 +3510,7 @@ reference, its capacity and whether it flushes.
 * **Gone**: a sense of NOT READY, for TEST UNIT READY's MEDIUM NOT
   PRESENT among others, any UNIT ATTENTION (the device's own word that
   its medium may have changed or it was reset), a sense that fails, an
-  issued request past its 18 s bound, the transport's end, the
+  issued request past its 28 s answer bound, the transport's end, the
   function's end or the device's detach.
 
 **The medium's lifetime reaches the engine.** Every request a medium's
@@ -3581,9 +3581,9 @@ costs them nothing.
 
 **Deadlines** are the BOT core's, one owner for every request: a request
 still queued 10 s after its acceptance is answered `{error, {device,
-deadline}}` and never sent; an issued request not complete 18 s after
-its issue, its bulk transfers, its REQUEST SENSE and any reset recovery
-included, ends its medium, and the engine's next command starts with
+deadline}}` and never sent; an issued request not complete 28 s after
+its acceptance (`erx_blk_request:answer_by/1`), its bulk transfers,
+its REQUEST SENSE and any reset recovery included, ends its medium, and the engine's next command starts with
 a reset recovery. Every event the core steps decides these bounds at
 its time first, as a tick at that time would, so an answer that comes
 past a bound advances nothing, in whatever order the function's
@@ -3720,7 +3720,7 @@ mounts, the same as if the medium had gone after the request.
 | a bulk transfer still posted 8 s after its attempt's CBW: a device that stopped answering | the BOT core, on its tick | the attempt | the transfer cancelled by `reset_pipe` on its pipe, then reset recovery and a retry as the row above |
 | a sense of MEDIUM ERROR, HARDWARE ERROR or ABORTED COMMAND | `erx_usb_bot_core` | the attempt | the command sent again, at most 4 times within the 18 s issue bound; with no retry left, the sense is the answer |
 | a second recovery of one operation, or a rung of the ladder (the cancel, or a step of reset recovery) that fails or is not answered in 5 s | the BOT core | the function, ending `{shutdown, {reset_port, Rung, Reason}}` with the rung in its log line and its engine's last 24 steps after it; every operation and medium of the function | the bus resets the device's port and starts the function again, carrying its functions' runs over to a fresh reference when the device comes back the same ([Reattach](#reattach)), within the function's restart bound as above |
-| an issued request past its 18 s bound | the BOT core, at the first event that finds the bound past, a tick or a late answer, before that event does anything else | the request, answered `{device, deadline}`; the medium; its windows end; queued requests of the medium answered `gone` | a transfer still posted is cancelled, then reset recovery readies the device before the next command; a rung already under way runs on; the medium is found again by TEST UNIT READY |
+| an issued request past its 28 s answer bound | the BOT core, at the first event that finds the bound past, a tick or a late answer, before that event does anything else | the request, answered `{device, deadline}`; the medium; its windows end; queued requests of the medium answered `gone` | a transfer still posted is cancelled, then reset recovery readies the device before the next command; a rung already under way runs on; the medium is found again by TEST UNIT READY |
 | a medium's transport ends | the function's monitor of it | the medium; its windows end; queued requests of the medium answered `gone`; an operation already issued runs on as any operation, but its command is never sent again, a retry being answered `gone`, and its answer reaches a caller that is gone, or the unit's course | the unit's readiness sequence finds the medium again under a fresh reference, at most once a poll period however often its transport ends; the function and its other units run on |
 | a medium removed or changed | TEST UNIT READY, UNIT ATTENTION, the detach | the medium; its window ends | the media domain ends the medium's volumes; the next medium mounts at the next walk ([design-drives.md](design-drives.md#failure-handling)) |
 | a medium that cannot flush | the readiness SYNCHRONIZE CACHE | nothing: its flushes answer `no_flush` | none; the media domain mounts its volumes read-only, with `the medium cannot flush` on its `sN_ro_reason` |

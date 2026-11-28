@@ -106,8 +106,9 @@ never `ok`.
 
 A request still queued once its worst case, blk_in_flight_ms (abi/formats/blk.txt) for
 every request, would no longer end within blk_answer_ms of its acceptance, 10 s after it,
-is answered `{error, {device, deadline}}` and never sent. One issued
-blk_in_flight_ms ago, its retries, sense and recovery included,
+is answered `{error, {device, deadline}}` and never sent. One issued and
+still not complete blk_answer_ms after its acceptance
+(erx_blk_request:answer_by/1), its retries, sense and recovery included,
 is answered the same in whatever phase, and ends its unit's medium; a
 rung under way runs on to ready the device. An attempt whose bulk
 transfer is still posted usb_bot_attempt_ms after its CBW, the sense's
@@ -217,10 +218,10 @@ end the function.
 -type entry() :: #{id := term(), medium := medium_ref() | none, request := request(), accepted := integer()}.
 
 %% The current operation: its request, whether its own command or its REQUEST SENSE is on
-%% the wire, when it was first issued, the retries sent, when the CBW on the wire was
+%% the wire, the retries sent, when the CBW on the wire was
 %% sent, whether it has been through recovery, the command's CBW tag and data length, and
 %% what its data phase moved.
--type op() :: #{entry := entry(), stage := command | sense, issued := integer(), retries := non_neg_integer(),
+-type op() :: #{entry := entry(), stage := command | sense, retries := non_neg_integer(),
                 attempt := integer(), recovered := boolean(), command := command(),
                 tag := non_neg_integer(), length := non_neg_integer(), moved := non_neg_integer(),
                 data := binary()}.
@@ -277,7 +278,7 @@ deadline(#{queue := Queue, op := Op, phase := Phase, until := Until}) ->
                  empty -> []
              end,
     Issued = case Op of
-                 #{issued := At} -> [At + ?ERX_BLK_IN_FLIGHT_MS];
+                 #{entry := #{accepted := Accepted}} -> [erx_blk_request:answer_by(Accepted)];
                  none -> []
              end,
     Attempt = case Op of
@@ -446,7 +447,7 @@ issue(Entry = #{id := Id, request := Request}, Now, State = #{quirks := Quirks, 
             Ready = State#{units := Units#{Lun := #{ref => Ref, flush => false}}},
             answer_next(Id, {ok, #{flush => false}}, Now, Ready);
         {_Request, _NoInquiry, _NoSyncCache} ->
-            send(#{entry => Entry, stage => command, issued => Now, retries => 0, recovered => false},
+            send(#{entry => Entry, stage => command, retries => 0, recovered => false},
                  command(Request), Now, State)
     end.
 
@@ -700,12 +701,16 @@ finish(Reply, Medium, Now, State = #{op := #{entry := #{id := Id, medium := Ref,
     {Next, NextActions} = next(Now, Ended),
     {Next, [{answer, Id, Reply} | EndActions] ++ NextActions}.
 
-%% An operation past its issue deadline is answered so, in whatever phase it is, and its
-%% medium ends; the phase is left to overdue/2.
-late(Now, State = #{op := #{issued := Issued, entry := #{id := Id, medium := Ref, request := Request}}})
-  when Now - Issued >= ?ERX_BLK_IN_FLIGHT_MS ->
-    {Ended, EndActions} = end_medium(lun(Request), Ref, State#{op := none}),
-    {Ended, [{answer, Id, {error, {device, deadline}}} | EndActions]};
+%% An operation past its answer bound is answered deadline, in whatever phase it is, and
+%% its medium ends; the phase is left to overdue/2.
+late(Now, State = #{op := #{entry := #{id := Id, medium := Ref, request := Request, accepted := Accepted}}}) ->
+    case Now >= erx_blk_request:answer_by(Accepted) of
+        true ->
+            {Ended, EndActions} = end_medium(lun(Request), Ref, State#{op := none}),
+            {Ended, [{answer, Id, {error, {device, deadline}}} | EndActions]};
+        false ->
+            {State, []}
+    end;
 late(_Now, State) ->
     {State, []}.
 

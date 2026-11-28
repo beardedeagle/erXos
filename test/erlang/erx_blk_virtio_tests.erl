@@ -3,13 +3,14 @@
 
 %% The virtio-blk device process's deadlines (docs/design-storage.md, "Data model": every
 %% request is answered within blk_answer_ms of its acceptance, held at most its wait limit
-%% and in flight at most its in-flight bound),
-%% over a virtio-blk device the test plays (test/erlang/stand_in/erx_device.erl): a device
-%% that takes a request and never completes it ends the process at the in-flight bound,
-%% with its caller answered; a request the full queue holds is answered at the wait limit
-%% without being posted; and a request the device completes drops its deadline. The runner
-%% (test/host/erx_blk_virtio_test.rb) compiles erx_blk_virtio with both bounds shortened
-%% and defines them here as SHORT_WAIT_LIMIT_MS and SHORT_IN_FLIGHT_MS, so a case waits a fraction of a second, not 28 s.
+%% and failed, if issued, at blk_answer_ms after its acceptance), over a virtio-blk device
+%% the test plays (test/erlang/stand_in/erx_device.erl): a device that takes a request and
+%% never completes it ends the process at the answer bound, with its caller answered; a
+%% request the full queue holds is answered at the wait limit without being posted; and a
+%% request the device completes drops its deadline. The runner
+%% (test/host/erx_blk_virtio_test.rb) compiles erx_blk_virtio and erx_blk_request with
+%% their bounds shortened and defines them here as SHORT_WAIT_LIMIT_MS and
+%% SHORT_ANSWER_MS, so a case waits a fraction of a second, not 28 s.
 
 -module(erx_blk_virtio_tests).
 
@@ -20,32 +21,33 @@
 -define(CALL_MS, 5000).
 
 %% A device that takes every request and completes none: the request is answered
-%% in_flight_bound once the bound passes, and the process ends.
-silent_device_ends_at_the_in_flight_bound_test_() ->
+%% answer_bound once the answer bound after its acceptance passes, not its worst case
+%% after its post, and the process ends.
+silent_device_ends_at_the_answer_bound_test_() ->
     {timeout, 10, fun() ->
         {Pid, _Player} = start(silent),
         Started = now_ms(),
-        ?assertEqual({error, {device, in_flight_bound}}, gen_server:call(Pid, flush, ?CALL_MS)),
-        ?assert(now_ms() - Started >= ?SHORT_IN_FLIGHT_MS),
-        ?assertEqual({shutdown, in_flight_bound}, ended(Pid))
+        ?assertEqual({error, {device, answer_bound}}, gen_server:call(Pid, flush, ?CALL_MS)),
+        ?assert(now_ms() - Started >= ?SHORT_ANSWER_MS),
+        ?assertEqual({shutdown, answer_bound}, ended(Pid))
     end}.
 
 %% Every request the silent device holds and every one waiting behind its full queue is
 %% answered when the bound passes, not only the first. The four held requests arrive late
-%% enough that their wait limit falls after the posted ones' in-flight bound.
+%% enough that their wait limit falls after the posted ones' answer bound.
 every_held_request_is_answered_at_the_bound_test_() ->
     {timeout, 10, fun() ->
         {Pid, _Player} = start(silent),
         Self = self(),
         Call = fun() -> spawn_link(fun() -> Self ! {answer, self(), gen_server:call(Pid, flush, ?CALL_MS)} end) end,
         Posted = [Call() || _ <- lists:seq(1, 16)],
-        timer:sleep(?SHORT_IN_FLIGHT_MS - ?SHORT_WAIT_LIMIT_MS div 2),
+        timer:sleep(?SHORT_ANSWER_MS - ?SHORT_WAIT_LIMIT_MS div 2),
         Callers = Posted ++ [Call() || _ <- lists:seq(1, 4)],
         Until = now_ms() + ?CALL_MS,
         Answers = [receive {answer, Caller, Answer} -> Answer after max(0, Until - now_ms()) -> no_answer end
                    || Caller <- Callers],
-        ?assertEqual(lists:duplicate(20, {error, {device, in_flight_bound}}), Answers),
-        ?assertEqual({shutdown, in_flight_bound}, ended(Pid))
+        ?assertEqual(lists:duplicate(20, {error, {device, answer_bound}}), Answers),
+        ?assertEqual({shutdown, answer_bound}, ended(Pid))
     end}.
 
 %% A request the full queue holds past the wait limit is answered deadline without being
@@ -57,7 +59,7 @@ held_request_is_answered_at_the_wait_limit_test_() ->
         ?assertEqual({error, {device, deadline}}, gen_server:call(Pid, flush, ?CALL_MS)),
         Waited = now_ms() - Started,
         ?assert(Waited >= ?SHORT_WAIT_LIMIT_MS),
-        ?assert(Waited < ?SHORT_IN_FLIGHT_MS),
+        ?assert(Waited < ?SHORT_ANSWER_MS),
         ?assertMatch({ok, #{transport := virtio_mmio}}, gen_server:call(Pid, info, ?CALL_MS)),
         stop(Pid, Player)
     end}.
@@ -68,7 +70,7 @@ completed_request_drops_its_deadline_test_() ->
     {timeout, 10, fun() ->
         {Pid, Player} = start(completing),
         ?assertEqual(ok, gen_server:call(Pid, flush, ?CALL_MS)),
-        timer:sleep(2 * ?SHORT_IN_FLIGHT_MS),
+        timer:sleep(2 * ?SHORT_ANSWER_MS),
         ?assertMatch({ok, #{transport := virtio_mmio}}, gen_server:call(Pid, info, ?CALL_MS)),
         stop(Pid, Player)
     end}.

@@ -759,16 +759,18 @@ the_deadlines_are_the_cores_test() ->
     ?assertEqual({Swept, []}, erx_usb_bot_core:step({transfer, Tag, {error, stopped}}, 11500, Swept)),
     {Resetting, [class_reset]} = erx_usb_bot_core:step({reset_pipe, ok}, 12000, Swept),
     ?assertEqual(17000, erx_usb_bot_core:deadline(Resetting)),
-    {R2, [{reset_pipe, in}]} = erx_usb_bot_core:step({control, {ok, <<>>}}, 12000, Resetting),
-    {R3, [{reset_pipe, out}]} = erx_usb_bot_core:step({reset_pipe, ok}, 12000, R2),
-    {Again, [{command, Retry, {test_unit_ready, 0}}]} = erx_usb_bot_core:step({reset_pipe, ok}, 12000, R3),
+    {R2, [{reset_pipe, in}]} = erx_usb_bot_core:step({control, {ok, <<>>}}, 16000, Resetting),
+    {R3, [{reset_pipe, out}]} = erx_usb_bot_core:step({reset_pipe, ok}, 20000, R2),
+    {Again, [{command, Retry, {test_unit_ready, 0}}]} = erx_usb_bot_core:step({reset_pipe, ok}, 24000, R3),
     ?assertNotEqual(Tag, Retry),
-    %% Issued 18 s ago, it is answered in whatever phase and its medium ends; its posted
-    %% transfer is cancelled before the reset recovery that readies the device.
-    ?assertEqual(18000, erx_usb_bot_core:deadline(Again)),
-    {Abandoned, Actions} = erx_usb_bot_core:step(tick, 18000, Again),
+    %% Accepted 28 s ago, it is answered in whatever phase and its medium ends, though its
+    %% retry's attempt runs to 32 s; its posted transfer is cancelled before the reset
+    %% recovery that readies the device.
+    ?assertEqual(28000, erx_usb_bot_core:deadline(Again)),
+    ?assertMatch({_, []}, erx_usb_bot_core:step(tick, 27999, Again)),
+    {Abandoned, Actions} = erx_usb_bot_core:step(tick, 28000, Again),
     ?assertEqual([{answer, a, {error, {device, deadline}}}, {medium_ended, 0, Ref}, {reset_pipe, out}], Actions),
-    ?assertEqual(23000, erx_usb_bot_core:deadline(Abandoned)),
+    ?assertEqual(33000, erx_usb_bot_core:deadline(Abandoned)),
     {Idle, _, []} = run(Abandoned, [{reset_pipe, ok}], [ok, ok, ok]),
     ?assertEqual(infinity, erx_usb_bot_core:deadline(Idle)),
     ?assertMatch({_, [{command, _, {test_unit_ready, 0}}]}, step({request, c, none, {test_unit_ready, 0}}, Idle)),
@@ -776,21 +778,26 @@ the_deadlines_are_the_cores_test() ->
     ?assertMatch({_, [{stop, {reset_port, reset_1, timeout}}]}, erx_usb_bot_core:step(tick, 17000, Resetting)),
     ?assertMatch({_, [{stop, {reset_port, cancel, timeout}}]}, erx_usb_bot_core:step(tick, 13000, Swept)),
     %% A rung under way when the operation's deadline passes runs on, and the device is
-    %% readied before the next command.
+    %% readied before the next command. The command fails late and its sense's status
+    %% fails as well, so the ladder runs past the 28 s.
     {Slow, Slower} = ready(started(), 0, true),
     {S1, [{command, T, _}]} = step({request, s, Slower, {test_unit_ready, 0}}, Slow),
     {S2, [{status, T}]} = step({transfer, T, {ok, 31}}, S1),
-    {S3, [class_reset]} = erx_usb_bot_core:step({transfer, T, {ok, csw(T, 0, 2)}}, 7900, S2),
-    {S4, [{reset_pipe, in}]} = erx_usb_bot_core:step({control, {ok, <<>>}}, 12800, S3),
-    {S5, [{reset_pipe, out}]} = erx_usb_bot_core:step({reset_pipe, ok}, 17700, S4),
-    {S6, Late} = erx_usb_bot_core:step(tick, 18000, S5),
+    {SenseSent, [{command, ST, {request_sense, 0}}]} = erx_usb_bot_core:step({transfer, T, {ok, csw(T, 0, 1)}}, 7900, S2),
+    {SenseIn, [{data_in, ST, _}]} = erx_usb_bot_core:step({transfer, ST, {ok, 31}}, 8000, SenseSent),
+    {SenseStatus, [{status, ST}]} =
+        erx_usb_bot_core:step({transfer, ST, {ok, sense_bytes(16#70, ?NOT_READY, 16#3a, 0)}}, 9000, SenseIn),
+    {S3, [class_reset]} = erx_usb_bot_core:step({transfer, ST, {ok, csw(ST, 0, 2)}}, 15800, SenseStatus),
+    {S4, [{reset_pipe, in}]} = erx_usb_bot_core:step({control, {ok, <<>>}}, 20700, S3),
+    {S5, [{reset_pipe, out}]} = erx_usb_bot_core:step({reset_pipe, ok}, 25600, S4),
+    {S6, Late} = erx_usb_bot_core:step(tick, 28000, S5),
     ?assertEqual([{answer, s, {error, {device, deadline}}}, {medium_ended, 0, Slower}], Late),
-    {S7, []} = erx_usb_bot_core:step({reset_pipe, ok}, 18500, S6),
+    {S7, []} = erx_usb_bot_core:step({reset_pipe, ok}, 28500, S6),
     %% One whose reset recovery ends past its deadline is answered so, by the deadline its
     %% last step's answer finds decided, and the device that recovery readied takes the
     %% next command without another.
     ?assertMatch({S7, [{answer, s, {error, {device, deadline}}}, {medium_ended, 0, Slower}]},
-                 erx_usb_bot_core:step({reset_pipe, ok}, 18500, S5)),
+                 erx_usb_bot_core:step({reset_pipe, ok}, 28500, S5)),
     ?assertMatch({_, [{command, _, {test_unit_ready, 0}}]}, step({request, n, none, {test_unit_ready, 0}}, S7)),
     %% A command that fails late leaves its sense a whole attempt of its own.
     {Busy3, [{command, Tag3, _}]} = step({request, f, none, {test_unit_ready, 1}}, started()),
@@ -835,7 +842,7 @@ an_answer_past_its_deadline_finds_the_deadline_decided_test() ->
     {Busy, [{command, Tag, _}]} = step({request, w, Ref, {write, 0, 0, <<1>>}}, Ready),
     ?assertMatch({_, [{reset_pipe, out}]}, erx_usb_bot_core:step({transfer, Tag, {ok, 31}}, 8001, Busy)),
     ?assertMatch({_, [{answer, w, {error, {device, deadline}}}, {medium_ended, 0, Ref}, {reset_pipe, out}]},
-                 erx_usb_bot_core:step({transfer, Tag, {ok, 31}}, 18001, Busy)),
+                 erx_usb_bot_core:step({transfer, Tag, {ok, 31}}, 28001, Busy)),
     %% A stop is the last action: a request queued behind a rung that times out is answered
     %% before it.
     {Queued, []} = step({request, i, none, {inquiry, 0}}, Resetting),

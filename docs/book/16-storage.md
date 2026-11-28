@@ -172,8 +172,8 @@ A window carries at most its transport's largest request, `max_sectors`
 one request at a time. Every request is answered
 within 28 seconds of its acceptance. A request is issued only while
 its own worst case on a medium within its specification still ends
-inside that bound; on the SD controller an issued request has the
-whole bound, and that worst case lets every block written keep the card busy
+inside that bound, and on every transport an issued request has the
+whole bound. On the SD controller that worst case lets every block written keep the card busy
 half a second, the most the specification allows without knowing
 where the card's physical blocks begin, and adds a second for the
 host, and the controller's largest request is the largest power of

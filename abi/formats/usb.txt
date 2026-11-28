@@ -334,7 +334,7 @@ enum usb_bot_status u8
 # step of recovery, a pipe reset or a class request, is failed this long after it was
 # sent, as FreeBSD bounds each of its reset transfers (umass.c:519, 5000 ms); and an
 # operation is sent again at most this many times, as FreeBSD's disk driver retries
-# (scsi_da.c:1573, DA_DEFAULT_RETRY 4), within blk_in_flight_ms (blk.txt).
+# (scsi_da.c:1573, DA_DEFAULT_RETRY 4), within blk_answer_ms of its acceptance (blk.txt).
 limit usb_bot_attempt_ms u32 8000
 limit usb_bot_recovery_step_ms u32 5000
 limit usb_bot_retries u32 4

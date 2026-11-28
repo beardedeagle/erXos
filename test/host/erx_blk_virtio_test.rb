@@ -10,9 +10,9 @@ require_relative '../fixtures/erlang_build'
 # Runs the virtio-blk device process's deadline cases (test/erlang/erx_blk_virtio_tests.erl)
 # over a device the test plays (test/erlang/stand_in/erx_device.erl), compiled from source
 # on stock's emulator (ERX_ERL and ERX_ERLC, which make check supplies). erx_blk_virtio is
-# compiled with its in-flight bound and erx_blk_request with its answer bound shortened, and so the wait limit, and
-# the cases are given the same values, so a case waits a fraction of a second. Then each seeded fault is compiled
-# in place of the module, and the cases must fail on it.
+# compiled with its worst case and erx_blk_request with its answer bound shortened, and so the
+# wait limit, and the cases are given the same values, so a case waits a fraction of a second.
+# Then each seeded fault is compiled in place of the module, and the cases must fail on it.
 class ErxBlkVirtioTest < Minitest::Test
   APPLICATIONS = %w[erx erx_blk].freeze
   TESTS = %w[test/erlang/stand_in/erx_device.erl test/erlang/stand_in/erx_irq_line.erl
@@ -25,22 +25,25 @@ class ErxBlkVirtioTest < Minitest::Test
   LOG = 'erlang/apps/erx/src/erx_log.erl'
   LOG_STAND_IN = File.read(File.join(ROOT, 'test/fixtures/erx_log_standin.erl')).freeze
   WAIT_LIMIT_MS = 100
-  IN_FLIGHT_MS = 300
-  ANSWER_MS = WAIT_LIMIT_MS + IN_FLIGHT_MS
+  WORST_MS = 300
+  ANSWER_MS = WAIT_LIMIT_MS + WORST_MS
   # The bounds' definitions, each replaced by its shortened value.
   ANSWER_BOUND = { '-define(ANSWER_MS, ?ERX_BLK_ANSWER_MS).' => "-define(ANSWER_MS, #{ANSWER_MS})." }.freeze
-  IN_FLIGHT_BOUND = { '-define(IN_FLIGHT_MS, ?ERX_BLK_IN_FLIGHT_MS).' => "-define(IN_FLIGHT_MS, #{IN_FLIGHT_MS})." }.freeze
+  WORST_CASE = { '-define(WORST_MS, ?ERX_BLK_IN_FLIGHT_MS).' => "-define(WORST_MS, #{WORST_MS})." }.freeze
 
   Fault = Data.define(:name, :from, :to)
   FAULTS = [
-    Fault.new(name: 'no in-flight deadline',
-              from: '[Posted + ?IN_FLIGHT_MS || {_From, _Request, Posted} <- maps:values(Pending)]',
+    Fault.new(name: 'no answer deadline for a posted request',
+              from: '[erx_blk_request:answer_by(Accepted) || {_From, _Request, Accepted} <- maps:values(Pending)]',
               to: '[]'),
+    Fault.new(name: 'a posted request failed at its worst case, not the answer bound',
+              from: 'Now >= erx_blk_request:answer_by(Accepted) end',
+              to: 'Now >= Accepted + ?WORST_MS end'),
     Fault.new(name: 'wait limit unchecked',
               from: 'fun({_From, _Op, Accepted}) -> late(Accepted, Now) end',
               to: 'fun({_From, _Op, Accepted}) -> late(Accepted, Now - 1000000) end'),
     Fault.new(name: 'wait limit the whole answer bound',
-              from: 'erx_blk_request:issue_by(Accepted, ?IN_FLIGHT_MS)',
+              from: 'erx_blk_request:issue_by(Accepted, ?WORST_MS)',
               to: 'erx_blk_request:issue_by(Accepted, 1)')
   ].freeze
 
@@ -61,7 +64,7 @@ class ErxBlkVirtioTest < Minitest::Test
 
   private
 
-  def shortened(path = DRIVER, bounds = IN_FLIGHT_BOUND)
+  def shortened(path = DRIVER, bounds = WORST_CASE)
     bounds.reduce(File.read(File.join(ROOT, path))) do |text, (from, to)|
       assert_equal 1, text.scan(from).size, "#{from} must occur once in #{path}"
       text.sub(from, to)
@@ -73,7 +76,7 @@ class ErxBlkVirtioTest < Minitest::Test
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS,
                                 replaced: { DRIVER => driver, REQUEST => shortened(REQUEST, ANSWER_BOUND),
                                             LOG => LOG_STAND_IN },
-                                defines: ["SHORT_WAIT_LIMIT_MS=#{WAIT_LIMIT_MS}", "SHORT_IN_FLIGHT_MS=#{IN_FLIGHT_MS}"])
+                                defines: ["SHORT_WAIT_LIMIT_MS=#{WAIT_LIMIT_MS}", "SHORT_ANSWER_MS=#{ANSWER_MS}"])
       ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
                                 '-eval', ErlangBuild.eunit_eval('erx_blk_virtio_tests'),
                                 chdir: work, stdin_data: '')
