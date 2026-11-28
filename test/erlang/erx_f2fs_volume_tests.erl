@@ -1091,6 +1091,8 @@ links_workload(Volume, Root) ->
      || {Dir, Name, Target} <- [{Root, <<"s">>, <<"d/a2">>}, {D, <<"up">>, <<"../b">>},
                                 {Root, <<"l">>, Long}]],
     ?assertEqual(ok, erx_f2fs:rename(Root, <<"s">>, D, <<"s2">>, Volume)),
+    %% A rename of one name of A over another of its names changes nothing.
+    ?assertEqual(ok, erx_f2fs:rename(Root, <<"b">>, D, <<"a2">>, Volume)),
     {ok, Appends} = erx_f2fs:open(A, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND, Volume),
     {ok, _, _, Also} = erx_f2fs:make(Root, <<"b">>, {file, 8#644, ?ERX_P9_O_RDWR bor ?ERX_P9_O_APPEND}, Volume),
     ?assertEqual({ok, 3, 3}, erx_f2fs:write(Appends, 0, <<"two">>, Volume)),
@@ -1224,6 +1226,7 @@ namespace_refusals_test() ->
     %% a name that is taken.
     ?assertEqual({error, enoent}, Make(Root, <<"l">>, {symlink, <<>>})),
     ?assertEqual({error, einval}, Make(Root, <<"l">>, {symlink, <<"a", 0, "b">>})),
+    ?assertEqual({error, enametoolong}, Make(F, <<"l">>, {symlink, binary:copy(<<"p">>, 4096)})),
     ?assertEqual({error, enametoolong}, Make(Root, <<"l">>, {symlink, binary:copy(<<"p">>, 3676)})),
     ?assertEqual({error, enoent}, erx_f2fs:walk(Root, <<"l">>, Volume)),
     ?assertMatch({ok, _, _}, Make(Root, <<"l">>, {symlink, binary:copy(<<"p">>, 3675)})),

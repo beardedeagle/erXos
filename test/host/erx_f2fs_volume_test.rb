@@ -19,6 +19,7 @@ class ErxF2fsVolumeTest < Minitest::Test
   VOLUME = 'erlang/apps/erx_f2fs/src/erx_f2fs_volume.erl'
   REQUEST = 'erlang/apps/erx_f2fs/src/erx_f2fs_request.erl'
   CORE = 'erlang/apps/erx_f2fs/src/erx_f2fs_core.erl'
+  CODEC = 'erlang/apps/erx_f2fs/src/erx_f2fs_codec.erl'
   VOLUME_TESTS = 'test/erlang/erx_f2fs_volume_tests.erl'
   TESTS = [*%w[test/erlang/erx_f2fs_codec_tests.erl test/erlang/erx_f2fs_corpus.erl
                test/erlang/erx_f2fs_mount_tests.erl test/erlang/erx_f2fs_core_tests.erl
@@ -76,18 +77,26 @@ class ErxF2fsVolumeTest < Minitest::Test
              anchor: "at({_Nid, _Access, true}, _Offset) -> 'end';",
              replacement: 'at({_Nid, _Access, true}, Offset) -> Offset;',
              caught_by: 'a_read_write_volume_appends_and_fills_gaps_with_zeros_test'),
-    Seed.new(fault: "a symlink's target allowed to fill the inline area", source: CORE,
-             anchor: 'require(byte_size(Target) < (length(Addresses) - 1) * ?WORD',
-             replacement: 'require(byte_size(Target) =< (length(Addresses) - 1) * ?WORD',
+    Seed.new(fault: "a symlink's target allowed to fill the inline area", source: CODEC,
+             anchor: 'case byte_size(Content) < inline_area(Super, Inode, ExtraSize) - ?WORD of',
+             replacement: 'case byte_size(Content) =< inline_area(Super, Inode, ExtraSize) - ?WORD of',
              caught_by: 'namespace_refusals_test'),
     Seed.new(fault: 'a hard link to a directory admitted', source: REQUEST,
              anchor: '        {directory, _} -> {reply, {error, eperm}};',
              replacement: '        {directory, _} -> ok;',
              caught_by: 'namespace_refusals_test'),
     Seed.new(fault: "a hard link that leaves the inode's links as they were", source: CORE,
-             anchor: 'State1 = linked(dirty_inode(directory_to_change(State0, Dir, Blocks), Ino, Blocks), Ino, 1),',
-             replacement: 'State1 = linked(dirty_inode(directory_to_change(State0, Dir, Blocks), Ino, Blocks), Ino, 0),',
+             anchor: 'State2 = linked(dirty_inode(State1, Ino, Blocks), Ino, 1),',
+             replacement: 'State2 = linked(dirty_inode(State1, Ino, Blocks), Ino, 0),',
              caught_by: 'links_symlinks_and_appends_survive_fsync_unmount_and_every_cut_test_'),
+    Seed.new(fault: 'a rename of a name over another name of its own inode carried out', source: REQUEST,
+             anchor: 'same_node(#{footer := #{ino := Target}}, Ino) -> Target =:= Ino.',
+             replacement: 'same_node(#{footer := #{ino := _Target}}, _Ino) -> false.',
+             caught_by: 'links_symlinks_and_appends_survive_fsync_unmount_and_every_cut_test_'),
+    Seed.new(fault: 'a hard link to a file with no link left admitted', source: REQUEST,
+             anchor: '        {_, #{i_links := 0}} -> {reply, {error, enoent}};',
+             replacement: '        {_, #{i_links := 0}} -> ok;',
+             caught_by: 'namespace_refusals_test'),
     Seed.new(fault: 'the truncate to the old size skipped for a write past a gap', source: REQUEST,
              anchor: '        false ?= not Raised andalso First > Size div ?BLOCK_SIZE andalso',
              replacement: '        false ?= not Raised andalso First > Size div ?BLOCK_SIZE andalso false andalso',
@@ -134,8 +143,8 @@ class ErxF2fsVolumeTest < Minitest::Test
              replacement: "        {ok, Committed} -> {ok, Committed};\n        {error, eio} -> {{error, eio}, State}",
              caught_by: 'a_failed_write_or_flush_ends_the_volume_with_eio_test_'),
     Seed.new(fault: 'a handle answering an access it was not opened for', source: REQUEST,
-             anchor: 'opened_for({Nid, Access}, Need) when Access =:= Need; Access =:= read_write -> {ok, Nid};',
-             replacement: 'opened_for({Nid, _Access}, _Need) when is_integer(Nid) -> {ok, Nid};',
+             anchor: 'opened_for({Nid, Access, Append}, Need) when (Access =:= Need orelse Access =:= read_write) andalso',
+             replacement: 'opened_for({Nid, Access, Append}, _Need) when is_atom(Access) andalso',
              caught_by: 'a_handle_answers_its_access_and_a_write_open_needs_the_owners_bits_test'),
     Seed.new(fault: "an open for writing admitted without the owner's bits", source: REQUEST,
              anchor: 'erx_fs:open_permitted(Mode, Access, Truncate)',

@@ -78,7 +78,7 @@ a summary block is always written with an empty journal.
          node_footer/1, crc/2,
          encode_superblock/1, encode_checkpoint/2, encode_orphan_block/3, encode_pack/4,
          encode_nat_block/1, encode_sit_block/1, encode_summary_block/2,
-         encode_inode/2, encode_direct_node/2, encode_indirect_node/2,
+         encode_inode/2, inline_data/3, encode_direct_node/2, encode_indirect_node/2,
          encode_dentry_block/1, empty_journal/0, blank_inode/2,
          dentry_hash/1, dentry_slots/1, name_slots/1, file_type/1, bit/2, extra_attr_features/0,
          nat_capacity/1, valid_nid/2, node_capacity/1, main_end/1, copy_blocks/1, bitmap_bytes/1,
@@ -655,7 +655,7 @@ encode_inode(Super, #{i_name := Name, i_ext := Extent, i_extra_isize := ExtraSiz
     Fixed = Inode#{i_name := zeros_to(Name, ?ERX_F2FS_NAME_LEN_MAX),
                    i_namelen := byte_size(Name), i_ext := Extent#{len := 0}},
     <<Extra:ExtraSize/binary, _/binary>> = erx_abi_packed:encode(erx_f2fs_inode_extra, Inode),
-    Body = body_bytes(Inode, ?ERX_F2FS_ADDRS_PER_INODE * ?WORD - ExtraSize - XattrBytes),
+    Body = body_bytes(Inode, inline_area(Super, Inode, ExtraSize)),
     Words = [Word || <<Word:32/little>> <= <<Extra/binary, Body/binary, Xattr/binary>>],
     Block = erx_abi_packed:encode(erx_f2fs_inode_block,
                                   #{inode => Fixed, i_addr => Words, i_nid => Nids,
@@ -697,6 +697,26 @@ encode_dentry_block(#{bitmap := Bitmap, entries := Entries}) ->
     iolist_to_binary([Stored, <<0:(Reserved * 8)>>,
                       Records, <<0:(Left * ?ERX_F2FS_DIR_ENTRY_SIZE * 8)>>,
                       Names, <<0:(Left * ?ERX_F2FS_NAME_SLOT_SIZE * 8)>>]).
+
+-doc """
+Inode, an inode of a volume whose superblock is Super with an address
+array, made an inline file of Content: INLINE_DATA and DATA_EXIST set
+and Content its inline data, when Content leaves at least one zero byte
+in the inline area of the inode's layout ([F 48]); else {error, room}.
+""".
+-spec inline_data(superblock(), inode(), binary()) -> {ok, inode()} | {error, room}.
+inline_data(Super, #{i_inline := Inline, i_extra_isize := ExtraSize, addresses := _} = Inode, Content) ->
+    case byte_size(Content) < inline_area(Super, Inode, ExtraSize) - ?WORD of
+        true -> {ok, (maps:remove(addresses, Inode))#{i_inline := Inline bor ?ERX_F2FS_INLINE_DATA bor
+                                                                   ?ERX_F2FS_DATA_EXIST,
+                                                      inline_data => Content}};
+        false -> {error, room}
+    end.
+
+%% The bytes of an inode's address array, which an inline body takes whole:
+%% the 923 words less the extra attributes' and the inline xattr area's.
+inline_area(Super, Inode, ExtraSize) ->
+    ?ERX_F2FS_ADDRS_PER_INODE * ?WORD - ExtraSize - ?WORD * inline_xattr_words(Super, Inode, Inode).
 
 %% An inode's body as the Bytes bytes inode_body/4 reads it from: its
 %% address array, or its inline area, the reserved word 0 and the content

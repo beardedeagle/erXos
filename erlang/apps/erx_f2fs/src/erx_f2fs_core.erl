@@ -81,8 +81,6 @@ every change since the checkpoint and no summary a commit replaced.
 -include("generated/erx_abi.hrl").
 
 -define(BLOCK_SIZE, (1 bsl ?ERX_F2FS_LOG_BLOCK_SIZE)).
-%% The bytes of an inode's address word.
--define(WORD, 4).
 
 -define(BLOCKS_PER_SEG, (1 bsl ?ERX_F2FS_LOG_BLOCKS_PER_SEG)).
 %% The nodes the inode names, by their depth above the data: two direct,
@@ -1186,10 +1184,11 @@ made(State0, {create, Dir, Name, Kind, Mode}, Time, Blocks) ->
 made(State0, {link, Dir, Name, Ino}, Time, Blocks) ->
     %% The name's file type is the inode's i_mode's, as the request checked
     %% it, never an entry's.
-    State1 = linked(dirty_inode(directory_to_change(State0, Dir, Blocks), Ino, Blocks), Ino, 1),
-    Type = erx_f2fs_codec:file_type(maps:get(i_mode, inode_of(State1, Ino))),
-    State2 = inserted(State1, Dir, Name, Ino, Type, Time, Blocks),
-    {ok, changed_inode(State2, Ino, fun(Linked) -> stamped(Linked, [ctime], Time) end)};
+    State1 = directory_to_change(State0, Dir, Blocks),
+    State2 = linked(dirty_inode(State1, Ino, Blocks), Ino, 1),
+    Type = erx_f2fs_codec:file_type(maps:get(i_mode, inode_of(State2, Ino))),
+    State3 = inserted(State2, Dir, Name, Ino, Type, Time, Blocks),
+    {ok, changed_inode(State3, Ino, fun(Linked) -> stamped(Linked, [ctime], Time) end)};
 made(State0, {unlink, Dir, Name}, Time, Blocks) ->
     State1 = directory_to_change(State0, Dir, Blocks),
     #{ino := Ino} = Entry = entry(State1, Dir, Name, Blocks),
@@ -1311,18 +1310,18 @@ new_inode(#state{volume = #{superblock := Super, checkpoint := #{checkpoint_ver 
                                                        i_size := Size,
                                                        i_current_depth := Depth,
                                                        i_generation := (Version + 1) band 16#ffffffff},
-    parented(stamped(bodied(Inode, Kind), [atime, mtime, ctime], Time), Name).
+    parented(stamped(bodied(Super, Inode, Kind), [atime, mtime, ctime], Time), Name).
 
-%% A new inode's body: a symlink's target as inline data, which must leave
-%% a zero byte after it in the inline area, the address array's words but
-%% the reserved one ([F 48]); any other kind keeps the blank address array.
-bodied(#{i_inline := Inline, addresses := Addresses} = Inode, {symlink, Target}) ->
-    require(byte_size(Target) < (length(Addresses) - 1) * ?WORD, {refused, enametoolong}),
-    (maps:remove(addresses, Inode))#{i_inline := Inline bor ?ERX_F2FS_INLINE_DATA bor ?ERX_F2FS_DATA_EXIST,
-                                     inline_data => Target};
-bodied(Inode, _Kind) ->
+%% A new inode's body: a symlink's target as the codec's inline data, which
+%% must leave a zero byte after it in the inline area ([F 48]); any other
+%% kind keeps the blank address array.
+bodied(Super, Inode, {symlink, Target}) ->
+    case erx_f2fs_codec:inline_data(Super, Inode, Target) of
+        {ok, Inline} -> Inline;
+        {error, room} -> fail({refused, enametoolong})
+    end;
+bodied(_Super, Inode, _Kind) ->
     Inode.
-
 
 %% A new directory's block 0: "." itself and ".." its parent, in slots 0
 %% and 1 ([F 61]).

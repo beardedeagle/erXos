@@ -36,7 +36,8 @@ file's size and zeros at and past it, the size once they are set and the
 write's answer, naming the bytes they take, so a write may be short. The
 volume claims the blocks, sets them in their slots and writes them
 (erx_f2fs_volume). An fsync answers the move checkpoint. A make of a
-regular file or a directory, an unlink, a rename and a setattr are checked
+regular file, a directory, a symlink or a hard link, an unlink, a rename
+and a setattr are checked
 here in erx_f2fs_core's order, the errno each refusal answers included, and
 answer the move {change, Change, Answer}: the volume makes Change on its
 state (erx_f2fs_core:change/4) and answers Answer of its result.
@@ -97,6 +98,8 @@ one per slot.
 -define(OWNER_WRITE, 8#200).
 %% The mode Linux gives every symlink.
 -define(LINK_MODE, 8#777).
+%% erx_ramfs_core's longest symlink target, Linux's PATH_MAX less its NUL.
+-define(PATH_MAX, 4095).
 -define(GETATTR_VALID, (?ERX_P9_GETATTR_MASK_MODE bor ?ERX_P9_GETATTR_MASK_NLINK
                         bor ?ERX_P9_GETATTR_MASK_UID bor ?ERX_P9_GETATTR_MASK_GID
                         bor ?ERX_P9_GETATTR_MASK_ATIME bor ?ERX_P9_GETATTR_MASK_MTIME
@@ -486,6 +489,7 @@ made({file, Mode, Flags}) -> {file, Mode, Flags};
 made({directory, Mode, _Owner}) -> {directory, Mode};
 made({node, _Mode, _Major, _Minor}) -> {error, eperm};
 made({symlink, <<>>}) -> {error, enoent};
+made({symlink, Target}) when byte_size(Target) > ?PATH_MAX -> {error, enametoolong};
 made({symlink, Target}) when is_binary(Target) ->
     case binary:match(Target, <<0>>) of
         nomatch -> {symlink, Target};
@@ -496,9 +500,8 @@ made(_What) -> {error, einval}.
 
 %% A make in directory Dir, checked in erx_ramfs_core's order: the
 %% directory, its search bit, the name, then a new name's w bit; a file
-%% make of a name a regular file holds opens it, unless O_EXCL. A file
-%% make that asks to truncate or append answers enotsup, as the open of a
-%% name a file holds does.
+%% make of a name a regular file holds opens it, unless O_EXCL, truncating
+%% or appending as an open of it does.
 make(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Made, Volume, Blocks) ->
     maybe
         ok ?= of_kind(D, directory, enotdir),
@@ -564,7 +567,6 @@ existing(Ino, {file, _Mode, Flags}) ->
                      end)};
 existing(_Ino, _DirectorySymlinkOrLink) ->
     {reply, {error, eexist}}.
-
 
 unlink_kind(Kind) when Kind =:= file; Kind =:= directory -> ok;
 unlink_kind({node, Nid}) when is_integer(Nid) -> ok;

@@ -959,7 +959,9 @@ leaves at least one zero byte after it in the inline area, so the
 longest is `MAX_INLINE_DATA` - 1 bytes of the new inode's layout: 3675
 with E = 3 and X = 0. Linux stores a
 target that does not fit inline in a data block ([F 48]); erXos makes
-none, and answers such a target `enametoolong`, below erx_ramfs's 4095.
+none, and answers such a target `enametoolong`, below erx_ramfs's 4095;
+a target past 4095 is refused before the directory is looked at, as
+erx_ramfs refuses it.
 An empty target answers `enoent` and one holding a zero byte `einval`,
 as erx_ramfs's do. Whether Linux counts a terminating zero byte in a
 symlink's `i_size` is open in the facts record (part 1, open question
@@ -974,15 +976,18 @@ following one is the namespace's job, as for every tree
 ([design-files.md](design-files.md)).
 
 **A hard link** adds a name to an inode that has one, in one step. The
-request refuses a directory with `eperm`, an inode with no link left
-with `enoent`, as erx_ramfs and Linux's `link` do, and an inode at the
-largest count with `emlink`, then checks the directory as a make does.
+request checks the directory as a make does, then refuses a directory
+with `eperm` and an inode with no link left with `enoent`, as
+erx_ramfs and Linux's `link` do, and the step an inode at the largest
+count with `emlink`.
 The step inserts the name with the file type of the inode's `i_mode`,
 never an entry's, raises `i_links` by one and sets the inode's ctime;
-`i_pino` and `i_name` keep naming the name they named, since only an
-inode of one link names its parent ([F 40]), and `fsck.f2fs` checks a
-file's links against the names that reach it, not its parent
-([T 61], [T 62]). An unlink or a rename over one name drops one link
+`i_pino` and `i_name` keep naming the name they named: `fsck.f2fs`
+checks a file's links against the names that reach it, never a file's
+`i_pino` or `i_name` ([T 61], [T 62]), and a file's `i_pino` matters
+to Linux only for an inode made since the last checkpoint, whose fsync
+replays it (part 3, facts 40 and 44), while erXos's every fsync is a
+checkpoint. Whether Linux's own `link` rewrites `i_pino` is unverified. An unlink or a rename over one name drops one link
 and keeps the inode's other names; the last name's removal makes it an
 orphan, as for any file. A rename of one name of an inode with several
 links moves that name alone and leaves `i_pino` as it is; a rename of an

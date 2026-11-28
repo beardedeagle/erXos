@@ -934,7 +934,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the free nid scan restarts its step for every NAT block it reads, quadratic on a crafted or full
   NAT, until the design's free nid pool keeps each block's free nids; a crafted inode with no links,
   or a directory with fewer than two, has its count driven below them; a new inode takes its
-  parent's uid and gid, which the design does not state. Regression test still to write: a freed
+  parent's uid and gid, which the design does not state. A change that leaves a Linux inline file or
+  directory inline (rename, mode, link, unlink to an orphan) is checked only by the codec's and the
+  fuzz target's write-back round trips; a volume test over an inline fixture, and an inline image in
+  the oracle guest's set that fsck.f2fs checks after erXos rewrote it, are still to write; nor does
+  a test drive a crafted i_links near 0xffffffff to emlink. Regression test still to write: a freed
   image inode above the scan's cursor, which the freed set alone keeps from a new inode
   ([design-f2fs.md](design-f2fs.md#directories)).
 * [Medium] test, F2FS checkpoint writer's remaining table rows and seeds: a property that every valid
