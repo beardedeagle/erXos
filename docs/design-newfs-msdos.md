@@ -198,18 +198,18 @@ FreeBSD's checker, and sector 8 is the copy of sector 2.
   must pass, and the type follows from the count of clusters
   (`erx_fat_read:boot_sector/1`). A writable mount also requires the
   FAT's flags to allow it (`erx_fat_alloc:writable/1`) and the ownership
-  check to pass (`erx_fat:check/3`), which answers `{read_only,
+  check to pass (`erx_fat:check/1`), which answers `{read_only,
   too_large}` for a volume of more than 4,194,304 clusters
-  (`erx_fat.erl:106`, `:593`).
+  (`erx_fat.erl:110`, `:639`).
 * The media domain reads a medium in three steps, each a pure function
   of sectors: the table (`erx_media_table:read/2`), the probe of each
   volume (`erx_media_probe:format/3`), which reads a fixed set of sectors
   and selects the first format whose signature it finds, exFAT before
   FAT, and the mount and writable rule
-  (`erx_media_volume.erl:805-823`, `writable/4` at `:284`)
+  (`erx_media_volume.erl:807-826`, `writable/4` at `:287`)
   ([design-drives.md](design-drives.md#the-probe)).
 * The boot sector is destructured by hand in two places,
-  `erx_fat_read:boot_sector/1` and `erx_fat`'s `admit/3`. The FSInfo
+  `erx_fat_read:boot_sector/1` and `erx_fat`'s `admit/4`. The FSInfo
   sector is read and rewritten by hand in `erx_fat_alloc` (`fsinfo/1`,
   `fsinfo_writes/3`), which keeps its two reserved regions as they are,
   and its signatures are written by hand again in `erx_fat_check`'s
@@ -312,12 +312,12 @@ guess. The plan is accepted only when both hold:
    flush that answers `ok`.
 
 `reading/2` is the media domain's own decision for a volume, the probe
-call at `erx_media_volume.erl:340` and `mounted/4`, taking the three
-functions it uses the proxy and placement for instead of them. The
+call at `erx_media_volume.erl:342` and `mounted/3`, taking the reads it
+makes through the proxy and placement instead of them. The
 volume process calls it with the proxy's functions, so the mount and the
 formatter run one decision. It covers the probe's choice and its `also`,
-`erx_fat:mount/2`, the writable rule with `erx_fat_alloc:writable/1`, and
-the ownership check `erx_fat:check/3`.
+`erx_fat:mount/3`, the writable rule with `erx_fat_alloc:writable/1`, and
+the ownership check `erx_fat:check/1`.
 
 The command's release loads `erx_fat` and `erx_media` without starting
 them, as the session script loads ssh's applications
