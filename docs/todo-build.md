@@ -156,6 +156,13 @@ configured; and `NativeBench` builds native_task's program beside `NativeTask`'s
   disposable task's gate, start, stop and join are written twice (`cycles.c`, `vm.c`'s `protect_faults`) and
   want one helper in `guest.c`; the fault branch has no seed (a trapping read in `MODE_CYCLES`), nor does the
   design's "system counter read twice" seed run on QEMU, where it would give exactly 1.000.
+* [Medium] benchmarks, the typed `posix` set's pipe cells ([design-bench.md](design-bench.md#the-program-rows-on-the-board)):
+  typed at root's session on QEMU's `raspi4b` under TCG, the program reports all four `pipe-rtt` cells, both
+  `poll-rtt` and both `pipe-stream` `failed`, "wrong result", in every entry of two walks, while the same cells
+  are `measured` in a boot-set run on QEMU `virt` (record
+  `~/erxos-history/bench-typed-tcg-2026-11-28/attempt5/`). The cause is not in the log: the program says
+  "wrong result" also for a set-up call failing with an unexpected errno (the `posix` program's checks item
+  below), so naming the call and errno there comes first. Not yet run on the board.
 * [Low] benchmarks, the typed set's accelerator (`SystemBench::TypedSets`, `tools/erx`'s `board_deadline`,
   [design-bench.md](design-bench.md#the-program-rows-on-the-board)): `TypedSets#call` takes the accelerator that
   sets both the program's compiled run deadline and the laid set's, but a set handed to the walk with `--set DIR`
