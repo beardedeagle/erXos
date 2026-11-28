@@ -448,8 +448,8 @@ opened(View, Ino, Flags) ->
 %% Blocks}, each step's needs answered from Blocks, every file at version
 %% 1: the reply, or {failed, Nid, Failure}.
 requested({Volume, Blocks}, Request) ->
-    Versioned = Volume#{version => fun(_Nid) -> 1 end},
-    moved(erx_f2fs_request:start(Request, Versioned), Versioned, Blocks).
+    Reader = erx_f2fs_request:reader(Volume, fun(_Nid) -> 1 end),
+    moved(erx_f2fs_request:start(Request, Reader), Reader, Blocks).
 
 moved({then, Step}, Volume, Blocks) ->
     moved(given(fun(Given) -> Step(Volume, Given) end, Blocks, #{}), Volume, Blocks);
@@ -1269,13 +1269,7 @@ a_files_version_follows_its_data_and_size_test() ->
     {Volume, Device} = start_on(fresh(), read_write),
     Root = root_of(Volume),
     {F, FH} = file(Volume, Root, <<"f">>),
-    Version = fun(V, Node) ->
-                      {ok, #{valid := Valid, data_version := Drawn, qid := {_, Low, _}}} =
-                          erx_f2fs:getattr(Node, V),
-                      ?assertNotEqual(0, Valid band ?ERX_P9_GETATTR_MASK_DATA_VERSION),
-                      ?assertEqual(Drawn band 16#ffffffff, Low),
-                      Drawn
-              end,
+    Version = fun data_version/2,
     Made = Version(Volume, F),
     ?assert(Made > 0),
     {ok, 3, 0} = erx_f2fs:write(FH, 0, <<"abc">>, Volume),
@@ -1305,6 +1299,50 @@ a_files_version_follows_its_data_and_size_test() ->
     {Again, _} = start_on(After, read_only),
     ?assert(Version(Again, node(Again, [<<"g">>])) > Emptied),
     stop(Again).
+
+%% A rename that moves a directory to another parent rewrites the moved
+%% directory's ".." entry, so the moved directory draws a new version, as
+%% both parents do.
+a_moved_directorys_version_follows_its_parent_entry_test() ->
+    {Volume, _Device} = start_on(fresh(), read_write),
+    Root = root_of(Volume),
+    A = directory(Volume, Root, <<"a">>),
+    B = directory(Volume, Root, <<"b">>),
+    D = directory(Volume, A, <<"d">>),
+    Before = [data_version(Volume, Node) || Node <- [A, B, D]],
+    ok = erx_f2fs:rename(A, <<"d">>, B, <<"d">>, Volume),
+    After = [data_version(Volume, Node) || Node <- [A, B, D]],
+    ?assertEqual([], [Old || {Old, New} <- lists:zip(Before, After), Old =:= New]),
+    stop(Volume).
+
+%% A file the volume has not changed since its mount has the mount's
+%% version, a new file among them, even when its nid was a changed file's
+%% that was freed: the freed file's version leaves with its reap, and the
+%% two files' qids differ by the i_generation the nid's reuse raises
+%% (docs/design-f2fs.md, "Inodes").
+a_reused_nid_takes_the_mounts_version_test() ->
+    {Volume, _Device} = start_on(fresh(), read_write),
+    Root = root_of(Volume),
+    {K, KH} = file(Volume, Root, <<"k">>),
+    Stamp = data_version(Volume, K),
+    {F, FH} = file(Volume, Root, <<"f">>),
+    {ok, 3, 0} = erx_f2fs:write(FH, 0, <<"abc">>, Volume),
+    ?assertNotEqual(Stamp, data_version(Volume, F)),
+    ok = erx_f2fs:unlink(Root, <<"f">>, file, Volume),
+    [ok = erx_f2fs:Release(Held, Volume) || {Release, Held} <- [{clunk, FH}, {forget, F}]],
+    ok = erx_f2fs:fsync(KH, Volume),
+    {G, _} = file(Volume, Root, <<"g">>),
+    ?assertEqual(nid(F), nid(G)),
+    ?assertEqual(Stamp, data_version(Volume, G)),
+    stop(Volume).
+
+%% Node's version: getattr's data_version, with its valid bit, whose low
+%% 32 bits are its qid's version.
+data_version(Volume, Node) ->
+    {ok, #{valid := Valid, data_version := Drawn, qid := {_, Low, _}}} = erx_f2fs:getattr(Node, Volume),
+    ?assertNotEqual(0, Valid band ?ERX_P9_GETATTR_MASK_DATA_VERSION),
+    ?assertEqual(Drawn band 16#ffffffff, Low),
+    Drawn.
 
 %% A write the medium refuses, or a flush it fails, ends the volume with
 %% eio, and every later request answers eio.
@@ -2323,7 +2361,8 @@ orphan_between_steps() ->
                                                     {Root, A}
                                             end),
     Step = fun(Core, Change, Read) ->
-                   Read(fun(Given) -> erx_f2fs_core:change(Core, Change, 0, Given) end)
+                   {Answer, _Altered, Changed} = Read(fun(Given) -> erx_f2fs_core:change(Core, Change, 0, Given) end),
+                   {Answer, Changed}
            end,
     Mid = crafted(Medium, fun(Core, Read) ->
                                   {ok, Unlinked} = Step(Core, {unlink, nid(Root), <<"a">>}, Read),
@@ -2411,7 +2450,7 @@ filled(Core, G, Block, Left, Read) ->
             Core;
         true ->
             {ok, Addresses, Claimed} = erx_f2fs_core:allocate(Core, ?COLD_DATA, ?SECTION_BLOCKS),
-            Set = Read(fun(Given) ->
+            {_Altered, Set} = Read(fun(Given) ->
                                erx_f2fs_core:write(Claimed, nid(G), [{Block, lists:last(Addresses)}],
                                                    (Block + 1) * ?BLOCK, 0, Given)
                        end),
@@ -2431,7 +2470,7 @@ a_mount_with_no_room_to_free_its_orphans_mounts_read_only_test_() ->
                                                             {Root, O, G}
                                                     end),
              Medium = crafted(Base, fun(Core, Read) ->
-                                            {ok, Unlinked} =
+                                            {ok, _Altered, Unlinked} =
                                                 Read(fun(Given) ->
                                                              erx_f2fs_core:change(Core, {unlink, nid(Root), <<"o">>}, 0, Given)
                                                      end),
@@ -2499,7 +2538,7 @@ a_truncate_the_room_rule_stops_keeps_its_size_and_the_next_frees_the_rest_test_(
              %% Room made: g removed and freed, as no step of the volume at
              %% two free sections can.
              Roomy = crafted(Stopped, fun(Core, CRead) ->
-                                              {ok, Unlinked} =
+                                              {ok, _Altered, Unlinked} =
                                                   CRead(fun(Given) ->
                                                                 erx_f2fs_core:change(Core, {unlink, nid(Root), <<"g">>}, 0, Given)
                                                         end),
@@ -2538,8 +2577,8 @@ made_until(Volume, Root, I, Done) ->
 %% Core with orphan Ino freed by its reap steps.
 reaped_whole(Core, Ino, Read) ->
     case Read(fun(Given) -> erx_f2fs_core:change(Core, {reap, Ino}, 0, Given) end) of
-        {more, Stepped} -> reaped_whole(Stepped, Ino, Read);
-        {done, Freed} -> Freed
+        {more, _Altered, Stepped} -> reaped_whole(Stepped, Ino, Read);
+        {done, _Altered, Freed} -> Freed
     end.
 
 %% Core with the committed inodes Nids made dirty, unchanged.

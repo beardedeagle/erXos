@@ -117,10 +117,14 @@ every change since the checkpoint and no summary a commit replaced.
 %% inode has taken since, with that inode's i_generation; a node other than
 %% an inode taking the nid keeps the entry. holds
 %% maps {Grant, Node} to {Walked, Opens}, the holds Grant places on node
-%% Node: whether its walks hold it and how many of its opens do.
+%% Node: whether its walks hold it and how many of its opens do. altered
+%% is the ordset of the files whose data, size or entries the step under
+%% way, a write/6 or a change/4, has altered, which put_node/3 and
+%% put_dentries/3 add to as they make a block dirty; a state between steps
+%% holds none.
 -record(state, {volume, logs, free, summaries, sit_dirty, nodes, dentries, counts, orphans,
                 allocated, nid_cursor = 0, pool = gb_sets:new(), pending = gb_sets:new(),
-                freed = #{}, holds = #{}}).
+                freed = #{}, holds = #{}, altered = []}).
 
 -doc """
 A node as a caller holds it (docs/design-f2fs.md, "The interface"): an
@@ -945,18 +949,49 @@ dentry block, or a NAT entry the epoch changed, as a freed node's.
 changed(#state{nodes = Nodes, dentries = Dentries, volume = #{nat := Nat}}) ->
     map_size(Nodes) + map_size(Dentries) + map_size(Nat) > 0.
 
--doc "State with node Nid's value Value dirty, to be written by the next checkpoint.".
+-doc """
+State with node Nid's value Value dirty, to be written by the next
+checkpoint, and its file altered when Value changes the file's contents
+from the node's dirty value.
+""".
 -spec put_node(state(), non_neg_integer(), node_value()) -> state().
-put_node(#state{nodes = Nodes} = State, Nid, Value) -> State#state{nodes = Nodes#{Nid => Value}}.
+put_node(#state{nodes = Nodes, altered = Altered} = State, Nid, Value) ->
+    State#state{nodes = Nodes#{Nid => Value},
+                altered = case alters(maps:find(Nid, Nodes), Value) of
+                              true -> ordsets:add_element(node_ino(Value), Altered);
+                              false -> Altered
+                          end}.
+
+%% Whether a node's value New changes its file's contents from Old, the
+%% node's dirty value: an inode's size, addresses, node tree or inline
+%% area, or any of a direct or indirect node, which holds only a file's
+%% addresses. A node with no dirty value is read from the medium or made
+%% here, and that alters no file: what alters it is the put that follows.
+alters({ok, {inode, Old}}, {inode, New}) -> contents(Old) =/= contents(New);
+alters({ok, Old}, New) -> Old =/= New;
+alters(error, _New) -> false.
+
+contents(Inode) -> maps:with([i_size, addresses, i_nid, inline_data, inline_dentries], Inode).
 
 -doc """
-State with the dentry block of slot Index of node Owner dirty, holding
-Dentries; the next checkpoint writes it to the warm data log.
+State with the dentry block of slot Index of dirty node Owner dirty,
+holding Dentries, and Owner's directory altered unless the block held
+them already; the next checkpoint writes it to the warm data log.
 """.
 -spec put_dentries(state(), {non_neg_integer(), non_neg_integer()}, erx_f2fs_codec:dentries()) ->
           state().
-put_dentries(#state{dentries = Dentries} = State, Slot, Value) ->
-    State#state{dentries = Dentries#{Slot => Value}}.
+put_dentries(#state{nodes = Nodes, dentries = Dentries, altered = Altered} = State, {Owner, _} = Slot, Value) ->
+    State#state{dentries = Dentries#{Slot => Value},
+                altered = case Dentries of
+                              #{Slot := Value} -> Altered;
+                              #{} -> ordsets:add_element(node_ino(maps:get(Owner, Nodes)), Altered)
+                          end}.
+
+%% Fun's {Answer, State} run as one step: {Answer, Altered, State}, Altered
+%% the files whose data, size or entries the step changed.
+step(State, Fun) ->
+    {Answer, #state{altered = Altered} = Stepped} = Fun(State#state{altered = []}),
+    {Answer, Altered, Stepped#state{altered = []}}.
 
 -doc """
 State with slot Index of dirty node Owner, an inode's address array or a
@@ -1152,36 +1187,41 @@ write that would take valid_block_count past the space the volume offers
 fails {space, full} (docs/design-f2fs.md, "The space a volume offers").
 An inline file converts to blocks in the write ("Directories"): Placed
 holds its block 0, which carries its bytes below the size, else the write
-fails {file, inline}.
+fails {file, inline}. It answers {Altered, State1}, Altered the files whose
+data or size it changed: Ino, unless it placed no block and left the size.
 """.
 -spec write(state(), non_neg_integer(), [{non_neg_integer(), non_neg_integer()}],
             non_neg_integer() | {exactly, non_neg_integer()}, non_neg_integer(), blocks()) ->
-          result(state()).
-write(State0, Ino, Placed, Size, Time, Blocks) ->
+          result({[non_neg_integer()], state()}).
+write(State, Ino, Placed, Size, Time, Blocks) ->
     run(fun() ->
-                Dirty = dirty_inode(State0, Ino, Blocks),
-                Addressed = case inode_of(Dirty, Ino) of
-                                #{inline_data := _} = Inline ->
-                                    require(lists:keymember(0, 1, Placed), {file, inline}),
-                                    addressed(Dirty, Ino, Inline);
-                                #{} ->
-                                    Dirty
-                            end,
-                State = lists:foldl(fun({Block, Address}, S) -> place_block(S, Ino, Block, Address, Blocks) end,
-                                    Addressed, Placed),
-                {inode, #{i_size := Old} = Inode} = maps:get(Ino, State#state.nodes),
-                Seconds = Time div 1000000000,
-                Nanos = Time rem 1000000000,
-                New = case Size of
-                          {exactly, Exact} -> Exact;
-                          _ -> max(Old, Size)
-                      end,
-                within_space(State0, put_node(State, Ino, {inode, Inode#{i_size := New,
-                                                                         i_mtime := Seconds,
-                                                                         i_mtime_nsec := Nanos,
-                                                                         i_ctime := Seconds,
-                                                                         i_ctime_nsec := Nanos}}))
+                {set, Altered, Written} =
+                    step(State, fun(S) -> {set, written(S, Ino, Placed, Size, Time, Blocks)} end),
+                {Altered, Written}
         end).
+
+%% State with write/6's blocks set and Ino's size and times.
+written(State0, Ino, Placed, Size, Time, Blocks) ->
+    Dirty = dirty_inode(State0, Ino, Blocks),
+    Addressed = case inode_of(Dirty, Ino) of
+                    #{inline_data := _} = Inline ->
+                        require(lists:keymember(0, 1, Placed), {file, inline}),
+                        addressed(Dirty, Ino, Inline);
+                    #{} ->
+                        Dirty
+                end,
+    State = lists:foldl(fun({Block, Address}, S) -> place_block(S, Ino, Block, Address, Blocks) end,
+                        Addressed, Placed),
+    {inode, #{i_size := Old} = Inode} = maps:get(Ino, State#state.nodes),
+    Seconds = Time div 1000000000,
+    Nanos = Time rem 1000000000,
+    New = case Size of
+              {exactly, Exact} -> Exact;
+              _ -> max(Old, Size)
+          end,
+    within_space(State0, put_node(State, Ino, {inode, Inode#{i_size := New,
+                                                             i_mtime := Seconds, i_mtime_nsec := Nanos,
+                                                             i_ctime := Seconds, i_ctime_nsec := Nanos}})).
 
 %% State, unless it raises valid_block_count from Before's past the space
 %% the volume offers; a volume already past it may still rewrite its blocks.
@@ -1263,24 +1303,30 @@ on, and the freeing of orphan Ino.
 
 -doc """
 State with Change made at Time, in nanoseconds (docs/design-f2fs.md,
-"Directories" and "Operations"): {ok, {Answer, State1}}, Answer a create's
-{made, Nid, Inode}, a step's done or more, or ok. Every node it changes is
-dirty and every dentry block it changes dirty, written by the next
-checkpoint. A Linux inline directory the change edits converts to a
-block directory first ("Directories"). It fails {refused, enospc} when
-the NAT has no free nid, the directory's hash levels no room for the
-name, the volume's space not the new blocks, a conversion's dentry block
-included, or the orphan list no room for one more; {refused,
+"Directories" and "Operations"): {ok, {Answer, Altered, State1}}, Answer
+a create's {made, Nid, Inode}, a step's done or more, or ok, and Altered
+the files whose data, size or entries it changed, read off the nodes and
+dentry blocks it made dirty: a directory whose entries it changes, a moved
+directory's ".." among them, and a file whose size or blocks it sets or
+frees. Every node it changes is dirty and every dentry block it changes
+dirty, written by the next checkpoint. A Linux inline directory the change
+edits converts to a block directory first ("Directories"). It fails
+{refused, enospc} when the NAT has no free nid, the directory's hash levels
+no room for the name, the volume's space not the new blocks, a conversion's
+dentry block included, or the orphan list no room for one more; {refused,
 emlink} for an inode at the largest link count; {refused, enametoolong}
 for a symlink's target that leaves no zero byte in the inline area; and {orphan, links}
 for an orphan whose inode has a link.
 """.
--spec change(state(), change(), non_neg_integer(), blocks()) -> result({term(), state()}).
+-spec change(state(), change(), non_neg_integer(), blocks()) ->
+          result({term(), [non_neg_integer()], state()}).
 change(State, Change, Time, Blocks) ->
     run(fun() ->
-                {Answer, Changed} = made(State, Change, {Time div 1000000000, Time rem 1000000000},
-                                            Blocks),
-                {Answer, within_refused(State, Changed)}
+                step(State, fun(S0) ->
+                                    {Answer, Changed} = made(S0, Change, {Time div 1000000000, Time rem 1000000000},
+                                                             Blocks),
+                                    {Answer, within_refused(S0, Changed)}
+                            end)
         end).
 
 %% within_space/2 with the space's failure as a refusal.

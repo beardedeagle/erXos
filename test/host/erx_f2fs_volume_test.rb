@@ -33,8 +33,8 @@ class ErxF2fsVolumeTest < Minitest::Test
 
   SEEDS = [
     Seed.new(fault: 'a write adopted without drawing its file a version', source: VOLUME,
-             anchor: '{ok, Written} -> {ok, Written, lists:zip(Addresses, Bytes), [Ino], Reply, State1};',
-             replacement: '{ok, Written} -> {ok, Written, lists:zip(Addresses, Bytes), [], Reply, State1};',
+             anchor: '{ok, {Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), Files, Reply, State1};',
+             replacement: '{ok, {_Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), [], Reply, State1};',
              caught_by: 'a_files_version_follows_its_data_and_size_test'),
     Seed.new(fault: 'the cache never evicting', source: VOLUME,
              anchor: 'when map_size(Blocks) > Limit ->',
@@ -130,8 +130,8 @@ class ErxF2fsVolumeTest < Minitest::Test
              replacement: "            case {ok, State\#{core => Core}} of\n",
              caught_by: 'an_orphan_checkpointed_between_its_freeing_steps_is_freed_by_the_mount_test_'),
     Seed.new(fault: "a write's last block merged over the medium's bytes past the size", source: REQUEST,
-             anchor: '{ok, Bytes} ?= erx_f2fs_core:read(Volume, Inode, Block * ?BLOCK_SIZE, ?BLOCK_SIZE, Blocks),',
-             replacement: '{ok, Bytes} ?= erx_f2fs_core:read(Volume, Inode#{i_size := (Block + 1) * ?BLOCK_SIZE}, ' \
+             anchor: '{ok, Bytes} ?= erx_f2fs_core:read(volume(Reader), Inode, Block * ?BLOCK_SIZE, ?BLOCK_SIZE, Blocks),',
+             replacement: '{ok, Bytes} ?= erx_f2fs_core:read(volume(Reader), Inode#{i_size := (Block + 1) * ?BLOCK_SIZE}, ' \
                           'Block * ?BLOCK_SIZE, ?BLOCK_SIZE, Blocks),',
              caught_by: 'a_write_reads_zeros_past_the_size_and_is_cut_at_64_blocks_test_'),
     Seed.new(fault: 'a write taking 65 blocks', source: REQUEST,
@@ -220,8 +220,8 @@ class ErxF2fsVolumeTest < Minitest::Test
              replacement: '#{Nid := _Last} -> Version + 1;',
              caught_by: 'freed_nids_return_at_the_next_commit_and_survive_every_cut_test_'),
     Seed.new(fault: "a hard link's target read by its nid alone", source: REQUEST,
-             anchor: 'presented(Node, fun(Inode, _Volume, _Blocks) ->',
-             replacement: 'step(erx_f2fs_core:ref_nid(Node), fun(Inode, _Volume, _Blocks) ->',
+             anchor: 'presented(Node, fun(Inode, _Reader, _Blocks) ->',
+             replacement: 'step(erx_f2fs_core:ref_nid(Node), fun(Inode, _Reader, _Blocks) ->',
              caught_by: 'stale_nodes_and_handles_never_reach_the_file_at_their_nid_test'),
     Seed.new(fault: 'the checkpoint tick not sent again after its first', source: VOLUME,
              anchor: 'case committed(ticked(State)) of',
@@ -236,8 +236,8 @@ class ErxF2fsVolumeTest < Minitest::Test
              replacement: 'D#{i_size := ?BLOCK_SIZE, i_current_depth := 1}',
              caught_by: 'an_inline_directory_converts_with_every_entry_in_its_hash_bucket_test_'),
     Seed.new(fault: 'an inline file truncated in place, left inline', source: REQUEST,
-             anchor: "rewrites(\#{inline_data := _}, _Block, _Kept, _Volume, _Blocks) ->\n    true;",
-             replacement: "rewrites(\#{inline_data := _}, _Block, _Kept, _Volume, _Blocks) ->\n    false;",
+             anchor: "rewrites(\#{inline_data := _}, _Block, _Kept, _Reader, _Blocks) ->\n    true;",
+             replacement: "rewrites(\#{inline_data := _}, _Block, _Kept, _Reader, _Blocks) ->\n    false;",
              caught_by: 'inline_files_convert_to_blocks_at_their_first_change_test_')
   ].freeze
 

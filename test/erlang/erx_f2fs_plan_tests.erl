@@ -374,7 +374,7 @@ confirmed_clears({_Partition, Medium} = Image, Source) ->
 
 %% The free blocks statfs answers on State's view.
 free(State) ->
-    {reply, {ok, #{bfree := Free}}} = erx_f2fs_request:start(statfs, erx_f2fs_core:view(State)),
+    {reply, {ok, #{bfree := Free}}} = erx_f2fs_request:start(statfs, erx_f2fs_request:reader(erx_f2fs_core:view(State), fun(_Nid) -> 0 end)),
     Free.
 
 %% Address's valid bit in State, State's valid_block_count less Before's,
@@ -457,9 +457,9 @@ a_write_stays_within_the_space_the_volume_offers_test_() ->
                                                                 lists:zip(Slots, Addresses), 0, 0, B) end,
                                   Medium)
                      end,
-             {ok, Full} = Write(State0, [1, 2]),
+             {ok, {_, Full}} = Write(State0, [1, 2]),
              ?assertEqual({error, {space, full}}, Write(Full, [3])),
-             {ok, Rewritten} = Write(Full, [0]),
+             {ok, {_, Rewritten}} = Write(Full, [0]),
              {Plan, _} = checkpoint(Rewritten, Medium),
              ?assertMatch({ok, #{checkpoint := #{valid_block_count := Space, user_block_count := Space}}},
                           mount({Partition, written(Medium, Plan)})),

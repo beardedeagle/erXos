@@ -670,6 +670,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Security residuals
 
+* [Low] files, the domain's file version counter as an activity channel (`erlang/apps/erx_files/src/erx_fs_version.erl`;
+  design-files.md, "Identity and version"): every file server of a domain draws its files' versions from
+  one counter, as erx_ramfs its inode numbers and the session export its paths, so a client that reads
+  two versions the counter drew, by a getattr or a readdir of any file it reaches that changes or by the
+  qid of a make, learns from the gap how many values the domain's servers drew between, for the changes
+  of every other client, those of other domains through other grants and trees included. It reveals a
+  count of draws, not which files or what they hold. Drawing from a counter per tree, kept across a server's restarts as the domain's is,
+  would confine what a client learns to the trees it holds.
 * [Low] files, a path-named grant's moved root (`erlang/apps/erx_storage/src/erx_lfs.erl`, `root/1`;
   design-files.md, "Version and attach"): a grant's root identity is fixed at its start, so a rename or
   removal of its root directory through another grant leaves it failing until it is restarted, and a
@@ -996,10 +1004,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   admits at any length up to the medium's end (docs/design-storage.md, "The boot medium's table"), and grow the
   littlefs volume. It needs its own design first: who may write the table (only the slot writer writes the
   record and slots today), how a power cut midway is recovered, and how littlefs grows in place.
-* [Low] storage, F2FS file versions: a rename that moves a directory to another parent draws new
-  versions for both parents but not for the moved directory, whose ".." slot names another parent after
-  it (erx_f2fs_volume:changed_files/1); a client that caches a directory listing under its version would
-  keep the old "..". Draw for the moved inode too, which the rename change does not name today.
 * [Medium] storage, F2FS read-write volume review residuals: a mount checkpoint that does not fit would
   fail the mount with eio rather than mount read-only (design-f2fs.md, "Read-write mounts: the mount
   checkpoint"), though no volume reaches it yet: it writes into the logs only the nodes its orphans'

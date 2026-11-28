@@ -72,9 +72,10 @@ step stored, then runs Next.
 
 The volume keeps its files' versions ("Nodes and identity"): one value
 drawn from the domain's counter at the mount, which every file it has not
-changed takes, and a value drawn when a step that changes a file's data
-or size, or a directory's entries, is adopted, which the file keeps until
-its reap. A request reads them through its reader's version function. A
+changed takes, and a value drawn when a step is adopted for each file
+whose data, size or entries erx_f2fs_core answers the step changed, which
+the file keeps until its reap. A request reads them through its reader
+(erx_f2fs_request:reader/2). A
 counter that can draw no more fails the mount, or refuses the step, eio.
 """.
 -behaviour(gen_server).
@@ -146,9 +147,9 @@ init({Window, Allowance, Mode, Period}) ->
             Mount = fun(Blocks) -> erx_f2fs_mount:mount(Partition, Allowance, Blocks) end,
             case need_loop(Mount, #{}, [], Effects) of
                 {{ok, Volume}, Blocks, _Read} ->
-                    case drawn() of
-                        {ok, Stamp} ->
-                            case mounted(Effects#{volume => Volume, versions => {Stamp, #{}}},
+                    case mount_versions() of
+                        {ok, Versions} ->
+                            case mounted(Effects#{volume => Volume, versions => Versions},
                                          writable(Mode, Role, Volume), Blocks) of
                                 {ok, #{core := _} = Writable} -> {ok, ticked(Writable)};
                                 Mounted -> Mounted
@@ -275,20 +276,48 @@ held(Holds, Grant, #{core := Core, monitors := Monitors} = State) ->
 held(_Holds, _Grant, State) ->
     State.
 
-%% What a request reads: a read-write volume's view of its state, else the
-%% mounted volume, with the version of each file under key version.
-reader(#{core := Core} = State) -> versioned(erx_f2fs_core:view(Core), State);
-reader(#{volume := Volume} = State) -> versioned(Volume, State).
+%% What a request reads (erx_f2fs_request:reader/2): a read-write volume's
+%% view of its state, else the mounted volume, and its files' versions.
+reader(#{core := Core, versions := Versions}) ->
+    erx_f2fs_request:reader(erx_f2fs_core:view(Core), version_of(Versions));
+reader(#{volume := Volume, versions := Versions}) ->
+    erx_f2fs_request:reader(Volume, version_of(Versions)).
+
+%%% File versions
 
 %% The volume's file versions (docs/design-files.md, "Identity and
-%% version"), {Stamp, Changed}: a file the volume has not changed since its
-%% mount has version Stamp, drawn from the domain's counter at the mount,
-%% before the volume meets any file; one it changed has the value drawn
-%% when the step that changed it was adopted, kept in Changed by nid until
-%% the file is freed. A nid is handed out again only after its file's reap,
-%% which drops its entry, so no file takes another's version.
-versioned(Reader, #{versions := {Stamp, Changed}}) ->
-    Reader#{version => fun(Nid) -> maps:get(Nid, Changed, Stamp) end}.
+%% version"), {Stamp, Changed}, read and built only by the four functions
+%% below: a file the volume has not changed since its mount has version
+%% Stamp, drawn from the domain's counter at the mount, before the volume
+%% meets any file; one it changed has the value drawn when the step that
+%% changed it was adopted, kept in Changed by nid until the file is freed.
+%% A file that takes a freed file's nid starts at Stamp, as the freed file
+%% may have; its qid differs from the freed file's by the i_generation the
+%% nid's reuse raises (docs/design-f2fs.md, "Inodes"), so a qid never names
+%% two files, whatever their versions.
+
+%% A mount's versions, Stamp drawn and no file changed.
+mount_versions() ->
+    case drawn() of
+        {ok, Stamp} -> {ok, {Stamp, #{}}};
+        {error, eio} -> {error, eio}
+    end.
+
+%% Each file's version, from its nid.
+version_of({Stamp, Changed}) -> fun(Nid) -> maps:get(Nid, Changed, Stamp) end.
+
+%% Versions with one value drawn for Files, the files a step changed; a
+%% step that changed none draws nothing.
+drawn_for([], Versions) ->
+    {ok, Versions};
+drawn_for(Files, {Stamp, Changed}) ->
+    case drawn() of
+        {ok, Version} -> {ok, {Stamp, maps:merge(Changed, maps:from_keys(Files, Version))}};
+        {error, eio} -> {error, eio}
+    end.
+
+%% Versions once file Ino is freed.
+freed({Stamp, Changed}, Ino) -> {Stamp, maps:remove(Ino, Changed)}.
 
 %% The domain's next file version; an exhausted counter is reported.
 drawn() ->
@@ -349,8 +378,8 @@ ticked(#{period := Period} = State) ->
 reaped(#{core := Core} = State) ->
     lists:foldl(fun(Ino, {ok, #{stuck := Stuck} = S}) ->
                         case moved({steps, {reap, Ino}, {reply, ok}}, S) of
-                            {ok, #{versions := {Stamp, Changed}} = S1} ->
-                                {ok, S1#{versions := {Stamp, maps:remove(Ino, Changed)}}};
+                            {ok, #{versions := Versions} = S1} ->
+                                {ok, S1#{versions := freed(Versions, Ino)}};
                             {{error, eio}, S1} ->
                                 logger:error("f2fs: orphan ~b stays one: its freeing failed", [Ino]),
                                 {ok, S1#{stuck := [Ino | Stuck]}};
@@ -380,7 +409,11 @@ moved(checkpoint, State) ->
 moved({write, _Ino, _Placed, _Size, _Reply} = Write, State) ->
     stored(fun(S) -> tried(Write, S) end, State, first);
 moved({change, Change, Answer}, State) ->
-    stored(fun(S) -> applied(Change, Answer, S) end, State, first);
+    case stored(fun(S) -> applied(Change, S) end, State, first) of
+        {{error, _}, _State1} = Refused -> Refused;
+        {ended, _Reply, _State1} = Ended -> Ended;
+        {Made, State1} -> moved(Answer(Made), State1)
+    end;
 moved({and_then, First, Next}, State) ->
     case moved(First, State) of
         {{error, _}, _State1} = Refused -> Refused;
@@ -388,7 +421,7 @@ moved({and_then, First, Next}, State) ->
         {_Done, State1} -> moved(Next, State1)
     end;
 moved({steps, Change, Next} = Steps, State) ->
-    case stored(fun(S) -> applied(Change, fun(Made) -> Made end, S) end, State, first) of
+    case stored(fun(S) -> applied(Change, S) end, State, first) of
         {more, State1} -> moved(Steps, State1);
         {done, State1} -> moved(Next, State1);
         Other -> Other
@@ -455,7 +488,7 @@ tried({write, Ino, Placed, Size, Reply}, #{core := Core, cache := #{blocks := Ca
             {Answer, Read, Order} = need_loop(Set, Cached, [], State),
             State1 = State#{cache := trimmed(Cache#{blocks := Read}, Order)},
             case Answer of
-                {ok, Written} -> {ok, Written, lists:zip(Addresses, Bytes), [Ino], Reply, State1};
+                {ok, {Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), Files, Reply, State1};
                 {error, {space, full}} -> {{error, enospc}, State1};
                 {error, {refused, Errno}} -> {{error, Errno}, State1};
                 {unread, _Runs} -> {{error, eio}, State1};
@@ -467,16 +500,16 @@ tried({write, Ino, Placed, Size, Reply}, #{core := Core, cache := #{blocks := Ca
             {no_room, State}
     end.
 
-%% A change made on the core's state: the state it leaves and its answer,
-%% with no block to write; a refusal answers its errno, and a failed
-%% check or read eio.
-applied(Change, Answer, #{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
+%% A change made on the core's state: the state it leaves, the files it
+%% changed and its answer, with no block to write; a refusal answers its
+%% errno, and a failed check or read eio.
+applied(Change, #{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
     Time = erlang:system_time(nanosecond),
     {Result, Read, Order} = need_loop(fun(Given) -> erx_f2fs_core:change(Core, Change, Time, Given) end,
                                       Cached, [], State),
     State1 = State#{cache := trimmed(Cache#{blocks := Read}, Order)},
     case Result of
-        {ok, {Made, Changed}} -> {ok, Changed, [], changed_files(Change), Answer(Made), State1};
+        {ok, {Made, Files, Changed}} -> {ok, Changed, [], Files, Made, State1};
         {error, {refused, Errno}} -> {{error, Errno}, State1};
         {unread, _Runs} -> {{error, eio}, State1};
         {error, Failure} ->
@@ -484,33 +517,21 @@ applied(Change, Answer, #{core := Core, cache := #{blocks := Cached} = Cache} = 
             {{error, eio}, State1}
     end.
 
-%% The files whose data or size Change alters: a directory whose entries it
-%% changes, a file whose size a setattr sets. A truncate's prune frees only
-%% what lies past a size already set, and a reap frees the file.
-changed_files({create, Dir, _Name, _Kind, _Mode}) -> [Dir];
-changed_files({link, Dir, _Name, _Ino}) -> [Dir];
-changed_files({unlink, Dir, _Name}) -> [Dir];
-changed_files({rename, Dir, _Name, NewDir, _NewName}) -> lists:usort([Dir, NewDir]);
-changed_files({setattr, Ino, #{size := _}}) -> [Ino];
-changed_files({setattr, _Ino, #{}}) -> [];
-changed_files({prune, _Ino, _From}) -> [];
-changed_files({reap, _Ino}) -> [].
+%% A step's state adopted: a version drawn for Files, the files it changed,
+%% then its blocks written. A counter that can draw no version refuses the
+%% step eio before anything is written.
+adopted(Core, Writes, Files, Reply, #{versions := Versions} = State) ->
+    case drawn_for(Files, Versions) of
+        {ok, Drawn} -> written_and_adopted(Core, Writes, Reply, State#{versions := Drawn});
+        {error, eio} -> {{error, eio}, State}
+    end.
 
-%% A step's blocks written, then its state adopted, with a new version for
-%% each of Files, and its answer given. A counter that can draw no version
-%% refuses the step eio before anything is written.
-adopted(Core, Writes, [], Reply, State) ->
+%% A step's blocks written, then its state adopted and its answer given.
+written_and_adopted(Core, Writes, Reply, State) ->
     case written(Writes, State) of
         {ok, State1} -> {Reply, State1#{core := Core}};
-        {error, eio} -> {ended, {error, eio}, State}
-    end;
-adopted(Core, Writes, Files, Reply, #{versions := {Stamp, Changed}} = State) ->
-    case drawn() of
-        {ok, Version} ->
-            Versions = {Stamp, maps:merge(Changed, maps:from_keys(Files, Version))},
-            adopted(Core, Writes, [], Reply, State#{versions := Versions});
         {error, eio} ->
-            {{error, eio}, State}
+            {ended, {error, eio}, State}
     end.
 
 %%% Checkpoints and writes
