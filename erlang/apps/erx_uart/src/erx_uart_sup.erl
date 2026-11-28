@@ -140,6 +140,11 @@ fresh([]) ->
 fresh(Lines) ->
     fresh(Lines, erx_domain_lib:configured()).
 
+%% A line record as erx_pl011 starts it fresh: the device record with its grant's rate
+%% and flow.
+-type fresh_line() :: #{init := fresh, rate := term(), flow := term(), path := binary(),
+                        index := non_neg_integer(), atom() => term()}.
+
 -doc """
 The UART line records Lines as erx_pl011 starts them fresh, each with the rate and the
 flow of the grant Configured, what erx_domain_lib:configured/0 answers, holds for the
@@ -148,7 +153,7 @@ Configured does not hold, or every record when Configured is a refusal, is left 
 with the reason logged: its line gets no tree, and the host link beside it runs. Pure
 but for the log.
 """.
--spec fresh([erx_device_record:spec()], {ok, map()} | {error, term()}) -> [erx_device_record:spec()].
+-spec fresh([erx_device_record:spec()], {ok, map()} | {error, term()}) -> [fresh_line()].
 fresh(Lines, Configured) ->
     [Fresh || #{path := Path, index := Index} = Spec <- Lines,
               Fresh <- case grant(Index, Configured) of
