@@ -175,12 +175,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Medium] 0.2 on Fiasco, `fiasco/kernel/ORIGIN.md`: the monthly upstream security watch, a review of
   Kernkonzept's `fiasco` commits since the last one recorded, backporting each fix reachable in erXos's
   configuration ([design-fiasco.md](design-fiasco.md#upstream-security-fixes)).
-* [Medium] 0.2 on Fiasco, the release build: a check that fails when any file of the release image's link
-  closure (kernel, `bootstrap`, `sigma0`) is recorded with a license that is not permissive, headers
-  included, with two seeded failures, both the test's own fixtures: a kernel build whose compile records name
-  a source its import record gives as GPL-2.0-only, and a release build whose records name such a header in
-  `kobject_rpc.h`'s place, so no seed needs a GPL file in the tree or anyone to open one
-  ([design-fiasco.md](design-fiasco.md#the-releases-fiasco-build)).
 * [High] 0.2 on Fiasco, `liberx/backend/fiasco` and `abi/manifest.txt`: per-domain thread, object and mapping
   limits in the domain-limits record, carried to the root in `domain_space_create` beside the bands and the
   CPU set it carries ([design-abi.md](design-abi.md#principal-domain-and-limit-records)), so an app's session

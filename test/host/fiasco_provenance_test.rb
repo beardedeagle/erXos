@@ -5,7 +5,9 @@
 require 'minitest/autorun'
 require 'tmpdir'
 require 'fileutils'
+require_relative '../../tools/lib/erx/fiasco'
 require_relative '../../tools/lib/erx/fiasco_provenance'
+require_relative '../../tools/lib/erx/origin'
 require_relative '../fixtures/link_inputs'
 
 class FiascoProvenanceTest < Minitest::Test
@@ -370,6 +372,124 @@ class FiascoProvenanceTest < Minitest::Test
     assert_includes error.message, "#{gpl} (GPL-2.0-only)"
     blocked = report.merge('state' => 'blocked', 'unresolved' => ['source has no origin: fixture.c'])
     assert_includes assert_raises(Erx::Error) { auditor.check_permissive(blocked) }.message, 'fixture.c'
+  end
+
+  # The path the kernel's import record gives both a changes row and a files
+  # row: the clean-room header, whose changes row (MIT) records the bytes in
+  # the tree and whose files row records the original upstream's archive held,
+  # under terms that are not permissive, describing no byte in the tree.
+  def clean_room_header
+    inventory = Erx::Origin.new(root: File.expand_path('../../fiasco/kernel', __dir__)).inventory
+    paths = inventory.fetch('changes').keys & inventory.fetch('files').keys
+    assert_equal 1, paths.size, 'the kernel import record has one header in a replaced original\'s place'
+    header = paths.first
+    assert Erx::LicenseExpression.permissive?(inventory.fetch('changes').fetch(header).fetch('license'))
+    refute Erx::LicenseExpression.permissive?(inventory.fetch('files').fetch(header).fetch('license'))
+    header
+  end
+
+  # Audits one object of a fixture kernel build of kind, as the audit reads it:
+  # from the object's compiler dependency record, which names every file of
+  # imported (path in the import => the license its SPDX line declares), and
+  # through a fixture import record of fiasco/kernel written from those files.
+  # changed (path => bytes) then replaces a file by erXos's bytes under a
+  # changes row, as the clean-room header is. Yields the auditor, with the
+  # audit stubbed to return the report of what the object links, and the path
+  # each import file is recorded under.
+  def audit_fixture_compile(kind:, imported:, changed: {})
+    Dir.mktmpdir do |temporary|
+      root = File.realpath(temporary)
+      part = File.join(root, 'fiasco/kernel')
+      imported.each do |path, license|
+        FileUtils.mkdir_p(File.dirname(File.join(part, path)))
+        File.write(File.join(part, path), "/* SPDX-License-Identifier: #{license} */\nint fixture;\n")
+      end
+      Erx::Origin.new(root: part).write(repository: 'https://example.invalid/fiasco', revision: 'fixture',
+                                        archive_sha256: '0' * 64, review: { 'rules' => [], 'default_license' => 'MIT',
+                                                                    'default_evidence' => 'fixture' })
+      unless changed.empty?
+        record = File.join(part, 'ORIGIN.md')
+        prose, marker, inventory = File.read(record).partition(Erx::Origin::INVENTORY_MARKER)
+        payload = JSON.parse(inventory.delete_suffix("\n```\n"))
+        changed.each do |path, bytes|
+          File.write(File.join(part, path), bytes)
+          payload.fetch('changes')[path] = { 'license' => 'MIT', 'evidence' => 'fixture replacement',
+                                             'sha256' => Digest::SHA256.hexdigest(bytes) }
+        end
+        File.write(record, prose + marker + JSON.pretty_generate(payload) + "\n```\n")
+      end
+      kernel = Erx::Fiasco.kernel_directory(root: root, kind: kind)
+      FileUtils.mkdir_p(kernel)
+      object = File.join(kernel, 'fixture.o')
+      File.write(object, 'object bytes')
+      File.write(File.join(kernel, '.fixture.o.d'),
+                 "fixture.o: #{imported.keys.map { |path| File.join(part, path) }.join(' ')}\n")
+      auditor = Erx::FiascoProvenance.new(root: root, runner: nil, kind: kind)
+      auditor.instance_variable_set(:@sources, {})
+      auditor.instance_variable_set(:@unresolved, [])
+      auditor.send(:audit_object, object)
+      image = { 'artifact' => { 'path' => 'build/fiasco/images/bootstrap.raw', 'sha256' => '0' * 64 } }
+      report = { 'state' => 'complete', 'unresolved' => [], 'executables' => [], 'image' => image,
+                 'sources' => auditor.instance_variable_get(:@sources).values }
+      auditor.define_singleton_method(:capture_construction) {}
+      auditor.define_singleton_method(:audit) { report }
+      yield auditor, imported.keys.to_h { |path| [path, "fiasco/kernel/#{path}"] }, File.join(root, 'build/fiasco')
+    end
+  end
+
+  # Runs the block while each class's new returns the given instance, as the
+  # image pack's own construction of the toolchain and the auditor would.
+  def constructing(instances)
+    originals = instances.keys.to_h { |klass| [klass, klass.method(:new)] }
+    instances.each { |klass, instance| klass.define_singleton_method(:new) { |**| instance } }
+    yield
+  ensure
+    originals.each { |klass, original| klass.define_singleton_method(:new, original) }
+  end
+
+  # The seeded fault the license check exists for, from the build's own
+  # records: a kernel build, release or development, whose compile record names
+  # a source its import record gives as GPL-2.0-only fails, naming it, and
+  # leaves no record that it passed.
+  def test_a_kernel_build_refuses_a_source_its_import_record_gives_as_gpl
+    imported = { 'src/kern/seeded.cpp' => 'GPL-2.0-only', 'src/kern/fixture.h' => 'MIT' }
+    [Erx::BuildKind::RELEASE, Erx::BuildKind::DEVELOPMENT].each do |kind|
+      audit_fixture_compile(kind: kind, imported: imported) do |auditor, recorded, build|
+        error = assert_raises(Erx::Error, kind) { auditor.certify }
+        assert_includes error.message, "#{recorded.fetch('src/kern/seeded.cpp')} (GPL-2.0-only)"
+        refute_includes error.message, recorded.fetch('src/kern/fixture.h')
+        assert_empty Dir.glob(File.join(build, '**/{receipt,provenance,license-check}.json')), kind
+        next unless kind == Erx::BuildKind::DEVELOPMENT
+
+        # An image pack re-audits the build and applies the same gate, so a receipt an
+        # earlier build left vouches for nothing the gate refuses now.
+        pack = Erx::PackProvenance.allocate
+        pack.instance_variable_set(:@root, auditor.instance_variable_get(:@root))
+        error = constructing(Erx::FiascoToolchain => nil, Erx::FiascoProvenance => auditor) do
+          assert_raises(Erx::Error) { pack.send(:fresh_fiasco_audit) }
+        end
+        assert_includes error.message, "#{recorded.fetch('src/kern/seeded.cpp')} (GPL-2.0-only)"
+      end
+    end
+  end
+
+  # The headers case on its own: a release build whose compile record names,
+  # in the clean-room header's place, a header its import record gives as
+  # GPL-2.0-only, with no changes row, fails naming it; the same build with
+  # the header replaced under a changes row passes, since that row, not the
+  # files row recording the original, describes the bytes in the tree.
+  def test_a_release_build_refuses_a_gpl_header_in_the_clean_room_headers_place
+    header = clean_room_header
+    imported = { 'src/kern/fixture.cpp' => 'MIT', header => 'GPL-2.0-only' }
+    audit_fixture_compile(kind: Erx::BuildKind::RELEASE, imported: imported) do |auditor, recorded, _build|
+      error = assert_raises(Erx::Error) { auditor.check_permissive(auditor.audit) }
+      assert_equal "the kernel links sources that are not permissive: #{recorded.fetch(header)} (GPL-2.0-only)",
+                   error.message
+    end
+    replacement = "/*\n * Modified by erXos\n * SPDX-License-Identifier: MIT\n */\nint replacement;\n"
+    audit_fixture_compile(kind: Erx::BuildKind::RELEASE, imported: imported, changed: { header => replacement }) do |auditor, _recorded, _build|
+      assert_nil auditor.check_permissive(auditor.audit)
+    end
   end
 
   # No build takes a compiler header under GCC's terms: the toolchain is LLVM's,

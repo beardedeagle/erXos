@@ -340,6 +340,9 @@ module Erx
         auditor = FiascoProvenance.new(root: @root, runner: @runner, kind: BuildKind::DEVELOPMENT, external: external,
                                         toolchain: toolchain)
         fresh = auditor.audit
+        # The build's own gate, again: a receipt an earlier build wrote vouches only
+        # for a closure the gate passes now. resolve_fiasco refuses an incomplete one.
+        auditor.check_permissive(fresh) if fresh.fetch('state') == 'complete'
         [external, fresh, auditor.input_catalog].freeze
       end
     end

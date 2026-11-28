@@ -56,9 +56,11 @@ module Erx
     # configuration that made them, with the generation profile's hashes. Those
     # bytes come from the host's tools, so a difference is recorded in the
     # report (host_generated) rather than refused. check is what the audit
-    # must establish (certify): :receipt, the development build's receipt for
-    # its image, or :permissive, a release kernel's license gate
-    # (check_permissive). distribution is the report's statement of where the
+    # must establish (certify) once its closure passes the license gate
+    # (check_permissive), which every kernel build must pass, since a development
+    # kernel's closure is all permissive too: :receipt, the development build's
+    # receipt for its image, or :permissive, a release kernel's pass record.
+    # distribution is the report's statement of where the
     # build may go, nil for a release kernel, whose gate decides that.
     # boards are the boards whose own bootstrap (Fiasco::BOARD_BOOTSTRAPS) the audit
     # also reads: a release's gate reads every one, which build_release_kernel builds
@@ -225,9 +227,9 @@ module Erx
       raise Error, "invalid Fiasco build records: #{error.message}"
     end
 
-    # Refuses a kernel whose audit report is incomplete, or which links a
-    # source under terms a release may not carry (non_permissive), naming
-    # each such source and its license.
+    # Refuses a kernel, of either build kind, whose audit report is incomplete,
+    # or which links a source under terms a release may not carry
+    # (non_permissive), naming each such source and its license.
     def check_permissive(report)
       unless report.fetch('state') == 'complete'
         raise Error, "the kernel's link audit is incomplete: #{report.fetch('unresolved').first(3).join('; ')}"
@@ -236,18 +238,21 @@ module Erx
       refused = self.class.non_permissive(report.fetch('sources'), build_kind: @plan.kind, registered:)
       return if refused.empty?
 
-      raise Error, 'the kernel links sources a release may not carry: ' +
+      raise Error, 'the kernel links sources that are not permissive: ' +
                    refused.map { |path, license| "#{path} (#{license})" }.join(', ')
     end
 
-    # Audits the build and records what its plan's check establishes: a
-    # development build's receipt (record_receipt), or a release kernel's pass
-    # record (certify_release). Returns the record's path.
+    # Audits the build, refuses it unless its closure passes check_permissive, and
+    # records what its plan's check establishes: a development build's receipt
+    # (record_receipt), or a release kernel's pass record (certify_release).
+    # Returns the record's path.
     def certify
       case @plan.check
       in :receipt
         capture_construction
-        record_receipt(audit)
+        report = audit
+        check_permissive(report)
+        record_receipt(report)
       in :permissive
         certify_release
       end
