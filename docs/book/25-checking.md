@@ -878,18 +878,18 @@ serial line; a lost line costs that line's result, never a wrong one.
 Only a hang below the benchmark's own deadline needs the board's power
 cycled by hand.
 
-Some benchmarks need the whole system rather than a benchmark image:
-the block driver's throughput, which only the storage domain can time,
-and the programs' rows, which run in root's session. The same queue
-boots them as images of the development system that carry the
+The block driver's throughput needs the whole system rather than a
+benchmark image, since only the storage domain can time it. The same
+queue boots it as an image of the development system that carries the
 benchmark as test code, which the kernel refuses in anything but a
-development build. The host types a few fixed lines at the board's
-console, the same lines it types under QEMU, to reach the right shell
-and start the benchmark there; the benchmark names its boot from the
-boot's own command line before and after its results, prints them on
-the console, and resets the machine, so the board walks on by itself.
-Nothing typed carries a number the results do not check, so a byte
-lost on the way in stops a run rather than changing what it measures.
+development build, and whose command line starts it at boot. Nothing
+is typed at the board: the benchmark names its boot from the boot's own
+command line before and after its results, writes each result line to
+the console in one write, so no log line lands inside it, ends at a
+deadline of its own if the run stalls, and resets the machine, so the
+board walks on by itself as it does after a benchmark image. How the
+programs' rows, which run in a user's session, reach the board is an
+open question of the design; they are compared with Linux under QEMU.
 This path is designed and not built.
 
 ## 25.10 What the checks cannot say

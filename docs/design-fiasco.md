@@ -1805,7 +1805,18 @@ boot with a fixed reason. Bootstrap cuts the record at the last whole word, so a
 a word. A test root that runs no program reads its `erx.arg` words itself: the bench root takes the word after
 its `-erx_bench_boot` word as its boot's name ([design-bench.md](design-bench.md#the-bench-images-boot-set)). In
 the system domain the same two words are `init`'s flag `-erx_bench_boot` and its value, which only a
-development test image's benchmark starter reads ([design-bench.md](design-bench.md#the-system-set)).
+development test image's `erx_bench_boot` reads ([design-bench.md](design-bench.md#the-system-set)).
+
+Every `erx.arg` word reaches the system domain's `init`, after the manifest's words and the records
+(`gather_args`, `liberx/backend/fiasco/runtime_entry.c:255-322`), in a release build as in a development
+one, and no build refuses one. `init` runs `-eval`, `-run` and `-s`, so a word can start code in the system
+domain or add to the flags its services read. That is part of the boot image's trust, not a
+gap beside it: the command line comes from the boot medium, with secure boot from inside the signed
+`boot.img`, so only the image's signer chooses its words, as the signer chooses the kernel and the manifest
+beside them, and without secure boot whoever writes the medium chooses all three
+([design-platforms.md, Trust in the boot](design-platforms.md#trust-in-the-boot)). The words widen nothing
+that writing the medium does not already give. On erXos's kernel nothing outside the kernel reads the
+command line ([design-kernel.md](design-kernel.md#configuration)).
 
 `erx.group_report=1` is the native form of the hosted backend's `ERX_HOSTED_GROUP_REPORT`. Once the
 system's group exists, `liberx/backend/fiasco/park_report.c` starts a worker thread of the root that
