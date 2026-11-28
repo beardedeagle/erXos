@@ -616,8 +616,11 @@ to the corpus and follow rc
   output is bounded by the evaluator's heap alone; the first Erlang commands lack `i`
   (`erlang/apps/erx_shell/src/erx_shell_runner.erl`), and `mount` lacks `mount FILE DIR`, a
   package file of `/apps` mounted as its EROFS image
-  ([design-shell.md](design-shell.md#interfaces)): `erx_cmd_mount.erl` binds any SOURCE that is
-  not under `/dev`, a file included, so a package file is bound as the file, not mounted.
+  ([design-shell.md](design-shell.md#interfaces)): a package file is refused with `enotdir`, not mounted.
+* [Medium] files, erx_ns's bind walks its source in erx_ns's own process (`erlang/apps/erx/src/erx_ns.erl` `directory/2`)
+  with no deadline, as `mount_app` does on its fixed grant: a source on a server that is alive but silent blocks every
+  later mount, bind and unmount of the domain until it answers or ends. Resolving the source in the caller, as design-files.md
+  "Binding" has `From` resolve, would take the wait off erx_ns; so would a deadline on the walk.
 * [Medium] shell, `mount` and `umount` at the system console change the system domain's namespace
   (`erlang/apps/erx_shell/src/erx_cmd_mount.erl`, `erx_cmd_umount.erl`): the root console runs in the system domain,
   so an entry placed there is every system service's, not one session's. It stands until the approved move of the root

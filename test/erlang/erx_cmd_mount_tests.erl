@@ -157,6 +157,7 @@ start_media() ->
     {ok, Grant, Handle} = erx_fs:start_link(erx_fs_test_tree, [{name, <<"media">>}], rw),
     unlink(Grant),
     ok = erx_ns:mount(Handle, <<"/media">>, [rw]),
+    ok = erx_ns:mount_facets([]),
     1 = erlang:trace(Grant, true, ['receive']),
     {Ns, Grant}.
 
@@ -307,7 +308,11 @@ every_bind_refuses_a_source_that_is_not_a_directory(_) ->
         ?assertEqual({error, enotdir}, erx_ns:bind(<<"/media/a/f">>, <<"/mnt">>, [ro])),
         ?assertEqual({error, enotdir}, erx_ns:bind(<<"/media/a/f/x">>, <<"/mnt">>)),
         ?assertEqual(Before, table()),
-        ?assertEqual(ok, erx_ns:bind(<<"/media/a/b">>, <<"/mnt">>))
+        ?assertEqual(ok, erx_ns:bind(<<"/media/a/b">>, <<"/mnt">>)),
+        %% /svc, with no facet held or many, and a holder's own root are directories by
+        %% construction, and walk nothing.
+        ?assertEqual(ok, erx_ns:bind(<<"/svc">>, <<"/s">>)),
+        ?assertEqual(ok, erx_ns:bind(<<"/media">>, <<"/m">>))
     end.
 
 usage(_) ->

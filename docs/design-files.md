@@ -1540,8 +1540,8 @@ place lies on then, and the place's names below that entry's point as
 its `root`. A bind is thus the one change that reads two tables, the one
 its resolution held and the one it changes: a mount or unmount between
 them roots the new entry on whatever the namespace maps at the place
-then, as a bind made just after that change would, and its names, if
-that provider lacks them, answer `enoent` on the first walk. So a
+then, as a bind made just after that change would, and the process has walked
+the names on that provider before it makes the entry. So a
 `root` is a place: names each walked as a directory, with no link among them, and a
 root name that a later rename takes away answers `enoent` on the next
 walk, never a walk elsewhere. A mount point, `To` here and in `mount`,

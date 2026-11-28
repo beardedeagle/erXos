@@ -10,7 +10,7 @@
 %% two changes never lose each other and a resolution reads the term without a copy or
 %% a lock. Until the process writes a table the term is absent, and
 %% prim_file:erx_mounts/0 answers the boot table. The changes are functions over a
-%% table, change/2, which a session's handler can apply to a program's table as well;
+%% table, change/3, which a session's handler can apply to a program's table as well;
 %% each is pure but for an image's mount, which reads the image.
 %%
 %% The one EROFS mount, {erofs, app}, mounts the session's own package (design-files.md,
@@ -70,7 +70,7 @@
 -behaviour(gen_server).
 
 -export([start_link/0, start_link/1, mount/3, mount_facets/1, mount_own/2, unmount/1, bind/2, bind/3, tmp_limit/0,
-         change/2, change/3, place/1, packages_place/0, home_place/1]).
+         change/3, place/1, packages_place/0, home_place/1]).
 -export([image_log/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 -export_type([entry/0, table/0, option/0]).
@@ -104,7 +104,7 @@
 -type checked() :: {mount, [name()], provider(), rights()}
                  | {mount_app, [name()], ro | rx}
                  | {mount, [name()], provider(), rights(), file()}
-                 | {bind, [name()], [name()], boolean(), entry()}
+                 | {bind, [name()], boolean(), entry()}
                  | {unmount, [name()]}.
 %% The module whose erx_mounts/0 reads the term (prim_file, or a stub in the EUnit
 %% cases), the monitor of each grant pid the table holds and the fids its images hold,
@@ -289,11 +289,7 @@ tmp_limit() ->
 
 %% One change of a table: the new table, or why the change is refused. Any term is
 %% answered, a malformed one with einval.
--spec change(request() | term(), table()) -> {ok, table()} | {error, reason()}.
-change(Request, Table) ->
-    change(Request, Table, prim_file).
-
-%% change/2 with the module whose erx_walk/2 walks a bind's source, prim_file on erXos.
+%% Prim is the module whose erx_walk/2 walks a bind's source, prim_file on erXos.
 -spec change(request() | term(), table(), module()) -> {ok, table()} | {error, reason()}.
 change(Request, Table, Prim) ->
     maybe
@@ -406,7 +402,7 @@ checked({bind, From, To, Options}, Table) when Options =:= []; Options =:= [ro] 
         {ok, #{root := Root} = Holder} ?= holder(Place, Table),
         {ok, Point} ?= new_point(To, Table),
         ok ?= bounded(Root),
-        {ok, {bind, Place, Point, Options =:= [ro], Holder}}
+        {ok, {bind, Point, Options =:= [ro], Holder}}
     end;
 checked({unmount, To}, Table) ->
     case names(To) of
@@ -513,7 +509,7 @@ applied({mount, Point, Provider, Rights}, Table) ->
     Table ++ [#{point => Point, provider => Provider, root => [], rights => Rights}];
 applied({mount, Point, Provider, Rights, File}, Table) ->
     Table ++ [#{point => Point, provider => Provider, root => [], rights => Rights, fid => File}];
-applied({bind, _Place, Point, ReadOnly, #{rights := Rights} = Holder}, Table) ->
+applied({bind, Point, ReadOnly, #{rights := Rights} = Holder}, Table) ->
     Table ++ [Holder#{point := Point, rights := case ReadOnly of true -> ro; false -> Rights end}];
 applied({unmount, Point}, Table) ->
     [Entry || #{point := At} = Entry <- Table, At =/= Point].
@@ -532,7 +528,7 @@ grant_pid(_Provider) -> none.
 
 %% Mounting an image ---------------------------------------------------------------
 
-%% The mount runs in erx_ns's process or change/2's caller, and its log in whatever
+%% The mount runs in erx_ns's process or change/3's caller, and its log in whatever
 %% process reads a path on the image.
 
 %% A checked change with its image mounted: the mount's entry change, or the error once
@@ -546,7 +542,7 @@ mounted({mount_app, Point, Rights}, _Prim) ->
         {ok, Fs} ?= image(Grant, Fid, Layout),
         {ok, {mount, Point, {erofs, Fs}, Rights, {Grant, Fid}}}
     end;
-mounted({bind, _Place, _Point, _ReadOnly, Holder} = Checked, Prim) ->
+mounted({bind, _Point, _ReadOnly, Holder} = Checked, Prim) ->
     maybe
         ok ?= directory(Holder, Prim),
         {ok, Checked}
@@ -558,20 +554,22 @@ mounted(Checked, _Prim) ->
 %% directory the session already reaches" (design-shell.md): the walk of the source's
 %% names answers enoent for a name that is not there and enotdir for a file or a link,
 %% so a place a use would answer enoent at is not bound. The holder is resolved as a
-%% resolution resolves it, so a facet the registry does not hold answers eio. What the
-%% place holds after a replug is read at each lookup, not here.
-directory(Holder, Prim) ->
-    [#{root := Root} = Entry] = erx_facets:table([Holder]),
+%% resolution resolves it, so a facet the registry does not hold answers eio. A holder's
+%% own root, no names, is a directory by construction, as is /svc's, whose facets are
+%% many. What the place holds after a replug is read at each lookup, not here.
+directory(#{root := []}, _Prim) ->
+    ok;
+directory(#{root := Root} = Holder, Prim) ->
+    [Entry] = erx_facets:table([Holder]),
     case Prim:erx_walk(Entry, Root) of
-        {Kinds, ok} when length(Kinds) =:= length(Root) ->
-            case lists:all(fun(Kind) -> Kind =:= directory end, Kinds) of
+        {Kinds, ok} ->
+            %% A walk that stopped short ended on a link or a file in the middle.
+            case length(Kinds) =:= length(Root) andalso lists:all(fun(Kind) -> Kind =:= directory end, Kinds) of
                 true -> ok;
                 false -> {error, enotdir}
             end;
         {_Kinds, {error, Reason}} ->
-            {error, Reason};
-        {_Kinds, ok} ->
-            {error, eio}
+            {error, Reason}
     end.
 
 %% The app's record as the session's agent holds it, its place a facet and plain names.
