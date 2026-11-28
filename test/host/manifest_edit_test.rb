@@ -119,17 +119,23 @@ class ManifestEditTest < Minitest::Test
     assert_equal "the manifest's facet display_root sets no parameter front", error.message
   end
 
-  # The session templates go with the facets granted to them, and nothing else does.
-  def test_without_sessions_takes_the_templates_and_their_facets
-    gone = Edit.without_sessions(SOURCE)
-    taken = records(SOURCE).keys - records(gone).keys
-    refute_empty taken
-    assert_equal %w[facet session], taken.map(&:first).uniq.sort
-    session_facets = Frontend.read(SOURCE).records.fetch('facet').select { |facet| facet.reference('grantee').start_with?('@session.') }
-    assert_equal session_facets.map { |facet| ['facet', facet.name] }.sort, taken.select { |kind, _| kind == 'facet' }.sort
-    assert_equal records(SOURCE).slice(*records(gone).keys), records(gone)
-    error = assert_raises(Erx::Error) { Edit.without_sessions("#{SOURCE}start system\n  display @session.system\n") }
-    assert_match(/start system names a record/, error.message)
+  # The session templates go with the facets granted to them and the start rows that
+  # start them, and nothing else does: on raspi4b, whose manifest starts ntpd's and
+  # bleuart's sessions, a start row left behind names a principal with no template.
+  def test_without_sessions_takes_the_templates_their_facets_and_their_starts
+    { VIRT => [], Erx::Platform.load(root: ROOT, name: 'raspi4b') => %w[bleuart ntpd] }.each do |platform, started|
+      source = platform.manifest_source(ROOT)
+      gone = Edit.without_sessions(source)
+      taken = records(source).keys - records(gone).keys
+      assert_equal ['facet', 'session', *('start' unless started.empty?)], taken.map(&:first).uniq.sort
+      session_facets = Frontend.read(source).records.fetch('facet').select { |facet| facet.reference('grantee').start_with?('@session.') }
+      assert_equal session_facets.map { |facet| ['facet', facet.name] }.sort, taken.select { |kind, _| kind == 'facet' }.sort
+      assert_equal started.map { |name| ['start', name] }, taken.select { |kind, _| kind == 'start' }.sort
+      assert_equal records(source).slice(*records(gone).keys), records(gone)
+    end
+    refute_includes records(Edit.without_sessions("#{SOURCE}start system\n  display @session.system\n")).keys, %w[start system]
+    error = assert_raises(Erx::Error) { Edit.without_sessions("#{SOURCE}start other\n  display @session.system\n") }
+    assert_match(/start other names a record/, error.message)
   end
 
   # A part of a manifest, which is no manifest alone, is read record by record, each

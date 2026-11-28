@@ -10,6 +10,9 @@ require 'tmpdir'
 require_relative '../../tools/fuzz/bench_line'
 require_relative '../../tools/lib/erx/board_record'
 require_relative '../../tools/lib/erx/system_bench'
+require_relative '../../tools/lib/erx/manifest'
+require_relative '../../tools/lib/erx/production_image'
+require_relative '../fixtures/manifest_context'
 
 # The system set's host cases (docs/design-bench.md, "The system set's tests"): what a
 # blk set asks, shared by the live walk's record and the import; a boot's details read
@@ -147,6 +150,21 @@ class SystemBenchTest < Minitest::Test
     end
     replaced(Erx::BootFile, :archive_header, ->(**) { { 'flags' => development | test_code } }) do
       Erx::SystemBench.check_set(@scratch, codec: codec)
+    end
+  end
+  # The set builds its image from the board's development test manifest
+  # (ProductionImage::Machine#test_manifest, build_test_image's default), which the
+  # manifest check admits on each board that boots a set: on raspi4b, whose manifest
+  # starts ntpd's and bleuart's sessions, the start rows go with the templates.
+  def test_the_manifest_check_admits_the_set_s_manifest_on_each_board
+    root = File.expand_path('../..', __dir__)
+    codec = Erx::ABI::Codec.new(Erx::ABI::Model.validate(Erx::ABI::Sources.read(root: root)))
+    %w[qemu-virt raspi4b].each do |board|
+      platform = Erx::Platform.load(root: root, name: board)
+      source = Erx::ProductionImage::Machine.development(platform).test_manifest(root)
+      record = JSON.parse(File.read(File.join(root, "config/platforms/#{board}.json")))
+      context = Erx::Manifest::Context.new(**ManifestContextFixture.manifest_arguments(codec, source).merge(platform: record))
+      assert Erx::Manifest.admit(source: source, codec: codec, context: context, planner: ManifestContextFixture.accepting_planner), board
     end
   end
 end

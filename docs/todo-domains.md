@@ -23,8 +23,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Medium] `tools/lib/erx/manifest_edit.rb`, `removed`: a removal is refused when a record left in names a
   taken one by an `@kind.name` token, but not when it names one by name alone: a `display NAME` record names
   its service, and a `start NAME` row a principal that must keep a session template, so `without` of a
-  service or `without_sessions` under a start row returns text the admission check refuses rather than an
-  edit refused. `without_domain` handles display records through its own list. Give `Record` one "the
+  service or of a started session template returns text the admission check refuses rather than an edit
+  refused. `without_domain` handles display records through its own list, and `without_sessions` start
+  rows through its own match by name. Give `Record` one "the
   records this record names" function covering the name-keyed links the checker knows
   (`tools/lib/erx/manifest.rb`, `service_name`, the start rows' principal), have `removed` and
   `with_unused_definitions` derive from it, and delete `without_domain`'s display list.

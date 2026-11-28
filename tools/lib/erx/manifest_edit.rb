@@ -78,15 +78,18 @@ module Erx
         Frontend.render(replaced(source, found, Record.new(**found.to_h, parameters: kept.freeze).freeze))
       end
 
-      # text with no session template: every session record, and every facet granted to
-      # one, which would name a template no longer there.
+      # text with no session template: every session record, every facet granted to one,
+      # which would name a template no longer there, and every start row, which starts
+      # its principal's template (a start record and a session template both name their
+      # principal by the record's name).
       def without_sessions(text)
         source = Frontend.read(text)
         sessions = source.records.fetch('session', [])
         facets = source.records.fetch('facet', []).select do |facet|
           sessions.any? { |session| facet.reference('grantee') == reference_of(session) }
         end
-        Frontend.render(removed(source, sessions + facets))
+        starts = source.records.fetch('start', []).select { |start| sessions.any? { |session| session.name == start.name } }
+        Frontend.render(removed(source, sessions + facets + starts))
       end
 
       # text without the configured domain called name, as if it had never been written in.

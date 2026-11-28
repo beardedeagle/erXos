@@ -417,8 +417,9 @@ module Erx
     # test image (Machine#manifest), boots without one.
     def self.without_sessions(source) = Manifest::Edit.without_sessions(source)
 
-    # source's session templates, each record whole and in order: what without_sessions
-    # takes out, for a test image that boots with them (SystemDomain::Regrant).
+    # source's session templates, each record whole and in order: of what without_sessions
+    # takes out, the templates alone, without the facets granted to them or the start rows
+    # that start them, for a test image that boots with them (SystemDomain::Regrant).
     def self.sessions(source) = Manifest::Frontend.records_text(Manifest::Frontend.read(source).records.fetch('session', []))
 
     # The development manifest without its session template, for the harnesses that type
