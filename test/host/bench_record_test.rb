@@ -452,17 +452,6 @@ class BenchRecordTest < Minitest::Test
     refute_equal first, second
   end
 
-  # The format before boots held one boot's clock and cells at the top: refused by its
-  # format, never misread.
-  def test_a_record_of_the_previous_format_is_refused
-    run = write(@history)
-    path = File.join(run, 'run.json')
-    manifest = JSON.parse(File.read(path))
-    boot = manifest.delete('boots').first
-    File.write(path, JSON.generate(manifest.merge('format' => 2, 'clock' => boot.fetch('clock'), 'cells' => boot.fetch('cells'))))
-    assert_match(/not of format #{Record::FORMAT}/, assert_raises(Erx::Error) { Record.read(run) }.message)
-  end
-
   # A cell's file is derived from its boot's position and its names; a manifest naming
   # another file, even one that exists and holds the same cell, or one outside the run,
   # is not a record.

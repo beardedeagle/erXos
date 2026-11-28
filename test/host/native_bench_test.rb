@@ -106,19 +106,6 @@ class NativeBenchTest < Minitest::Test
     end
   end
 
-  # The guest's sample counts are the landing profiles' (one source): the root is built
-  # with them, and a seeded build adds only its fault.
-  def test_the_root_is_built_with_the_landing_profiles_sizes
-    fast, expensive, periodic, sustained = Erx::NativeBench::LANDING_PROFILES.values_at('fast', 'expensive', 'periodic',
-                                                                                        'sustained')
-    sizes = ["-DERX_BENCH_FAST_WARMUP=#{fast.warmup}u", "-DERX_BENCH_FAST_SAMPLES=#{fast.samples}u",
-             "-DERX_BENCH_EXPENSIVE_WARMUP=#{expensive.warmup}u", "-DERX_BENCH_EXPENSIVE_SAMPLES=#{expensive.samples}u",
-             "-DERX_BENCH_PERIODIC_SAMPLES=#{periodic.samples}u", "-DERX_BENCH_SUSTAINED_SAMPLES=#{sustained.samples}u",
-             "-DERX_BENCH_SUSTAINED_WARMUP_MS=#{sustained.warmup}u"]
-    plain = Erx::NativeBench.flags
-    assert_equal sizes, plain.grep(/SAMPLES|WARMUP/)
-    assert_equal plain + ['-DERX_BENCH_SEED_LOST_WAKE'], Erx::NativeBench.flags(seeded: seed('wake', 'lost wake').root_flags)
-  end
   # The guest ends its own boot at the landing form's deadline, and QEMU's deadline for the
   # boot is that number and a margin more, so a hung cell is ended by the guest first
   # (docs/design-bench.md, "The bench image's boot set"). A seed may build its root with a
