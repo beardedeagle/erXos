@@ -36,6 +36,13 @@ class ErxFatLoadTest < Minitest::Test
   TESTS = %w[test/erlang/erx_fat_load.erl].freeze
   ALLOC = 'erlang/apps/erx_fat/src/erx_fat_alloc.erl'
   PLAN = 'erlang/apps/erx_fat/src/erx_fat_plan.erl'
+  MEDIUM = 'erlang/apps/erx_media/src/erx_media_medium.erl'
+  VOLUME = 'erlang/apps/erx_media/src/erx_media_volume.erl'
+  # The volume's memory bound as erx_media_medium:memory_bound/0 sets it; a run at
+  # MARGIN percent of it scales this passage alone, so the volume's own budgets, all
+  # fractions of media_volume_bytes, must fit a quarter below the bound that kills it.
+  BOUND = '#{size => ?ERX_MEDIA_VOLUME_BYTES div erlang:system_info(wordsize)'
+  MARGIN = 75
 
   Volume = Data.define(:mib, :cluster, :ops) do
     def self.parse(text)
@@ -52,7 +59,11 @@ class ErxFatLoadTest < Minitest::Test
   SOAK_VOLUMES = '300:4096:5000,1024:4096:20000,4096:32768:20000'
   DEFAULT_SEED = 1
 
-  Fault = Data.define(:name, :path, :from, :to, :caught_by)
+  # A fault runs at percent of the volume's bound, the margin's run for a fault only
+  # a tighter bound shows.
+  Fault = Data.define(:name, :path, :from, :to, :caught_by, :percent) do
+    def initialize(percent: 100, **fields) = super
+  end
 
   # Each fault replaces one passage; the short run must fail in the named job, or, for
   # IMAGE, pass the driver and leave an image that fails fsimg's verify, fsck_msdos or
@@ -71,7 +82,10 @@ class ErxFatLoadTest < Minitest::Test
               caught_by: 'seq'),
     Fault.new(name: 'a FAT sector written to the first FAT alone', path: PLAN,
               from: 'Stride, Count}, Copy) when Copy < Count ->', to: 'Stride, Count}, Copy) when Copy < 1 ->',
-              caught_by: IMAGE)
+              caught_by: IMAGE),
+    Fault.new(name: 'the volume with an old generation', path: VOLUME,
+              from: '[{spawn_opt, [{fullsweep_after, 0}]}]', to: '[]',
+              caught_by: 'files', percent: MARGIN)
   ].freeze
 
   def test_a_seeded_load_reads_back_and_leaves_a_volume_that_checks
@@ -84,12 +98,20 @@ class ErxFatLoadTest < Minitest::Test
     end
   end
 
+  def test_the_load_passes_with_the_volume_a_quarter_below_its_bound
+    skip 'a soak runs the load alone' if soak?
+    outcome = load(SHORT, seed: DEFAULT_SEED, replaced: bounded(MARGIN))
+    assert outcome.passed?, outcome.failure
+    outcome.discard
+  end
+
   FAULTS.each_with_index do |fault, index|
     define_method(:"test_seeded_fault_#{index}_is_caught") do
       skip 'a soak runs the load alone' if soak?
       original = File.read(File.join(ROOT, fault.path))
       assert_equal 1, original.scan(fault.from).size, "#{fault.name}: passage not found once"
-      outcome = load(SHORT, seed: DEFAULT_SEED, replaced: { fault.path => original.sub(fault.from) { fault.to } })
+      outcome = load(SHORT, seed: DEFAULT_SEED,
+                            replaced: bounded(fault.percent).merge(fault.path => original.sub(fault.from) { fault.to }))
       refute outcome.passed?, "#{fault.name}: the load passed"
       if fault.caught_by == IMAGE
         refute_match(/FAILED/, outcome.output, fault.name)
@@ -128,6 +150,15 @@ class ErxFatLoadTest < Minitest::Test
   private
 
   def soak? = ENV.key?('ERX_FAT_LOAD_SOAK')
+
+  # The module texts that set the volume's bound to percent of itself; none at 100.
+  def bounded(percent)
+    return {} if percent == 100
+
+    medium = File.read(File.join(ROOT, MEDIUM))
+    assert_equal 1, medium.scan(BOUND).size, 'the bound passage not found once'
+    { MEDIUM => medium.sub(BOUND) { "#{BOUND} * #{percent} div 100" } }
+  end
 
   def volumes
     return [SHORT] unless soak?

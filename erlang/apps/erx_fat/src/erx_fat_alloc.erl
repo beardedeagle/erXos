@@ -228,14 +228,21 @@ view(Alloc = #alloc{read = Read, fat_start = FatStart, fat_sectors = FatSectors}
     end.
 
 %% Bytes, the run read from sector First, with the batch's entries laid over each
-%% sector of the first FAT in it that holds one of them.
+%% sector of the first FAT in it that holds one of them. A run in which no sector
+%% holds one is Bytes as read, so the view copies a run only to change it.
 overlaid(Alloc = #alloc{fat_start = FatStart, batch = Batch}, First, Bytes) ->
+    Last = First + byte_size(Bytes) div ?SECTOR - 1,
     BySector = maps:groups_from_list(fun({Cluster, _Value}) -> FatStart + entry_sector(Alloc, Cluster) end,
                                      [{Cluster, Value} || Cluster := {_Kind, Value} <- Batch]),
-    iolist_to_binary([case BySector of
-                          #{(First + I) := Entries} -> patched_bytes(Alloc, Sector, Entries);
-                          #{} -> Sector
-                      end || {I, Sector} <- lists:enumerate(0, [S || <<S:?SECTOR/binary>> <= Bytes])]).
+    case [Sector || Sector := _ <- BySector, Sector >= First, Sector =< Last] of
+        [] ->
+            Bytes;
+        [_ | _] ->
+            iolist_to_binary([case BySector of
+                                  #{(First + I) := Entries} -> patched_bytes(Alloc, Sector, Entries);
+                                  #{} -> Sector
+                              end || {I, Sector} <- lists:enumerate(0, [S || <<S:?SECTOR/binary>> <= Bytes])])
+    end.
 
 -doc "The whole chain from First as the batch leaves it, first to last; the tests' oracle, as the server follows only spans (span/3).".
 -spec chain(alloc(), cluster()) -> {ok, [cluster()]} | {error, finding()}.

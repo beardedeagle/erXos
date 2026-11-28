@@ -8,7 +8,10 @@ medium's supervisor (erx_media_medium), and the volume's mount, which is made wh
 starts and ends when it ends. It runs under the memory bound of "Time and memory",
 `max_heap_size` of `media_volume_bytes` in words, with `kill` and
 `include_shared_binaries`, so a volume whose heap, stack and the binaries it holds
-pass the bound at a collection is ended alone.
+pass the bound at a collection is ended alone. It starts with `fullsweep_after` 0, so
+every collection is a major one and the process has no old generation: the bound
+then counts no old heap sized to the young one beside it, and no garbage, the runs
+a request read and dropped among it, outlives the collection after it.
 
 It reads its volume through the window proxy alone, each sector placed by
 erx_media_table:place/3, so no request reaches a sector outside the volume. Before
@@ -152,7 +155,7 @@ window proxy Proxy, linked to the caller, the medium's supervisor.
 """.
 -spec start_link(pid(), erx_media_table:volume()) -> {ok, pid()}.
 start_link(Proxy, #{first := _, length := _} = Volume) when is_pid(Proxy) ->
-    gen_server:start_link(?MODULE, {Proxy, Volume}, []).
+    gen_server:start_link(?MODULE, {Proxy, Volume}, [{spawn_opt, [{fullsweep_after, 0}]}]).
 
 -doc """
 Makes the media domain's mount counter, whose first number is 1, so that no volume's
