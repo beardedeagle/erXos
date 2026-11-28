@@ -750,6 +750,8 @@ segments, and takes the lowest free section instead when no block is
 left there, when it is an SSR log, when another log shares its section,
 or when the block it would resume at lies in another segment of its
 section that holds a live block, whose summary only its SSA block holds.
+A log that resumes in a segment of another type, which the mount allows
+only of an empty one, enters it, so the SIT gives it the log's type.
 The committed logs' summaries are their pack's, or for node logs without
 them rebuilt from the footers of their segments' valid blocks ([F 31]);
 the entries of invalid blocks are read by no one and are left empty.
@@ -822,8 +824,13 @@ resume(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec := S
     case Alloc =:= ?ERX_F2FS_ALLOC_SSR orelse Shared orelse Stranded orelse
         Next =:= First + S * ?BLOCKS_PER_SEG of
         true -> take_section(State, Type);
-        false when NextSegno =:= Segno -> put_log(State, Type, Next);
-        false -> enter(put_log(State, Type, Next), Type, NextSegno)
+        false ->
+            case element(NextSegno + 1, Sit) of
+                #{type := Type} when NextSegno =:= Segno -> put_log(State, Type, Next);
+                %% Empty: the mount refuses a log's segment that holds a
+                %% valid block of another type, and Stranded one past it.
+                #{} -> enter(put_log(State, Type, Next), Type, NextSegno)
+            end
     end.
 
 put_log(#state{logs = Logs} = State, Type, Next) -> State#state{logs = Logs#{Type => Next}}.

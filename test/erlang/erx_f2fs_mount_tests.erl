@@ -546,6 +546,8 @@ content_cases() ->
       Third([{0, ?ERX_F2FS_LOG_HOT_NODE, [0]}, {3, 0, [0, 1]}])},
      {"an LFS log with a block in use after its next", {sit, log_next_block},
       Third([{0, ?ERX_F2FS_LOG_HOT_NODE, [0]}, {3, 0, [0, 511]}])},
+     {"a log's segment holding blocks of another type", {sit, log_type},
+      Valid([{0, ?ERX_F2FS_LOG_HOT_NODE + 1, [0]}, {3, 0, [0]}])},
      {"the root's node outside the main area", {nat, block_addr},
       root_at(erx_f2fs_codec_tests:nat_entry(0, 3, 4095))},
      {"the root's node past the main area", {nat, block_addr},

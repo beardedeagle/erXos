@@ -238,6 +238,32 @@ a_log_resumes_past_the_durable_blocks_of_its_whole_section_test() ->
     ?assertEqual(Main + Later * ?SEG + 4,
                  lists:nth(?WARM_NODE + 1, erx_f2fs_core:logs(state(Walked, Medium)))).
 
+%% A log the checkpoint leaves in an empty segment whose SIT type is
+%% another log's, as a checkpoint another writer left may, gives the
+%% segment its own type when it resumes there, so the root the mount
+%% checkpoint writes into it is counted as a node and the medium mounts
+%% again. The volume is the fresh one, its warm node log moved to the
+%% first empty segment typed for data that no log holds.
+a_log_resumed_in_a_segment_of_another_type_gives_it_its_own_test_() ->
+    {timeout, 60, fun resumed_in_another_type/0}.
+
+resumed_in_another_type() ->
+    {Partition, Medium} = Image = fresh(),
+    {ok, #{sit := Sit, logs := Logs, root := Root} = Fresh} = mount(Image),
+    Held = [Segno || {_, Segno, _, _} <- Logs],
+    [Segno | _] = [S || S <- lists:seq(0, tuple_size(Sit) - 1), not lists:member(S, Held),
+                        #{valid_blocks := 0, type := Type} <- [element(S + 1, Sit)],
+                        Type < ?ERX_F2FS_LOG_HOT_NODE],
+    {?WARM_NODE, _, _, Alloc} = lists:keyfind(?WARM_NODE, 1, Logs),
+    Mounted = Fresh#{logs := lists:keyreplace(?WARM_NODE, 1, Logs, {?WARM_NODE, Segno, 0, Alloc})},
+    #{footer := #{ino := Ino}} = Root,
+    State = erx_f2fs_core:put_node(state(Mounted, Medium), Ino, {inode, Root}),
+    {Plan, _Committed} = checkpoint(State, Medium),
+    Remounted = mount({Partition, written(Medium, Plan)}),
+    ?assertMatch({ok, #{}}, Remounted),
+    {ok, #{sit := After}} = Remounted,
+    ?assertMatch(#{type := ?WARM_NODE, valid_blocks := 1}, element(Segno + 1, After)).
+
 %%% set_node, set_slot and the dirty blocks
 
 %% Creating a direct, an indirect and an xattr node of the root, writing

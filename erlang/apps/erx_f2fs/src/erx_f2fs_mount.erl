@@ -513,8 +513,10 @@ sit(#{segment_count_main := Main} = Super, Header, #{sit_journal := Journal}, Bl
     check_sit(Header, Sit),
     Sit.
 
-%% The counts the checkpoint records against the SIT's, and each log's next
-%% block free in its segment ([F 39]).
+%% The counts the checkpoint records against the SIT's, each log's next
+%% block free in its segment ([F 39]), and each log's segment, when it
+%% holds a valid block, of the log's own type, so the pack's summaries of
+%% it and its SIT entry describe blocks of one kind.
 check_sit(#{valid_node_count := Nodes, valid_block_count := Valid} = Header, Sit) ->
     Segments = tuple_to_list(Sit),
     require(lists:sum([Count || #{type := Type, valid_blocks := Count} <- Segments,
@@ -523,7 +525,14 @@ check_sit(#{valid_node_count := Nodes, valid_block_count := Valid} = Header, Sit
     require(lists:sum([Count || #{valid_blocks := Count} <- Segments]) =< Valid,
             {sit, valid_blocks}),
     require(lists:all(fun(Log) -> next_block_free(Sit, Log) end, logs(Header)),
-            {sit, log_next_block}).
+            {sit, log_next_block}),
+    require(lists:all(fun(Log) -> own_type(Sit, Log) end, logs(Header)), {sit, log_type}).
+
+own_type(Sit, {Type, Segment, _Offset, _Alloc}) ->
+    case element(Segment + 1, Sit) of
+        #{valid_blocks := 0} -> true;
+        #{type := Owner} -> Owner =:= Type
+    end.
 
 %% A log's next block is free, and for an LFS log, which appends, every
 %% block after it too.

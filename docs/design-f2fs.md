@@ -1330,7 +1330,10 @@ structure and the rule, after writing nothing:
 4. **The SIT**, whole, from the selected copies with the journal over
    them, and its checks: each count equal to its map's set bits and at
    most 512, each type below 6, node valid blocks equal to
-   `valid_node_count`, every log's next block free ([F 39]).
+   `valid_node_count`, every log's next block free ([F 39]), and every
+   log's segment, when it holds a valid block, of the log's own type, so
+   the pack's summaries of it and its SIT entry describe blocks of one
+   kind: a bound Linux leaves out.
 5. **The current node logs' summaries**, from the pack, or for a
    read-write mount rebuilt from their segments' footers ([F 31]); a
    read-only mount writes no summary and needs none of them.
@@ -1554,7 +1557,11 @@ block and its type may not be the log's, so the log leaves it closed
 rather than read the one and rewrite the other. Only a volume another
 writer left meets this; a segment past the committed one that holds only
 footprint blocks, as a record across a segment boundary leaves, is
-resumed in.
+resumed in. A log that resumes in a segment of another type, which the
+mount allows only of a segment holding no valid block (step 4 of
+[Mount](#mount)), enters it as a log enters a free section's first
+segment: the SIT gives the segment the log's type, so the blocks the
+mount checkpoint writes there count as the log's kind.
 
 A log takes its position this way whether or not the mount checkpoint
 writes into it, so no log keeps a position before a block replay made
