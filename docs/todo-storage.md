@@ -367,7 +367,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   mounted volume's process under `erx_media_sup` and walk into `sN`. Building it adds
   `media_volume_restarts` and `media_volume_restart_window_s` to `abi/formats/probe.txt` and
   needs `erx_ladder:admit/4` ([design-recovery.md](design-recovery.md#restarts-are-paced)),
-  which is not built.
+  which is not built, and each mount's proxy, `erx_media_mount_proxy`, so the next mount waits
+  for the ended one's requests to be answered ("A remount reads nothing until the ended mount's
+  requests are answered").
 * [Medium] storage, the FAT volume's finish within its shutdown (`erx_media_medium.erl`, the
   volume's child spec): a volume that ends without `finish/1`, as when its medium's supervisor
   stops, finishes in `terminate/2`, and the default 5 s shutdown can end a finish that releases many

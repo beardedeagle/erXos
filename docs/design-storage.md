@@ -2813,7 +2813,7 @@ It maps the format onto the file protocol as follows:
   so the rest of what the check holds is the same for every size of
   volume. The check runs in a process of its own, which the volume
   spawns and links under the volume's spawn options and memory bound,
-  which reads the medium through the volume's proxy of the window and
+  which reads the medium through the mount's proxy and
   answers its findings and the free count, and ends; the dirty flag's
   first-finding check runs the same way, and a check that ends without
   answering keeps the volume read-only. So the sets, the stack and the
@@ -2840,7 +2840,20 @@ It maps the format onto the file protocol as follows:
   directory, removed or replaced: its chain waits until the last fid
   naming it, an open listing's included, is clunked, so a listing's
   later pages read the directory's own clusters, which hold none of
-  another file's bytes or names. So a session that maps
+  another file's bytes or names. While its chain waits, such a
+  directory serves only `readdir`, `getattr` and `clunk`: a walk from
+  it, and a create, a mkdir or a rename into it, answer `enoent`, as
+  FreeBSD's `ufs` answers every lookup in a directory whose link count
+  is zero (`ufs_lookup_ino`, `sys/ufs/ufs/ufs_lookup.c:220-221` at
+  `release/15.1.0`) and its `msdosfs` a create or rename into one whose
+  entry `msdosfs_rmdir` removed (`msdosfs_lookup.c:402-443`, the
+  `de_refcnt` that `msdosfs_vnops.c:1469-1477` describes), and as
+  POSIX's `rmdir` requires: once the last link is removed while the
+  directory is open, "no new entries may be created in the directory"
+  (POSIX.1-2024, `rmdir()`, DESCRIPTION). The server keeps that as the
+  removed directory's state beside its waiting chain, and no change
+  reads it as a parent, so no name is ever written into clusters that
+  its last clunk frees and a later file is given. So a session that maps
   a file keeps reading it while the file is removed or replaced, and no
   fid ever reads or writes a cluster or an entry another file has since
   been given. A cut before the release leaves those clusters lost, which
@@ -2909,34 +2922,64 @@ It maps the format onto the file protocol as follows:
 * **Listing.** A listing is read a page at a time, as 9P's `readdir`
   asks for it: the media tree's open of a directory holds the volume
   and the directory's node, and each `readdir` asks the volume for at
-  most `media_list_entries` (64) names, a `limit` of
-  `abi/formats/probe.txt`, fewer than the callback's `Max` when it asks
-  for fewer, from its offset. An offset is a slot's index in the
+  most min(64, `Max`) names from its offset, where 64 is
+  `media_list_entries`, a `limit` of `abi/formats/probe.txt`, and `Max`
+  is the most the callback asks for. An offset is a slot's index in the
   directory, 0 for the first page, and each name a page answers carries
   the index of the slot after its short entry, the offset that the next
-  `readdir` sends. The open reads the directory once, a sector at a
-  time, to find its end, the lesser of its end marker's index and its
-  count of slots (FAT16's root's fixed count, or its chain's clusters'
-  slots), and the handle keeps that one number; an offset at or past it
-  answers an empty page before anything is read, so no offset reaches
-  past the directory's slots, FAT16's root's into the data area
-  included, nor the stale slots past its end marker, and no offset's
-  size drives a loop. Otherwise the volume follows the directory's chain
-  from its first cluster to the sector that holds that slot, a run of
+  `readdir` sends.
+
+  The handle keeps one number, the directory's end, the least of its
+  end marker's index, its count of slots (FAT16's root's fixed count,
+  or its chain's clusters' slots) and 65,536, the most entries a
+  directory holds ("Attributes", above): a chain with more slots than
+  that, which only a damaged or crafted volume has, is listed to its
+  65,536th slot and read no further, so neither finding the end nor an
+  offset's reach along the chain passes 2 MiB of directory, whatever
+  the chain's length. A `readdir` at offset 0, and the first `readdir`
+  of a handle at any offset, finds the end afresh, reading the
+  directory once, a sector at a time, so a listing started again sees
+  the directory as it is then: a `rewinddir` sets the next read's
+  offset to 0, and POSIX requires that it "cause the directory stream
+  to refer to the current state of the corresponding directory, as a
+  call to opendir() would have done" (POSIX.1-2024, `rewinddir()`,
+  DESCRIPTION). An offset at or past the end answers an empty page
+  before anything is read, so no offset reaches past the directory's
+  slots, FAT16's root's into the data area included, nor the stale
+  slots past its end marker, and no offset's size drives a loop.
+
+  Otherwise the volume follows the directory's chain from its first
+  cluster to the sector that holds the slot before the offset, a run of
   the FAT at a time as a read does, reads on a sector at a time until
   the page holds its names or reaches the end, answers it, and keeps
   nothing of the directory after: no listing, no cursor and no list of
-  its sectors lives between two pages. A directory is never compacted,
-  so an offset stays a place in it, and a name made or removed between
-  two pages, or past the end the open found, is listed or not, as POSIX
-  leaves unspecified whether `readdir` returns an entry added or removed
-  after `opendir` (unverified here); an offset a client made up that
-  lands inside a name's long-name entries reads that name under its
-  short name, as a sequence read without its start is.
-  Each name of a page that no fid names gets a path drawn for the
-  listing alone ("File identity and version" under
-  [Read-write storage](#read-write-storage)), as every listing's has.
-  So a listing holds at most one sector and one page, whatever its
+  its sectors lives between two pages. A page lists a name only when
+  the name's first slot, its first long-name entry or, for a name with
+  none, its short entry, lies at or after the offset. Every offset the
+  volume answers follows a short entry, so in a directory unchanged
+  between pages the slot before a nonzero offset is a short entry or a
+  free one. Where it is a long-name entry, the offset lies inside a run
+  that began before it, through a name made in those slots between two
+  pages or an offset a client made up, and the page skips the rest of
+  that run, the long-name entries that go on counting its sequence down
+  and the short entry after them, and lists nothing of it; a run that
+  starts at the offset with a sequence's first entry is read as any
+  other. So a page never lists a name under its short name for want of
+  the start of its long name, and a page from any offset lists each
+  name whose first slot is at or after it as a read from offset 0 does.
+
+  A directory is never compacted, so an offset stays a place in it, and
+  a name made or removed between two pages, or after the end was last
+  found, is listed or not: POSIX leaves unspecified "whether a
+  subsequent call to readdir() returns an entry" for a file "removed
+  from or added to the directory after the most recent call to
+  opendir() or rewinddir()" (POSIX.1-2024, `readdir()`, DESCRIPTION). A
+  name made between two pages in slots that begin before the later
+  page's offset is never listed by that pass, and never under a name
+  that is not its own. Each name of a page that no fid names
+  gets a path drawn for the listing alone ("File identity and version"
+  under [Read-write storage](#read-write-storage)), as every listing's
+  has. So a listing holds at most one sector and one page, whatever its
   directory's size, and costs a reach along the chain for each page,
   which grows with the offset as a read's does.
 
@@ -3914,6 +3957,26 @@ it:
   FAT16's root's slot count, and from one past a directory's end marker
   over stale slots, answers an empty page; seeded with the end left
   unchecked, so the root's page lists the data area.
+* While a listing fid holds a removed directory, a create, a mkdir and
+  a rename into it, and a walk from it, answer `enoent` and write
+  nothing, and its `readdir` and `getattr` still answer; then, after
+  its clunk and a create that takes every free cluster, the volume's
+  ownership check at the next mount finds every cluster in one file;
+  seeded with the create's refusal dropped, so the new name lands in
+  the removed directory's clusters, which its clunk frees and the
+  create gives another file.
+* A listing whose first page ends with a name that has only a short
+  entry, after which that name is removed and a name of three
+  long-name entries created whose run starts in its slot and goes on
+  past the next page's offset: the next page does not list that
+  name under its short name, and a `readdir` from an offset made up
+  inside a long name's entries lists from the next name; seeded with
+  the page starting at its offset without reading the slot before it,
+  so the name is listed under its short name.
+* A listing read to its end, then a create, then a `readdir` at offset
+  0 and on to the end: the new name is listed, though it lies past the
+  end the first pass found; seeded with the end kept from the handle's
+  first page, so the name is not listed.
 * Holds: 10,000 grants in turn, each walking into the volume's root and
   then letting it go, leave the table holding only the root, which the
   mount itself holds, and the volume watching no grant; with the table full of holds of
