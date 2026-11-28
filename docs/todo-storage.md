@@ -292,6 +292,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   but the rest of package 2 is not built: the repair written to a copy, the second check finding
   nothing but kept lost chains, step 3 again on the repaired copy with `/LOST.DIR` left out, the
   repair traces of design-fsck-fat's damaged images, and the repair's seeded faults.
+* [Medium] storage, `erx_blk_window` keeps no clean-or-unclean fact and never ends at a break
+  (docs/design-recovery.md, "Promises across a break"): once its device process ends it answers
+  every request `eio` for good (`handle_info` of the device's `DOWN`, erx_blk_window.erl:134-137),
+  so a clean window does not cross a driver restart unseen, and an unclean one does not end: its
+  proxy lives on, the drive never sees the medium end, and the FAT volumes above answer `eio` for
+  ever instead of mounting afresh, which is the recovery case's seeded failure. The media side of
+  the rung holds over the stand-in's `break/1` (`erx_media_recovery_tests`); the window's half and
+  its case over a real transport are not built.
 * [Low] storage, `erx_ram_window:proxy/2` answers a write `eio` where the volume tests' old proxy
   crashed, so a read-only volume that writes by mistake fails no test that does not count writes;
   have the read-only tests assert that `final/1` counted no write.

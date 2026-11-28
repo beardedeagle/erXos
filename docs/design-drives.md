@@ -1324,7 +1324,7 @@ Two things finish volumes:
   server's and the EROFS reader's designs state, the FAT server's
   ownership check by two reads of the FAT and one of every directory at
   a writable mount, and each of its sector
-  requests by the window's deadline, 35 s
+  requests by the deadline of a request through the window proxy, 40 s
   ([design-storage.md](design-storage.md#data-model)). The tree's requests to a volume
   carry no timer of their own: they end when the volume answers or
   ends.

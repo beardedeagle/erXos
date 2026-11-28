@@ -15,7 +15,8 @@
 %% * `flush`, what every flush answers (ok);
 %% * `cut`, the count of writes applied (infinity); every later write is answered
 %%   `eio` unapplied, as a stick pulled out mid-batch;
-%% * `notify`, a process sent {flushed, Window} at each flush (none);
+%% * `notify`, a process sent {flushed, Window} at each flush, and {held, Window, Kind}
+%%   when a delay below holds a request (none);
 %% * `record`, true to keep the trace of design-crash-states, "The construction":
 %%   each write with its bytes and answer, each flush with its answer, and each mark
 %%   the workload driver sends by mark/2 (false). A recording window takes no
@@ -26,15 +27,33 @@
 %% reports, answers a copy of its sectors, as the window does, never a sub-binary of
 %% the whole medium, which a volume's memory bound counts; a longer read or write is
 %% `einval`, as the window's. The window keeps a tally of the reads it was asked for, by their
-%% counts of sectors, which reads/1 answers. Sent `stall`, the window
-%% answers nothing more, as a stick that hangs; sent `stop`, it ends. It also ends
+%% counts of sectors, which reads/1 answers. Sent `stop`, it ends. It also ends
 %% once final/1 has its medium or when the process that started it ends, so no
 %% volume waits on it, and on a request it does not serve, failing the test.
+%%
+%% The faults of docs/design-recovery.md's block window stand-in, each taken by
+%% fault/2 between requests (a recording window refuses every one):
+%%
+%% * `silent`: no request is answered from then on, as a window that hangs;
+%% * `{drop, Kind}`: the next request of Kind (`info`, `read`, `write` or `flush`)
+%%   is dropped unanswered and unapplied, as a proxy's admission drops one, and the
+%%   requests after it are served;
+%% * `{delay, Kind, Ms}`: the next request of Kind is answered Ms late, at the state
+%%   the window has then; the requests behind it wait for it, as they wait on a
+%%   window that serves one at a time.
+%%
+%% break/1 is the break a transport tells its windows of (docs/design-recovery.md,
+%% "Promises across a break"). The window keeps its one fact, whether it holds a
+%% write answered ok that no flush answered ok since covers; a clean window carries
+%% on, a request it holds still held, and an unclean one ends, answering nothing
+%% more and handing back the medium as its durable part left it: every write a flush
+%% answered ok covers, the volatile part, every write after it, dropped.
 
 -module(erx_ram_window).
 
--export([start/2, ram/2, proxy/2, mark/2, final/1, ram_final/1, counts/1, reads/1, fail_reads/1, max_sectors/0]).
--export_type([medium/0, trace/0, event/0]).
+-export([start/2, ram/2, proxy/2, mark/2, final/1, ram_final/1, counts/1, reads/1, fail_reads/1, max_sectors/0,
+         fault/2, break/1]).
+-export_type([medium/0, trace/0, event/0, fault/0]).
 
 -define(SECTOR, 512).
 %% A USB transport's max_sectors (erx_blk_usb), the most sectors the window reads at once.
@@ -45,6 +64,8 @@
 -type event() :: {write, non_neg_integer(), binary(), answer()} | {flush, answer()}
                | {'begin', pos_integer()} | {answered, pos_integer()}.
 -type trace() :: [event()].
+-type kind() :: info | read | write | flush.
+-type fault() :: silent | {drop, kind()} | {delay, kind(), pos_integer()}.
 
 %% A window over Medium with Options, as above, linked to the caller.
 -spec start(medium(), #{flush => answer(), cut => non_neg_integer() | infinity, notify => pid() | none,
@@ -53,8 +74,9 @@ start(_Medium, #{record := true} = Options) when map_get(flush, Options) =/= ok;
     error({refused, record_with_faults, maps:with([flush, cut], Options)});
 start(Medium, Options) ->
     Owner = self(),
-    State = #{medium => Medium, sectors => sectors(Medium), written => #{}, writes => 0, reads => 0, tally => #{}, log => [],
-              trace => [], fail_reads => false,
+    State = #{medium => Medium, sectors => sectors(Medium), written => #{}, durable => #{}, unclean => false,
+              writes => 0, reads => 0, tally => #{}, log => [], trace => [], fail_reads => false,
+              silent => false, faults => [], held => none,
               flush => maps:get(flush, Options, ok), cut => maps:get(cut, Options, infinity),
               notify => maps:get(notify, Options, none), record => maps:get(record, Options, false)},
     spawn_link(fun() -> erlang:monitor(process, Owner), serve(State) end).
@@ -107,6 +129,29 @@ reads(Window) ->
     Window ! {tally, self()},
     receive {tally, Window, Tally} -> Tally end.
 
+%% Fault, as above, taken before any request sent after this call.
+-spec fault(pid(), fault()) -> ok.
+fault(Window, Fault) ->
+    Window ! {fault, self(), Fault},
+    receive
+        {faulted, Window} -> ok;
+        {refused, Window} -> error({refused, recording_window_fault, Fault})
+    end.
+
+%% A break, as above: `carried_on` from a clean window, and from an unclean one
+%% `{ended, Medium}`, the medium as its durable part left it, once it has ended.
+-spec break(pid()) -> carried_on | {ended, binary() | synthesized}.
+break(Window) ->
+    Ref = erlang:monitor(process, Window),
+    Window ! {break, self()},
+    receive
+        {break, Window, carried_on} ->
+            erlang:demonitor(Ref, [flush]),
+            carried_on;
+        {break, Window, {ended, Medium}} ->
+            receive {'DOWN', Ref, process, Window, _} -> {ended, Medium} end
+    end.
+
 %% The most sectors a read asks for.
 -spec max_sectors() -> pos_integer().
 max_sectors() -> ?MAX_SECTORS.
@@ -121,15 +166,28 @@ fail_reads(Window) ->
 %% The server
 %% ---------------------------------------------------------------------------
 
-serve(S) ->
+%% A request is taken only while none is held, so the requests behind a delayed one
+%% wait for it; every other message is taken at once.
+serve(#{held := Held} = S) ->
     receive
         {'DOWN', _, process, _Owner, _} -> ok;
         stop -> ok;
-        stall -> stalled();
-        {'$gen_call', From, Request} ->
-            {Answer, S1} = answer(Request, tallied(Request, S)),
-            gen:reply(From, Answer),
-            serve(S1);
+        {'$gen_call', From, Request} when Held =:= none ->
+            serve(taken(From, Request, S));
+        {release, Ref} when element(1, Held) =:= Ref ->
+            {Ref, From, Request} = Held,
+            serve(answered(From, Request, S#{held := none}));
+        {fault, Test, _Fault} when map_get(record, S) ->
+            Test ! {refused, self()}, serve(S);
+        {fault, Test, silent} ->
+            Test ! {faulted, self()}, serve(S#{silent := true});
+        {fault, Test, Fault} ->
+            Test ! {faulted, self()}, serve(S#{faults := map_get(faults, S) ++ [Fault]});
+        {break, Test} when map_get(unclean, S) ->
+            #{medium := Medium, durable := Durable} = S,
+            Test ! {break, self(), {ended, applied(Medium, Durable)}};
+        {break, Test} ->
+            Test ! {break, self(), carried_on}, serve(S);
         {fail_reads, Test} ->
             Test ! reads_failing, serve(S#{fail_reads := true});
         {counts, Test} ->
@@ -143,8 +201,30 @@ serve(S) ->
                                      trace => lists:reverse(Trace)}}
     end.
 
-stalled() ->
-    receive stop -> ok; _Unanswered -> stalled() end.
+%% Request from From as a fault set for it has it, or answered.
+taken(_From, _Request, #{silent := true} = S) ->
+    S;
+taken(From, Request, #{faults := Faults} = S) ->
+    Kind = kind(Request),
+    case lists:partition(fun(Fault) -> element(2, Fault) =:= Kind end, Faults) of
+        {[{drop, Kind} | Rest], Others} ->
+            S#{faults := Rest ++ Others};
+        {[{delay, Kind, Ms} | Rest], Others} ->
+            Ref = make_ref(),
+            _ = erlang:send_after(Ms, self(), {release, Ref}),
+            _ = map_get(notify, S) =:= none orelse (map_get(notify, S) ! {held, self(), Kind}),
+            S#{faults := Rest ++ Others, held := {Ref, From, Request}};
+        {[], _} ->
+            answered(From, Request, S)
+    end.
+
+answered(From, Request, S) ->
+    {Answer, S1} = answer(Request, tallied(Request, S)),
+    gen:reply(From, Answer),
+    S1.
+
+kind({Kind, _, _}) -> Kind;
+kind(Kind) -> Kind.
 
 answer(info, #{sectors := Sectors} = S) ->
     {{ok, #{role => drive, sectors => Sectors, max_sectors => ?MAX_SECTORS}}, S};
@@ -159,7 +239,7 @@ answer({read, _Lba, _Count}, S) ->
     {{error, erange}, S};
 answer(flush, #{flush := Flush, notify := Notify, log := Log} = S) ->
     _ = Notify =:= none orelse (Notify ! {flushed, self()}),
-    {Flush, traced({flush, Flush}, S#{log := [flush | Log]})};
+    {Flush, traced({flush, Flush}, flushed(Flush, S#{log := [flush | Log]}))};
 answer({write, _Lba, Bytes}, S) when is_binary(Bytes), byte_size(Bytes) > ?MAX_SECTORS * ?SECTOR ->
     {{error, einval}, S};
 answer({write, Lba, Bytes}, #{writes := Writes, cut := Cut} = S) when Writes >= Cut ->
@@ -169,11 +249,16 @@ answer({write, Lba, Bytes}, #{sectors := Sectors, written := Written, writes := 
        Lba + byte_size(Bytes) div ?SECTOR =< Sectors ->
     Placed = maps:from_list([{Lba + I, binary:copy(Part)} || {I, Part} <- lists:enumerate(0, split(Bytes))]),
     {ok, traced({write, Lba, Bytes, ok},
-                S#{written := maps:merge(Written, Placed), writes := Writes + 1, log := [{write, Lba, byte_size(Bytes) div ?SECTOR} | Log]})};
+                S#{written := maps:merge(Written, Placed), unclean := true, writes := Writes + 1,
+                   log := [{write, Lba, byte_size(Bytes) div ?SECTOR} | Log]})};
 answer({mark, Mark}, S) ->
     {ok, traced(Mark, S)};
 answer(Unserved, _S) ->
     error({unserved, Unserved}).
+
+%% A flush answered ok covers every write answered before it.
+flushed(ok, #{written := Written} = S) -> S#{durable := Written, unclean := false};
+flushed(_Failed, S) -> S.
 
 tallied({read, _Lba, Count}, #{tally := Tally} = S) -> S#{tally := maps:update_with(Count, fun(N) -> N + 1 end, 1, Tally)};
 tallied(_Request, S) -> S.

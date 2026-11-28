@@ -479,7 +479,7 @@ check reads the FAT twice and every directory once, as at a mount.
 Writing reads each sector it patches, and the `mirrors` step reads the
 used part of every FAT once more. No part of a FAT past its last
 cluster's entry is read or written. Each read and write is bounded by
-the window's deadline, 35 s.
+the deadline of a request through the window proxy, 40 s.
 
 ## Writing a repair
 

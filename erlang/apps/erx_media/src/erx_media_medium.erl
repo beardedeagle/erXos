@@ -39,6 +39,12 @@ two together, since the bound is sized for a process with no old generation.
 -export([init/1, start_reader/3]).
 -export_type([table/0]).
 
+%% The deadline of a window request through the proxy (docs/design-storage.md, "Data
+%% model"): longer than a window's own, erx_blk's call timeout and 5 s, by the proxy's
+%% hop between the domains, so a window that answers its device's timeout reaches the
+%% volume first, and a request the proxy drops or a window that hangs still ends.
+-define(WINDOW_TIMEOUT, (?ERX_BLK_CALL_TIMEOUT_MS + 10000)).
+
 -type table() :: {mbr | gpt | none, [{erx_media_table:volume(), pid() | extended}], non_neg_integer()}
                | {refused, erx_media_table:finding()}
                | {failed, term()}.
@@ -150,15 +156,16 @@ volume_spec(Proxy, #{number := Number} = Volume) ->
 
 -doc """
 A window request through the proxy Proxy, for the reader and the volumes (a volume's
-writes among them, which the proxy passes to the block driver's one write path): the
-window answers within its own deadline, so the call needs no timer of its own, and
-a proxy that has ended answers `{error, eio}`.
+writes among them, which the proxy passes to the block driver's one write path). The
+window answers within its own deadline, and the call waits a little longer, 40 s:
+past that, as for a proxy that has ended, it answers `{error, eio}`. The proxy is
+another domain's process, which may drop a request unanswered.
 """.
 -spec window(pid(), {read, non_neg_integer(), pos_integer()} | {write, non_neg_integer(), binary()}
                     | flush | info) -> term().
 window(Proxy, Request) ->
     try
-        gen_server:call(Proxy, Request, infinity)
+        gen_server:call(Proxy, Request, ?WINDOW_TIMEOUT)
     catch
         exit:_Ended -> {error, eio}
     end.
