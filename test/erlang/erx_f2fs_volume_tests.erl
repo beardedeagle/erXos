@@ -1087,11 +1087,15 @@ namespace_refusals_test() ->
     ?assertEqual({error, eisdir}, Make(Root, <<"d">>, {file, 8#644, 0})),
     ?assertEqual({error, eperm}, Make(Root, <<"dev">>, {node, 8#644, 1, 2})),
     ?assertEqual({error, enotsup}, Make(Root, <<"l">>, {symlink, <<"f">>})),
-    %% A truncating or appending make answers as the open of a file does.
+    %% A truncating make of an existing file, and any appending make, answer
+    %% as the open of a file does; a truncating make of a new name creates it.
     [?assertEqual({error, enotsup}, Make(Dir, Name, {file, 8#644, Flags}))
-     || {Dir, Name} <- [{D, <<"f">>}, {Root, <<"t">>}],
-        Flags <- [?ERX_P9_O_RDWR bor ?ERX_P9_O_TRUNC, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND]],
+     || {Dir, Name, Flags} <- [{D, <<"f">>, ?ERX_P9_O_RDWR bor ?ERX_P9_O_TRUNC},
+                               {D, <<"f">>, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND},
+                               {Root, <<"t">>, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND}]],
     ?assertEqual({error, enoent}, erx_f2fs:walk(Root, <<"t">>, Volume)),
+    ?assertMatch({ok, T, _, {T, write}}, Make(Root, <<"t">>, {file, 8#644, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_TRUNC})),
+    ?assertEqual(ok, erx_f2fs:unlink(Root, <<"t">>, file, Volume)),
     ?assertEqual({error, enametoolong}, Make(Root, binary:copy(<<"z">>, 256), {file, 8#644, 0})),
     ?assertEqual({error, enotdir}, Make(F, <<"x">>, {file, 8#644, 0})),
     ?assertEqual({error, enoent}, erx_f2fs:unlink(Root, <<"absent">>, file, Volume)),

@@ -372,7 +372,8 @@ make(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Made, Volume, Blocks)
     end.
 
 created(Dir, Name, {file, Mode, Flags}) ->
-    case truncates_or_appends(Flags) of
+    %% A new file is empty, so O_TRUNC asks nothing of it; appending is not served.
+    case Flags band ?ERX_P9_O_APPEND =/= 0 of
         true -> {reply, {error, enotsup}};
         false -> {change, {create, Dir, Name, regular, Mode},
                   fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode), {Nid, access(Flags)}} end}
