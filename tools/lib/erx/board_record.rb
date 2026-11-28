@@ -125,6 +125,19 @@ module Erx
     end
 
     # One record per set of the queue, in the queue's order of sets: the set's boots of
+    # read in position order, each with its slice of the log as its serial log, and what
+    # its lines refused.
+    def records(read, sets:, run:)
+      read.boots.group_by { |boot| boot.entry.set }.sort.map do |index, boots|
+        set = sets.fetch(index)
+        BenchSystem::Recorded.new(
+          record: BenchRecord::Record.new(environment: set.environment, subject: set.subject, run: run,
+                                          boots: boots.map { |boot| boot.record_boot(set.details.call(boot.own)) }),
+          refused: boots.flat_map(&:refused), logs: boots.map { |boot| { serial: boot.log } }
+        )
+      end
+    end
+
     # What a set's boots ask of benchmark, the one function the live walk's record and the
     # import share: a Linux set asks erx_peer_bench's counterparts, a benchmark SystemBench
     # declares asks what its system set's plan runs, and every other erXos set asks the
@@ -134,19 +147,6 @@ module Erx
       return SystemBench.asked(benchmark) if SystemBench.declared?(benchmark)
 
       NativeBench.asked(BenchSuite.benchmark(benchmark), cpus: CPUS)
-    end
-
-    # read in position order, each with its slice of the log as its serial log, and what
-    # its lines refused.
-    def records(read, sets:, run:)
-      read.boots.group_by { |boot| boot.entry.set }.sort.map do |index, boots|
-        set = sets.fetch(index)
-        BenchSystem::Recorded.new(
-          record: BenchRecord::Record.new(environment: set.environment, subject: set.subject, run: run,
-                                          boots: boots.map { |boot| boot.record_boot(set.details.call(boot.own.to_s)) }),
-          refused: boots.flat_map(&:refused), logs: boots.map { |boot| { serial: boot.log } }
-        )
-      end
     end
 
     # The records of the walk whose console log is log, of queue, with the walk's

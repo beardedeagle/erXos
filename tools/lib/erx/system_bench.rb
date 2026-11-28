@@ -95,8 +95,11 @@ module Erx
     # The system set of a benchmark for a board's platform, laid out under
     # NativeBench::BoardSets::DIRECTORY as a bench set is: the development test image with
     # the benchmark's code added, and the development set's files with the bench words
-    # (KernelWords.bench) and the start words on its line. Answers
-    # NativeBench::BoardSets::Laid, whose root flags are none.
+    # (KernelWords.bench) and the start words on its line. Answers Laid: the bench set's
+    # facts (NativeBench::BoardSets::Laid, whose root flags are none) and the SHA-256 of
+    # each module the image carries under GUEST_PATH, by name.
+    Laid = Data.define(:set, :image, :deadline_seconds, :root_flags, :image_beams)
+
     class Sets
       def initialize(root:, platform:, runner: Runner.new(owner_root: root, log_dir: File.join(root, 'build/logs')),
                      compiler: ENV.fetch('ERX_CLANG', ''), linker: ENV.fetch('ERX_LLD', ''), kernel_words: [])
@@ -119,7 +122,9 @@ module Erx
         set = BootPartition.lay_out_set(root: @root, runner: @runner, platform: @platform, build_kind: BuildKind::DEVELOPMENT,
                                         bootable: image.single, directory: directory, compiler: @compiler, linker: @linker,
                                         kernel_words: @words)
-        NativeBench::BoardSets::Laid.new(set: set, image: image, deadline_seconds: SystemBench.deadline_seconds(name), root_flags: nil)
+        Laid.new(set: set, image: image, deadline_seconds: SystemBench.deadline_seconds(name), root_flags: nil,
+                 image_beams: Dir.glob(File.join(build, 'code', '*.beam')).sort
+                                 .to_h { |beam| [File.basename(beam, '.beam'), Digest::SHA256.file(beam).hexdigest] })
       end
 
       private

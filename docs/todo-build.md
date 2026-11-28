@@ -64,6 +64,24 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   notes say `failed` without the record's directory, which was written. A native boot at its deadline should
   record `timed_out` as the xdomain boot does, and a failed seeded boot should keep the written record in its
   outcome beside the failure.
+* [Medium] benchmarks, `blk` on QEMU's virt (`tools/lib/erx/blk_bench.rb` `Run#typed_boot`,
+  [design-bench.md](design-bench.md#the-system-set)): the board and QEMU's `raspi4b` run `blk` as a system set,
+  started by `erx_bench_boot` from the command line, but virt still types its two modules as byte lists and
+  one run line at the system Erlang shell (`BlkBench.exchanges`), since virt boots a release medium and
+  `ProductionImage` builds no test medium. A test medium, or virt's boot of the test image beside a data
+  medium as `BlockDevice` boots it, lets virt boot the system set too and deletes the exchanges, the run line
+  and the load answers matched by shape alone.
+* [Medium] benchmarks, the system set's remaining tests and shape (`tools/lib/erx/system_bench.rb`,
+  [design-bench.md](design-bench.md#the-system-sets-tests)): the design's row "a log line beside a 64 KiB
+  line" (`erx_console:write/1` against a stand-in driver while a log batch arrives) has no case; the set's
+  refusal is tested at `SystemBench.check_set`, not at `bench_board`'s seam, so dropping the call fails
+  nothing; the QEMU row's seeded faults (a plan of `seq-read` alone, a starter that writes a fixed name) are
+  not automated. Whether a benchmark is a system one is decided at several sites (`tools/erx`'s
+  `bench_board`, `BoardRecord.set`, `BlkBench::Run`): one resolved set kind (asked, details, deadline, set
+  check, builder) would make a second system benchmark one declaration. `SystemBench::Sets#entry` and
+  `#compile` copy `BlockDevice::Run#test_image`'s compiled-entry builder. `erx_bench_boot` writes the
+  storage domain's answered lines unchecked; only the host's strict readers stand between a malformed
+  line and a forged naming line.
 * [Medium] benchmarks, the `vm` guest (`test/guest/native_bench/vm_task.c`, `vm.c`): a failed prepare or act skips every undo,
   so a later cell can fail on pages an earlier one left committed; `ERX_ENOTSUP` from a prepare or undo step marks
   the timed operation unsupported; the root's 100 us polls fall inside the timed loops on CPU 0; `record_wait` is a

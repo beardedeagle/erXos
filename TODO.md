@@ -33,7 +33,7 @@ goes to the document of the subsystem its component pointer names.
 * [Inspection and logging](docs/todo-inspection.md#major-initiatives): the inspector, /proc, logging and the live tree.
   1 item (1 Low).
 * [Build, tooling and tests](docs/todo-build.md#major-initiatives): the build, the host tools, the test harnesses and the gates.
-  10 items (2 High, 8 Medium).
+  12 items (2 High, 10 Medium).
 
 ## Stopgap replacements
 

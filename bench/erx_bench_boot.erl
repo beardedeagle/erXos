@@ -53,19 +53,24 @@ main() ->
     run(#{argument => init:get_argument(erx_bench_boot),
           write => fun erx_console:write/1,
           machine => fun erx_machine:request/2,
-          plan => erx_bench_plan:plan(),
+          plan => fun erx_bench_plan:plan/0,
           work => fun work/2}).
 
 %% The boot with its effects given: argument is init:get_argument/1's answer, write the
-%% console's write, machine erx_machine's request, plan the plan's map and work the
-%% function of the plan and the line writer that answers the guest's lines.
+%% console's write, machine erx_machine's request, plan the function that answers the
+%% plan's map and work the function of the plan and the line writer that answers the
+%% guest's lines. The reset is asked however the boot ends, a failure of this process
+%% included.
 run(#{argument := Argument, write := Write, machine := Machine, plan := Plan, work := Work}) ->
     Line = fun(Text) -> Write([<<"\n">>, Text, <<"\n">>]) end,
-    case name(Argument) of
-        {ok, Name} -> boot(naming(Name), Line, Plan, Work);
-        error -> Line(?NO_NAME)
+    try
+        case name(Argument) of
+            {ok, Name} -> boot(naming(Name), Line, Plan(), Work);
+            error -> Line(?NO_NAME)
+        end
+    after
+        Machine(reset, <<"root">>)
     end,
-    Machine(reset, <<"root">>),
     ok.
 
 name({ok, [[Value]]}) when length(Value) =:= ?NAME_DIGITS ->

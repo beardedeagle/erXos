@@ -96,7 +96,8 @@ module Erx
         slice = bytes.byteslice(start, stop - start)
         raise Error, "board log: boot #{entry.position} is larger than a boot's log may be" if slice.bytesize > boot_bytes(queue.entries.size)
 
-        own = own(bytes, kept, of.(entry))
+        # A boot that booted twice has no bytes of its own: its span crosses another boot.
+        own = of.(entry).twice ? ''.b : own(bytes, kept, of.(entry))
         boot(entry, slice, kept: kept, named: of.(entry), asked: asked.fetch(entry.set), walk: walk).with(own: own)
       end
       Read.new(boots: boots, returned: walk ? walk.returned : returned(kept, of.(queue.entries.last), queue))

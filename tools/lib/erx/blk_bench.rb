@@ -193,24 +193,26 @@ module Erx
 
       def call(platform:, jobs: 4)
         accel = PLATFORMS.fetch(platform) { raise Error, "bench blk boots #{PLATFORMS.keys.join(' or ')}, not #{platform}" }
-        beams = MODULES.to_h { |name| [name, @bench.compile_beam(name: name)] }
         build_record = BenchG3.new(root: @root, runner: @runner).build_record(nil)
-        booted = platform == 'raspi4b' ? system_set_boot(jobs: jobs) : typed_boot(BlkBench.exchanges(beams.transform_values(&:bytes), BlkBench.asked), jobs: jobs)
+        named = platform == 'raspi4b'
+        booted = named ? system_set_boot(jobs: jobs) : typed_boot(jobs: jobs)
         serial = File.binread(File.expand_path(booted.fetch(:serial), @root))
-        context = context(platform: platform, accel: accel, beams: beams, build_record: build_record, booted: booted)
-        write(BlkBench.report(serial, context: context, timed_out: !booted[:timed_out].nil?, named: platform == 'raspi4b'), platform)
+        # The starter's deadline form ends the transcript as its done form does.
+        timed_out = !booted[:timed_out].nil? || (named && !NativeBench.timed_out(serial).nil?)
+        context = context(platform: platform, accel: accel, workload: booted.fetch(:workload), build_record: build_record, booted: booted)
+        write(BlkBench.report(serial, context: context, timed_out: timed_out, named: named), platform)
       end
 
       private
 
       # The run's conditions: the host and machine, what the boot reported (QEMU's version,
       # the booted image's SHA-256, the serial log, the timeout that cut it), the build
-      # record read before it, the guest modules' hashes, and the baseline.
-      def context(platform:, accel:, beams:, build_record:, booted:)
+      # record read before it, the SHA-256 of each module the boot ran, and the baseline.
+      def context(platform:, accel:, workload:, build_record:, booted:)
         { 'host' => @bench.host_description, 'platform' => platform, 'accelerator' => accel, 'cpus' => booted.fetch(:cpus),
           'qemu' => booted[:qemu_version], 'image_sha256' => booted[:image_sha256],
           'compiler' => build_record.fetch('compiler'), 'erts_build_flags' => build_record.fetch('flags'),
-          'workload' => beams.transform_values(&:sha256), 'baseline' => 'none',
+          'workload' => workload, 'baseline' => 'none',
           'serial' => booted.fetch(:serial), 'timed_out' => booted[:timed_out], 'boot_name' => booted[:name],
           'command_line' => booted[:command_line] }.compact
       end
@@ -220,11 +222,14 @@ module Erx
       def system_set_boot(jobs:)
         shell = Raspi4bShell.new(root: @root, runner: @runner)
         laid = SystemBench::Sets.new(root: @root, platform: shell.platform, runner: @runner).call(BENCHMARK, jobs: jobs)
-        shell.system_set_boot(laid, name: SecureRandom.hex(16), jobs: jobs)
+        shell.system_set_boot(laid, name: SecureRandom.hex(16), jobs: jobs).merge(workload: laid.image_beams)
       end
 
-      def typed_boot(steps, jobs:)
+      def typed_boot(jobs:)
+        beams = MODULES.to_h { |name| [name, @bench.compile_beam(name: name)] }
+        steps = BlkBench.exchanges(beams.transform_values(&:bytes), BlkBench.asked)
         MediumBoot::Run.new(root: @root, runner: @runner).system_shell_boot(jobs: jobs) { |shell| BlkBench.checkpoints(shell, steps) }
+                       .merge(workload: beams.transform_values(&:sha256))
       end
 
       def write(report, platform)

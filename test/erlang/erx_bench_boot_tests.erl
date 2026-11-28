@@ -22,7 +22,7 @@ boot(Argument, Work, DeadlineMs) ->
     erx_bench_boot:run(#{argument => Argument,
                          write => fun(Bytes) -> Case ! {write, iolist_to_binary(Bytes)}, ok end,
                          machine => fun(End, Principal) -> Case ! {machine, End, Principal}, ok end,
-                         plan => #{deadline_ms => DeadlineMs},
+                         plan => fun() -> #{deadline_ms => DeadlineMs} end,
                          work => fun(Plan, Line) -> Case ! work_started, Work(Plan, Line) end}).
 
 %% Every write and the machine's request, in order, until the request.
