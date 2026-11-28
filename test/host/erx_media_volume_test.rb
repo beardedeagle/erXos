@@ -17,7 +17,8 @@ require_relative '../../tools/lib/erx/fsimg'
 # tests name for them.
 class ErxMediaVolumeTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
-  APPLICATIONS = %w[erx erx_fat erx_media].freeze
+  # erx_files and erx_domain for the coordinator of the machine's end (erx_machine).
+  APPLICATIONS = %w[erx erx_files erx_domain erx_fat erx_media].freeze
   MODULES = %w[erx_media_volume_tests erx_media_tree_tests erx_media_volume_write_tests].freeze
   # Helpers the suites call: erx_crash_run's fsck judge, fsimg's verify and its port.
   HELPERS = %w[erx_fat_alloc_tests erx_ram_window erx_crash_run].freeze
@@ -30,6 +31,8 @@ class ErxMediaVolumeTest < Minitest::Test
   TREE = 'erlang/apps/erx_media/src/erx_media_tree.erl'
   FAT = 'erlang/apps/erx_fat/src/erx_fat.erl'
   FAT_DIR = 'erlang/apps/erx_fat/src/erx_fat_dir.erl'
+  DURABILITY = 'erlang/apps/erx_media/src/erx_media_durability.erl'
+  MACHINE = 'erlang/apps/erx_domain/src/erx_machine.erl'
 
   Fault = Data.define(:name, :path, :from, :to, :caught_by)
 
@@ -158,7 +161,17 @@ class ErxMediaVolumeTest < Minitest::Test
     Fault.new(name: "a removed file no fid names keeps its chain", path: VOLUME,
               from: "        {error, _} ->\n            released(Node, State)\n",
               to: "        {error, _} ->\n            State\n",
-              caught_by: BOARD_CASE)
+              caught_by: BOARD_CASE),
+    Fault.new(name: 'a freezing checkpoint answered without the freeze', path: DURABILITY,
+              from: "        freeze ->\n            Answer = Freeze(),",
+              to: "        freeze ->\n            Answer = element(1, {ok, Freeze}),",
+              caught_by: 'the_freezing_checkpoint_leaves_an_unsynced_change_on_the_medium_test'),
+    Fault.new(name: "the ordered end's step 2 skipped", path: MACHINE,
+              from: 'try freeze(Durability()) after', to: 'try ok after',
+              caught_by: 'the_ordered_end_freezes_the_media_before_the_stop_test'),
+    Fault.new(name: 'the freeze leaves the mount counter open', path: DRIVE,
+              from: "    ok = erx_media_volume:freeze_mounts(),\n", to: '',
+              caught_by: 'nothing_mounts_after_the_freeze_test')
   ].freeze
 
   def self.images

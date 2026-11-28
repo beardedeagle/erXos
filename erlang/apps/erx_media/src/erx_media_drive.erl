@@ -80,13 +80,17 @@ eject(N) when is_integer(N), N >= 0 ->
     end.
 
 -doc """
-Finishes every mounted volume of the drive processes Drives at once: `ok` once every
-finish answered `ok`, else the first failure, `eio` for a drive process or a volume
-that has ended.
+Freezes the media service: first closes the domain's mount counter
+(erx_media_volume:freeze_mounts/0), so no volume mounts afterwards under any drive
+process, those Drives names or any started later; then finishes every mounted volume
+of the drive processes Drives() answers once the counter is closed, all at once, so a drive
+process started before the close is among them: `ok` once every finish answered `ok`, else the
+first failure, `eio` for a drive process or a volume that has ended.
 """.
--spec freeze([pid()]) -> ok | {error, atom()}.
-freeze(Drives) ->
-    first_failure(answers([gen_server:send_request(Drive, freeze) || Drive <- Drives])).
+-spec freeze(fun(() -> [pid()])) -> ok | {error, atom()}.
+freeze(Drives) when is_function(Drives, 0) ->
+    ok = erx_media_volume:freeze_mounts(),
+    first_failure(answers([gen_server:send_request(Drive, freeze) || Drive <- Drives()])).
 
 -doc """
 Starts the drive process of drive N, linked to the caller, erx_media_sup. Find answers

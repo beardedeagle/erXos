@@ -247,10 +247,10 @@ class ManifestCheckTest < Minitest::Test
 
   def test_accepted_services_reach_the_encoded_manifest
     view = @codec.open('manifest', admit(@source + SERVICE).bytes)
-    # The development manifest's own, clock, code_objects, data, display, home, inspect, install, line,
+    # The development manifest's own, clock, code_objects, data, display, durability, home, inspect, install, line,
     # log, login, login_keys, machine, media, media_raw, net, network_ctl, packages, pci, pci_bus, pcie, start, storage_ctl,
     # system, usb_input and web, and this one.
-    assert_equal %w[clock code_objects data display home inspect install line log login login_keys machine media media_raw net network_ctl packages pci pci_bus pcie probe start storage_ctl system usb_input web], view.count('services').times.map { |index| view.string(view.fetch('services', index).fetch('name')) }
+    assert_equal %w[clock code_objects data display durability home inspect install line log login login_keys machine media media_raw net network_ctl packages pci pci_bus pcie probe start storage_ctl system usb_input web], view.count('services').times.map { |index| view.string(view.fetch('services', index).fetch('name')) }
     assert_equal 0, view.count('liveness')
   end
 
@@ -855,7 +855,7 @@ class ManifestCheckTest < Minitest::Test
   # The media domain holds an allow-list (docs/design-drives.md, "Manifest rows"): drive
   # windows, log facets and the media and media_raw services; every other row that names
   # it is refused.
-  MEDIA_HOLDS = /the media domain, media, holds nothing but drive windows, log facets and the media and media_raw services, and its/
+  MEDIA_HOLDS = /the media domain, media, holds nothing but drive windows, log facets and the media, media_raw and durability services, and its/
 
   def test_a_media_domain_holds_drive_windows_log_facets_and_the_media_service
     usb_admit(media_source + drive_window('disk0') + log_facet('@domain.media'))
@@ -885,6 +885,27 @@ class ManifestCheckTest < Minitest::Test
     usb_refused('facets', /#{MEDIA_HOLDS} facets row names it/,
                 media_source + drive_window('disk0') + "service slog\n  server @domain.storage\n  interface log\n" +
                 log_facet('@domain.media').sub('@service.log', '@service.slog').sub('operations write', 'operations none'))
+  end
+
+  # The media domain's durability facet (docs/design-drives.md, "Finishing a volume"):
+  # the media domain serves it, and only the system domain holds it.
+  DURABILITY_SERVICE = "service durability\n  server @domain.media\n  interface durability\n"
+
+  def durability_facet(grantee, name: 'durability')
+    "facet #{name}\n  name \"durability\"\n  grantee #{grantee}\n  service @service.durability\n  operations none\n" \
+      "  max_request 1024\n  in_flight 1\n  reductions 100000\n  period_ns 1000000000\n  max_heap_size 8192\n"
+  end
+
+  def test_a_media_domain_serving_the_system_domain_s_durability_facet_is_admitted
+    usb_admit(media_source + drive_window('disk0') + DURABILITY_SERVICE + durability_facet('system'))
+  end
+
+  def test_a_durability_facet_of_another_grantee_is_refused
+    source = media_source + drive_window('disk0') + DURABILITY_SERVICE + durability_facet('system')
+    usb_refused('facet.grantee', /only the system domain holds a durability facet/,
+                source + durability_facet('@domain.network', name: 'durability_network'))
+    usb_refused('facet.grantee', /only the system domain holds a durability facet/,
+                source + durability_facet('@session.system', name: 'durability_session'))
   end
 
   def test_a_media_domain_serving_another_service_is_refused

@@ -358,13 +358,154 @@ the_freeze_finishes_every_volume_of_every_drive_test() ->
     try
         {ok, #{table := {none, [{_, V1}], 0}} = M1} = gen_server:call(D1, medium, 5000),
         {ok, #{table := {none, [{_, V2}], 0}}} = gen_server:call(D2, medium, 5000),
-        ?assertEqual(ok, erx_media_drive:freeze([D1, D2, Empty])),
+        ?assertEqual(ok, erx_media_drive:freeze(fun() -> [D1, D2, Empty] end)),
         [?assertEqual({error, eio}, erx_media_volume:root(V)) || V <- [V1, V2]],
         ?assertEqual({ok, M1}, gen_server:call(D1, medium, 5000)),
-        ?assertEqual({error, eio}, erx_media_drive:freeze([D2]))
+        ?assertEqual({error, eio}, erx_media_drive:freeze(fun() -> [D2] end))
     after
         [exit(P, kill) || P <- [D1, D2, Empty, F1, F2 | Proxies]]
     end.
+
+%% The durability facet's freezing checkpoint, the media service's part of the ordered
+%% end (docs/design-system.md, "Shutting down", step 2): a FAT32 volume's change written
+%% with no sync is on the medium once the checkpoint answers ok, in a volume that mounts
+%% again clean and writable. A second freezing checkpoint answers the first's answer, a
+%% checkpoint without a freeze answers enotsup, and any other request badarg.
+the_freezing_checkpoint_leaves_an_unsynced_change_on_the_medium_test() ->
+    Window = erx_ram_window:ram(image("fat32.img"), infinity),
+    unlink(Window),
+    ok = erx_media_volume:new_mounts(),
+    {Drive, Facet} = drive(Window),
+    try
+        {ok, #{table := {none, [{_, Volume}], 0}}} = gen_server:call(Drive, medium, 5000),
+        ?assertMatch(#{mount := rw}, erx_media_volume:outcome(Volume)),
+        {ok, dir, Root} = erx_media_volume:root(Volume),
+        {ok, file, Path} = erx_media_volume:create(Volume, Root, <<"unsynced.txt">>),
+        {ok, 6} = erx_media_volume:write(Volume, Path, 0, <<"kept!\n">>),
+        {ok, S0} = erx_media_durability:init(#{freeze => fun() -> erx_media_drive:freeze(fun() -> [Drive] end) end}),
+        {reply, ok, S1} = erx_media_durability:admit({checkpoint, #{freeze => true}}, self(), S0),
+        ?assertMatch({reply, ok, _}, erx_media_durability:admit({checkpoint, #{freeze => true}}, self(), S1)),
+        ?assertMatch({reply, {error, enotsup}, _},
+                     erx_media_durability:admit({checkpoint, #{freeze => false}}, self(), S1)),
+        ?assertMatch({reply, {error, badarg}, _},
+                     erx_media_durability:admit({checkpoint, #{freeze => true, more => 1}}, self(), S0)),
+        ?assertEqual({error, eio}, erx_media_volume:root(Volume)),
+        {Medium, _Writes, _Log} = erx_ram_window:ram_final(Window),
+        {Sup, {none, [{_, Again}], 0}} = read(Medium, ok),
+        ?assertMatch(#{mount := rw}, erx_media_volume:outcome(Again)),
+        {ok, dir, AgainRoot} = erx_media_volume:root(Again),
+        {ok, file, Kept} = erx_media_volume:walk(Again, AgainRoot, <<"unsynced.txt">>),
+        ?assertMatch({ok, #{size := 6}, Kept}, erx_media_volume:attr(Again, Kept)),
+        unlink(Sup),
+        exit(Sup, kill)
+    after
+        [exit(P, kill) || P <- [Drive, Facet, Window]]
+    end.
+
+%% The ordered end's step 2 (docs/design-system.md, "Shutting down"): the coordinator
+%% that accepts an end asks every durability facet the system domain holds for a
+%% freezing checkpoint before init's stop, so a FAT32 change written with no sync is on
+%% the medium, in a volume that mounts again clean, by the time the stop runs. The
+%% stand-in facet answers through erx_media_durability over the real drive process.
+the_ordered_end_freezes_the_media_before_the_stop_test() ->
+    Window = erx_ram_window:ram(image("fat32.img"), infinity),
+    unlink(Window),
+    ok = erx_media_volume:new_mounts(),
+    {Drive, Facet} = drive(Window),
+    Durability = durability_facet(fun() -> erx_media_drive:freeze(fun() -> [Drive] end) end),
+    Self = self(),
+    {ok, Machine} = erx_machine:start_link(#{stop => fun(End) -> Self ! {stopped, End}, ok end,
+                                             durability => fun() -> #{durability => Durability} end}),
+    unlink(Machine),
+    try
+        {ok, #{table := {none, [{_, Volume}], 0}}} = gen_server:call(Drive, medium, 5000),
+        {ok, dir, Root} = erx_media_volume:root(Volume),
+        {ok, file, Path} = erx_media_volume:create(Volume, Root, <<"unsynced.txt">>),
+        {ok, 6} = erx_media_volume:write(Volume, Path, 0, <<"kept!\n">>),
+        ?assertEqual(ok, erx_machine:request(off, <<"root">>)),
+        receive {stopped, off} -> ok after 10000 -> error(no_stop) end,
+        {Medium, _Writes, _Log} = erx_ram_window:ram_final(Window),
+        {Sup, {none, [{_, Again}], 0}} = read(Medium, ok),
+        ?assertMatch(#{mount := rw}, erx_media_volume:outcome(Again)),
+        {ok, dir, AgainRoot} = erx_media_volume:root(Again),
+        ?assertMatch({ok, file, _}, erx_media_volume:walk(Again, AgainRoot, <<"unsynced.txt">>)),
+        unlink(Sup),
+        exit(Sup, kill)
+    after
+        [exit(P, kill) || P <- [Machine, Durability, Drive, Facet, Window]]
+    end.
+
+%% Nothing mounts writable after the freeze (docs/design-drives.md, "Finishing a
+%% volume"): a drive that held no medium at the freeze, and a drive process started
+%% after it, each mount a stick put in later as a volume that serves no files, so no
+%% write is taken that the ended machine would lose, and the medium is unchanged.
+nothing_mounts_after_the_freeze_test() ->
+    ok = erx_media_volume:new_mounts(),
+    Image = image("fat32.img"),
+    [W1, W2] = [erx_ram_window:ram(Image, infinity) || _ <- [1, 2]],
+    [unlink(W) || W <- [W1, W2]],
+    {Empty, F1} = drive(W1),
+    try
+        ?assertEqual(ok, erx_media_drive:freeze(fun() -> [Empty] end)),
+        {Later, F2} = drive(W2),
+        try
+            [begin
+                 {ok, #{table := {none, [{_, Volume}], 0}}} = gen_server:call(Drive, medium, 5000),
+                 ?assertEqual(#{format => unknown, mount => {none, {failed, erofs}}}, erx_media_volume:outcome(Volume)),
+                 ?assertEqual({error, erofs}, erx_media_volume:root_path(Volume)),
+                 ?assertMatch({error, _}, erx_media_volume:root(Volume))
+             end || Drive <- [Empty, Later]],
+            [begin
+                 {Medium, _Writes, _Log} = erx_ram_window:ram_final(W),
+                 ?assertEqual(Image, Medium)
+             end || W <- [W1, W2]]
+        after
+            [exit(P, kill) || P <- [Later, F2]]
+        end
+    after
+        [exit(P, kill) || P <- [Empty, F1, W1, W2]]
+    end.
+
+%% A mint lives as long as its domain (erx_facet:provide/2): the end of any of the
+%% supervisor's three mints ends the supervisor, and with it the domain, instead of
+%% starting a mint again, whose provide init's ready report has closed.
+a_mint_s_end_ends_the_media_supervisor_test() ->
+    [begin
+         {ok, Sup} = erx_media_sup:start_link(),
+         unlink(Sup),
+         Monitor = monitor(process, Sup),
+         {Id, Mint, _, _} = lists:keyfind(Id, 1, supervisor:which_children(Sup)),
+         exit(Mint, kill),
+         ?assertMatch({'DOWN', Monitor, process, Sup, _}, receive {'DOWN', Monitor, _, _, _} = D -> D after 1000 -> none end)
+     end || Id <- [media, media_raw, durability]],
+    persistent_term:erase({erx, provides}).
+
+%% A stand-in for the media domain's durability facet: erx_media_durability's callback
+%% behind a process that answers gen_server calls, as erx_facet does.
+durability_facet(Freeze) ->
+    {ok, State} = erx_media_durability:init(#{freeze => Freeze}),
+    spawn(fun() -> durability_loop(State) end).
+
+durability_loop(State) ->
+    receive
+        {'$gen_call', From, Request} ->
+            {reply, Answer, Next} = erx_media_durability:admit(Request, From, State),
+            gen_server:reply(From, Answer),
+            durability_loop(Next)
+    end.
+
+%% Only the system domain holds the durability facet: the mint grants a request in the
+%% system domain's envelope for the system domain itself, and ignores one for any other
+%% grantee or outside that envelope.
+the_durability_mint_grants_only_the_system_domain_test() ->
+    Mint = fun(Origin, Grantee) ->
+                   erx_media_durability:mint_request(4, {erx_origin, Origin,
+                       {erx_facet_mint, 7, durability, Grantee, <<"root">>, #{in_flight => 1}}})
+           end,
+    ?assertEqual({grant, 7, #{in_flight => 1, grantee => 4}}, Mint(4, 4)),
+    ?assertEqual(unknown, Mint(4, 9)),
+    ?assertEqual(unknown, Mint(9, 4)),
+    ?assertEqual(unknown, erx_media_durability:mint_request(4, {erx_facet_mint, 7, durability, 4, <<"root">>, #{}})).
 
 %% The ownership check holds what it needs within the volume's memory bound, whatever
 %% the volume's size: FAT32 sticks shaped as an 8 GB one, 15,628,288 sectors in

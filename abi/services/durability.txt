@@ -1,0 +1,13 @@
+# Copyright (c) 2026, Stanislav Sedov <stas@deglitch.com>
+# SPDX-License-Identifier: BSD-2-Clause
+# The durability interface (docs/design-storage.md, "Interfaces"; docs/design-drives.md,
+# "Finishing a volume"): what the system domain asks of a service that keeps written
+# bytes. checkpoint, {checkpoint, #{freeze => boolean()}}, answers once a completed
+# checkpoint holds every write the service acknowledged, and with freeze true the service
+# then refuses every later write until the machine ends; the ordered end asks it of every
+# such service (docs/design-system.md, "Shutting down"). Only the system domain holds it,
+# which each server's mint refuses any other grantee of, and its grant takes one request
+# in flight.
+service durability 26
+  served_as message
+  operation checkpoint 1

@@ -106,7 +106,7 @@ number answers `enfile`.
 
 -behaviour(gen_server).
 
--export([start_link/2, outcome/1, reading/2, writable/4, ro_reason/1, new_mounts/0]).
+-export([start_link/2, outcome/1, reading/2, writable/4, ro_reason/1, new_mounts/0, freeze_mounts/0]).
 -export([root/1, root_path/1, walk/3, attr/2, list/2, finish/1]).
 -export([create/3, create/4, mkdir/3, write/4, append/3, truncate/3, setattr/3, remove/3, rmdir/3, unlink_node/4, rename/5, fsync/1,
          forget/2]).
@@ -119,7 +119,8 @@ number answers `enfile`.
 
 -define(MOUNT_BITS, 24).
 -define(NODE_BITS, 40).
-%% Where the media domain's mount counter lies (new_mounts/0).
+%% Where the media domain's mount counter lies (new_mounts/0): its next number in slot 1,
+%% and in slot 2 whether the media service has frozen (freeze_mounts/0).
 -define(MOUNTS, {?MODULE, mounts}).
 %% The most nodes the table holds (docs/design-storage.md, "File identity and version"):
 %% an eighth of the volume's memory bound over the words one node costs at most, its
@@ -175,7 +176,19 @@ incarnation, before any volume starts.
 """.
 -spec new_mounts() -> ok.
 new_mounts() ->
-    persistent_term:put(?MOUNTS, atomics:new(1, [{signed, false}])).
+    persistent_term:put(?MOUNTS, atomics:new(2, [{signed, false}])).
+
+-doc """
+Closes the media domain's mount counter for the rest of its incarnation, the first
+step of the media service's freeze (erx_media_drive:freeze/1): every volume that starts
+afterwards, under whichever drive process, draws no mount number and serves no files,
+its outcome `{none, {failed, erofs}}`, so a medium put in after the freeze takes no
+write the machine's end would lose. A volume that drew its number before belongs to a
+drive process that already ran, which the freeze then finishes.
+""".
+-spec freeze_mounts() -> ok.
+freeze_mounts() ->
+    atomics:put(persistent_term:get(?MOUNTS), 2, 1).
 
 -doc "The root directory of the volume Pid's files.".
 -spec root(pid()) -> named() | {error, errno()}.
@@ -183,9 +196,10 @@ root(Pid) -> call(Pid, {root, self()}).
 
 -doc """
 The qid path of the volume Pid's root, whatever its outcome: `eio` once it has ended,
-`enfile` for a mount past the counter's last number.
+`enfile` for a mount past the counter's last number, `erofs` for one after the freeze
+(freeze_mounts/0).
 """.
--spec root_path(pid()) -> {ok, path()} | {error, eio | enfile}.
+-spec root_path(pid()) -> {ok, path()} | {error, eio | enfile | erofs}.
 root_path(Pid) -> call(Pid, root_path).
 
 -doc "The entry named Name of directory Dir of the volume Pid.".
@@ -358,16 +372,16 @@ handle_continue(mount, #{proxy := Proxy, volume := #{length := Length} = Volume}
             log_mount(Volume, Outcome, erlang:monotonic_time(millisecond) - Started),
             Batch = case Outcome of #{mount := rw} -> erx_fat_dir:new(Fat); #{} -> read_only end,
             {noreply, named_root(Mounting#{outcome => Outcome, mount => Mount, fat => Fat, batch => Batch})};
-        enfile ->
-            Outcome = #{format => unknown, mount => {none, {failed, enfile}}},
-            {noreply, State#{outcome => Outcome, mount => none, fat => none}}
+        {none, Why} ->
+            Outcome = #{format => unknown, mount => {none, {failed, Why}}},
+            {noreply, State#{outcome => Outcome, mount => {none, Why}, fat => none}}
     end.
 
 -doc false.
 handle_call(outcome, _From, #{outcome := Outcome} = State) ->
     {reply, Outcome, State};
-handle_call(root_path, _From, #{mount := none} = State) ->
-    {reply, {error, enfile}, State};
+handle_call(root_path, _From, #{mount := {none, Why}} = State) ->
+    {reply, {error, Why}, State};
 handle_call(root_path, _From, #{mount := Mount} = State) ->
     {reply, {ok, Mount bsl ?NODE_BITS}, State};
 handle_call(_Request, _From, #{finished := true} = State) ->
@@ -734,12 +748,17 @@ now_s() -> erlang:system_time(second).
 
 %% The files --------------------------------------------------------------------
 
-%% The volume's mount number, the next of the media domain's counter.
+%% The volume's mount number, the next of the media domain's counter, unless the counter
+%% is closed (freeze_mounts/0) or past its last number.
 new_mount() ->
-    case atomics:add_get(persistent_term:get(?MOUNTS), 1, 1) of
-        Mount when Mount < 1 bsl ?MOUNT_BITS -> {ok, Mount};
-        _Past -> enfile
+    Mounts = persistent_term:get(?MOUNTS),
+    case atomics:get(Mounts, 2) of
+        1 -> {none, erofs};
+        0 -> numbered(atomics:add_get(Mounts, 1, 1))
     end.
+
+numbered(Mount) when Mount < 1 bsl ?MOUNT_BITS -> {ok, Mount};
+numbered(_Past) -> {none, enfile}.
 
 %% The root named first, so its number is 0, held by the mount.
 named_root(#{fat := none} = State) -> State;

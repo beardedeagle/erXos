@@ -836,6 +836,7 @@ module Erx
         check_pcie(rows)
         check_window_services(rows)
         check_drive_domains(rows)
+        check_durability_grantees(rows)
         check_state_servers(rows)
         check_bluetooth_domains(rows)
         RootStartup.check(loadable: root_loadable_bytes, baseline: baseline,
@@ -3869,16 +3870,28 @@ module Erx
         tables.fetch('services').select { |service| service.fetch('name') == media_name }.each do |media|
           domain = media.fetch('server')
           invalid('the media service is served by a configured domain', 'service.server') if domain == @codec.constant('mf_none')
-          what = "the media domain, #{domain_name(tables, domain)}, holds nothing but drive windows, log facets and the media and media_raw services"
+          what = "the media domain, #{domain_name(tables, domain)}, holds nothing but drive windows, log facets and the media, media_raw " \
+                 'and durability services'
           holds_only(tables, domain, what) do |scope, row|
             case scope
             when 'windows' then row.fetch('role') == drive_role
-            when 'services' then row.equal?(media) || row.fetch('name') == raw_name
+            when 'services' then row.equal?(media) || row.fetch('name') == raw_name || row.fetch('interface') == fetch_interface('durability')
             else drive_domain_reference?(scope, row, tables)
             end
           end
         end
         tables.fetch('windows').select { |row| row.fetch('role') == drive_role }.each { |window| check_drive_holder(window, tables) }
+      end
+
+      # The durability facet's one holder (docs/design-storage.md, "Interfaces";
+      # docs/design-system.md, "Shutting down", step 2): only the system domain holds a
+      # facet of the durability interface, whose freezing checkpoint makes its server
+      # refuse every later write until the machine ends, so any other grantee could stop a
+      # service's writes for everyone. Each server's mint refuses any other grantee too
+      # (erx_media_durability); this refuses the row before an image is made.
+      def check_durability_grantees(tables)
+        invalid('only the system domain holds a durability facet', 'facet.grantee') unless
+          facets_of(tables.fetch('facets'), 'durability', tables).all? { |row| row.fetch('grantee_kind') == grantee_kind('system') }
       end
 
       # The holder of a drive's device (check_drive_domains): a configured domain for every

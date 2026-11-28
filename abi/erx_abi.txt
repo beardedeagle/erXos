@@ -25,6 +25,7 @@ include services/login.txt
 include services/drive.txt
 include services/media.txt
 include services/svc.txt
+include services/durability.txt
 include manifest.txt
 include formats/elf64.txt
 include formats/virtio.txt

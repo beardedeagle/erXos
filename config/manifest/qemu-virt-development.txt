@@ -531,7 +531,8 @@ facet usb_input
 # reserve leaves; it runs in the interactive band, as the domains that serve people do,
 # and its three connections beside its system connection are the USB domain's drive
 # grant and root's session's media and media_raw facets, which share one connection,
-# with one more while that session is replaced.
+# with one more while that session is replaced; the durability facet it serves the system
+# domain travels on that system connection.
 runtime_limits media
   max_frame 131072
   max_message_heap 131072
@@ -608,6 +609,24 @@ facet media_raw
   reductions 100000
   period_ns 1000000000
   max_heap_size 262144
+# durability: the media service's durability facet (docs/design-storage.md, "Interfaces";
+# docs/design-drives.md, "Finishing a volume"), which only the system domain holds and
+# through which its ordered end freezes every mounted volume (docs/design-system.md,
+# "Shutting down", step 2). It travels on the media domain's system connection, so it
+# takes none of the domain's connections. Its one request is a checkpoint with a freeze
+# in a few dozen bytes, one at a time; its quantities are the pcie facet's.
+service durability
+  server @domain.media
+  interface durability
+facet durability
+  grantee system
+  service @service.durability
+  operations none
+  max_request 1024
+  in_flight 1
+  reductions 100000
+  period_ns 1000000000
+  max_heap_size 8192
 window disk0
   holder @domain.media
   device "/pcie@10000000:0:2:0"

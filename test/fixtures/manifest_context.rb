@@ -157,7 +157,7 @@ module ManifestContextFixture
   # PCIe domain's pci_bus facet, the display unit, which only a display domain holds (docs/design-fiasco.md, "Device
   # records"), so a manifest without one places none, the ECAM bridge's unit, which only the PCIe domain holds, and the
   # USB domain's xhci unit, its pci facet and its input tree, usb_input, with the display's facet of it, and the
-  # media domain's services media and media_raw and the drive window it holds (root's
+  # media domain's services media, media_raw and durability, the system domain's durability facet, and the drive window it holds (root's
   # session's facets of them are among SESSION_FACETS).
   DOMAIN_ROWS = [/^runtime_limits storage\n(?:  .*\n)*/, /^limits storage\n(?:  .*\n)*/, /^domain storage\n(?:  .*\n)*/,
                  /^service storage_ctl\n(?:  .*\n)*/, /^facet storage_ctl\n(?:  .*\n)*/,
@@ -177,7 +177,8 @@ module ManifestContextFixture
                  /^domain usb\n(?:  .*\n)*/, /^unit xhci\n(?:  .*\n)*/, /^facet pci\n(?:  .*\n)*/,
                  /^service usb_input\n(?:  .*\n)*/, /^facet usb_input\n(?:  .*\n)*/,
                  /^runtime_limits media\n(?:  .*\n)*/, /^limits media\n(?:  .*\n)*/, /^domain media\n(?:  .*\n)*/,
-                 /^service media\n(?:  .*\n)*/, /^service media_raw\n(?:  .*\n)*/, /^window \w+\n  holder @domain\.media\n(?:  .*\n)*/].freeze
+                 /^service media\n(?:  .*\n)*/, /^service media_raw\n(?:  .*\n)*/,
+                 /^service durability\n(?:  .*\n)*/, /^facet durability\n(?:  .*\n)*/, /^window \w+\n  holder @domain\.media\n(?:  .*\n)*/].freeze
   # Root's session template's facets, of data, net, inspect, start, machine, the clock,
   # login_keys, install, media and media_raw, which a sessionless source (ProductionImage.without_sessions) does not hold.
   SESSION_FACETS = [/^facet data_session\n(?:  .*\n)*/, /^facet net\n(?:  .*\n)*/, /^facet inspect\n(?:  .*\n)*/,
