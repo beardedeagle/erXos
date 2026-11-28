@@ -37,8 +37,7 @@ class ErxFatLoadTest < Minitest::Test
   ALLOC = 'erlang/apps/erx_fat/src/erx_fat_alloc.erl'
   PLAN = 'erlang/apps/erx_fat/src/erx_fat_plan.erl'
   MEDIUM = 'erlang/apps/erx_media/src/erx_media_medium.erl'
-  VOLUME = 'erlang/apps/erx_media/src/erx_media_volume.erl'
-  # The volume's memory bound as erx_media_medium:memory_bound/0 sets it; a run at
+  # The volume's memory bound as erx_media_medium:spawn_options/0 sets it; a run at
   # MARGIN percent of it scales this passage alone, so the volume's own budgets, all
   # fractions of media_volume_bytes, must fit a quarter below the bound that kills it.
   BOUND = '#{size => ?ERX_MEDIA_VOLUME_BYTES div erlang:system_info(wordsize)'
@@ -83,8 +82,8 @@ class ErxFatLoadTest < Minitest::Test
     Fault.new(name: 'a FAT sector written to the first FAT alone', path: PLAN,
               from: 'Stride, Count}, Copy) when Copy < Count ->', to: 'Stride, Count}, Copy) when Copy < 1 ->',
               caught_by: IMAGE),
-    Fault.new(name: 'the volume with an old generation', path: VOLUME,
-              from: '[{spawn_opt, [{fullsweep_after, 0}]}]', to: '[]',
+    Fault.new(name: 'the volume with an old generation', path: MEDIUM,
+              from: '[{fullsweep_after, 0},', to: '[',
               caught_by: 'files', percent: MARGIN)
   ].freeze
 
@@ -108,10 +107,11 @@ class ErxFatLoadTest < Minitest::Test
   FAULTS.each_with_index do |fault, index|
     define_method(:"test_seeded_fault_#{index}_is_caught") do
       skip 'a soak runs the load alone' if soak?
-      original = File.read(File.join(ROOT, fault.path))
+      texts = bounded(fault.percent)
+      original = texts.fetch(fault.path) { File.read(File.join(ROOT, fault.path)) }
       assert_equal 1, original.scan(fault.from).size, "#{fault.name}: passage not found once"
       outcome = load(SHORT, seed: DEFAULT_SEED,
-                            replaced: bounded(fault.percent).merge(fault.path => original.sub(fault.from) { fault.to }))
+                            replaced: texts.merge(fault.path => original.sub(fault.from) { fault.to }))
       refute outcome.passed?, "#{fault.name}: the load passed"
       if fault.caught_by == IMAGE
         refute_match(/FAILED/, outcome.output, fault.name)

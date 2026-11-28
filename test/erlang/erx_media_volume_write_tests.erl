@@ -474,7 +474,7 @@ table_bound() ->
     ?assertEqual({error, enoent}, erx_media_volume:walk(Pid, Root, <<"x">>)),
     #{nodes := Nodes, places := Places} = sys:get_state(Pid),
     ?assertEqual(length(Removed) + 1, map_size(Nodes)),
-    #{size := Words} = erx_media_medium:memory_bound(),
+    {max_heap_size, #{size := Words}} = lists:keyfind(max_heap_size, 1, erx_media_medium:spawn_options()),
     ?assert(erts_debug:flat_size({Nodes, Places}) =< Words div 8),
     ok = erx_media_volume:forget(Pid, hd(Removed)),
     ?assertMatch({ok, file, _}, erx_media_volume:create(Pid, Root, <<"x">>)),

@@ -189,8 +189,8 @@ each_volume_runs_under_its_memory_bound_and_ends_alone_test() ->
     Words = ?ERX_MEDIA_VOLUME_BYTES div erlang:system_info(wordsize),
     ?assertMatch({max_heap_size, #{size := Words, kill := true, include_shared_binaries := true}},
                  process_info(One, max_heap_size)),
-    ?assertEqual(#{size => Words, kill => true, include_shared_binaries => true},
-                 erx_media_medium:memory_bound()),
+    {garbage_collection, Collection} = process_info(One, garbage_collection),
+    ?assertEqual(0, proplists:get_value(fullsweep_after, Collection)),
     unlink(Sup),
     Monitor = monitor(process, One),
     exit(One, kill),
@@ -423,7 +423,7 @@ the_largest_directory_is_walked_within_the_memory_bound_test_() ->
                                             {ok, Fat} = erx_fat:mount(Read, 4_260_000),
                                             Check = erx_fat:check(Fat),
                                             Test ! {walked, Check, erx_fat:walk(erx_fat:root(Fat), <<"F0065535">>, Fat)}
-                                    end, [monitor, {max_heap_size, erx_media_medium:memory_bound()}]),
+                                    end, [monitor | erx_media_medium:spawn_options()]),
              receive
                  {walked, Check, Walk} -> ?assertEqual(ok, Check), ?assertMatch({ok, _}, Walk);
                  {'DOWN', Ref, process, Pid, Why} -> ?assertEqual(walked, Why)

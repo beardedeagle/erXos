@@ -155,7 +155,7 @@ window proxy Proxy, linked to the caller, the medium's supervisor.
 """.
 -spec start_link(pid(), erx_media_table:volume()) -> {ok, pid()}.
 start_link(Proxy, #{first := _, length := _} = Volume) when is_pid(Proxy) ->
-    gen_server:start_link(?MODULE, {Proxy, Volume}, [{spawn_opt, [{fullsweep_after, 0}]}]).
+    gen_server:start_link(?MODULE, {Proxy, Volume}, [{spawn_opt, erx_media_medium:spawn_options()}]).
 
 -doc """
 Makes the media domain's mount counter, whose first number is 1, so that no volume's
@@ -324,7 +324,6 @@ reason(_Format, tree) ->
 
 -doc false.
 init({Proxy, Volume}) ->
-    process_flag(max_heap_size, erx_media_medium:memory_bound()),
     %% The medium's supervisor ends the volume with shutdown, which runs its finish
     %% unless finish/1 ran it.
     process_flag(trap_exit, true),

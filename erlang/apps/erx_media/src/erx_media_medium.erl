@@ -25,16 +25,17 @@ the table:
   failed may still run, so the caller ends the supervisor, as the drive process does
   at the medium's end.
 
-The reader and every volume run under one memory bound, memory_bound/0: a
-`max_heap_size` of `media_volume_bytes` in words, with `kill` and
-`include_shared_binaries` ("Time and memory").
+The reader and every volume start with one list of spawn options, spawn_options/0:
+the memory bound of "Time and memory", a `max_heap_size` of `media_volume_bytes`
+in words with `kill` and `include_shared_binaries`, and `fullsweep_after` 0, the
+two together, since the bound is sized for a process with no old generation.
 """.
 
 -behaviour(supervisor).
 
 -include("generated/erx_abi.hrl").
 
--export([start_link/0, read/2, restart_volume/3, memory_bound/0, window/2, run_sectors/1]).
+-export([start_link/0, read/2, restart_volume/3, spawn_options/0, window/2, run_sectors/1]).
 -export([init/1, start_reader/3]).
 -export_type([table/0]).
 
@@ -67,11 +68,19 @@ read(Sup, Proxy) when is_pid(Sup), is_pid(Proxy) ->
             {failed, Why}
     end.
 
--doc "The memory bound of the reader and of each volume's process, as process_flag/2 takes it.".
--spec memory_bound() -> #{size := pos_integer(), kill := true, include_shared_binaries := true}.
-memory_bound() ->
-    #{size => ?ERX_MEDIA_VOLUME_BYTES div erlang:system_info(wordsize), kill => true,
-      include_shared_binaries => true}.
+-doc """
+The spawn options of the reader and of each volume's process, the one source of both:
+`fullsweep_after` 0, so every collection is a major one and the process keeps no old
+generation, and the memory bound, which is sized for such a process, so neither is
+taken without the other.
+""".
+-spec spawn_options() -> [{fullsweep_after, 0}
+                          | {max_heap_size, #{size := pos_integer(), kill := true,
+                                              include_shared_binaries := true}}].
+spawn_options() ->
+    [{fullsweep_after, 0},
+     {max_heap_size, #{size => ?ERX_MEDIA_VOLUME_BYTES div erlang:system_info(wordsize), kill => true,
+                       include_shared_binaries => true}}].
 
 -doc false.
 init([]) ->
@@ -79,10 +88,7 @@ init([]) ->
 
 -doc false.
 start_reader(Sup, Proxy, Alias) ->
-    {ok, proc_lib:spawn_link(fun() ->
-                                     process_flag(max_heap_size, memory_bound()),
-                                     Alias ! {Alias, table(Sup, Proxy)}
-                             end)}.
+    {ok, proc_lib:spawn_opt(fun() -> Alias ! {Alias, table(Sup, Proxy)} end, [link | spawn_options()])}.
 
 %% The reader --------------------------------------------------------------------
 
