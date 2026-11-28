@@ -468,19 +468,111 @@ a_write_stays_within_the_space_the_volume_offers_test_() ->
              ?assertEqual({error, {space, full}}, Write(Past, [1]))
      end}.
 
-%% The next checkpoint has room for an epoch of 512 dirty nodes and dentry
-%% blocks, the matching blocks the walk passes, and none for one more.
-the_room_rule_bounds_the_epoch_by_the_walk_test() ->
+%%% The room rule
+
+%% The epoch's charge stays within one segment's blocks, the least a section
+%% holds, and the walk's bound is that charge: an epoch of 512 dirty nodes
+%% and dentry blocks has room, one more block has none.
+the_charge_stays_within_a_segment_and_bounds_the_walk_test() ->
     {_Partition, Medium} = Fresh = fresh(),
     {ok, #{root := Root} = Mounted} = mount(Fresh),
     State = state(Mounted, Medium),
-    Dirtied = fun(Count) ->
-                      lists:foldl(fun(Nid, S) -> erx_f2fs_core:put_node(S, Nid, {inode, Root}) end,
-                                  State, lists:seq(1000, 999 + Count))
-              end,
-    ?assertEqual(512, erx_f2fs_mount:walk_blocks()),
-    ?assert(erx_f2fs_core:roomy(Dirtied(512))),
-    ?assertNot(erx_f2fs_core:roomy(Dirtied(513))),
-    ?assertNot(erx_f2fs_core:roomy(erx_f2fs_core:put_dentries(Dirtied(512), {1000, 0}, []))),
+    ?assertEqual(?SEG, erx_f2fs_core:charge_bound()),
+    ?assertEqual(erx_f2fs_core:charge_bound(), erx_f2fs_mount:walk_blocks()),
+    ?assert(erx_f2fs_core:room(dirtied(State, 512, Root), step)),
+    ?assertNot(erx_f2fs_core:room(dirtied(State, 513, Root), step)),
+    ?assertNot(erx_f2fs_core:room(erx_f2fs_core:put_dentries(dirtied(State, 512, Root), {1000, 0}, []), step)),
     ?assertNot(erx_f2fs_core:changed(State)),
-    ?assert(erx_f2fs_core:changed(Dirtied(1))).
+    ?assert(erx_f2fs_core:changed(dirtied(State, 1, Root))).
+
+%% The rule leaves need free sections for a cleaning step and need + 2 for
+%% any other step. need is 0 for a clean epoch with room in its logs, 1 for
+%% a dentry block that fills the warm data log's section, and 2 for a node
+%% that fills the warm node log's: a mount after a cut during its
+%% checkpoint finds that node in the section and the block after it in the
+%% next one, which it leaves for a fresh section.
+the_room_rule_leaves_need_and_two_more_for_a_step_test() ->
+    {_Partition, Medium} = Image = small(),
+    {ok, #{root := Root} = Mounted} = mount(Image),
+    State = state(Mounted, Medium),
+    Admits = fun(S) -> {erx_f2fs_core:room(S, step), erx_f2fs_core:room(S, cleaning)} end,
+    Clean = drained(State, 2, Mounted),
+    ?assertEqual(0, erx_f2fs_plan:need(Clean)),
+    ?assertEqual({true, true}, Admits(Clean)),
+    ?assertEqual({false, true}, Admits(drained(Clean, 1, Mounted))),
+    Dentry = erx_f2fs_core:put_dentries(to_tail(drained(State, 3, Mounted), ?WARM_DATA, 1, Mounted),
+                                        {?ERX_F2FS_ROOT_INO, 0}, []),
+    ?assertEqual(1, erx_f2fs_plan:need(Dentry)),
+    ?assertEqual({true, true}, Admits(Dentry)),
+    Node = dirtied(to_tail(drained(State, 4, Mounted), ?WARM_NODE, 1, Mounted), 1, Root),
+    ?assertEqual(2, erx_f2fs_plan:need(Node)),
+    ?assertEqual({true, true}, Admits(Node)),
+    ?assertEqual({false, true}, Admits(drained(Node, 3, Mounted))),
+    ?assertEqual({false, false}, Admits(drained(Node, 1, Mounted))).
+
+%% need is what the next checkpoint takes, measured after a commit, when
+%% the warm node log's next block is the committed one: the free sections
+%% its plan's logs take, and those a mount after a cut before the plan's
+%% last block finds gone. With T blocks left in the warm node log's section, a
+%% checkpoint of up to T - 2 nodes leaves the log and the walk's end block
+%% in it, of T - 1 nodes ends the walk at the section's last block, so the
+%% mount moves the log to a free section, and of T nodes or more spills
+%% into a free section, which the mount leaves for a fresh one.
+need_is_what_a_checkpoint_and_a_mount_after_its_cut_take_test_() ->
+    [{lists:flatten(io_lib:format("~p nodes past T", [Delta])), {timeout, 60, fun() -> cut_need(Delta, Need) end}}
+     || {Delta, Need} <- [{none, 0}, {-2, 0}, {-1, 1}, {0, 2}, {1, 2}]].
+
+cut_need(Delta, Expected) ->
+    {Partition, Formatted} = Image = small(),
+    {ok, Mounted} = mount(Image),
+    {MountPlan, State} = checkpoint(state(Mounted, Formatted), Formatted),
+    Medium = written(Formatted, MountPlan),
+    {ok, #{root := Root, checkpoint := #{checkpoint_ver := Version}}} = mount({Partition, Medium}),
+    Nodes = case Delta of
+                none -> 0;
+                _ -> tail(State, ?WARM_NODE, Mounted) + Delta
+            end,
+    Before = dirtied(State, Nodes, Root),
+    Need = erx_f2fs_plan:need(Before),
+    {ok, [Tables, _Last], Committed} = need(fun(B) -> erx_f2fs_plan:checkpoint(Before, B) end, Medium, #{}, 64),
+    Cut = written(Medium, [Tables]),
+    %% The walk reads one chain block a round.
+    {ok, #{checkpoint := #{checkpoint_ver := Version}} = CutMounted} =
+        need(fun(B) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, B) end, Cut, #{}, 2 * ?SEG),
+    Free = fun(S) -> length(erx_f2fs_core:free_sections(S)) end,
+    Taken = max(Free(Before) - Free(Committed), Free(Before) - Free(state(CutMounted, Cut))),
+    ?assertEqual({Nodes, Expected, Expected}, {Nodes, Need, Taken}).
+
+%% A volume of 256 MiB, whose free sections a test can use up.
+small() ->
+    Sectors = 256 * ?MIB_SECTORS,
+    Geometry = #{start => ?ERX_MEDIUM_DATA_START, sectors => Sectors},
+    {ok, Plan} = erx_f2fs_format:plan(Geometry, #{version => 16#2468ace1, uuid => binary:copy(<<16#5a>>, 16),
+                                                  time => 1700000000}),
+    {Sectors div 8, written(#{}, Plan)}.
+
+%% State with Count dirty nodes: the root inode and copies of it at nids from
+%% 1000 on, which a checkpoint writes as the root's.
+dirtied(State, 0, _Root) ->
+    State;
+dirtied(State, Count, Root) ->
+    lists:foldl(fun(Nid, S) -> erx_f2fs_core:put_node(S, Nid, {inode, Root}) end,
+                State, [?ERX_F2FS_ROOT_INO | lists:seq(1000, 998 + Count)]).
+
+%% The blocks left in log Type's section from its next block on.
+tail(State, Type, #{superblock := #{segs_per_sec := S}} = Mounted) ->
+    Section = S * ?SEG,
+    Section - (lists:nth(Type + 1, erx_f2fs_core:logs(State)) - main(Mounted)) rem Section.
+
+%% State with log Type moved on until Left blocks remain in its section;
+%% at 0 the log has taken the next free section.
+to_tail(State, Type, Left, Mounted) ->
+    {ok, _Addresses, Moved} = erx_f2fs_core:allocate(State, Type, tail(State, Type, Mounted) - Left),
+    Moved.
+
+%% State with the warm data log moved on until Count free sections remain.
+drained(State, Count, Mounted) ->
+    case length(erx_f2fs_core:free_sections(State)) > Count of
+        true -> drained(to_tail(State, ?WARM_DATA, 0, Mounted), Count, Mounted);
+        false -> State
+    end.

@@ -73,7 +73,7 @@ every change since the checkpoint and no summary a commit replaced.
 
 -export([nat/2, inode/3, file_ref/1, ref_nid/1, largest_ref/0, presented/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
 -export([state/2, allocate/3, set_slot/5, set_node/5, put_node/3, put_dentries/3, logs/1,
-         free_sections/1, roomy/1, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
+         free_sections/1, charge/1, charge_bound/0, room/2, cut_free/3, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
          change/4, max_size/1, hold/4, release/4, release_grant/2, unheld_orphans/1]).
 -export_type([nat/0, node_ref/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, state/0, node_value/0,
               epoch/0, change/0]).
@@ -91,9 +91,9 @@ every change since the checkpoint and no summary a commit replaced.
 %% The steps one readdir takes at most, each a dentry block or a run of
 %% empty slots one node leaves.
 -define(READDIR_STEPS, 8).
-%% The free sections a step leaves the checkpoint after it, one for each log
-%% that checkpoint writes and one more (docs/design-f2fs.md, "The room rule").
--define(CHECKPOINT_SECTIONS, 3).
+%% The free sections a step other than a cleaning step leaves beyond need, the
+%% two a cleaning step may take (docs/design-f2fs.md, "The room rule").
+-define(CLEANING_SECTIONS, 2).
 %% A well-formed node: a nid and a generation, both non-negative integers.
 -define(IS_REF(Nid, Generation), is_integer(Nid), Nid >= 0, is_integer(Generation), Generation >= 0).
 %% A summary entry no block holds yet.
@@ -876,16 +876,66 @@ logs(#state{logs = Logs}) -> [maps:get(Type, Logs) || Type <- lists:seq(0, ?ERX_
 free_sections(#state{free = Free}) -> Free.
 
 -doc """
-Whether State leaves the next checkpoint room (docs/design-f2fs.md, "The
-room rule"): at least ?CHECKPOINT_SECTIONS free sections, and an epoch
-charge, its dirty nodes and dentry blocks, within the matching blocks the
-walk passes, so whatever a cut leaves of that checkpoint the walk reads to
-its end.
+The epoch's charge (docs/design-f2fs.md, "The room rule"): the blocks the
+next checkpoint writes into the logs, its dirty nodes and dentry blocks.
+The volume writes no fsync records, so the charge has no record's part.
 """.
--spec roomy(state()) -> boolean().
-roomy(#state{free = Free, nodes = Nodes, dentries = Dentries}) ->
-    length(Free) >= ?CHECKPOINT_SECTIONS andalso
-        map_size(Nodes) + map_size(Dentries) =< erx_f2fs_mount:walk_blocks().
+-spec charge(state()) -> #{nodes := non_neg_integer(), dentry_blocks := non_neg_integer()}.
+charge(#state{nodes = Nodes, dentries = Dentries}) ->
+    #{nodes => map_size(Nodes), dentry_blocks => map_size(Dentries)}.
+
+-doc """
+The blocks the epoch's charge stays within, one segment's, the least a
+section holds, so no log a checkpoint writes takes more than one free
+section for them; the walk's bound too (docs/design-f2fs.md, "The walk").
+""".
+-spec charge_bound() -> pos_integer().
+charge_bound() -> ?BLOCKS_PER_SEG.
+
+-doc """
+Whether the room rule admits State, the state a step of Kind leaves
+(docs/design-f2fs.md, "The room rule"): its charge within charge_bound/0,
+and at least erx_f2fs_plan:need/1 free sections, ?CLEANING_SECTIONS more
+for any step but a cleaning step. Every step that changes the volume is a
+step, an unlink and the freeing of an orphan or a truncate included.
+""".
+-spec room(state(), step | cleaning) -> boolean().
+room(#state{free = Free} = State, Kind) ->
+    #{nodes := Nodes, dentry_blocks := Dentries} = charge(State),
+    Nodes + Dentries =< charge_bound() andalso
+        length(Free) >= erx_f2fs_plan:need(State) + margin(Kind).
+
+margin(step) -> ?CLEANING_SECTIONS;
+margin(cleaning) -> 0.
+
+-doc """
+State's free sections less those a read-write mount takes after a cut
+that left Chain blocks of log Type written from its next block on, each naming the block
+after it, as a checkpoint's nodes do (docs/design-f2fs.md, "The room
+rule"): the blocks lie where the allocator places them, the walk reads
+them and the block after them, and the mount's position rule (state/2)
+moves the log past all of them, to a free section when they reach its
+section's end. The mount walks from the committed checkpoint's position,
+which is the log's next block while nothing but a checkpoint writes into
+the log, as for the warm node log with no fsync records; and its free
+set holds State's, so only the difference is the mount's. {error,
+enospc} when no free section is left for them.
+""".
+-spec cut_free(state(), 0..5, non_neg_integer()) -> {ok, non_neg_integer()} | {error, enospc}.
+cut_free(#state{logs = Logs, volume = #{superblock := #{main_blkaddr := Main, segs_per_sec := S}}} = State,
+         Type, Chain) ->
+    #{Type := Next} = Logs,
+    Log = {Type, (Next - Main) div ?BLOCKS_PER_SEG, (Next - Main) rem ?BLOCKS_PER_SEG, ?ERX_F2FS_ALLOC_LFS},
+    LogSections = [(A - Main) div ?BLOCKS_PER_SEG div S || A <- logs(State)],
+    case allocate(State, Type, Chain) of
+        {ok, Written, #state{logs = #{Type := End}} = Placed} ->
+            case run(fun() -> resume(Placed, Log, Written ++ [End], LogSections) end) of
+                {ok, #state{free = Free}} -> {ok, length(Free)};
+                {error, {space, no_free_section}} -> {error, enospc}
+            end;
+        {error, enospc} ->
+            {error, enospc}
+    end.
 
 -doc """
 Whether State holds a change for the next checkpoint: a dirty node or

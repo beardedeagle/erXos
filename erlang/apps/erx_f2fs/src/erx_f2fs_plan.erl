@@ -42,7 +42,7 @@ A failure is {Structure, Rule}, a NAT block's read failing its decoder,
 or {space, no_free_section} when a log cannot take a section.
 """.
 
--export([checkpoint/2]).
+-export([checkpoint/2, need/1]).
 -export_type([plan/0]).
 
 -include("generated/erx_abi.hrl").
@@ -57,6 +57,36 @@ or {space, no_free_section} when a log cannot take a section.
 
 -doc "A plan's phases, each the blocks it writes in address order, a flush after each.".
 -type plan() :: [[{non_neg_integer(), binary()}]].
+
+-doc """
+The free sections the next checkpoint takes, need in the room rule
+(docs/design-f2fs.md, "The room rule"): the larger of those its blocks
+take as checkpoint/2 allocates them, the charge's dentry blocks in the
+warm data log and then its nodes in the warm node log, and those a mount
+after a cut during it takes, the warm node log moved past the nodes it
+wrote and the block the walk reads after them (erx_f2fs_core:cut_free/3).
+At that mount the warm data log, which the walk never reads, resumes
+where the committed checkpoint left it, which the allocator never leaves
+at a section's end, and the logs the volume does not write stay where
+they are, so neither takes a section. One more than the free sections
+when the logs cannot take what they need.
+""".
+-spec need(erx_f2fs_core:state()) -> non_neg_integer().
+need(State) ->
+    Free = length(erx_f2fs_core:free_sections(State)),
+    #{nodes := Nodes, dentry_blocks := Dentries} = erx_f2fs_core:charge(State),
+    Running = case erx_f2fs_core:allocate(State, ?WARM_DATA, Dentries) of
+                  {ok, _, WithDentries} -> placed(erx_f2fs_core:allocate(WithDentries, ?WARM_NODE, Nodes));
+                  {error, enospc} -> {error, enospc}
+              end,
+    Mount = erx_f2fs_core:cut_free(State, ?WARM_NODE, Nodes),
+    max(taken(Free, Running), taken(Free, Mount)).
+
+placed({ok, _Addresses, Placed}) -> {ok, length(erx_f2fs_core:free_sections(Placed))};
+placed({error, enospc}) -> {error, enospc}.
+
+taken(Free, {ok, Left}) -> Free - Left;
+taken(Free, {error, enospc}) -> Free + 1.
 
 -doc """
 The checkpoint of State from Blocks, the blocks read so far: {ok, Plan,

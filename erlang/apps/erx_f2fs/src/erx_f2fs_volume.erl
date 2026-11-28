@@ -379,7 +379,7 @@ committed(#{core := Core} = State) ->
 %% A write or a change tried on the state by Attempt: a write's blocks
 %% claimed in the warm data log and set in their slots, a change made. The
 %% state that leaves is adopted once the write's blocks are written, if it
-%% leaves the next checkpoint room (erx_f2fs_core:roomy/1); else the volume
+%% is a step the room rule admits (erx_f2fs_core:room/2); else the volume
 %% checkpoints what it holds and tries once more, and answers enospc when
 %% it holds nothing to commit or the second try finds no room either. A
 %% step past the space the volume offers answers enospc at once, as a
@@ -388,7 +388,7 @@ committed(#{core := Core} = State) ->
 stored(Attempt, State, Try) ->
     case Attempt(State) of
         {ok, Core, Writes, Reply, State1} ->
-            case erx_f2fs_core:roomy(Core) of
+            case erx_f2fs_core:room(Core, step) of
                 true -> adopted(Core, Writes, Reply, State1);
                 false -> made_room(Attempt, State1, Try)
             end;

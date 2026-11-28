@@ -17,6 +17,7 @@ class ErxF2fsPlanTest < Minitest::Test
   CORE = 'erlang/apps/erx_f2fs/src/erx_f2fs_core.erl'
   PLAN = 'erlang/apps/erx_f2fs/src/erx_f2fs_plan.erl'
   REQUEST = 'erlang/apps/erx_f2fs/src/erx_f2fs_request.erl'
+  MOUNT = 'erlang/apps/erx_f2fs/src/erx_f2fs_mount.erl'
   TESTS = %w[test/erlang/erx_f2fs_plan_tests.erl test/erlang/erx_f2fs_corpus.erl].freeze
   CORPUS = File.join(ROOT, 'build/third_party')
   LOCK = File.join(ROOT, 'deps.lock')
@@ -56,14 +57,26 @@ class ErxF2fsPlanTest < Minitest::Test
              anchor: '    case After > max(Before, erx_f2fs_mount:offered(Volume)) of',
              replacement: '    case After > max(Before - Before, erx_f2fs_mount:offered(Volume)) of',
              case_name: 'a_write_stays_within_the_space_the_volume_offers_test_'),
-    Seed.new(fault: "an epoch let one node past the walk's bound", file: CORE,
-             anchor: 'map_size(Nodes) + map_size(Dentries) =< erx_f2fs_mount:walk_blocks().',
-             replacement: 'map_size(Nodes) + map_size(Dentries) =< erx_f2fs_mount:walk_blocks() + 1.',
-             case_name: 'the_room_rule_bounds_the_epoch_by_the_walk_test'),
+    Seed.new(fault: "an epoch's charge one block short", file: CORE,
+             anchor: '#{nodes => map_size(Nodes), dentry_blocks => map_size(Dentries)}.',
+             replacement: '#{nodes => max(0, map_size(Nodes) - 1), dentry_blocks => map_size(Dentries)}.',
+             case_name: 'need_is_what_a_checkpoint_and_a_mount_after_its_cut_take_test_'),
     Seed.new(fault: "an epoch's charge leaving out its dentry blocks", file: CORE,
-             anchor: 'map_size(Nodes) + map_size(Dentries) =< erx_f2fs_mount:walk_blocks().',
-             replacement: 'map_size(Nodes) + 0 * map_size(Dentries) =< erx_f2fs_mount:walk_blocks().',
-             case_name: 'the_room_rule_bounds_the_epoch_by_the_walk_test'),
+             anchor: '#{nodes => map_size(Nodes), dentry_blocks => map_size(Dentries)}.',
+             replacement: '#{nodes => map_size(Nodes), dentry_blocks => 0 * map_size(Dentries)}.',
+             case_name: 'the_charge_stays_within_a_segment_and_bounds_the_walk_test'),
+    Seed.new(fault: 'a step classified as a cleaning step', file: CORE,
+             anchor: 'margin(step) -> ?CLEANING_SECTIONS;',
+             replacement: 'margin(step) -> 0;',
+             case_name: 'the_room_rule_leaves_need_and_two_more_for_a_step_test'),
+    Seed.new(fault: 'need leaving out the mount after a cut', file: PLAN,
+             anchor: '    max(taken(Free, Running), taken(Free, Mount)).',
+             replacement: '    max(taken(Free, Running), 0 * taken(Free, Mount)).',
+             case_name: 'need_is_what_a_checkpoint_and_a_mount_after_its_cut_take_test_'),
+    Seed.new(fault: "the walk's bound one past the charge's", file: MOUNT,
+             anchor: 'walk_blocks() -> erx_f2fs_core:charge_bound().',
+             replacement: 'walk_blocks() -> erx_f2fs_core:charge_bound() + 1.',
+             case_name: 'the_charge_stays_within_a_segment_and_bounds_the_walk_test'),
     Seed.new(fault: "a read-write volume's statfs counting the last checkpoint's blocks", file: REQUEST,
              anchor: 'true -> {erx_f2fs_mount:offered(Volume), maps:get(counts, Volume)};',
              replacement: 'true -> {erx_f2fs_mount:offered(Volume), Header};',

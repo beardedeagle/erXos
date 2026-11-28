@@ -2168,6 +2168,7 @@ an_orphan_checkpointed_between_its_freeing_steps_is_freed_by_the_mount_test_() -
 %% The log no request of erXos's volume writes, in which a crafted state
 %% takes sections.
 -define(COLD_DATA, 2).
+-define(WARM_NODE, (?ERX_F2FS_LOG_HOT_NODE + 1)).
 %% A section's blocks on erXos's volumes, one segment a section.
 -define(SECTION_BLOCKS, (1 bsl ?ERX_F2FS_LOG_BLOCKS_PER_SEG)).
 
@@ -2228,7 +2229,7 @@ filled(Core, G, Block, Left, Read) ->
     end.
 
 %% A read-write mount whose checkpoint lists an orphan, on a volume of
-%% fewer than three free sections, where the room rule leaves no room to free it, mounts
+%% one free section, fewer than need + 2 for any need, where the room rule leaves no room to free it, mounts
 %% read-only: it refuses every change, writes nothing and keeps the orphan.
 a_mount_with_no_room_to_free_its_orphans_mounts_read_only_test_() ->
     {timeout, 600,
@@ -2244,7 +2245,7 @@ a_mount_with_no_room_to_free_its_orphans_mounts_read_only_test_() ->
                                                 Read(fun(Given) ->
                                                              erx_f2fs_core:change(Core, {unlink, nid(Root), <<"o">>}, 0, Given)
                                                      end),
-                                            filled(Unlinked, G, 0, 2, Read)
+                                            filled(Unlinked, G, 0, 1, Read)
                                     end),
              ?assertEqual([nid(O)], maps:get(orphans, mount_of(Medium))),
              {Volume, Device} = start_on(Medium, read_write),
@@ -2273,27 +2274,33 @@ a_truncate_the_room_rule_stops_keeps_its_size_and_the_next_frees_the_rest_test_(
              Root = root_of(Volume),
              {{_Partition, Blocks}, _} = gen_server:call(Device, journal),
              Read = fun(Call) -> {ok, Value} = given(Call, Blocks, #{}), Value end,
-             %% Three free sections, the others each holding a block of g, and
-             %% dirty blocks one short of the walk's bound: new files' inodes
-             %% and the root's blocks, then committed inodes made dirty, too
-             %% few to leave a section free when a checkpoint rewrites them.
-             %% The size step fits at the bound; the first prune step, which
-             %% dirties the node the size cuts, passes it, so the volume
-             %% checkpoints, which takes one of the three sections for the
-             %% nodes it writes, and the retry finds two.
+             %% Three free sections, the others each holding a block of g;
+             %% dirty blocks one short of the charge's bound: new files'
+             %% inodes and the root's blocks, then committed inodes made
+             %% dirty, f's among them; and the warm node log placed so that a
+             %% checkpoint of the dirty nodes ends at its section's last
+             %% block, which a mount after a cut moves past: need is 1. The
+             %% size step fits; the first prune step, which dirties the node
+             %% the size cuts, makes need 2, so the volume checkpoints, which
+             %% takes no section, and the retry, whose dirty nodes the log's
+             %% one block left cannot hold, finds need 2 again.
              Bound = erx_f2fs_mount:walk_blocks(),
              ok = made_until(Volume, Root, 1, fun() -> dirty_blocks(Volume) >= Bound - length(Pads) end),
              Patch = fun(P) -> sys:replace_state(Volume, fun(#{core := Core} = S) -> S#{core := P(Core)} end) end,
-             Patch(fun(Core) -> filled(Core, G, 0, 3, Read) end),
-             Top = lists:sublist(Pads, Bound - 1 - dirty_blocks(Volume)),
+             Patch(fun(Core) -> filled(Core, G, 0, 4, Read) end),
+             Top = lists:sublist([F | Pads], Bound - 1 - dirty_blocks(Volume)),
              Patch(fun(Core) -> dirtied(Core, Top, Read) end),
-             ?assertEqual({Bound - 1, 3}, {dirty_blocks(Volume), free_sections(Volume)}),
+             #{volume := #{superblock := #{main_blkaddr := Main}}} = sys:get_state(Volume),
+             Patch(fun(Core) -> ending_its_section(Core, Main) end),
+             Patch(fun(Core) -> filled(Core, G, 1000, 3, Read) end),
+             ?assertEqual({Bound - 1, 3, 1},
+                          {dirty_blocks(Volume), free_sections(Volume), erx_f2fs_plan:need(core(Volume))}),
              Before = counts(Volume),
              Size = hd(sparse_blocks(66)) * ?BLOCK,
              V0 = version(element(1, gen_server:call(Device, journal))),
              ?assertEqual({error, enospc}, erx_f2fs:setattr({node, F}, #{size => Size}, Volume)),
              %% The refusal's checkpoint committed the size step.
-             ?assertEqual({V0 + 1, 2}, {version(element(1, gen_server:call(Device, journal))), free_sections(Volume)}),
+             ?assertEqual({V0 + 1, 3}, {version(element(1, gen_server:call(Device, journal))), free_sections(Volume)}),
              ?assertMatch({ok, #{size := Size}}, erx_f2fs:getattr(F, Volume)),
              ?assertEqual(Before, counts(Volume)),
              ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
@@ -2349,5 +2356,18 @@ reaped_whole(Core, Ino, Read) ->
 dirtied(Core, Nids, Read) ->
     lists:foldl(fun(Nid, C) -> (inode_patch(Nid, fun(Inode) -> Inode end))(C, Read) end, Core, Nids).
 
+%% Core with the warm node log moved on, within its section or into the
+%% next, until a checkpoint of its dirty nodes ends at the section's last
+%% block.
+ending_its_section(Core, Main) ->
+    #{nodes := Nodes} = erx_f2fs_core:charge(Core),
+    Next = lists:nth(?WARM_NODE + 1, erx_f2fs_core:logs(Core)),
+    Tail = ?SECTION_BLOCKS - (Next - Main) rem ?SECTION_BLOCKS,
+    {ok, _, Moved} = erx_f2fs_core:allocate(Core, ?WARM_NODE, (Tail - Nodes - 1 + ?SECTION_BLOCKS) rem ?SECTION_BLOCKS),
+    Moved.
+
+%% The core state of a running volume.
+core(Volume) -> maps:get(core, sys:get_state(Volume)).
+
 %% The free sections of a running volume's state.
-free_sections(Volume) -> length(erx_f2fs_core:free_sections(maps:get(core, sys:get_state(Volume)))).
+free_sections(Volume) -> length(erx_f2fs_core:free_sections(core(Volume))).

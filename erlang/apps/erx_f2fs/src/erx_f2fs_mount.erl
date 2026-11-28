@@ -84,7 +84,7 @@ block and the inode of its first fsynced node, read-only mounts included;
 one mount in Linux, which replays the chain and writes a checkpoint, makes
 the volume mountable. An address the walk has read already fails it as
 {walk, loop}, a block valid at the checkpoint as {walk, valid}, as
-fsck.f2fs treats both, and a walk past ?WALK_BLOCKS matching blocks as
+fsck.f2fs treats both, and a walk past walk_blocks/0 matching blocks as
 {walk, long}, longer than an erXos checkpoint's nodes can reach.
 
 The mode is read_write when every feature is in W and the main area has
@@ -127,17 +127,12 @@ admitted.
 %% erts_debug:size at 144 bytes on the host's OTP, 160 when an mtime is
 %% a bignum.
 -define(SIT_BYTES_PER_SEGMENT, 160).
-%% The matching blocks a walk passes at most: the epoch's charge bound, 512
-%% blocks a checkpoint's nodes stay within (docs/design-f2fs.md, "The walk"
-%% and "The room rule").
--define(WALK_BLOCKS, 512).
-
 -doc """
 The matching node blocks a walk passes at most, the bound the epoch's
 charge stays within (docs/design-f2fs.md, "The walk" and "The room rule").
 """.
 -spec walk_blocks() -> pos_integer().
-walk_blocks() -> ?WALK_BLOCKS.
+walk_blocks() -> erx_f2fs_core:charge_bound().
 
 -doc """
 The blocks Volume offers, the most valid_block_count may reach
@@ -577,7 +572,7 @@ step(#{superblock := Super, checkpoint := Header, sit := Sit} = Volume, Address,
             require(not has(Flag, ?ERX_F2FS_NODE_MARK_FSYNC),
                     {walk, {chain, lists:last([Address | Read]), Ino}}),
             require(not valid(Super, Sit, Address), {walk, valid}),
-            require(length(Read) < ?WALK_BLOCKS, {walk, long}),
+            require(length(Read) < walk_blocks(), {walk, long}),
             walk(Volume, Next, [Address | Read], Blocks)
     end.
 
