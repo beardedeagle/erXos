@@ -332,12 +332,12 @@ due(State = #state{pending = Pending, waiting = Waiting}, Now) ->
 %% holds none.
 -spec next_deadline(#state{}) -> ms() | infinity.
 next_deadline(#state{pending = Pending, waiting = Waiting}) ->
-    Posted = [answer_limit(Accepted) || {_From, _Request, Accepted} <- maps:values(Pending)],
+    Answers = [answer_limit(Accepted) || {_From, _Request, Accepted} <- maps:values(Pending)],
     Held = case queue:peek(Waiting) of
                {value, {_From, _Op, Accepted}} -> [wait_limit(Accepted)];
                empty -> []
            end,
-    lists:min([infinity | Posted ++ Held]).
+    lists:min([infinity | Answers ++ Held]).
 
 %% A callback's result with the timer set to the state's earliest deadline: kept when that
 %% deadline is the one it is set for, otherwise cancelled and set again.

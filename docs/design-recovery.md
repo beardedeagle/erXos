@@ -536,14 +536,14 @@ says which is right.
 | a command naming one slot (stop or reset endpoint, address or reset device) that times out | the slot's rungs: xHCI's command abort, then disabling the slot and enumerating its device again (the abort's behaviour is from memory, unverified against the xHCI specification) | `controller_reset` only when the command ring itself does not stop | every other device on the controller |
 | the controller | `controller_reset`: the controller's reset, then the PCIe function-level reset through the PCIe domain | `driver_restart`, held | every place |
 | a hub's port where the hub switches power | a power cycle of the port before detaching (which Pi 4 ports allow it is unverified) | as a device | as a device |
-| a Bulk-Only medium | the BOT engine's own steps, [design-usb.md](design-usb.md)'s: the stuck transfer cancelled, then the Bulk-Only reset recovery, each a `limit` deadline; the command sent again under a fresh tag within its attempt limit and its issue bound | the function's end, asking the bus for its port's reset | its mounts across a cancel, and across a reset recovery that finds its window clean; never across a port reset or any medium-ending event of [Identity](#identity) |
+| a Bulk-Only medium | the BOT engine's own steps, [design-usb.md](design-usb.md)'s: the stuck transfer cancelled, then the Bulk-Only reset recovery, each a `limit` deadline; the command sent again under a fresh tag within its attempt limit and its answer bound | the function's end, asking the bus for its port's reset | its mounts across a cancel, and across a reset recovery that finds its window clean; never across a port reset or any medium-ending event of [Identity](#identity) |
 
 The Bulk-Only engine's steps, deadlines and retried outcomes are
 [design-usb.md](design-usb.md)'s, and this document does not restate
 them. They take the shared shape in four points: (1) its rungs carry
 deadlines in the BOT core's state; (2) a retried command is an allow-listed
 operation sent as a new attempt under a fresh tag, within the
-operation's attempt limit and its issue bound, and a completion under a
+operation's attempt limit and its answer bound, and a completion under a
 retired tag changes nothing; (3) its reset recovery is a break, which
 its transport tells the medium's window of in the stream of its answers,
 so a window holding an unflushed write ends there and the medium mounts

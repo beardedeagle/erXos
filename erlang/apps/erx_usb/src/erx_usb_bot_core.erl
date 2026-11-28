@@ -48,7 +48,7 @@ reset; the bus resets the port. A rung that fails or passes its
 usb_bot_recovery_step_ms goes to rung 3, never back down and never to a
 stop of another kind. After reset recovery, an operation whose command
 failed on the wire is sent again, at most usb_bot_retries times and
-within its issue deadline, as is one whose sense is MEDIUM ERROR,
+within its answer bound, as is one whose sense is MEDIUM ERROR,
 HARDWARE ERROR or ABORTED COMMAND, which FreeBSD retries by default; every
 command of the subset is idempotent, so a repeat moves the same blocks.
 
@@ -368,7 +368,7 @@ read_capacity_10(_Bytes) -> {error, short}.
 read_capacity_16(<<Last:64, Length:32, _/binary>>) -> {ok, #{last_block => Last, block_length => Length}};
 read_capacity_16(_Bytes) -> {error, short}.
 
-%% The deadlines decided at Now, before any event is: an operation past its issue deadline
+%% The deadlines decided at Now, before any event is: an operation past its answer bound
 %% is answered in whatever phase it is, leaving its phase to overdue/2, which therefore
 %% meets a bulk phase with no operation and cancels that transfer as any overdue one;
 %% requests queued past their deadline are answered unsent. overdue/2 comes last, as it

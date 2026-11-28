@@ -27,7 +27,7 @@
 %% no_flush for a flush of a medium that cannot flush.
 %%
 %% One request is with the function at a time. The function's call is not timed out here:
-%% the engine answers every request within its queue and issue deadlines, 28 s together,
+%% the engine answers every request within 28 s of its acceptance (erx_blk_request:answer_by/1),
 %% inside erx_blk's own call timeout, and the function's end ends this process with
 %% `shutdown`, whether its monitor or a call in progress observes it.
 

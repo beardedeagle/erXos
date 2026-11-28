@@ -3227,9 +3227,9 @@ that its wrappers are stale, so `ignore_csw_tag` is never its remedy.
 
 **Retry.** After a reset recovery that succeeds, the operation's command
 is sent again under a fresh tag, at most `usb_bot_retries` times (4, as
-FreeBSD's disk driver retries, `scsi_da.c:1573`), and only within the
-operation's issue deadline, so the block contract's bound of 28 s from
-acceptance holds whatever the retries do
+FreeBSD's disk driver retries, `scsi_da.c:1573`), and only while the
+operation is within its answer bound, 28 s from its acceptance
+(`erx_blk_request:answer_by/1`), which holds whatever the retries do
 ([design-storage.md](design-storage.md#data-model)). An attempt whose
 bulk transfer is still posted `usb_bot_attempt_ms` (8 s) after its CBW
 is cancelled at rung 1, which leaves time inside the 28 s answer bound
@@ -3716,9 +3716,9 @@ mounts, the same as if the medium had gone after the request.
 | a step of `reset_pipe` fails | the command's or request's answer | the reset; the pipe is `halted` | the class's recovery; for BOT, as the rows below |
 | an Address Device that fails | the command's completion | the enumeration; the slot is disabled, and behind a transaction translator after a USB Transaction Error, the translator's buffer cleared before the answer | the port is disabled as for any failed enumeration; a CLEAR_TT_BUFFER that fails detaches the translator's hub and every device behind it |
 | a failed command whose REQUEST SENSE fails | `erx_usb_bot_core` | the operation, answered `{device, no_sense}`; the unit's medium | reset recovery when the sense's CSW calls for it; the medium is found again by TEST UNIT READY |
-| an invalid CSW, a phase error, a stalled CBW, or a CSW that stays stalled after its clear | `erx_usb_bot_core` | the attempt | reset recovery, then the command sent again under a fresh tag, at most 4 times within the 18 s issue bound; with no retry left, the operation answered `{device, reset}`, the medium kept; each reset recovery is a break the medium's window is told of, which ends a window holding an unflushed write; for a `no_bot_reset` device the port, as the last row ([Recovery](#recovery)) |
+| an invalid CSW, a phase error, a stalled CBW, or a CSW that stays stalled after its clear | `erx_usb_bot_core` | the attempt | reset recovery, then the command sent again under a fresh tag, at most 4 times within the 28 s answer bound; with no retry left, the operation answered `{device, reset}`, the medium kept; each reset recovery is a break the medium's window is told of, which ends a window holding an unflushed write; for a `no_bot_reset` device the port, as the last row ([Recovery](#recovery)) |
 | a bulk transfer still posted 8 s after its attempt's CBW: a device that stopped answering | the BOT core, on its tick | the attempt | the transfer cancelled by `reset_pipe` on its pipe, then reset recovery and a retry as the row above |
-| a sense of MEDIUM ERROR, HARDWARE ERROR or ABORTED COMMAND | `erx_usb_bot_core` | the attempt | the command sent again, at most 4 times within the 18 s issue bound; with no retry left, the sense is the answer |
+| a sense of MEDIUM ERROR, HARDWARE ERROR or ABORTED COMMAND | `erx_usb_bot_core` | the attempt | the command sent again, at most 4 times within the 28 s answer bound; with no retry left, the sense is the answer |
 | a second recovery of one operation, or a rung of the ladder (the cancel, or a step of reset recovery) that fails or is not answered in 5 s | the BOT core | the function, ending `{shutdown, {reset_port, Rung, Reason}}` with the rung in its log line and its engine's last 24 steps after it; every operation and medium of the function | the bus resets the device's port and starts the function again, carrying its functions' runs over to a fresh reference when the device comes back the same ([Reattach](#reattach)), within the function's restart bound as above |
 | an issued request past its 28 s answer bound | the BOT core, at the first event that finds the bound past, a tick or a late answer, before that event does anything else | the request, answered `{device, deadline}`; the medium; its windows end; queued requests of the medium answered `gone` | a transfer still posted is cancelled, then reset recovery readies the device before the next command; a rung already under way runs on; the medium is found again by TEST UNIT READY |
 | a medium's transport ends | the function's monitor of it | the medium; its windows end; queued requests of the medium answered `gone`; an operation already issued runs on as any operation, but its command is never sent again, a retry being answered `gone`, and its answer reaches a caller that is gone, or the unit's course | the unit's readiness sequence finds the medium again under a fresh reference, at most once a poll period however often its transport ends; the function and its other units run on |
