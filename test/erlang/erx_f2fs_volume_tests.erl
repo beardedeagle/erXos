@@ -1049,6 +1049,11 @@ namespace_refusals_test() ->
     ?assertEqual({error, eisdir}, Make(Root, <<"d">>, {file, 8#644, 0})),
     ?assertEqual({error, eperm}, Make(Root, <<"dev">>, {node, 8#644, 1, 2})),
     ?assertEqual({error, enotsup}, Make(Root, <<"l">>, {symlink, <<"f">>})),
+    %% A truncating or appending make answers as the open of a file does.
+    [?assertEqual({error, enotsup}, Make(Dir, Name, {file, 8#644, Flags}))
+     || {Dir, Name} <- [{D, <<"f">>}, {Root, <<"t">>}],
+        Flags <- [?ERX_P9_O_RDWR bor ?ERX_P9_O_TRUNC, ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND]],
+    ?assertEqual({error, enoent}, erx_f2fs:walk(Root, <<"t">>, Volume)),
     ?assertEqual({error, enametoolong}, Make(Root, binary:copy(<<"z">>, 256), {file, 8#644, 0})),
     ?assertEqual({error, enotdir}, Make(F, <<"x">>, {file, 8#644, 0})),
     ?assertEqual({error, enoent}, erx_f2fs:unlink(Root, <<"absent">>, file, Volume)),

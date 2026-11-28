@@ -347,7 +347,9 @@ made(_What) -> {error, enotsup}.
 
 %% A make in directory Dir, checked in erx_ramfs_core's order: the
 %% directory, its search bit, the name, then a new name's w bit; a file
-%% make of a name a regular file holds opens it, unless O_EXCL.
+%% make of a name a regular file holds opens it, unless O_EXCL. A file
+%% make that asks to truncate or append answers enotsup, as the open of a
+%% name a file holds does.
 make(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Made, Volume, Blocks) ->
     maybe
         ok ?= of_kind(D, directory, enotdir),
@@ -364,6 +366,8 @@ make(#{i_mode := Mode, footer := #{ino := Dir}} = D, Name, Made, Volume, Blocks)
         end
     end.
 
+created(_Dir, _Name, {file, _Mode, Flags}) when Flags band (?ERX_P9_O_TRUNC bor ?ERX_P9_O_APPEND) =/= 0 ->
+    {reply, {error, enotsup}};
 created(Dir, Name, {file, Mode, Flags}) ->
     {change, {create, Dir, Name, regular, Mode},
      fun({made, Nid, Inode}) -> {ok, Nid, qid(Inode), {Nid, access(Flags)}} end};

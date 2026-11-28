@@ -449,33 +449,18 @@ named(Entries, Name, Hash) ->
     end.
 
 %% The blocks of Hash's bucket at each level a lookup searches, in level
-%% order: level n of 2^(n + d) buckets, at most 2^30, under i_dir_level d,
-%% each of two blocks below level 31 and four from it on ([F 58]), for the
-%% levels below i_current_depth up to the first whose bucket starts at or
-%% past the directory's end, since every later level's starts later.
-buckets(#{i_current_depth := Depth, i_dir_level := Level} = Dir, Hash) ->
-    buckets(0, Depth, Level, 0, Hash, dir_end(Dir)).
-
-buckets(N, Depth, _Level, _Start, _Hash, _End) when N >= Depth ->
-    [];
-buckets(N, Depth, Level, Start, Hash, End) ->
-    Count = 1 bsl min(N + Level, ?ERX_F2FS_DIR_BUCKETS_LOG_MAX),
-    Size = case N < ?ERX_F2FS_DIR_WIDE_LEVEL of
-               true -> ?ERX_F2FS_DIR_BUCKET_BLOCKS;
-               false -> ?ERX_F2FS_DIR_WIDE_BUCKET_BLOCKS
-           end,
-    First = Start + Hash rem Count * Size,
-    case First < End of
-        true -> [range(First, min(First + Size, End)) |
-                 buckets(N + 1, Depth, Level, Start + Count * Size, Hash, End)];
-        false -> []
-    end.
+%% order, bucket/3's, for the levels below i_current_depth up to the first
+%% whose bucket starts at or past the directory's end, since every later
+%% level's starts later.
+buckets(#{i_current_depth := Depth, i_dir_level := DirLevel} = Dir, Hash) ->
+    End = dir_end(Dir),
+    [range(First, min(First + Size, End))
+     || {First, Size} <- lists:takewhile(fun({First, _Size}) -> First < End end,
+                                         [bucket(Level, DirLevel, Hash) || Level <- range(0, Depth)])].
 
 %% The block past a directory's last: its size in blocks, never past the
 %% largest block a file addresses.
-dir_end(#{i_size := Size, addresses := Addresses}) ->
-    min((Size + ?BLOCK_SIZE - 1) div ?BLOCK_SIZE,
-        length(Addresses) + lists:sum([span(Depth) || Depth <- ?TREE_DEPTHS])).
+dir_end(#{i_size := Size} = Dir) -> min((Size + ?BLOCK_SIZE - 1) div ?BLOCK_SIZE, file_blocks_max(Dir)).
 
 %% The entries from Position on: the inline ones, or those of the dentry
 %% blocks at most ?READDIR_STEPS steps from the block holding Position
@@ -1045,8 +1030,9 @@ a block written at Address of the warm data log, set in its slot
 (docs/design-f2fs.md, "Operations"): the node holding the slot made
 dirty, from the medium when it was clean, then set_slot/5; and the
 inode's size raised to at least Size, its mtime and ctime Time, in
-nanoseconds. A slot no node holds fails {file, unmapped}: the step that
-claimed the blocks checked each slot first, so only a bug reaches it. A
+nanoseconds. A block past the largest a file addresses fails {file,
+unmapped}, and a slot no node holds gets its nodes made: the step that
+claimed the blocks checked each slot first, so only a bug reaches either. A
 write that would take valid_block_count past the space the volume offers
 fails {space, full} (docs/design-f2fs.md, "The space a volume offers").
 """.
@@ -1082,25 +1068,11 @@ dirty_inode(#state{volume = #{superblock := Super}} = State, Ino, Blocks) ->
     Inode = ok(erx_f2fs_codec:inode(Super, Ino, node_block(view(State), Ino, Ino, Blocks))),
     put_node(State, Ino, {inode, Inode}).
 
-%% File block Block of inode Ino set to Address, its slot's node dirty.
-place_block(#state{nodes = Nodes} = State, Ino, Block, Address, Blocks) ->
-    {inode, Inode} = maps:get(Ino, Nodes),
-    View = view(State),
-    case find_slot(View, Inode, Block, Blocks, #{}) of
-        {none, _} ->
-            fail({file, unmapped});
-        {{Ino, Index, _Old}, _} ->
-            ok(set_slot(State, Ino, Index, Address, Blocks));
-        {{Nid, Index, _Old}, Decoded} ->
-            Dirty = case Nodes of
-                        #{Nid := _} -> State;
-                        #{} ->
-                            [Words] = [W || {N, _Offset} := W <- Decoded, N =:= Nid],
-                            Footer = ok(erx_f2fs_codec:node_footer(node_block(View, Nid, Ino, Blocks))),
-                            put_node(State, Nid, {direct, tuple_to_list(Words), Footer})
-                    end,
-            ok(set_slot(Dirty, Nid, Index, Address, Blocks))
-    end.
+%% File block Block of dirty inode Ino set to Address, through the slot
+%% held_slot/4 makes dirty.
+place_block(State0, Ino, Block, Address, Blocks) ->
+    {State, Owner, Index, _Old} = held_slot(State0, Ino, Block, Blocks),
+    ok(set_slot(State, Owner, Index, Address, Blocks)).
 
 -doc "What the next checkpoint writes, from State.".
 -spec epoch(state()) -> epoch().
@@ -1180,7 +1152,8 @@ made(State0, {create, Dir, Name, Kind, Mode}, Time, Blocks) ->
                  directory -> linked(edit_area(State3, Nid, 0, fun(_Empty) -> dots(Nid, Dir) end, Blocks),
                                      Dir, 1)
              end,
-    State5 = inserted(State4, Dir, Name, Nid, file_type(Kind), Time, Blocks),
+    State5 = inserted(State4, Dir, Name, Nid, erx_f2fs_codec:file_type(maps:get(i_mode, inode_of(State4, Nid))),
+                      Time, Blocks),
     {{made, Nid, inode_of(State5, Nid)}, State5};
 made(State0, {unlink, Dir, Name}, Time, Blocks) ->
     State1 = directory_to_change(State0, Dir, Blocks),
@@ -1188,8 +1161,12 @@ made(State0, {unlink, Dir, Name}, Time, Blocks) ->
     {ok, unnamed(removed(State1, Dir, Entry, Time, Blocks), Dir, Ino, Time, Blocks)};
 made(State0, {rename, Dir, Name, NewDir, NewName}, Time, Blocks) ->
     State1 = directory_to_change(directory_to_change(State0, Dir, Blocks), NewDir, Blocks),
-    #{ino := Ino, file_type := Type} = Source = entry(State1, Dir, Name, Blocks),
-    State2 = removed(State1, Dir, Source, Time, Blocks),
+    #{ino := Ino} = Source = entry(State1, Dir, Name, Blocks),
+    %% The moved inode's kind is its i_mode's, as the request checked it,
+    %% never its entry's file type, which a crafted entry may misstate.
+    Moving = dirty_inode(State1, Ino, Blocks),
+    Type = erx_f2fs_codec:file_type(maps:get(i_mode, inode_of(Moving, Ino))),
+    State2 = removed(Moving, Dir, Source, Time, Blocks),
     State3 = case lookup(view(State2), inode_of(State2, NewDir), NewName, Blocks) of
                  {ok, none} -> State2;
                  {ok, #{ino := Old} = Target} ->
@@ -1204,8 +1181,7 @@ made(State0, {rename, Dir, Name, NewDir, NewName}, Time, Blocks) ->
                                              Blocks), Dir, -1), NewDir, 1);
                  false -> State4
              end,
-    State6 = dirty_inode(State5, Ino, Blocks),
-    {ok, changed_inode(State6, Ino, fun(#{i_links := Links} = Moved) ->
+    {ok, changed_inode(State5, Ino, fun(#{i_links := Links} = Moved) ->
                                             parented(stamped(Moved, [ctime], Time), Links, {NewDir, NewName})
                                     end)}.
 
@@ -1270,9 +1246,6 @@ new_inode(#state{volume = #{superblock := Super, checkpoint := #{checkpoint_ver 
                                                        i_generation := (Version + 1) band 16#ffffffff},
     parented(stamped(Inode, [atime, mtime, ctime], Time), 1, Name).
 
-file_type(regular) -> ?ERX_F2FS_FT_REG_FILE;
-file_type(directory) -> ?ERX_F2FS_FT_DIR.
-
 %% A new directory's block 0: "." itself and ".." its parent, in slots 0
 %% and 1 ([F 61]).
 dots(Self, Parent) ->
@@ -1299,7 +1272,7 @@ repointed(#{entries := Entries} = Area, Slot, Ino) ->
 %% directory's end holds no entry.
 inserted(State, Dir, Name, Ino, Type, Time, Blocks) ->
     Hash = erx_f2fs_codec:dentry_hash(Name),
-    Run = name_slots(Name),
+    Run = erx_f2fs_codec:name_slots(byte_size(Name)),
     {Level, Block, Slot} = free_place(State, inode_of(State, Dir), Hash, Run, 0, Blocks),
     Entry = #{slot => Slot, hash_code => Hash, ino => Ino, file_type => Type, name => Name},
     Placed = edit_area(State, Dir, Block,
@@ -1329,7 +1302,9 @@ free_place(State, #{i_dir_level := DirLevel} = Dir, Hash, Run, Level, Blocks) ->
     end.
 
 %% The first block and the blocks of Hash's bucket at level Level of a
-%% directory whose i_dir_level is DirLevel ([F 58]).
+%% directory whose i_dir_level is DirLevel ([F 58]): level n holds 2^(n + d)
+%% buckets, at most 2^30, each of two blocks below level 31 and four from
+%% it on, after the blocks of the levels before it.
 bucket(Level, DirLevel, Hash) ->
     Start = lists:sum([buckets_at(N, DirLevel) * bucket_blocks(N) || N <- range(0, Level)]),
     {Start + Hash rem buckets_at(Level, DirLevel) * bucket_blocks(Level), bucket_blocks(Level)}.
@@ -1340,8 +1315,6 @@ bucket_blocks(Level) when Level < ?ERX_F2FS_DIR_WIDE_LEVEL -> ?ERX_F2FS_DIR_BUCK
 bucket_blocks(_Level) -> ?ERX_F2FS_DIR_WIDE_BUCKET_BLOCKS.
 
 file_blocks_max(#{addresses := Addresses}) -> length(Addresses) + lists:sum([span(D) || D <- ?TREE_DEPTHS]).
-
-name_slots(Name) -> (byte_size(Name) + ?ERX_F2FS_NAME_SLOT_SIZE - 1) div ?ERX_F2FS_NAME_SLOT_SIZE.
 
 %% The first slot of a run of Run clear bits of Bitmap.
 free_run(Bitmap, Run) -> free_run(Bitmap, Run, 0, 0).
@@ -1365,7 +1338,7 @@ removed(State, Dir, #{position := Position, name := Name}, Time, Blocks) ->
     Slot = Position rem ?DENTRY_SLOTS,
     Cleared = edit_area(State, Dir, Position div ?DENTRY_SLOTS,
                         fun(#{bitmap := Bitmap, entries := Entries}) ->
-                                #{bitmap => bits(Bitmap, Slot, name_slots(Name), 0),
+                                #{bitmap => bits(Bitmap, Slot, erx_f2fs_codec:name_slots(byte_size(Name)), 0),
                                   entries => [E || #{slot := S} = E <- Entries, S =/= Slot]}
                         end, Blocks),
     changed_inode(Cleared, Dir, fun(D) -> stamped(D, [mtime, ctime], Time) end).
@@ -1409,12 +1382,10 @@ edit_area(State0, Dir, Block, Edit, Blocks) ->
 %% created when its parent names none ([F 53]).
 held_slot(State, Ino, Block, Blocks) ->
     #{addresses := Addresses, i_nid := Nids} = inode_of(State, Ino),
-    case Block < length(Addresses) of
-        true ->
-            {State, Ino, Block, lists:nth(Block + 1, Addresses)};
-        false ->
-            {Tree, Path} = place(Block - length(Addresses)),
-            held_under(State, Ino, {inode, Tree}, lists:nth(Tree + 1, Nids), Path, Blocks)
+    case Block < length(Addresses) orelse place(Block - length(Addresses)) of
+        true -> {State, Ino, Block, lists:nth(Block + 1, Addresses)};
+        none -> fail({file, unmapped});
+        {Tree, Path} -> held_under(State, Ino, {inode, Tree}, lists:nth(Tree + 1, Nids), Path, Blocks)
     end.
 
 held_under(State0, Ino, Parent, Child, [{Offset, Index} | Path], Blocks) ->

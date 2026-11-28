@@ -80,7 +80,7 @@ a summary block is always written with an empty journal.
          encode_nat_block/1, encode_sit_block/1, encode_summary_block/2,
          encode_inode/2, encode_direct_node/2, encode_indirect_node/2,
          encode_dentry_block/1, empty_journal/0, blank_inode/2,
-         dentry_hash/1, dentry_slots/1, bit/2, extra_attr_features/0,
+         dentry_hash/1, dentry_slots/1, name_slots/1, file_type/1, bit/2, extra_attr_features/0,
          nat_capacity/1, valid_nid/2, node_capacity/1, main_end/1, copy_blocks/1, bitmap_bytes/1,
          table_block/4, current_block/4]).
 -export_type([superblock/0, checkpoint/0, nat_entry/0, sit_entry/0,
@@ -449,6 +449,29 @@ each ([F 48], [F 59]); 214 in a block.
 -spec dentry_slots(non_neg_integer()) -> non_neg_integer().
 dentry_slots(Bytes) ->
     8 * Bytes div (8 * (?ERX_F2FS_DIR_ENTRY_SIZE + ?ERX_F2FS_NAME_SLOT_SIZE) + 1).
+
+-doc """
+The slots a name of Length bytes takes, its run: one a name slot's 8
+bytes, at least one ([F 60]).
+""".
+-spec name_slots(pos_integer()) -> pos_integer().
+name_slots(Length) -> (Length + ?ERX_F2FS_NAME_SLOT_SIZE - 1) div ?ERX_F2FS_NAME_SLOT_SIZE.
+
+-doc """
+The file type a dentry gives an inode of i_mode Mode, one of the seven
+file types an inode's checks admit ([F 66]).
+""".
+-spec file_type(non_neg_integer()) -> byte().
+file_type(Mode) ->
+    case Mode band ?ERX_F2FS_MODE_TYPE_MASK of
+        ?ERX_F2FS_MODE_REG -> ?ERX_F2FS_FT_REG_FILE;
+        ?ERX_F2FS_MODE_DIR -> ?ERX_F2FS_FT_DIR;
+        ?ERX_F2FS_MODE_LNK -> ?ERX_F2FS_FT_SYMLINK;
+        ?ERX_F2FS_MODE_CHR -> ?ERX_F2FS_FT_CHRDEV;
+        ?ERX_F2FS_MODE_BLK -> ?ERX_F2FS_FT_BLKDEV;
+        ?ERX_F2FS_MODE_FIFO -> ?ERX_F2FS_FT_FIFO;
+        ?ERX_F2FS_MODE_SOCK -> ?ERX_F2FS_FT_SOCK
+    end.
 
 -doc """
 Bit Index of a first-bit-most-significant bitmap, the order of the SIT
@@ -1238,8 +1261,7 @@ walk(<<1:1, Bits/bitstring>>, Records, Names, Slot, Read) ->
             pass(Bits, Records, Names, Slot, Read);
         #{name_len := Length} = Entry ->
             require(Length =< ?ERX_F2FS_NAME_LEN_MAX, name_len),
-            Run = (Length + ?ERX_F2FS_NAME_SLOT_SIZE - 1)
-                      div ?ERX_F2FS_NAME_SLOT_SIZE,
+            Run = name_slots(Length),
             require(Run =< 1 + bit_size(Bits), name_run),
             RecordBytes = Run * ?ERX_F2FS_DIR_ENTRY_SIZE,
             NameBytes = Run * ?ERX_F2FS_NAME_SLOT_SIZE,
@@ -1266,7 +1288,7 @@ pass(Bits, Records, Names, Slot, Read) ->
 %% the slot after the last run.
 dentry_run(#{slot := Slot, name := Name} = Entry, {Records, Names, End}) ->
     Gap = Slot - End,
-    Run = (byte_size(Name) + ?ERX_F2FS_NAME_SLOT_SIZE - 1) div ?ERX_F2FS_NAME_SLOT_SIZE,
+    Run = name_slots(byte_size(Name)),
     Record = erx_abi_packed:encode(erx_f2fs_dir_entry, Entry#{name_len => byte_size(Name)}),
     {[Records, <<0:(Gap * ?ERX_F2FS_DIR_ENTRY_SIZE * 8)>>, Record,
       <<0:((Run - 1) * ?ERX_F2FS_DIR_ENTRY_SIZE * 8)>>],
