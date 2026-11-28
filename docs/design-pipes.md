@@ -915,9 +915,10 @@ the program's table cannot take the ends, `ENOMEM` for the session's
 budget or the program's, and `EIO` for any other refusal of an object,
 which names no cause the caller could act on. `ENOMEM` comes only from a
 budget: the pipe NIF answers the status the kernel interface gave for
-each object it makes, and the pipe server logs the object and the status
-of every refusal before it answers the errno. The session's own processes get their pipes the same way,
-without an install, since the capabilities stay in the session's table.
+each object it makes, and the pipe server logs the object, the holder
+that asked and the status of every refusal before it answers the errno.
+The session's own processes get their pipes the same way, without an
+install, since the capabilities stay in the session's table.
 
 **On Fiasco.** The pipe server, the handler and `liberx` are the same
 code. On Fiasco each create, bind, install and map is a

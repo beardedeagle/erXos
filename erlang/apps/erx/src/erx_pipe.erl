@@ -50,8 +50,7 @@ actions:
   (`registered`). The makes of a step come before its other actions,
   so a make that fails leaves nothing to undo but the objects made: the
   server closes them, keeps the old records and answers the errno of the
-status that refused the make (erx_pipe_srv). The
-  next step then makes objects of the same names, which is sound since
+  status that refused the make (erx_pipe_srv). The next step then makes objects of the same names, which is sound since
   nothing outside the server named them.
 * `{store_wends, Lock, Wends}`: store the pipe's highest write end
   number in its lock page, with release order, before any install of

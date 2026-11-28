@@ -95,8 +95,8 @@ failed_make_undoes_the_step(_) ->
 
 %% A refused make answers the errno its status names (docs/design-pipes.md,
 %% "Making a pipe"): ENOMEM only for the budget, ENFILE for a count limit
-%% of the session, EIO for any other status; one log event names the make
-%% and the status.
+%% of the session, EIO for any other status; one log event names the make,
+%% the holder and the status.
 a_refused_make_answers_its_status(_) ->
     Answer = fun(Call, Status) ->
                      erx_pipe_fake_nif:fail([{Call, Status}]),
@@ -106,23 +106,28 @@ a_refused_make_answers_its_status(_) ->
                      Reply
              end,
     ok = logger:add_handler(?MODULE, ?MODULE, #{config => #{test => self()}}),
-    Replies = [Answer(make_lane, nomem), Answer(make_bell, limit),
-               Answer(make_lock, stale), Answer(make_lane, {status, -99})],
-    ok = logger:remove_handler(?MODULE),
+    Replies = try
+                  [Answer(make_lane, nomem), Answer(make_bell, limit),
+                   Answer(make_lock, stale), Answer(make_lane, {status, -99})]
+              after
+                  ok = logger:remove_handler(?MODULE)
+              end,
     Logged = logged(),
+    Self = {process, self()},
     [?_assertEqual([{error, enomem}, {error, enfile}, {error, eio}, {error, eio}], Replies),
-     ?_assertEqual([{make_lane, nomem}, {make_bell, limit}, {make_lock, stale},
-                    {make_lane, {status, -99}}], Logged)].
+     ?_assertEqual([{make_lane, Self, nomem}, {make_bell, Self, limit}, {make_lock, Self, stale},
+                    {make_lane, Self, {status, -99}}], Logged)].
 
 %% The handler's callback: each event that names a refused make goes to
 %% the test process.
-log(#{msg := {report, #{pipe_make := Make, status := Status}}}, #{config := #{test := Test}}) ->
-    Test ! {logged, Make, Status};
+log(#{msg := {"erx_pipe_srv: ~0p for ~0p refused: ~0p", [Make, Holder, Status]}},
+    #{config := #{test := Test}}) ->
+    Test ! {logged, Make, Holder, Status};
 log(_Event, _Config) ->
     ok.
 
 logged() ->
-    receive {logged, Make, Status} -> [{Make, Status} | logged()]
+    receive {logged, Make, Holder, Status} -> [{Make, Holder, Status} | logged()]
     after 0 -> []
     end.
 

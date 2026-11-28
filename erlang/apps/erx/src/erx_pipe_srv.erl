@@ -271,7 +271,7 @@ run(Event, To, #srv{pipes = Pipes} = S) ->
             lists:foldl(fun(E, Acc) -> run(E, none, Acc) end, S2, Later);
         {error, Make, Status, Made} ->
             lists:foreach(fun(Obj) -> (S#srv.nif):close(Obj) end, Made),
-            logger:warning(#{pipe_make => Make, status => Status}),
+            logger:warning("erx_pipe_srv: ~0p for ~0p refused: ~0p", [Make, speaker(Event), Status]),
             reply(To, {error, errno(Status)}),
             S
     end.

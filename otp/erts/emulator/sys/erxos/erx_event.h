@@ -20,7 +20,10 @@
 
 void	erx_event_init(void);
 
-/* The process gets a copy of `term` at each delivery. ERX_OK, or ERX_ELIMIT with the table full. */
+/*
+ * The process gets a copy of `term` at each delivery. ERX_OK, ERX_ELIMIT with the table
+ * full, or ERX_ENOMEM when the copy's environment cannot be allocated.
+ */
 int	erx_event_register_process(const ErlNifPid *pid, ERL_NIF_TERM term, uint32_t *label);
 /* The port gets an input task for `event` at each delivery. */
 int	erx_event_register_port(uint64_t port, uint64_t event, uint32_t *label);
