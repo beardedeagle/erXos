@@ -12,8 +12,10 @@ require_relative '../lib/erx/generated'
 # docs/design-f2fs.md, "Reading the medium"): every reader over mutations of the
 # codec tests' fixtures and of the corpus images' superblocks and checkpoint packs,
 # the checksums mostly fixed up, fail every malformed block with an error naming the
-# rule, never a crash. The corpus images are decoded from the files the fetch step put
-# in build/third_party and checked against their deps.lock pins, so the target fails,
+# rule, never a crash; a mutated read-write volume carried through its state and a
+# checkpoint plan (erx_f2fs_core, erx_f2fs_plan) commits blocks that mount again.
+# The corpus images are decoded from the files the fetch step put in build/third_party
+# (or ERX_F2FS_CORPUS) and checked against their deps.lock pins, so the target fails,
 # naming the image, until every corpus source is fetched. Compiled
 # from source with erx_abi_packed, which the ABI generator writes into build/gen, and
 # run on stock's emulator (ERX_ERL and ERX_ERLC, the oracle's). It runs the codec as it
@@ -25,13 +27,16 @@ module ErxF2fsFuzz
   # The modules a seeded fault may change, by name.
   TARGETS = { codec: File.join(ROOT, 'erlang/apps/erx_f2fs/src/erx_f2fs_codec.erl'),
               mount: File.join(ROOT, 'erlang/apps/erx_f2fs/src/erx_f2fs_mount.erl'),
-              core: File.join(ROOT, 'erlang/apps/erx_f2fs/src/erx_f2fs_core.erl') }.freeze
+              core: File.join(ROOT, 'erlang/apps/erx_f2fs/src/erx_f2fs_core.erl'),
+              plan: File.join(ROOT, 'erlang/apps/erx_f2fs/src/erx_f2fs_plan.erl') }.freeze
   SOURCES = [File.join(Erx::Generated::OUTPUT, 'erlang/apps/erx/src/generated/erx_abi_packed.erl'),
+             *%w[erx_f2fs_format].map { |name| File.join(ROOT, "erlang/apps/erx_f2fs/src/#{name}.erl") },
              *%w[erx_f2fs_codec_tests erx_f2fs_mount_tests erx_f2fs_core_tests erx_f2fs_corpus
                  erx_f2fs_fuzz].map do |name|
                File.join(ROOT, "test/erlang/#{name}.erl")
              end].freeze
-  CORPUS = File.join(ROOT, 'build/third_party')
+  # The fetched corpus, or ERX_F2FS_CORPUS's directory when a worktree has none of its own.
+  CORPUS = ENV.fetch('ERX_F2FS_CORPUS', File.join(ROOT, 'build/third_party'))
   LOCK = File.join(ROOT, 'deps.lock')
   INCLUDE = File.join(Erx::Generated::OUTPUT, 'erlang/apps/erx/include')
   # Each run, inside tools/erx check-fuzz's 900 s for the target: the codec's own runs
@@ -83,7 +88,17 @@ module ErxF2fsFuzz
              failure: 'round_trip'),
     Seed.new(fault: "a slot's summary owner check dropped", target: :core,
              anchor: "                          require(names(maps:get(Segno, Summaries), Offset, Nid, Index), {data, owner})",
-             replacement: "                          require(is_tuple(maps:get(Segno, Summaries)) orelse Offset + Nid + Index < 0, {data, owner})", failure: 'owner')
+             replacement: "                          require(is_tuple(maps:get(Segno, Summaries)) orelse Offset + Nid + Index < 0, {data, owner})", failure: 'owner'),
+    Seed.new(fault: "the summary rebuild's entries running past its segment's last block", target: :core,
+             anchor: '                        end || I <- lists:seq(0, ?BLOCKS_PER_SEG - 1)])',
+             replacement: '                        end || I <- lists:seq(0, ?BLOCKS_PER_SEG)])', failure: 'crash'),
+    Seed.new(fault: "the checkpoint's copy written over the superblock", target: :plan,
+             anchor: '        {ok, [Phase1, [{Last, Copy}]], ',
+             replacement: '        {ok, [Phase1, [{0 * Last, Copy}]], ', failure: 'plan'),
+    Seed.new(fault: 'a log resuming in a segment of another type without entering it', target: :core,
+             anchor: '                #{type := Type} when NextSegno =:= Segno -> put_log(State, Type, Next);',
+             replacement: '                #{} when NextSegno =:= Segno -> put_log(State, Type, Next);',
+             failure: 'remount')
   ].freeze
 
   module_function
@@ -102,7 +117,8 @@ module ErxF2fsFuzz
       output, status = fuzz(faulty, seed: seed, cases: cases)
       abort("#{fault.fault} passed:\n#{output}") if status.success? || !output.include?("fuzz failure: #{fault.failure}")
     end
-    puts "erx_f2fs_codec, erx_f2fs_mount and erx_f2fs_core fail every mutated record, volume and file " \
+    puts "erx_f2fs_codec, erx_f2fs_mount, erx_f2fs_core and erx_f2fs_plan fail every mutated record, volume, " \
+         "file and commit " \
          "cleanly over #{cases} " \
          "cases, and each of #{SEEDS.size} seeded faults fails"
   end

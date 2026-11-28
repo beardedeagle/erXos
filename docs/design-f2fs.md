@@ -1900,7 +1900,17 @@ and a whole mount, through the walk and replay, of an image with one of
 the blocks a mount of it reads mutated, under an allowance sometimes too
 small for its SIT, run as the mount's need loop: every address it asks
 for lies in the partition and was not given before, and the loop ends
-within a bounded number of needs. Each entry
+within a bounded number of needs; and a whole commit, a read-write
+mount carried through the volume state, with its node logs' summaries
+rebuilt from their footers where the pack holds none, and a
+checkpoint planned of it, of erXos's fresh volume and of the same
+volume after a checkpoint of its own, with one block the commit reads
+mutated, a node log's allocation, segment or offset among them: each
+stage keeps the need loop's rules, the plan writes whole blocks at
+distinct addresses inside the partition and past the superblock, and
+the medium it leaves mounts again.
+
+Each reader's and the mount's entry
 starts from blocks of the corpora's images ([Corpora](#corpora):
 syzkaller's seeds, Fuchsia's image and the Linux-made corpus) and of
 erXos's own, with the
@@ -1923,6 +1933,9 @@ failure named for them:
 | mount | the walk's footprint check and its bound removed |
 | mount | a NAT entry's node allowed outside the main area |
 | node tree | a slot's data address allowed outside the main area |
+| volume state | the summary rebuild's entries running past its segment's last block |
+| volume state | a log resuming in a segment of another type without entering it |
+| checkpoint plan | the checkpoint's copy written over the superblock |
 
 ## Formatting a volume
 

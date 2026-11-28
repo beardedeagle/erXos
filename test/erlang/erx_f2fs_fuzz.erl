@@ -34,7 +34,15 @@
 %% in the form erXos writes, an inode's i_ext with len 0 and its checksum aside
 %% (`round_trip`). A file's slot names only a valid main area block of a data
 %% log's segment (`kind`), whose summary entry names that slot, its node and
-%% its index (`owner`). A run reaches every rule of ?REACHED (failure `unreached`).
+%% its index (`owner`). A commit, a read-write mount carried through
+%% erx_f2fs_core:state/2, which rebuilds the node logs' summaries from their
+%% footers when the pack holds none ([F 31]), and erx_f2fs_plan:checkpoint/2,
+%% starts from erx_f2fs_format's fresh volume or the same volume after a
+%% checkpoint of erXos's own, with one block it reads mutated: each stage keeps
+%% the need loop's rules, the plan writes whole blocks at distinct addresses
+%% inside the partition and past the superblock (`plan`), and the medium it
+%% leaves mounts (`remount`). A run reaches every rule of ?REACHED (failure
+%% `unreached`).
 -module(erx_f2fs_fuzz).
 -export([run/1]).
 
@@ -72,11 +80,17 @@
         ++ [{Node, Rule} || Node <- [direct_node, indirect_node], Rule <- [ok, block_size, footer]]
         ++ [{walk, ok}, {data, block_addr}, {data, owner}, {nat, free}, {nat, nid}, {file, size}]
         ++ [{dir, ok}, {dentry_block, name}]
-        ++ [{mount, ok}, {allowance, sit}, {nat, block_addr}, {sit, valid_nodes}]).
+        ++ [{mount, ok}, {allowance, sit}, {nat, block_addr}, {sit, valid_nodes}]
+        ++ [{commit, ok}, {commit, rebuilt}]).
 %% The mount's allowance in most cases: more than any seed's SIT needs.
 -define(ALLOWANCE, (1 bsl 30)).
-%% The most needs a mount of a seed may answer before it ends.
+%% The most needs a mount of a seed may answer before it ends, and each
+%% later stage of a commit: the state, the checkpoint plan and the remount.
 -define(MOUNT_ROUNDS, 16).
+%% The blocks of the read-write seeds' partition, 128 MiB.
+-define(COMMIT_PARTITION, 32768).
+%% The inodes the second read-write seed holds that no directory names.
+-define(UNREAD_INODES, 4).
 %% The blocks of erx_f2fs_mount_tests' fixture volume.
 -define(FIXTURE_PARTITION, 16384).
 %% The most needs a walk of the fixture file may answer: its inode and its
@@ -104,13 +118,15 @@ run([Seed, Cases, ThirdParty, Lock]) ->
     rand:seed(exsss, list_to_integer(Seed)),
     Count = list_to_integer(Cases),
     load_corpus(ThirdParty, Lock),
+    load_commits(),
     check_seeds(),
     Kinds = [fun superblock_case/0, fun area_case/0, fun checkpoint_case/0,
              fun orphan_case/0, fun nat_case/0, fun nat_journal_case/0,
              fun sit_case/0, fun sit_journal_case/0, fun summary_case/0,
              fun compact_case/0, fun inode_case/0, fun inode_case/0,
              fun dentry_case/0, fun mount_case/0, fun mount_case/0, fun node_case/0,
-             fun walk_case/0, fun walk_case/0, fun dir_case/0, fun dir_case/0],
+             fun walk_case/0, fun walk_case/0, fun dir_case/0, fun dir_case/0,
+             fun commit_case/0],
     Outcomes = [(pick(Kinds))() || _ <- lists:seq(1, Count)],
     io:format("fuzz: ~b cases ok~n", [Count]),
     %% How often each rule answered, so a run shows which checks the cases reach.
@@ -626,21 +642,190 @@ mount_case() ->
 %% given before (`partition`, `repeat`), it ends within Rounds needs
 %% (`rounds`), and it answers {ok, Mounted} or {error, {Structure, Rule}}.
 mount_loop(Partition, Allowance, Blocks, Given, Rounds) ->
-    try erx_f2fs_mount:mount(Partition, Allowance, Given) of
+    {Answer, _Given} =
+        shaped(mount, need_loop(mount, fun(G) -> erx_f2fs_mount:mount(Partition, Allowance, G) end,
+                                Partition, Blocks, Given, Rounds)),
+    Answer.
+
+%% Runs Step through its need loop over Blocks, a block Blocks lacks reading
+%% as zeros: every address it asks for lies inside the partition and was not
+%% given before (`partition`, `repeat`), and it ends within Rounds needs
+%% (`rounds`). It answers Step's answer and the blocks given, and a raise
+%% fails `crash`, naming Stage.
+need_loop(Stage, Step, Partition, Blocks, Given, Rounds) ->
+    try Step(Given) of
         {need, [_ | _] = Addresses} when Rounds > 0 ->
-            [fail(partition, {Address, Partition})
+            [fail(partition, {Stage, Address, Partition})
              || Address <- Addresses, not is_integer(Address) orelse Address < 0 orelse
                                           Address >= Partition],
-            [fail(repeat, Address) || Address <- Addresses, is_map_key(Address, Given)],
+            [fail(repeat, {Stage, Address}) || Address <- Addresses, is_map_key(Address, Given)],
             Read = maps:from_list([{A, maps:get(A, Blocks, <<0:(?BLOCK * 8)>>)} || A <- Addresses]),
-            mount_loop(Partition, Allowance, Blocks, maps:merge(Given, Read), Rounds - 1);
-        {need, _} = Need -> fail(rounds, Need);
-        {ok, #{}} = Result -> Result;
-        {error, {_Structure, _Rule}} = Result -> Result;
-        Other -> fail(shape, Other)
+            need_loop(Stage, Step, Partition, Blocks, maps:merge(Given, Read), Rounds - 1);
+        {need, _} = Need -> fail(rounds, {Stage, Need});
+        Answer -> {Answer, Given}
     catch
-        Class:Reason:Stack -> fail(crash, {mount, Class, Reason, hd(Stack)})
+        Class:Reason:Stack -> fail(crash, {Stage, Class, Reason, hd(Stack)})
     end.
+
+%% The read-write seeds, each a partition, its medium and the blocks a
+%% mount, the volume state and a checkpoint of it read.
+commits() -> persistent_term:get({?MODULE, commits}).
+
+%% erx_f2fs_format's fresh volume, whose pack holds the node logs'
+%% summaries, and the same volume once a checkpoint of erXos's own has
+%% committed, whose pack holds none, so the state rebuilds them
+%% from the node logs' footers ([F 31]): that checkpoint writes the root and
+%% ?UNREAD_INODES inodes no directory names, whose footers no mount reads.
+load_commits() ->
+    Fresh = fresh(),
+    {Partition, Medium} = Fresh,
+    Plan = case commit(Partition, Medium, fun unread_inodes/2) of
+               {ok, Written, _Mounted, _Blocks} -> Written;
+               Failure -> fail(seed, {commit, Failure})
+           end,
+    persistent_term:put({?MODULE, commits},
+                        [commit_seed(Fresh), commit_seed({Partition, written(Medium, Plan)})]).
+
+fresh() ->
+    Sectors = ?COMMIT_PARTITION * (?BLOCK div 512),
+    {ok, Plan} = erx_f2fs_format:plan(#{start => ?ERX_MEDIUM_DATA_START, sectors => Sectors},
+                                      #{version => 16#2468ace1, uuid => binary:copy(<<16#5a>>, 16),
+                                        time => 1700000000}),
+    {?COMMIT_PARTITION, written(#{}, Plan)}.
+
+written(Medium, Plan) ->
+    lists:foldl(fun({Address, Block}, M) -> M#{Address => Block} end, Medium, lists:append(Plan)).
+
+dirty_root(#{root := #{footer := #{ino := Ino}} = Root}, State) ->
+    erx_f2fs_core:put_node(State, Ino, {inode, Root}).
+
+clean(_Mounted, State) -> State.
+
+%% The root dirty, and copies of it at nids past the root's that no
+%% directory names.
+unread_inodes(#{root := #{footer := Footer} = Root} = Mounted, State) ->
+    lists:foldl(fun(Nid, S) ->
+                        erx_f2fs_core:put_node(S, Nid, {inode, Root#{footer := Footer#{nid := Nid, ino := Nid}}})
+                end, dirty_root(Mounted, State),
+                lists:seq(?ERX_F2FS_ROOT_INO + 1, ?ERX_F2FS_ROOT_INO + ?UNREAD_INODES)).
+
+%% A seed and its footprint: the blocks its commit reads, which must commit.
+commit_seed({Partition, Medium}) ->
+    case commit(Partition, Medium, fun clean/2) of
+        {ok, _Plan, Mounted, Blocks} ->
+            {Partition, Medium, Mounted, lists:sort(maps:keys(Blocks))};
+        Failure ->
+            fail(seed, {commit, Failure})
+    end.
+
+%% A read-write mount of Medium, its state with Change applied and a
+%% checkpoint planned of it, each through the need loop, the blocks one
+%% stage was given carried into the next: {ok, Plan, Mounted, Blocks}, or
+%% the first answer that is not ok, its stage's shape checked (`shape`).
+commit(Partition, Medium, Change) ->
+    maybe
+        {{ok, #{} = Mounted}, Given1} ?=
+            shaped(mount, need_loop(mount, fun(G) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, G) end,
+                                    Partition, Medium, #{}, ?MOUNT_ROUNDS)),
+        {{ok, State}, Given2} ?=
+            shaped(state, need_loop(state, fun(G) -> erx_f2fs_core:state(Mounted, G) end,
+                                    Partition, Medium, Given1, ?MOUNT_ROUNDS)),
+        {{ok, Plan, _Committed}, Given3} ?=
+            shaped(checkpoint, need_loop(checkpoint,
+                                         fun(G) -> erx_f2fs_plan:checkpoint(Change(Mounted, State), G) end,
+                                         Partition, Medium, Given2, ?MOUNT_ROUNDS)),
+        {ok, Plan, Mounted, Given3}
+    else
+        {Answer, _Given} -> Answer
+    end.
+
+shaped(mount, {{ok, #{}}, _} = Result) -> Result;
+shaped(state, {{ok, State}, _} = Result) when is_tuple(State) -> Result;
+shaped(checkpoint, {{ok, [_ | _] = Plan, _}, _} = Result) ->
+    lists:all(fun(Phase) -> is_list(Phase) andalso lists:all(fun(W) -> is_tuple(W) andalso
+                                                                   tuple_size(W) =:= 2 end, Phase)
+              end, Plan) orelse fail(shape, {checkpoint, Plan}),
+    Result;
+shaped(_Stage, {{error, {Structure, _Rule}}, _} = Result) when is_atom(Structure) -> Result;
+shaped(Stage, {Other, _Given}) -> fail(shape, {Stage, Other}).
+
+%% A read-write seed with blocks its commit reads mutated, committed clean
+%% or with its root dirty, so the plan allocates at the mutated logs: the
+%% mount, the state and the plan each keep the need loop's rules and answer
+%% their shapes, the plan writes whole blocks at distinct addresses past
+%% the superblock and inside the partition (`plan`), and the medium it
+%% leaves mounts (`remount`).
+commit_case() ->
+    {Partition, Medium, #{superblock := Super} = SeedMount, Footprint} = pick(commits()),
+    Changes = commit_mutation(Medium, SeedMount, Footprint, Partition),
+    Mutated = maps:merge(Medium, maps:from_list(Changes)),
+    case commit(Partition, Mutated, pick([fun clean/2, fun dirty_root/2])) of
+        {ok, Plan, #{node_summaries := Node}, _Blocks} ->
+            check_plan(Partition, Super, Plan),
+            case need_loop(remount, fun(G) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, G) end,
+                           Partition, written(Mutated, Plan), #{}, ?MOUNT_ROUNDS) of
+                {{ok, #{}}, _} -> ok;
+                {Other, _} -> fail(remount, {Other, [Address || {Address, _} <- Changes]})
+            end,
+            {commit, case Node of none -> rebuilt; _ -> ok end};
+        Failure ->
+            outcome(commit, Failure)
+    end.
+
+check_plan(Partition, #{segment0_blkaddr := Start}, Plan) ->
+    Writes = lists:append(Plan),
+    [fail(plan, Address) || {Address, _Block} = Write <- Writes,
+                            not written_block(Partition, Start, Write)],
+    Addresses = [Address || {Address, _} <- Writes],
+    length(lists:usort(Addresses)) =:= length(Addresses) orelse fail(plan, {repeated, Addresses}).
+
+written_block(Partition, Start, {Address, Block}) ->
+    is_integer(Address) andalso Address >= Start andalso Address < Partition andalso
+        is_binary(Block) andalso byte_size(Block) =:= ?BLOCK.
+
+%% The blocks changed, each {Address, Block}: the current pack's header and
+%% copy alike with a node log's allocation, segment or offset set; a main
+%% area block of the footprint, which holds the node logs' valid blocks
+%% the summary rebuild reads, with a footer word set; or any block of the
+%% footprint mutated as a mount case mutates it. Checksums are mostly fixed.
+commit_mutation(Medium, #{pack := Pack, checkpoint := #{cp_pack_total_block_count := Total},
+                          superblock := #{main_blkaddr := Main}}, Footprint, Partition) ->
+    Block = fun(Address) -> maps:get(Address, Medium, <<0:(?BLOCK * 8)>>) end,
+    Fixed = fun(Address, New) -> {Address, fix_mount_block(Medium, Block(Address), New)} end,
+    case rand:uniform(4) of
+        1 ->
+            Log = rand:uniform(3) - 1,
+            {At, Bits, Value} =
+                pick([{?ERX_F2FS_CHECKPOINT_OFF_ALLOC_TYPE + 3 + Log, 8,
+                       pick([?ERX_F2FS_ALLOC_SSR, ?ERX_F2FS_ALLOC_LFS, rand:uniform(256) - 1])},
+                      {?ERX_F2FS_CHECKPOINT_OFF_CUR_NODE_BLKOFF + 2 * Log, 16,
+                       pick([0, 1, 511, 512, rand:uniform(16#10000) - 1])},
+                      {?ERX_F2FS_CHECKPOINT_OFF_CUR_NODE_SEGNO + 4 * Log, 32,
+                       pick([0, 1, 2, 3, 4, 5, rand:uniform(64), rand:uniform(16#ffffffff)])}]),
+            [Fixed(Address, write_field(Block(Address), At, Bits, Value))
+             || Address <- [Pack, Pack + Total - 1]];
+        2 ->
+            Address = pick([A || A <- Footprint, A >= Main]),
+            Word = pick([?ERX_F2FS_NODE_FOOTER_OFF_NID, ?ERX_F2FS_NODE_FOOTER_OFF_INO,
+                         ?ERX_F2FS_NODE_FOOTER_OFF_FLAG, ?ERX_F2FS_NODE_FOOTER_OFF_CP_VER,
+                         ?ERX_F2FS_NODE_FOOTER_OFF_CP_VER + 4, ?ERX_F2FS_NODE_FOOTER_OFF_NEXT_BLKADDR]),
+            [Fixed(Address, write_word(Block(Address), ?ERX_F2FS_INODE_BLOCK_OFF_FOOTER + Word,
+                                       pick([0, 1, ?ERX_F2FS_ROOT_INO, ?ERX_F2FS_ROOT_INO + 1,
+                                             rand:uniform(nid_limit()), rand:uniform(16#ffffffff)])))];
+        _ ->
+            Address = pick(Footprint),
+            Old = Block(Address),
+            [Fixed(Address, case rand:uniform(3) of
+                                1 -> mutate_bytes(Old, ?BLOCK);
+                                2 -> write_word(Old, word_offset(), word_value(Partition));
+                                3 -> nat_entry_address(Old, word_value(Partition))
+                            end)]
+    end.
+
+%% A little-endian field of Bits bits at byte At set to Value.
+write_field(Block, At, Bits, Value) ->
+    <<Before:At/binary, _:Bits, After/binary>> = Block,
+    <<Before/binary, Value:Bits/little, After/binary>>.
 
 %% A direct or indirect node of the fixture file, its bytes or a footer word
 %% mutated, read as the node its parent names: it answers a word for each
