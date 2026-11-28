@@ -701,6 +701,7 @@ reader manifest erx_manifest @manifest_bytes_max
   string domains[].env.offset domains[].env.length strings env 2048 empty yes
   index domains[].principal principals
   index domains[].limits limits
+  range domains[].restart_period_s 1 4294967295
   index sessions[].principal principals absent 0xffffffff
   index sessions[].limits limits
   string sessions[].args.offset sessions[].args.length strings args 2048 empty yes

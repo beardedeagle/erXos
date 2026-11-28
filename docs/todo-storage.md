@@ -692,7 +692,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   littlefs's owner, worker or `/data` grant, and any end of the block driver's device or
   partition process, a malformed completion (a broken queue) included, ends the storage
   domain, the block driver and every window it serves with it, and after `restarts 5`
-  within `restart_period_s 600` the domain stays down. The system domain and root's
+  within `restart_period_s 600` the domain is held until its next start is due. The system domain and root's
   session reach `/data` through the `data` facet, so a client whose requests can end
   littlefs's owner or worker, or break the volume, six times in a minute takes down
   every partition's driver, not only `/data`. The facet's design bounds what a client can make the grant do (its own lane),

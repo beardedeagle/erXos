@@ -913,6 +913,13 @@ class ManifestDomainsTest < Minitest::Test
             message: /a start row names no principal/)
   end
 
+  # A period of 0 would let a crashing domain restart at crash speed and hold a row of
+  # boot timeouts for no time at all (docs/design-recovery.md, "A domain is paced too").
+  def test_a_configured_domain_s_restart_period_is_at_least_a_second
+    refused(Erx::Manifest::Invalid, 'domain.restart_period_s', @source.sub("  restart_period_s 5\n", "  restart_period_s 0\n"),
+            message: /a configured domain's restart period is under a second/)
+  end
+
   def test_a_start_row_s_restart_period_is_at_least_a_second
     refused(Erx::Manifest::Invalid, 'start.restart_period_s',
             with_session(self.class.session) + self.class.start('system', "  restart_period_s 0\n"), message: /a start row's restart period is under a second/)

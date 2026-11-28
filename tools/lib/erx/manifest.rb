@@ -1804,11 +1804,13 @@ module Erx
           invalid('no secret domain until the vault at M11', 'domain.kind') unless kind == @codec.member('mf_kind', 'service')
           runtime = artifact(record, 'runtime', 'executable', field: 'domain.runtime')
           release = artifact(record, 'release', 'release', field: 'domain.release')
+          period = number(record, 'restart_period_s')
+          invalid("a configured domain's restart period is under a second", 'domain.restart_period_s') if period.zero?
           { 'name' => record.name, 'principal' => reference(record, 'principal', 'principal'), 'kind' => kind,
             'flags' => flags(record, 'flags', 'mf_domain_flags'), 'runtime' => runtime.fetch('entry'),
             'release' => release.fetch('entry'), 'release_files' => release.fetch('files'),
             'limits' => reference(record, 'limits', 'limits'), 'restarts' => number(record, 'restarts'),
-            'restart_period_s' => number(record, 'restart_period_s') }
+            'restart_period_s' => period }
         end
       end
 

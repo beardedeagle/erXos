@@ -754,9 +754,16 @@ handle_info({timeout, Timer, {release_wait, Principal}}, State) ->
     {noreply, release_timed_out(Principal, Timer, State)};
 handle_info({timeout, _Timer, release_held}, State) ->
     {noreply, release_held(State)};
-handle_info({timeout, _Timer, {held_start, Row}}, #{configured := Configured} = State) ->
-    #{Row := Entry} = Configured,
-    {noreply, start_configured(Entry, State)};
+handle_info({held_start, Row, Timer}, #{core := Core, configured := Configured} = State) ->
+    %% Only the timer of the row's hold starts it (erx_domain_core:held_start/4); a stale
+    %% or duplicate one changes nothing.
+    case erx_domain_core:held_start(Row, Timer, erlang:monotonic_time(second), Core) of
+        {start, Next} ->
+            #{Row := Entry} = Configured,
+            {noreply, start_configured(Entry, State#{core := Next})};
+        {stale, _} ->
+            {noreply, State}
+    end;
 handle_info({timeout, _Timer, {boot_timeout, Id}}, #{core := Core} = State) ->
     %% Ids are never reused, so the timer of a domain that reported ready or ended finds
     %% it ready or gone. A domain stopping for its timeout takes no late report
@@ -1057,8 +1064,13 @@ default_display(#{default_display := Display}) -> Display;
 default_display(#{}) -> none.
 
 %% A configured row, which reports ready within the machine's boot timeout as every
-%% domain does.
-start_configured(#{row := Row, name := Name, principal := Principal}, #{lib := Lib, boot_timeout := Timeout} = State) ->
+%% domain does. A start refused before any domain stands, at admission (name_taken
+%% after a request took the row's name) or by the library, counts as a start that
+%% failed and is held the same way (docs/design-recovery.md, "A domain is paced too");
+%% a start refused once the domain was made ends that domain, whose end restarts it as
+%% any end does. A made domain whose stop the library refuses too stays, holding the
+%% name, so its row's held starts fail with name_taken (docs/todo-domains.md).
+start_configured(#{row := Row, name := Name, principal := Principal} = Entry, #{lib := Lib, boot_timeout := Timeout} = State) ->
     case erx_ident:new(Name) of
         {error, bad_identifier} ->
             logger:error("erx_domain: configured row ~b has no identifier for a name", [Row]),
@@ -1067,8 +1079,10 @@ start_configured(#{row := Row, name := Name, principal := Principal}, #{lib := L
             Make = fun(Id, Pid) -> Lib:configured(Id, Row, Pid) end,
             case build(Ident, Principal, {configured, Row}, Make, #{}, Timeout, State) of
                 {{error, Reason}, Next} ->
-                    logger:error("erx_domain: configured domain ~ts did not start: ~0p", [Name, Reason]),
-                    Next;
+                    again(Entry, built, fun(Level, Then) ->
+                                                logger:log(Level, "erx_domain: configured domain ~ts did not start: ~0p; ~s",
+                                                           [Name, Reason, Then])
+                                        end, Next);
                 {{refused, _Domain, {error, Reason}}, Next} ->
                     logger:error("erx_domain: configured domain ~ts did not start: ~0p", [Name, Reason]),
                     Next;
@@ -1795,28 +1809,35 @@ disconnect(Lib, Connection) ->
 %% A configured domain's end is one log line (docs/design-system.md, "Boot failure" and
 %% the failure table): the domain's name and id, Info as in {domain_down, Id, Info}, for a
 %% fault where it struck (Where, erx_domain_core:fault_where/2), and when the service starts
-%% it again: now, or, its restart intensity spent, once its next start is due, which is a
-%% warning, and the timer {held_start, Row} starts it then (docs/design-recovery.md, "A
-%% domain is paced too"). The restart intensity and the hold bound the lines' rate. Life is
-%% the domain's at its end, which says how far its boot got (erx_domain_core:restart/5).
+%% it again (again/4). The restart intensity and the hold bound the lines' rate. Life is
+%% the domain's at its end, which says how far its boot got (erx_domain_core:restart/6).
 restart(request, _Id, _Life, _Info, _Where, State) ->
     State;
 restart({session, _Template}, _Id, _Life, _Info, _Where, State) ->
     State;
-restart({configured, Row}, Id, Life, Info, Where, #{core := Core, configured := Configured} = State) ->
-    #{Row := #{name := Name, restarts := Restarts, restart_period_s := Period} = Entry} = Configured,
-    Intensity = #{restarts => Restarts, period_s => Period},
+restart({configured, Row}, Id, Life, Info, Where, #{configured := Configured} = State) ->
+    #{Row := #{name := Name} = Entry} = Configured,
+    again(Entry, Life, fun(Level, Then) -> log_end(Level, Name, Id, Info, Where, Then) end, State).
+
+%% Starts configured row Entry again after an end, or a refused start, in life Life
+%% (erx_domain_core:restart/6), with Log(Level, Then) its one log line saying when: now,
+%% or, its restart intensity spent, once its next start is due, which is a warning, and
+%% the message {held_start, Row, Timer} of the hold's own timer starts it then
+%% (docs/design-recovery.md, "A domain is paced too"). A start refused again is held
+%% again, so the row is never left down.
+again(#{row := Row, restarts := Restarts, restart_period_s := Period} = Entry, Life, Log, #{core := Core} = State) ->
     Now = erlang:monotonic_time(second),
-    case erx_domain_core:restart(Row, Intensity, Life, Now, Core) of
+    Timer = make_ref(),
+    case erx_domain_core:restart(Row, #{restarts => Restarts, period_s => Period}, Life, Now, Timer, Core) of
         {now, Next} ->
-            log_end(notice, Name, Id, Info, Where, "restarting it"),
+            Log(notice, "restarting it"),
             start_configured(Entry, State#{core := Next});
         {{at, Due}, Next} ->
-            log_end(warning, Name, Id, Info, Where, io_lib:format("restarting it in ~b s", [Due - Now])),
-            _ = erlang:start_timer((Due - Now) * 1000, self(), {held_start, Row}),
+            Log(warning, io_lib:format("restarting it in ~b s", [Due - Now])),
+            _ = erlang:send_after((Due - Now) * 1000, self(), {held_start, Row, Timer}),
             State#{core := Next};
         {never, Next} ->
-            log_end(notice, Name, Id, Info, Where, "its row allows no restarts"),
+            Log(notice, "its row allows no restarts"),
             State#{core := Next}
     end.
 

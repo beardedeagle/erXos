@@ -37,7 +37,7 @@ state is a bug of the caller and fails with a badmatch.
 """.
 
 -export([new/1, host/1, admit/4, built/5, running/2, ready/3, stopping/2, failed/2, ended/5,
-         restart/5, intensity/4, fetch/2, find_pid/2, deaths/2, domains/1, info/1, fault_where/2, session_prefix/3,
+         restart/6, held_start/4, held/1, intensity/4, fetch/2, find_pid/2, deaths/2, domains/1, info/1, fault_where/2, session_prefix/3,
          session_name/3, session_reserved/1, names_quota/0, system_user/0, app_session/4]).
 -export([inspect_scope/3, inspect_view/2]).
 -export_type([state/0, domain/0, origin/0, info/0, slogan/0, inspect_scope/0, inspect_entry/0,
@@ -62,6 +62,11 @@ state is a bug of the caller and fails with a badmatch.
 %% A restart a history keeps: timed_out for one after a boot timeout, which no time
 %% ages, or the monotonic second of any other.
 -type restart() :: timed_out | integer().
+%% A configured row's held start (restart/6): when it is due, the row's restart
+%% intensity, how far the boot of the end that held it got, which its start is recorded
+%% with, and the token of the timer the service armed for it, whose delivery alone
+%% starts it (held_start/4).
+-type hold() :: #{due := integer(), intensity := intensity(), reached := reached(), timer := reference()}.
 -type domain() :: #{id := pos_integer(), name := erx_ident:t(), node := node(),
                     principal := pos_integer(), origin := origin(), state := life(),
                     pid := pid() | undefined, ref := reference() | undefined,
@@ -105,13 +110,14 @@ state is a bug of the caller and fails with a badmatch.
                      bound := #{pos_integer() => non_neg_integer()},
                      domains := #{pos_integer() => domain()},
                      deaths := #{pos_integer() => [death()]},
-                     restarts := #{non_neg_integer() => [restart()]}}.
+                     restarts := #{non_neg_integer() => [restart()]},
+                     held := #{non_neg_integer() => hold()}}.
 
 -doc "The state of a boot whose machine is named Host, an identifier.".
 -spec new(binary()) -> state().
 new(Host) when is_binary(Host) ->
     #{host => Host, next_id => ?ERX_SYSTEM_DOMAIN_ID + 1, names => #{}, bound => #{}, domains => #{},
-      deaths => #{}, restarts => #{}}.
+      deaths => #{}, restarts => #{}, held => #{}}.
 
 -spec host(state()) -> binary().
 host(#{host := Host}) -> Host.
@@ -332,39 +338,68 @@ ended(Id, End, Slogan, Now, #{domains := Domains, deaths := Deaths} = State) ->
 
 -doc """
 When configured row Row starts again after one of its domains ended in life
-Life (ended/5) at Now, in seconds: now while Intensity (intensity/4) allows it,
-and past it {at, Due}, held, never left down (docs/design-recovery.md, "A
-domain is paced too"). Due is when the oldest restart that still counts leaves
-the period, and after a row of boot timeouts, which time does not age, a period
-after this end. The restart is recorded, a held one at Due, so a held start
-counts from when it is due, and the history keeps no more than Intensity's
-restarts. A row whose restarts is 0 declares a domain started once, at boot, and
-is answered never.
+Life (ended/5), or its start was refused (as an end in life built), at Now, in
+seconds: now while Intensity (intensity/4) allows it, the restart recorded at
+Now; past it {at, Due}, held, never left down (docs/design-recovery.md, "A
+domain is paced too"), with the hold kept under Timer, the token of the timer
+the service arms for Due, until held_start/4 takes it. A row has at most one
+hold, and none while it starts: another answer replaces or ends it, and the
+replaced timer's delivery is stale. A row
+whose restarts is 0 declares a domain started once, at boot, and is answered
+never.
 """.
--spec restart(non_neg_integer(), intensity(), life(), integer(), state()) ->
+-spec restart(non_neg_integer(), intensity(), life(), integer(), reference(), state()) ->
           {now | {at, integer()} | never, state()}.
-restart(_Row, #{restarts := 0}, _Life, _Now, State) ->
-    {never, State};
-restart(Row, #{restarts := Restarts, period_s := PeriodS} = Intensity, Life, Now,
-        #{restarts := History} = State) ->
+restart(Row, #{restarts := 0}, _Life, _Now, _Timer, #{held := Held} = State) ->
+    {never, State#{held := maps:remove(Row, Held)}};
+restart(Row, Intensity, Life, Now, Timer, #{restarts := History, held := Held} = State) ->
     Reached = reached(Life),
-    {Answer, Kept} =
-        case intensity(maps:get(Row, History, []), Intensity, Reached, Now) of
-            {yes, Counted} ->
-                {now, Counted};
-            {no, Counted} ->
-                Due = due(Counted, PeriodS, Now),
-                {{at, Due}, lists:sublist([record(Reached, Due) | Counted], Restarts)}
-        end,
-    {Answer, State#{restarts := History#{Row => Kept}}}.
+    case intensity(maps:get(Row, History, []), Intensity, Reached, Now) of
+        {yes, Kept} ->
+            {now, State#{restarts := History#{Row => Kept}, held := maps:remove(Row, Held)}};
+        {no, Counted} ->
+            Due = due(Counted, Intensity, Now),
+            Hold = #{due => Due, intensity => Intensity, reached => Reached, timer => Timer},
+            {{at, Due}, State#{restarts := History#{Row => Counted}, held := Held#{Row => Hold}}}
+    end.
 
-%% When a held start is due, from the restarts that still count, newest first: when the
-%% oldest leaves the period, or a period from Now if the oldest is a boot timeout, which
-%% only a boot that reached ready ends.
-due(Counted, PeriodS, Now) ->
-    case lists:reverse(Counted) of
-        [Oldest | _] when is_integer(Oldest) -> Oldest + PeriodS;
-        _ -> Now + PeriodS
+-doc """
+Whether the delivery of Timer at Now, in seconds, starts row Row: start when
+Timer is the token of the row's hold (restart/6) and its start is due, which
+ends the hold, the start
+recorded at Now, when it actually starts, so a late delivery is counted from
+then; stale for any other delivery, which changes nothing. The history drops
+only restarts that left the period by Now and timeouts beyond Intensity's
+restarts, which can change no answer, so it holds at most restarts of each kind.
+""".
+-spec held_start(non_neg_integer(), reference(), integer(), state()) -> {start | stale, state()}.
+held_start(Row, Timer, Now, #{restarts := History, held := Held} = State) ->
+    case Held of
+        #{Row := #{timer := Timer, due := Due, intensity := #{restarts := Restarts, period_s := PeriodS},
+                   reached := Reached}} when Now >= Due ->
+            Counted = [Restart || Restart <- maps:get(Row, History, []), counts(Restart, Reached, Now, PeriodS)],
+            {Timeouts, Stamps} = lists:partition(fun(Restart) -> Restart =:= timed_out end,
+                                                 [record(Reached, Now) | Counted]),
+            Kept = lists:sublist(Timeouts, Restarts) ++ Stamps,
+            {start, State#{restarts := History#{Row => Kept}, held := maps:remove(Row, Held)}};
+        #{} ->
+            {stale, State}
+    end.
+
+-doc "When each held row's next start is due (restart/6), in monotonic seconds.".
+-spec held(state()) -> #{non_neg_integer() => integer()}.
+held(#{held := Held}) ->
+    maps:map(fun(_Row, #{due := Due}) -> Due end, Held).
+
+%% When a held start is due, from the restarts that still count, at least Intensity's
+%% restarts of them. Room is how many of the timed ones must leave the period: once the
+%% Room-th newest leaves it, fewer than restarts count. When the timeouts alone reach
+%% restarts, which only a boot that reached ready ends, it is a period from Now.
+due(Counted, #{restarts := Restarts, period_s := PeriodS}, Now) ->
+    {Timeouts, Stamps} = lists:partition(fun(Restart) -> Restart =:= timed_out end, Counted),
+    case Restarts - length(Timeouts) of
+        Room when Room =< 0 -> Now + PeriodS;
+        Room -> lists:nth(Room, lists:sort(fun erlang:'>='/2, Stamps)) + PeriodS
     end.
 
 %% How far an ended domain's boot got, from its life at its end: a stopping domain is
@@ -378,7 +413,7 @@ The restart intensity, as OTP's supervisors count it, except for boots that
 time out. It decides whether something with the earlier restarts Earlier
 restarts at Now, in seconds, after an end whose boot reached Reached: yes
 while fewer than restarts of them still count, with this restart kept beside
-them; no with those alone. A configured row's restarts (restart/5) and the
+them; no with those alone. A configured row's restarts (restart/6) and the
 console's login (erx_console) are counted here.
 
 A restart after a boot timeout counts until a boot that reached ready ends,
@@ -388,7 +423,7 @@ only at each timeout, so its restarts come a boot timeout apart, and counting
 them by time would restart it without end on a machine whose boot timeout is
 long against period_s / restarts. Counted this way, a boot that hangs every
 time reaches the limit after restarts restarts in a row, whatever the boot
-timeout; past it restart/5 holds a configured row, and the console gives its
+timeout; past it restart/6 holds a configured row, and the console gives its
 login up for the system shell.
 """.
 -spec intensity([restart()], intensity(), reached(), integer()) -> {yes | no, [restart()]}.

@@ -1311,7 +1311,7 @@ here: one pin served both as plain GPIO and as a device's.
   every device to its holder as before, so leaving a controller's
   devices unserved would again need the readiness answer.
 * **Leave down only the domain a device left unset is for,** as a
-  domain beyond its restart intensity is left down. It keeps more of
+  domain beyond its restart intensity is held. It keeps more of
   the machine running than rescue does. It costs a condition in the
   domain service's creation of each domain and, for the pin driver's
   restarts, the set of domains the boot left out, where a configuration

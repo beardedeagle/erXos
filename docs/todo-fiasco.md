@@ -225,8 +225,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   Grants). It closes the `data` items under
   Security residuals (`rc.conf`, packages, the log's store) and gives `tree apps` its root.
 * [High] 0.2, littlefs, the restart-intensity test: the storage domain ended six times within 600 seconds is restarted
-  five times and then stays down, reported by the domain service; the intensity not applied, so the sixth end is
-  restarted, fails it ([design-stopgap.md](design-stopgap.md#release-contract), Failure).
+  five times and then held until its next start is due, reported by the domain service; the intensity not applied,
+  so the sixth end is restarted at once, fails it ([design-stopgap.md](design-stopgap.md#release-contract), Failure).
 * [High] 0.2, littlefs, the Input row of the release contract
   ([design-stopgap.md](design-stopgap.md#release-contract)): the seeded fault of the image fuzz target, a
   bound removed from littlefs's directory-entry read, which the target must report under AddressSanitizer;

@@ -73,8 +73,8 @@ connection across it (`erlang/apps/erx_net/src/erx_net_sup.erl:40-54`,
 `erx_net_driver.erl:33-40`); one checksum error on the SD card ends the
 storage domain, which serves the system partition, `/data` and the login
 keys (`erx_blk/src/erx_blk_sd.erl:30-38`, `erx_blk_sup.erl:16-20`); a
-configured domain that ends five times in ten minutes stays down until
-reboot (`erx_domain/src/erx_domain_srv.erl:1792-1812`). The fault that
+configured domain that ends five times in ten minutes is held until its
+next start is due ("A domain is paced too" below). The fault that
 started this work, a Raspberry Pi 4 USB stick that stays present and
 stops answering, cannot be injected by any test in the tree: the QEMU
 harness can eject, unplug, kill a process and cut power, and nothing
@@ -283,8 +283,8 @@ a start that fails, a non-driver process crashing past its own
 supervisor's intensity, and a fault of the runtime.
 
 **A domain is paced too.** Past `restarts` in `restart_period_s`, the
-domain service holds a configured domain's next start until the oldest
-counted restart leaves the period, and after a row of boot timeouts,
+domain service holds a configured domain's next start until fewer than
+`restarts` counted restarts remain in the period, and after a row of boot timeouts,
 which are counted in a row rather than in a period, until
 `restart_period_s` after its last end; a start the domain library
 refuses counts as a start that failed and is held the same way. The

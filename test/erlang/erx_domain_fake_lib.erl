@@ -130,10 +130,16 @@ session_made(_Live, _Id, Template, Name, _Display, DomainPid) ->
 app_session(Id, Entry, Memory, Name, Display, DomainPid) when is_pid(DomainPid), is_atom(Display) ->
     put({domain, Id}, {DomainPid, Name}),
     log({app_session, Id, Entry, Memory, Name, Display}), {ok, created(Id, 4)}.
+%% The persistent term {?MODULE, refuse_configured}, a count, has that many configures
+%% refused with elimit, as the library refuses a principal's domain past its quota.
 configured(Id, Row, DomainPid) when is_pid(DomainPid) ->
     {ok, #{domains := Rows}} = configured(),
     [Name] = [Name || #{row := R, name := Name} <- Rows, R =:= Row],
+    Refusals = persistent_term:get({?MODULE, refuse_configured}, 0),
     case get({row, Row}) of
+        undefined when Refusals > 0 ->
+            persistent_term:put({?MODULE, refuse_configured}, Refusals - 1),
+            log({configured, Id, Row, elimit}), {error, elimit};
         undefined ->
             put({domain, Id}, {DomainPid, Name}),
             put({row, Row}, Id),

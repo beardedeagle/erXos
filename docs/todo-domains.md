@@ -99,17 +99,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
-* [Medium] domain service, `erx_domain_srv:restart/6` and `erx_domain_core:restart/5`: a held start
-  is only an untracked `{held_start, Row}` timer, which starts the row unconditionally; one start per
-  hold holds because only the row's own end arms it. Keep the hold in the core's state (`Row => {Due,
-  Ref}`), start only on a matching ref, and have the inspector show when the next start is due from that
-  fact (docs/design-recovery.md, "A domain is paced too"). A held start that `start_configured/2` fails
-  (`quota`, `name_taken` after a request took the row's name during the hold) leaves the row down
-  instead of holding it again, and the manifest admits a domain row's `restart_period_s 0`
-  (`abi/manifest.txt` ranges only `starts[].restart_period_s`), under which a row of timeouts is held
-  0 s; range it from 1. Older prose still says a configured domain past its intensity stays down:
-  docs/design-recovery.md's context, docs/design-pcie.md's restart passages, design-live.md's failure
-  table, design-pinctrl.md and todo-fiasco.md.
+* [Low] domain service and inspector, `erx_domain_core:held/1`: the core keeps each held row's next
+  start (`held := #{Row => Hold}`), but no inspection path shows it, where docs/design-recovery.md, "A
+  domain is paced too", says the inspector shows when the next start is due. Declare it in
+  `abi/inspection.txt` (a configured row's `next_start`, as seconds from now, beside the start table's
+  `boot_order`), have the service report it from `held/1`, and test its projections.
 * [Medium] manifest check, `tools/lib/erx/manifest.rb` against `liberx/system/dom_boot_view.c` `boot_devices` (the unit test after its device loop): the domain library's boot view refuses devices of two units that share a register page (by 4 KiB page) or an interrupt line, but the Ruby manifest check admits them, so a manifest the build check proves is refused at boot; `manifest_check_test.rb`'s USB and block fixtures passed the check with the stick on display's line 60 and the block rows on the line unit's page, until the drive-record test ran the view over them, and `/third@0` (`test_a_block_drive_s_holder_holding_anything_else_is_refused`'s platform) still shares `spare_block_row`'s page and line in another unit. Two implementations of one rule; fix by construction as for `dom_grant_fits` above.
 * [Medium] manifest check, `tools/lib/erx/manifest.rb` against `liberx/system/dom_core.c` `dom_grant_fits` (:222, used at :494): the domain library holds a session's CPU grant within its principal's, but the Ruby manifest check does not, so a manifest whose session share exceeds the users share passes the build and is refused at boot (only the C planner in `dom_planner_test.rb` caught it when the users share dropped to 0.9). Two implementations of one rule; fix by construction: one source the C planner and the Ruby check both take, or the check runs the planner.
 * [Low] manifest check, `tools/lib/erx/manifest.rb` `GRANT_CHECKERS` and `check_network_grants`: the checker inventory lists key names alone, so a declaration naming `net_grant` with a key it lists but of another kind or cardinality (an identifier set `buffers`, say) counts as consumed though no clause reads it; and `check_net_ports` takes the facets of the net interface, not those of the services naming `net_grant`, against design-abi.md ("Services, facets and their parameter schemas": each facet goes to the checker its service names, never to one that picks facets by interface). Key the inventory by key, kind and cardinality, and hand `check_net_ports` the facets its checker name selects.
@@ -290,7 +284,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   use it.
 * [Medium] domain service, `erlang/apps/erx_domain/src/erx_domain_srv.erl`
   (`start_configured/2`, `restart/6`): a configured domain that fails to start, or ends
-  beyond its restart intensity, is only logged, also when the manifest marks it `required`,
+  beyond its restart intensity, is held like any other, also when the manifest marks it `required`,
   which `configured/0` does not report yet; design-system.md has a required domain end the
   machine as a fault would. Report the mark and end the machine on it.
 * [Medium] domain service, `erlang/apps/erx_domain/src/erx_domain_srv.erl`: the service
@@ -548,16 +542,21 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the domain's whole outer budget as remains (`erx_dom_retire_record`, `liberx/system/dom_life.c`),
   89 MiB on QEMU virt (`limits display`'s `outer 93368320`) and 49 MiB on the Raspberry Pi 4, until
   root's session answers, and the system principal's 1 MiB for an ended domain's outer budget does
-  not hold the restart: the display stays down until reboot. The usb suite shows it: the display's
+  not hold the restart: the display's held starts keep failing with `no_memory` until reboot. The usb suite shows it: the display's
   fault under call tracing (the USB typed-stage item) is followed 1 ms later by `configured domain
   display did not start: no_memory`. Keep only what the survivor maps (the lanes) as remains, or
   size the reserve from the largest outer budget a session connects to.
-* [Low] Domain service, a refused restart is not retried (`erx_domain_srv.erl`
-  `start_configured/2`): a configured domain's restart that the library refuses, such as
-  `no_memory` while more than one ended domain's outer budget still waits for its peer's
-  disconnect (the system principal reserves one, `config/manifest/qemu-virt-development.txt`),
-  is only logged, so the storage domain stays down and `/data` answers `eio` until the
-  next boot. Retry it once the remains are disconnected, within its restart intensity.
+* [Medium] domain service, `erx_domain_srv:build/7` and `start_configured/2`: a configured domain
+  the library made whose start and then stop it refuses stays in the core, holding its name, and no
+  end comes, while `build/7` answers the bare `{error, Reason}` of a start refused before any domain
+  stands, so the row is held again every period and each held start fails with `name_taken`, a
+  warning a period for good. Give `build/7` its own answer for a made domain that neither started
+  nor stopped, logged once, and retry nothing behind it.
+* [Medium] manifest, `abi/manifest.txt` `erx_mf_domain` and `tools/lib/erx/manifest.rb`
+  `normalize_domains`: a configured domain's `restarts` has no upper bound, as a start row's has
+  (`range starts[].restarts 0 @start_restarts_max`), so a start refused at once every time runs up to
+  2^32-1 immediate retries, one log line each, in one loop of the domain service before it is held.
+  Range it, with the Ruby check's clear refusal beside the range, as for start rows.
 * [Medium] Forged pids and `erx:owner/1` (erx.erl `owner/1`, erx_dist, the funnel): a pid's creation is a field its maker writes, while ERTS sends to a remote pid over the connection its node names, so a pid with domain A's creation and domain X's node passes an `erx:owner(Pid) =:= A` check and a send to it goes to X's connection, handing every local pid in the frame out to X (external.c's encoder) before X's funnel drops the frame as one to a dead name. erx_facet's caller check and the `erx:owner/1` doc's "a reply sent to a forged name goes to no third domain" rely on the creation alone. erx_domain_mints checks node and creation both. The fix by construction: the funnel refuses, at decode, a pid, reference or port whose node is a domain of this machine and whose creation is not that domain's, so `erx:owner/1` is authoritative for every caller; then the node check in erx_domain_mints can go.
 * [Medium] code service, atoms from loads (`erlang/apps/erx_code/src/erx_code.erl`):
   `activate/1` makes each manifest name an atom before ERTS's loader checks it

@@ -378,8 +378,8 @@ target. The outcomes:
   answer is `{error, gone}`; when it does not, a disable that did not
   take, the answer is `{error, stuck}`, with the field logged, and the
   function is left as it reads. Nothing claims a stuck function is
-  quiet, and nothing needs it to be: its memory is safe as when the PCIe
-  domain stays down ([Concurrency](#concurrency)). Its next request, or
+  quiet, and nothing needs it to be: its memory is safe as while the PCIe
+  domain is held ([Concurrency](#concurrency)). Its next request, or
   the next start, plans again from what it reads, and no data is ever
   written over a switch that will not lower, since the descent's
   readback stops the plan first.
@@ -1897,7 +1897,7 @@ says until the holder's end sends its lowering, which the enumerator
 applies after it, or the next start turns it off, since it does not
 read as its setting.
 
-**When the PCIe domain stays down**, past its intensity, nothing can
+**While the PCIe domain is held**, past its intensity, nothing can
 write configuration space: a holder's end lowers the library's setting,
 and a function its holder left mastering goes on mastering. Memory stays
 safe without the PCIe domain: an unconfined function's memory is its
@@ -1916,14 +1916,14 @@ waits for.
 | Failure | Detected by | What happens |
 | --- | --- | --- |
 | the enumerator crashes | its application ends | the PCIe domain ends and is restarted; the device service goes `between`; the new start keeps every function that reads as its setting and turns every other one off |
-| the PCIe domain ends past its intensity | the domain service | it stays down; functions keep their state; holders' requests answer `{error, unavailable}` after 5 s ([Concurrency](#concurrency)) |
+| the PCIe domain ends past its intensity | the domain service | it is held until its next start is due; functions keep their state; holders' requests answer `{error, unavailable}` after 5 s ([Concurrency](#concurrency)) |
 | a configuration access with the link down, on erXos's kernel | a synchronous abort, a fault of the PCIe domain's thread, or an SError presumed the running thread's ([design-arch-aarch64.md](design-arch-aarch64.md#asynchronous-errors)) | the PCIe domain ends and is restarted; the BCM2711's start finds the link down and resets the bridge; every function below it that no longer reads as its setting is turned off with its layout |
 | the same, on Fiasco | an SError Fiasco takes in user mode, which it presumes the running thread's (`arm_serror_user_entry`, `fiasco/kernel/src/kern/arm/thread-arm.cpp:713-735`); Fiasco runs its kernel with SErrors masked, so one raised while a CPU is in the kernel is taken against the next thread to enter user mode there, and the access's second link read catches the link down | the thread's task ends with a fault record of kind `async_error`, or the access answers `{error, link_down}` and the enumerator exits at once; either way the domain restarts as above |
 | the link falls under a running function, seen by its holder | its driver's accesses abort, read all ones or time out | the holder's driver ends and starts again ([design-system.md](design-system.md#devices)); its `open` makes the enumerator access the fallen link, which ends the PCIe domain as above; the `open` waits in `between` and is applied after the restart |
 | the link falls under the VL805's firmware read | the BCM2711 driver's link reads around its read of `0x50` after the notification | the driver's `ready` logs it and exits the enumerator with `link_down`, as an access that answers `link_down` does; the PCIe domain restarts as above, and the new start decides the keep or the reset again, so a bridge it resets asks for the notification again |
 | a plan cut short | the enumerator's end | the next start reads the prefix and keeps the function or turns it off ([The plan](#the-plan)) |
 | a write that does not take | the stage's readback | no later stage; the function is lowered to quiet by `quiet/1`; `{error, gone}`; the entry stays as the latest report left it |
-| a disable that does not take, in that lowering | its readback | the function is left as it reads, the field logged; `{error, stuck}`; memory stays safe as when the PCIe domain stays down ([Concurrency](#concurrency)); each later plan stops at its descent |
+| a disable that does not take, in that lowering | its readback | the function is left as it reads, the field logged; `{error, stuck}`; memory stays safe as while the PCIe domain is held ([Concurrency](#concurrency)); each later plan stops at its descent |
 | a function reads absent or changed at a walk | the walk and the intake | it is not listed or listed with another identity; it is unconfirmed; its holder's requests answer `{error, gone}` |
 | a function no longer reads as `decoding` at `master` | the planner | `{error, reset}`; the enumerator turns it off; the driver starts again with `open` |
 | transactions still pending at a function-level reset | the enumerator's 1000 ms wait | no reset; the function stays off; `{error, busy}` |

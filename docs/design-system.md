@@ -1123,12 +1123,12 @@ intensity the manifest gives, as a supervisor restarts a child: at most
 a boot timeout counts until a boot of the row reports ready and then ends,
 however long that takes. A boot that hangs is stopped only at each timeout,
 so its restarts come a boot timeout apart, and a period could not hold them
-on a machine whose boot timeout is long; counted in a row, they leave a
-domain that hangs every time down after `restarts` restarts, whatever the
-boot timeout. Beyond the intensity,
+on a machine whose boot timeout is long; counted in a row, they reach the
+limit for a domain that hangs every time after `restarts` restarts, whatever
+the boot timeout. Beyond the intensity,
 a domain the manifest marks `required` ends the machine the same way, with
 the reason in the log, and any other is held: its next start waits until
-the oldest counted restart leaves the period, or, after a row of boot
+fewer than `restarts` counted restarts remain in the period, or, after a row of boot
 timeouts, `restart_period_s` after its last end, and a start the domain
 library refuses counts as a start that failed and is held the same way.
 The timer is the domain service's, outside the failed domain, and the

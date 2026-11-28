@@ -199,29 +199,82 @@ inspect_scope_test() ->
 %% counts them, whether the domain had reported ready or was still booting. Past that
 %% a row is held, never left down (docs/design-recovery.md, "A domain is paced too"):
 %% its next start is due when the oldest counted restart leaves the period, and the
-%% held start counts from when it is due. A row allowed no restarts is started once,
+%% held start counts from when it starts. A row allowed no restarts is started once,
 %% at boot, and never again.
 restart_test() ->
     Core0 = erx_domain_core:new(<<"erxos">>),
     Two = #{restarts => 2, period_s => 10},
-    {now, Core1} = erx_domain_core:restart(0, Two, ready, 100, Core0),
-    {now, Core2} = erx_domain_core:restart(0, Two, running, 105, Core1),
-    {{at, 110}, Core3} = erx_domain_core:restart(0, Two, ready, 109, Core2),
-    {{at, 115}, Core4} = erx_domain_core:restart(0, Two, running, 111, Core3),
-    {now, _} = erx_domain_core:restart(0, Two, ready, 125, Core4),
-    {now, _} = erx_domain_core:restart(0, Two, ready, 110, Core2),
-    {never, _} = erx_domain_core:restart(1, Two#{restarts := 0}, ready, 100, Core0).
+    {now, Core1} = erx_domain_core:restart(0, Two, ready, 100, make_ref(), Core0),
+    {now, Core2} = erx_domain_core:restart(0, Two, running, 105, make_ref(), Core1),
+    Timer = make_ref(),
+    {{at, 110}, Core3} = erx_domain_core:restart(0, Two, ready, 109, Timer, Core2),
+    ?assertEqual(#{0 => 110}, erx_domain_core:held(Core3)),
+    {start, Core4} = erx_domain_core:held_start(0, Timer, 110, Core3),
+    ?assertEqual(#{}, erx_domain_core:held(Core4)),
+    {{at, 115}, _} = erx_domain_core:restart(0, Two, running, 111, make_ref(), Core4),
+    {now, _} = erx_domain_core:restart(0, Two, ready, 125, make_ref(), Core4),
+    {now, _} = erx_domain_core:restart(0, Two, ready, 110, make_ref(), Core2),
+    {never, _} = erx_domain_core:restart(1, Two#{restarts := 0}, ready, 100, make_ref(), Core0).
+
+%% Only the timer of a row's hold starts it, once its start is due: a stale one, of a
+%% hold another replaced, an early one, and a duplicate, once the hold has started,
+%% change nothing, and a start now ends the row's hold.
+held_start_takes_only_its_own_timer_test() ->
+    One = #{restarts => 1, period_s => 10},
+    {now, Core1} = erx_domain_core:restart(0, One, ready, 100, make_ref(), erx_domain_core:new(<<"erxos">>)),
+    {Old, New} = {make_ref(), make_ref()},
+    {{at, 110}, Core2} = erx_domain_core:restart(0, One, ready, 101, Old, Core1),
+    {{at, 110}, Core3} = erx_domain_core:restart(0, One, ready, 102, New, Core2),
+    ?assertEqual({stale, Core3}, erx_domain_core:held_start(0, Old, 110, Core3)),
+    ?assertEqual({stale, Core3}, erx_domain_core:held_start(1, New, 110, Core3)),
+    ?assertEqual({stale, Core3}, erx_domain_core:held_start(0, New, 109, Core3)),
+    {now, Started} = erx_domain_core:restart(0, One, ready, 111, make_ref(), Core3),
+    ?assertEqual(#{}, erx_domain_core:held(Started)),
+    {start, Core4} = erx_domain_core:held_start(0, New, 110, Core3),
+    ?assertEqual({stale, Core4}, erx_domain_core:held_start(0, New, 111, Core4)).
+
+%% A held start is counted from when it starts, however late its timer is delivered:
+%% held to 110 and started at 120, two restarts a period are those at 120 and 121.
+late_held_start_counts_from_its_start_test() ->
+    Two = #{restarts => 2, period_s => 10},
+    {now, Core1} = erx_domain_core:restart(0, Two, ready, 100, make_ref(), erx_domain_core:new(<<"erxos">>)),
+    {now, Core2} = erx_domain_core:restart(0, Two, ready, 105, make_ref(), Core1),
+    Timer = make_ref(),
+    {{at, 110}, Core3} = erx_domain_core:restart(0, Two, running, 107, Timer, Core2),
+    {start, Core4} = erx_domain_core:held_start(0, Timer, 120, Core3),
+    {now, Core5} = erx_domain_core:restart(0, Two, running, 121, make_ref(), Core4),
+    {{at, 130}, _} = erx_domain_core:restart(0, Two, running, 122, make_ref(), Core5).
+
+%% A held start keeps the timeouts that still count: a restart after a timeout at 100
+%% counts until a boot that reached ready ends, so a held start at 111 and its boot's
+%% timeout at 211 hold the row a period after that end, though 111 left the period.
+held_start_keeps_the_timeouts_test() ->
+    One = #{restarts => 1, period_s => 10},
+    {now, Core1} = erx_domain_core:restart(0, One, stopping, 100, make_ref(), erx_domain_core:new(<<"erxos">>)),
+    Timer = make_ref(),
+    {{at, 111}, Core2} = erx_domain_core:restart(0, One, running, 101, Timer, Core1),
+    {start, Core3} = erx_domain_core:held_start(0, Timer, 111, Core2),
+    {{at, 221}, _} = erx_domain_core:restart(0, One, stopping, 211, make_ref(), Core3),
+    {now, _} = erx_domain_core:restart(0, One, ready, 211, make_ref(), Core3).
 
 %% A row of boot timeouts past the intensity is held restart_period_s after its last
-%% end, at each end, until a boot that reached ready ends the row.
+%% end, at each end, until a boot that reached ready ends the row; the history keeps
+%% no more timeouts than the intensity's restarts.
 timeouts_past_the_intensity_are_held_test() ->
     Core0 = erx_domain_core:new(<<"erxos">>),
     Two = #{restarts => 2, period_s => 10},
-    {now, Core1} = erx_domain_core:restart(0, Two, stopping, 100, Core0),
-    {now, Core2} = erx_domain_core:restart(0, Two, stopping, 200, Core1),
-    {{at, 310}, Core3} = erx_domain_core:restart(0, Two, stopping, 300, Core2),
-    {{at, 410}, Core4} = erx_domain_core:restart(0, Two, stopping, 400, Core3),
-    {now, _} = erx_domain_core:restart(0, Two, ready, 500, Core4).
+    {now, Core1} = erx_domain_core:restart(0, Two, stopping, 100, make_ref(), Core0),
+    {now, Core2} = erx_domain_core:restart(0, Two, stopping, 200, make_ref(), Core1),
+    Held = fun(At, Core) ->
+                   Timer = make_ref(),
+                   {{at, Due}, Holding} = erx_domain_core:restart(0, Two, stopping, At, Timer, Core),
+                   ?assertEqual(At + 10, Due),
+                   {start, Started} = erx_domain_core:held_start(0, Timer, Due, Holding),
+                   Started
+           end,
+    Core4 = lists:foldl(Held, Core2, [300, 400, 500]),
+    ?assertEqual(Core4, Held(600, Core4)),
+    {now, _} = erx_domain_core:restart(0, Two, ready, 700, make_ref(), Core4).
 
 %% The answers to ends at the times and boots of Ends, in turn, from no restarts.
 answers(Intensity, Ends) ->
@@ -363,6 +416,54 @@ hung_row_held() ->
     Ended = erlang:monotonic_time(millisecond),
     ?assertEqual({configured, 11, 0}, next_call()),
     ?assert(erlang:monotonic_time(millisecond) - Ended >= 500).
+
+%% A held start the domain library refuses counts as a start that failed and is held
+%% again, paced, never given up (docs/design-recovery.md, "A domain is paced too"): a
+%% row allowed one restart a second whose second end is held, and whose held start the
+%% library refuses, starts once the refused start's period has passed.
+refused_held_start_held_again_test_() ->
+    {setup,
+     fun() ->
+             persistent_term:put({erx_domain_fake_lib, boot},
+                                 #{boot_timeout_s => 60,
+                                   domains => [#{row => 0, place => 0, name => <<"flaky">>, principal => 1,
+                                                 kind => service, restarts => 1, restart_period_s => 1, drives => []}]}),
+             ok = erx_domain_fake_lib:start_ns(),
+             Log = erx_domain_fake_lib:start_log(),
+             {ok, Service} = erx_domain_srv:start_link(#{lib => erx_domain_fake_lib, agent => erx_domain_fake_lib,
+                                                          exports => erx_domain_fake_lib,
+                                                          principals => ?PRINCIPALS}),
+             unlink(Service),
+             {Log, Service}
+     end,
+     fun(Started) ->
+             stop_service(Started),
+             persistent_term:erase({erx_domain_fake_lib, boot}),
+             persistent_term:erase({erx_domain_fake_lib, refuse_configured})
+     end,
+     {timeout, 30, fun refused_held_start_held_again/0}}.
+
+refused_held_start_held_again() ->
+    Started = fun() ->
+                      {configured, Id, 0} = next_call(),
+                      [{open_side, Id, 'flaky@erxos', _}, {export, Id, [send]}, {start, Id}] =
+                          [next_call() || _ <- lists:seq(1, 3)],
+                      Id
+              end,
+    Ended = fun(Id) ->
+                    erx_domain_srv ! {domain_ended, Id, {halt, 1}, #{}},
+                    [{close_side, Id, {domain_down, Id, _}}, {disconnect, _}, {retire, Id}] =
+                        [next_call() || _ <- lists:seq(1, 3)]
+            end,
+    First = Started(),
+    Ended(First),
+    Second = Started(),
+    persistent_term:put({erx_domain_fake_lib, refuse_configured}, 1),
+    Ended(Second),
+    ?assertMatch({configured, _, 0, elimit}, next_call()),
+    Refused = erlang:monotonic_time(millisecond),
+    _ = Started(),
+    ?assert(erlang:monotonic_time(millisecond) - Refused >= 500).
 
 %% A configured row allowed one restart in 600 s, whose first boot hangs and whose later
 %% boots report ready (erx_domain_fake_lib's slow): the timeout restarts it, and a boot
@@ -810,8 +911,8 @@ configured_restart() ->
     ?assertEqual({open_side, 10, 'b@erxos', 100}, next_call()),
     ?assertEqual({export, 10, [send]}, next_call()),
     ?assertEqual({start, 10}, next_call()),
-    %% Its second end within the minute is final: the next call the library
-    %% sees is a request's create, which takes the next id.
+    %% Its second end within the minute is held for the rest of the minute, so
+    %% the next call the library sees is a request's create, which takes the next id.
     erx_domain_srv ! {domain_ended, 10, {halt, 1}, #{}},
     ?assertMatch({close_side, 10, {domain_down, 10, _}}, next_call()),
     ?assertEqual({disconnect, 100}, next_call()),

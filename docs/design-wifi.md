@@ -2184,7 +2184,7 @@ so that there PT, PWE and `rand` are never terms.
 
 | What fails | What notices | What survives | Recovery |
 | --- | --- | --- | --- |
-| No card answers CMD5: power, pins or a missing chip | `attach` answers `no_card` | everything else | the WiFi domain logs one line naming the unknown facts and ends; the domain service's restarts bound the retries, then it stays down |
+| No card answers CMD5: power, pins or a missing chip | `attach` answers `no_card` | everything else | the WiFi domain logs one line naming the unknown facts and ends; the domain service's restart intensity paces the retries, then holds each next start until it is due |
 | A command times out or the card reports an error | the step's result | the attachment, until the client acts | the chip process ends, so the WiFi domain restarts and attaches afresh |
 | A CMD53 runs slowly, up to its one deadline, 1 s from its issue | the SDIO host's poll | EMMC2 and its line, which never wait on the SDIO host | none needed; a deadline is a device error |
 | The firmware fails its read-back, a bring-up wait runs out, or the firmware does not start or stops answering control | `erx_bwfm_boot`; the wait's bound; a 2.5 s control deadline | the storage and network domains | the WiFi domain restarts, reloading the firmware |

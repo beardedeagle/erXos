@@ -3638,7 +3638,7 @@ recovery from an overlay that no longer loads. `Domain` names a
 specification by the id of one of its domains or by the name they take,
 and the domain service resolves it under the facet's scope as it
 resolves a load, except that the specification need have no live
-domain, so one that refused start loads have left down can be reset;
+domain, so one that refused start loads keep failing can be reset;
 the scope decides by the specification's principal, never by the id or
 name alone. A reset is answered `{error, busy}` while a load into the
 target is in flight, and `{error, no_overlay}` for a domain no
@@ -3654,8 +3654,8 @@ never reused within a boot
 while a name passes to a later domain once its holder ends
 ([The host link](#the-host-link)), so a stop that comes late stops
 nothing. The specification's next domain boots its release as built;
-one that its restart intensity holds stays down until its held start is
-due, as after any other cause of its ends.
+one that its restart intensity holds starts when its held start is due,
+as after any other cause of its ends.
 `load -d DOMAIN -r` sends it ([One load, three routes](#one-load-three-routes)).
 
 **When `erx_code` ends.** Overlays live only in `erx_code`, so its
@@ -4276,7 +4276,7 @@ any 9P2000.L peer does.
 | A load the domain refuses | the code server's reply | the candidate overlay discarded | the reply lists what loaded and what failed |
 | A supervised domain's code server reports while no `erx_code` is registered | the domain service's `started` finds no process | nothing sent | the domain's boot ends at its boot timeout, and its specification restarts within its restart intensity |
 | `erx_code` sends to a domain whose connection's queue is busy | `erlang:send/3` answers `nosuspend` | the message dropped; nothing else changes, and every other target's load runs on | the load ends at its deadline with `{error, timeout}` and a log record, or, for a word of publication, the code server ends its domain at its own deadline |
-| A start load is refused, goes unanswered for 30 s, or answers `invalid` | the code server's own refusal, or the code server's deadline with no word of publication; otherwise the domain's boot timeout | the published overlay unchanged; the domain ended, counted against its specification's restart intensity, and left down once that is spent | a log record and the domain's death record naming the refusal, the log record also the specification and the overlay's revision; `load -d DOMAIN -r` resets the overlay, and the next domain boots its release |
+| A start load is refused, goes unanswered for 30 s, or answers `invalid` | the code server's own refusal, or the code server's deadline with no word of publication; otherwise the domain's boot timeout | the published overlay unchanged; the domain ended, counted against its specification's restart intensity, and held until its next start is due once that is spent | a log record and the domain's death record naming the refusal, the log record also the specification and the overlay's revision; `load -d DOMAIN -r` resets the overlay, and the next domain boots its release |
 | A load or a reset names a target that has a load in flight, or a load names a domain that has not reported ready, is not its target's current domain, or is closed | `erx_code`'s target state | nothing kept | `{error, busy}`; `load: NAME: busy`, and the sender sends it again |
 | A supervised domain loads a batch that `erx_code` does not publish: the load ended at its deadline or as `invalid`, or the word of publication was lost | the code server's deadline in step 4 | the published overlay unchanged; the domain ended by its code server, counted against its specification's restart intensity, and its next domain started from the published overlay | `{error, timeout}` or `{error, invalid}`, which for a supervised domain means nothing was published; the domain's end and reason in the log |
 | `erx_code` ends | its lifeline's `'DOWN'` at each code server that monitors it, and each code server's deadline for a load in flight | no overlay, store or history; every supervised domain that ran a published module ended and restarted on its release; a domain no specification restarts runs on | the facet's `{error, failed}`; one log record from the restarted `erx_code` that every overlay was dropped, and each domain's end in the log |

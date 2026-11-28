@@ -143,6 +143,7 @@ module AbiManifestFixture
     domain = "\0".b * 64
     span(domain, 0, 18, 4)
     integer(domain, 12, 2)
+    integer(domain, 40, 1)
     service = "\0".b * 24
     span(service, 0, 18, 4)
     integer(service, 8, 0xffffffff)
@@ -293,7 +294,7 @@ module AbiManifestFixture
     end
     rows = {
       principals: [valid.byteslice(HEADER, 80)],
-      domains: [name.('storage') + [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].pack('V14')],
+      domains: [name.('storage') + [0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0].pack('V14')],
       sessions: [[0xffffffff, *[0] * 9], [0] * 10].map { |fields| fields.pack('V10') },
       limits: [valid.byteslice(LIMITS_AT, 160)],
       runtime_limits: [valid.byteslice(RUNTIME_AT, 56)],

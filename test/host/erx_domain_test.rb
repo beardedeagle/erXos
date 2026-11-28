@@ -390,7 +390,13 @@ class ErxDomainTest < Minitest::Test
     Fault.new(name: 'a restart releasing at once', file: File.join(APPLICATION, 'erx_devices_pci_core.erl'),
               from: "    [release_held || lists:any(fun(\#{answered := D}) -> is_integer(D) end, Catalogues)].",
               to: "    [release_held || Catalogues =:= Catalogues].",
-              caught_by: 'a_restart_releases_at_its_start_only_once_a_report_was_answered_test')
+              caught_by: 'a_restart_releases_at_its_start_only_once_a_report_was_answered_test'),
+    # A refused start held again (docs/design-recovery.md, "A domain is paced too"): a start
+    # the library refuses that is only logged leaves its row down for good.
+    Fault.new(name: 'a refused start not held again', file: SERVICE,
+              from: '                    again(Entry, built, fun(Level, Then) ->',
+              to: '                    (fun(_, _, _, Refused) -> Refused end)(Entry, built, fun(Level, Then) ->',
+              caught_by: 'refused_held_start_held_again_test_')
   ].freeze
   
   def test_the_cases_catch_each_seeded_fault
