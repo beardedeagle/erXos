@@ -296,6 +296,10 @@ wait_limit(Accepted) -> erx_blk_request:issue_by(Accepted, ?WORST_MS).
 
 late(Accepted, Now) -> Now >= wait_limit(Accepted).
 
+%% A posted request's answer limit, from the contract's rule (erx_blk_request:answer_by/1):
+%% the moment from which, still incomplete, it fails the device.
+answer_limit(Accepted) -> erx_blk_request:answer_by(Accepted).
+
 %% The deadlines due at Now: a posted request past its answer bound fails the device;
 %% otherwise the held requests past their wait limit are answered deadline.
 tick(State, Now) ->
@@ -313,7 +317,7 @@ tick(State, Now) ->
 %% are a prefix.
 -spec due(#state{}, ms()) -> answer_bound | {[gen_server:from()], #state{}}.
 due(State = #state{pending = Pending, waiting = Waiting}, Now) ->
-    case lists:any(fun({_From, _Request, Accepted}) -> Now >= erx_blk_request:answer_by(Accepted) end,
+    case lists:any(fun({_From, _Request, Accepted}) -> Now >= answer_limit(Accepted) end,
                    maps:values(Pending)) of
         true ->
             answer_bound;
@@ -328,7 +332,7 @@ due(State = #state{pending = Pending, waiting = Waiting}, Now) ->
 %% holds none.
 -spec next_deadline(#state{}) -> ms() | infinity.
 next_deadline(#state{pending = Pending, waiting = Waiting}) ->
-    Posted = [erx_blk_request:answer_by(Accepted) || {_From, _Request, Accepted} <- maps:values(Pending)],
+    Posted = [answer_limit(Accepted) || {_From, _Request, Accepted} <- maps:values(Pending)],
     Held = case queue:peek(Waiting) of
                {value, {_From, _Op, Accepted}} -> [wait_limit(Accepted)];
                empty -> []

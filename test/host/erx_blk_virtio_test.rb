@@ -34,11 +34,11 @@ class ErxBlkVirtioTest < Minitest::Test
   Fault = Data.define(:name, :from, :to)
   FAULTS = [
     Fault.new(name: 'no answer deadline for a posted request',
-              from: '[erx_blk_request:answer_by(Accepted) || {_From, _Request, Accepted} <- maps:values(Pending)]',
+              from: '[answer_limit(Accepted) || {_From, _Request, Accepted} <- maps:values(Pending)]',
               to: '[]'),
     Fault.new(name: 'a posted request failed at its worst case, not the answer bound',
-              from: 'Now >= erx_blk_request:answer_by(Accepted) end',
-              to: 'Now >= Accepted + ?WORST_MS end'),
+              from: 'answer_limit(Accepted) -> erx_blk_request:answer_by(Accepted).',
+              to: 'answer_limit(Accepted) -> Accepted + ?WORST_MS.'),
     Fault.new(name: 'wait limit unchecked',
               from: 'fun({_From, _Op, Accepted}) -> late(Accepted, Now) end',
               to: 'fun({_From, _Op, Accepted}) -> late(Accepted, Now - 1000000) end'),

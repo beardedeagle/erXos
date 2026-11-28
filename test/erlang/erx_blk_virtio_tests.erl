@@ -59,7 +59,7 @@ held_request_is_answered_at_the_wait_limit_test_() ->
         ?assertEqual({error, {device, deadline}}, gen_server:call(Pid, flush, ?CALL_MS)),
         Waited = now_ms() - Started,
         ?assert(Waited >= ?SHORT_WAIT_LIMIT_MS),
-        ?assert(Waited < ?SHORT_ANSWER_MS),
+        ?assert(Waited < 2 * ?SHORT_WAIT_LIMIT_MS),
         ?assertMatch({ok, #{transport := virtio_mmio}}, gen_server:call(Pid, info, ?CALL_MS)),
         stop(Pid, Player)
     end}.

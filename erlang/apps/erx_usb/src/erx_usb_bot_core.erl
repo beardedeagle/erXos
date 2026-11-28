@@ -278,7 +278,7 @@ deadline(#{queue := Queue, op := Op, phase := Phase, until := Until}) ->
                  empty -> []
              end,
     Issued = case Op of
-                 #{entry := #{accepted := Accepted}} -> [erx_blk_request:answer_by(Accepted)];
+                 #{entry := #{accepted := Since}} -> [erx_blk_request:answer_by(Since)];
                  none -> []
              end,
     Attempt = case Op of
