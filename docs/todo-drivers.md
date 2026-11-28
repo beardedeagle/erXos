@@ -858,9 +858,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Low] pin control, research records: the surveys of other systems and the two clean-room facts records of
   2026-11-23 that [design-pinctrl.md](design-pinctrl.md#references) rests on are not in the tree; land them as
   research records and cite them from the design.
-* [Low] line groups (`erx_uart_sup:fresh/2`): a manifest binary whose line-interface service is not named `line`,
-  which the manifest check refuses but the root's reader does not, gives a line record with no grant and a badmatch
-  that stops `erx_uart`; refuse it with a stated reason.
 * [Medium] platform (Raspberry Pi 4), hardware watchdog on Fiasco: a board that runs unattended has no
   hardware watchdog behind a hang of Fiasco or of the root's watchdog thread, because the watchdog the
   firmware starts from `kernel_watchdog_timeout` needs a reload that only erXos's kernel makes

@@ -565,8 +565,9 @@ the_line_serves_its_trees_grants_test() ->
     end.
 
 %% The keeper's end ends its grants, and a read it held answers eio; the grants' end
-%% ends the keeper, so its group restarts both together.
-the_keeper_and_its_grants_end_together_test() ->
+%% ends the keeper, once it has lived its hold, so its group restarts both together.
+the_keeper_and_its_grants_end_together_test_() ->
+    {timeout, 15, fun() ->
     #{line := Line, grant := Grant} = First = line(),
     Grants = grants(First),
     Watch = monitor(process, Grants),
@@ -578,8 +579,9 @@ the_keeper_and_its_grants_end_together_test() ->
     #{line := Again} = Second = line(),
     Keeper = monitor(process, Again),
     exit(grants(Second), kill),
-    receive {'DOWN', Keeper, process, Again, {grants_ended, killed}} -> ok after 1000 -> erlang:error(keeper_kept) end,
-    exit(maps:get(grant, Second), kill).
+    receive {'DOWN', Keeper, process, Again, {grants_ended, killed}} -> ok after 5000 -> erlang:error(keeper_kept) end,
+    exit(maps:get(grant, Second), kill)
+    end}.
 
 %% Report ------------------------------------------------------------------
 
@@ -617,11 +619,14 @@ format_status_hides_the_message_the_log_and_the_reason_test() ->
         #{message => {erx_console_input, Secret}}))).
 
 %% The keeper's exit reason, which every report of its end quotes, names why and holds no
-%% term of the grants' reason. A driver's end does not end the keeper (above).
-the_keepers_exit_reason_holds_no_term_of_the_grants_test() ->
+%% term of the grants' reason, once it has lived its hold (uart_service_hold_ms). A
+%% driver's end does not end the keeper (above).
+the_keepers_exit_reason_holds_no_term_of_the_grants_test_() ->
+    {timeout, 15, fun() ->
     #{line := Line, grant := Grant} = Fixture = line(),
     Keeper = monitor(process, Line),
     ok = sys:terminate(grants(Fixture), {boom, <<"GRANTS-SECRET">>}),
     receive {'DOWN', Keeper, process, Line, Reason} -> ?assertEqual({grants_ended, boom}, Reason)
-    after 1000 -> erlang:error(keeper_kept) end,
-    exit(Grant, kill).
+    after 5000 -> erlang:error(keeper_kept) end,
+    exit(Grant, kill)
+    end}.

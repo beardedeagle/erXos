@@ -88,6 +88,11 @@ manifest grants `line` when that domain reports ready. A restart of the
 line ends those grants with the old set, and the domain service makes no
 new one until the grantee restarts.
 
+**The hold.** Once started, the line lives at least `uart_service_hold_ms`
+(abi/formats/uart.txt) whatever ends it, but its supervisor's stop: an end
+sooner, its grants' or a crash, waits out the rest in terminate/2, so its
+tree restarts at most once a hold (erx_uart_sup, "Restarts are paced").
+
 **The buffer** holds at most `line_rx_max` bytes. Input that would pass it
 marks the line broken: the buffer is dropped and every read answers `eio`
 until the next reset. Input that arrives while broken or during a reset is
@@ -99,7 +104,7 @@ dropped.
 -include("erx_fs_waits.hrl").
 
 -export([start_link/2]).
--export([init/1, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
 
 -export_type([request/0, start/0, power/0]).
 
@@ -125,7 +130,9 @@ dropped.
                notify :: none | fun((off | on) -> ok | {error, term()}),
                %% The tree's grants, linked: the end of either ends the other.
                grants :: pid(),
-               core :: erx_line_core:core()}).
+               core :: erx_line_core:core(),
+               %% When the line started, erlang:monotonic_time(), for its hold.
+               started :: integer()}).
 
 -doc """
 Starts a line whose driver Start starts and whose device's power line is Power, linked
@@ -142,6 +149,7 @@ start_link(Start, Power) when is_function(Start, 2) ->
 -doc false.
 init({Start, Power}) ->
     process_flag(trap_exit, true),
+    Started = erlang:monotonic_time(),
     {ok, Grants} = erx_fs_grants:start_link(erx_line_fs, self()),
     ok = erx_facet:serve(line, Grants),
     {Notify, Times} = case Power of
@@ -149,7 +157,17 @@ init({Start, Power}) ->
                           #{notify := Call, off := Off, on := On} -> {Call, #{off => Off, on => On}}
                       end,
     {Core, Actions} = erx_line_core:new(Times),
-    {ok, perform_all(Actions, #line{start = Start, notify = Notify, grants = Grants, core = Core})}.
+    {ok, perform_all(Actions, #line{start = Start, notify = Notify, grants = Grants, core = Core,
+                                       started = Started})}.
+
+%% A line that ends before it has lived its hold waits out the rest here, so a tree that
+%% ends at every start restarts once a hold (erx_uart_sup, "Restarts are paced"); its
+%% supervisor's stop ends it at once.
+-doc false.
+terminate(shutdown, _L) ->
+    ok;
+terminate(_Reason, #line{started = Started}) ->
+    erx_uart_sup:hold(Started).
 
 -doc false.
 handle_call(_Request, _From, L) ->

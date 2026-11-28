@@ -7,6 +7,13 @@
 -module(erx_uart_sup_tests).
 
 -include_lib("eunit/include/eunit.hrl").
+-include("generated/erx_abi.hrl").
+
+%% The services supervisor of the dynamic cases: erx_uart_sup's own flags and child specs,
+%% with the starts the case gives in place of the hardware's.
+-export([init/1, start_hostlink/0]).
+
+-define(HOLD, ?ERX_UART_SERVICE_HOLD_MS).
 
 uart(Path, Line) ->
     #{peripheral => pl011, path => Path, window => {physical, 16#9040000, 4096}, lines => [Line], clock => 24000000,
@@ -55,3 +62,87 @@ a_virtio_console_line_is_a_group_of_its_own_test() ->
     ?assertEqual([services], [Id || #{id := Id} <- Children]),
     {ok, {_, Served}} = erx_uart_sup:init({services, [Console]}),
     ?assertEqual([{line_tree, <<"/virtio_mmio@a000c00">>}], [Id || #{id := Id} <- Served]).
+
+%% --- Paced restarts (docs/design-recovery.md, "Restarts are paced") ----------------
+
+%% A line tree that ends at once at every start: its line's grants end as its driver
+%% starts, so the line stops. It lives its hold each time, so its starts are a hold apart,
+%% and the services supervisor, whose intensity the holds bound, keeps it and the host link
+%% beside it running past the restarts a fixed intensity of 3 allows.
+a_line_tree_crash_loop_leaves_the_host_link_test_() ->
+    {timeout, 30, fun line_tree_crash_loop/0}.
+
+line_tree_crash_loop() ->
+    process_flag(trap_exit, true),
+    Test = self(),
+    Hostlink = {hostlink, uart(<<"/pl011@9040000">>, 40)},
+    Line = {line, uart(<<"/pl011@9050000">>, 40)},
+    Ending = fun(L, _Flow) ->
+                     Test ! {line_started, erlang:monotonic_time(millisecond)},
+                     _ = spawn(fun() -> exit(maps:get(line, persistent_term:get({erx, serves})), kill) end),
+                     {ok, spawn_link(fun() -> receive after infinity -> L end end)}
+             end,
+    {ok, Sup} = services([Hostlink, Line], #{hostlink => {?MODULE, start_hostlink, []},
+                                              line => {erx_line, start_link, [Ending, none]}}),
+    Before = child(Sup, hostlink),
+    receive after 5 * ?HOLD + ?HOLD div 2 -> ok end,
+    ?assert(is_process_alive(Sup)),
+    ?assertEqual(Before, child(Sup, hostlink)),
+    Starts = starts([]),
+    ?assert(length(Starts) >= 4),
+    %% A start is called a little after the line's hold begins, so its gaps may fall short
+    %% of the hold by that much.
+    ?assert(lists:all(fun({A, B}) -> B - A >= ?HOLD - 5 end, lists:zip(lists:droplast(Starts), tl(Starts)))),
+    stop(Sup),
+    persistent_term:erase({erx, serves}).
+
+%% A line whose grant names no device row of its record, or names no rate and flow, or
+%% whose grants cannot be read, is left out with its reason logged, so its group starts
+%% the host link alone; a line with its grant is started fresh with its rate and flow.
+a_line_without_its_grant_is_left_out_test() ->
+    Spec = uart(<<"/pl011@9050000">>, 40),
+    Grant = fun(Device, Flow) -> {1, line, system, #{device => Device, rate => 115200, flow => Flow}} end,
+    ?assertEqual([], erx_uart_sup:fresh([Spec], {ok, #{grants => [Grant(9, <<"none">>)]}})),
+    ?assertEqual([], erx_uart_sup:fresh([Spec], {ok, #{grants => [Grant(0, <<"other">>)]}})),
+    ?assertEqual([], erx_uart_sup:fresh([Spec], {error, unreadable})),
+    ?assertEqual([Spec#{init => fresh, rate => 115200, flow => rts_cts}],
+                 erx_uart_sup:fresh([Spec], {ok, #{grants => [Grant(0, <<"rts_cts">>)]}})),
+    Hostlink = {hostlink, uart(<<"/pl011@9040000">>, 40)},
+    ?assertEqual([{40, [Hostlink]}], erx_uart_sup:groups([Hostlink])).
+
+%% The host link lives its hold even when it cannot run at all: on the host no build
+%% record exists and no PL011 answers, so it ends, but no sooner than its hold, and its
+%% start does not fail.
+the_host_link_lives_its_hold_test_() ->
+    {timeout, 10, fun() ->
+                          process_flag(trap_exit, true),
+                          Started = erlang:monotonic_time(millisecond),
+                          {ok, Pid} = erx_hostlink:start_link(uart(<<"/pl011@9040000">>, 40)),
+                          receive {'EXIT', Pid, _} -> ok after 5 * ?HOLD -> error(not_ended) end,
+                          ?assert(erlang:monotonic_time(millisecond) - Started >= ?HOLD)
+                  end}.
+
+%% Runs erx_uart_sup's services supervisor over Members, each child started by the start
+%% Starts gives for its role.
+services(Members, Starts) ->
+    {ok, {Flags, Children}} = erx_uart_sup:init({services, Members}),
+    Started = [Child#{start := maps:get(Role, Starts)} || {{Role, _}, Child} <- lists:zip(Members, Children)],
+    supervisor:start_link(?MODULE, {Flags, Started}).
+
+init({Flags, Children}) ->
+    {ok, {Flags, Children}}.
+
+start_hostlink() ->
+    {ok, spawn_link(fun() -> receive after infinity -> ok end end)}.
+
+child(Sup, Id) ->
+    hd([Pid || {I, Pid, _, _} <- supervisor:which_children(Sup), I =:= Id]).
+
+starts(Acc) ->
+    receive {line_started, At} -> starts([At | Acc]) after 0 -> lists:reverse(Acc) end.
+
+stop(Sup) ->
+    unlink(Sup),
+    exit(Sup, shutdown),
+    Ref = monitor(process, Sup),
+    receive {'DOWN', Ref, process, Sup, _} -> ok end.

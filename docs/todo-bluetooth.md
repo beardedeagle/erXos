@@ -217,16 +217,19 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   kind row has passes and gets no line (refuse a pair that is not a kind row); a serial device on a shared
   interrupt line never binds (no owner is started for it) and is not refused; no `boot_manifest_test.rb` case
   asserts the given `line virtio_mmio` record for a serial grant; the root's names still say `line_uart`.
-* [High] bluetooth, line groups couple the host link to the line tree at the limits
-  (`erlang/apps/erx_uart/src/erx_uart_sup.erl`): each level (top, group, services) allows 3 restarts in 60 s, so a
-  line tree's crash loop exhausts its `services` supervisor, whose restart restarts the host link and ends its
-  session, and then the group, `erx_uart_sup` and the permanent `erx_uart` stop and the machine resets; and a line
-  tree that fails to start (an `erx_pl011` refusal, an attach or open error, `erx_domain_lib:configured/0` failing,
-  or a root record `line_grants/1` does not find, which `fresh/2` takes as a bare badmatch) fails `erx_uart`'s start,
-  so the host link never comes up to debug it. Decide whether a line tree's failure may end the machine; if not,
-  let a line tree's give-up end only that line (a `temporary` child, or a significant child with `auto_shutdown`),
-  and fail a line's start with a stated reason that leaves the host link running. Every Raspberry Pi 4
-  development boot runs a line tree on UART0 beside the host link on UART3, in one group of line 153.
+* [Medium] bluetooth, line 153's owner is not held (`erlang/apps/erx/src/erx_irq_line.erl`, `start_owner/2`): the
+  host link and the line trees live their hold and their supervisor's intensity is derived from it
+  (`erx_uart_sup`), but a line group's owner that fails at every start exhausts the group's 3 restarts in 60 s,
+  then `erx_uart_sup`'s, which stops the permanent `erx_uart` and resets the machine. Hold the owner as a driver
+  (docs/design-recovery.md, "Restarts are paced") and derive the group's and the top's intensities from it.
+* [Medium] recovery, the hold has two copies (`erlang/apps/erx_uart/src/erx_uart_sup.erl` `hold/1` and `starts_within/1`,
+  `erlang/apps/erx_net/src/erx_net_driver.erl` `held_in/1` and `starts_within/1`): every held driver of
+  docs/design-recovery.md, "Restarts are paced", would copy them again; fold them into one module of `erx` taking the
+  hold, or state in the design why `erx_net`, usable outside erXos, keeps its own; `erx_net_driver`'s hold is a
+  define, not the `limit` row the design asks for.
+* [Low] system domain, `erx_domain_lib:configured/0` raises `badarg` when its NIF cannot allocate
+  (`otp/erts/emulator/nifs/erxos/erx_domain_lib_nif.c`, `configured_nif`) instead of answering `{error, enomem}`, so
+  `erx_uart_sup`'s one read of the line grants fails `erx_uart`'s start rather than leaving the line without its tree.
 * [Medium] bluetooth, `erx_pl011`'s start effects (`run/3`, `discard/2`): `program/1`'s step lists are tested, but no
   test runs the steps over the device stand-in (`test/erlang/stand_in/erx_device.erl`), so a drain that ignores `RXFE`
   or its bound, or a step sent to the wrong register, passes; trace `keep` against the sequence it replaced and the

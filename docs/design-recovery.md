@@ -617,13 +617,18 @@ cannot spend the display driver's intensity
 
 ### Console and UARTs
 
-A line's group restarts owner first (`erx_uart/src/erx_uart_sup.erl:64-80`)
-and its services are held as drivers are. These run in the system
-domain, whose end resets the machine; whether a line group past its
-supervisor's intensity can end the system domain's permanent application
-was not traced (unverified), and must not be possible: line noise is
-input from outside, and nothing it does may reset the machine. Bytes in
-flight at a line's restart are lost, never sent twice.
+A line's group restarts owner first (`erx_uart/src/erx_uart_sup.erl:87-103`),
+and its services, the host link and the line trees, are held as drivers
+are: each lives at least `uart_service_hold_ms`
+(`abi/formats/uart.txt`), and their supervisor's intensity is derived
+from the holds (`erx_uart_sup.erl:111-112`), so no service's failure
+ends it, its neighbour on the line or anything above. A UART line whose
+grant cannot be read is left out with a logged reason as the groups are
+made (`erx_uart_sup.erl:152-172`), so a configuration error leaves the
+host link running. These run in the system domain, whose end
+resets the machine, and line noise is input from outside: nothing it
+does may reset the machine. Bytes in flight at a line's restart are
+lost, never sent twice.
 
 ### PCIe
 

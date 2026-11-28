@@ -395,3 +395,6 @@ of its run) are in the full list as it stood before it was grouped,
   requests. Settled by host timings of a write-heavy load with a large batch and
   a fragmented file (erx_fat_load), and the board's per-request latency for a
   64-sector read against a 1-sector one (4.81 ms against 3.24 ms over USB).
+* [Low] erx_uart, a line tree in a crash loop (`erlang/apps/erx_uart/src/erx_line.erl`, `init/1`): each restart, once a
+  hold, calls `erx_facet:serve/2`, a `persistent_term:put/2` that makes every process scan for the old term's
+  literals; measure the cost of one put on the Pi 4 with the system domain's processes running.

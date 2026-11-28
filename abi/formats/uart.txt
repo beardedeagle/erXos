@@ -1,0 +1,13 @@
+# Copyright (c) 2026, Stanislav Sedov <stas@deglitch.com>
+# SPDX-License-Identifier: BSD-2-Clause
+# The bounds of the system domain's UART services (erx_uart, docs/design-recovery.md,
+# "Restarts are paced"), erXos's choice. Once its start has returned, a service on a line,
+# the host link (erx_hostlink) or a line tree (erx_line), lives at least
+# uart_service_hold_ms, whatever ends it but its supervisor's stop, so a service that
+# fails at once restarts at most once per hold, for ever. erx_uart_sup's supervisors count
+# restarts over uart_restart_window_s, and the services supervisor takes its intensity
+# from the hold (erx_uart_sup:starts_within/1), so holds alone never exhaust it. The hold
+# stays below the services' shutdown time, 2 s, so a service in its hold still ends
+# within its supervisor's stop.
+limit uart_service_hold_ms u32 1000
+limit uart_restart_window_s u32 60

@@ -26,7 +26,22 @@ group of its own with no owner, whose line tree starts erx_virtio_console.
 
 So an owner's end restarts exactly the services on its line, a new owner
 binds the line before any driver joins it, and one service's failure
-restarts no other. The UARTs are the root's device records of role
+restarts no other.
+
+**Restarts are paced** (docs/design-recovery.md, "Restarts are paced"). Once
+started, each service, the host link or a line tree, lives at least its
+hold, `uart_service_hold_ms` (abi/formats/uart.txt), whatever ends it but
+its supervisor's stop: a crash sooner waits out the rest in its
+terminate/2 (hold/1). The services supervisor takes its intensity from the
+holds, the starts every service can make within the restart window
+(starts_within/1), so a service that fails at every start restarts once a
+hold for ever and never ends the supervisor, the host link beside it or
+anything above. A UART line's grant is read once, as the groups are made
+(fresh/2): a grant that cannot be read, or that names no rate and flow,
+leaves the line with no tree, the reason logged, beside a running host
+link, and a tree's start reads nothing that could fail.
+
+The UARTs are the root's device records of role
 `hostlink` and `line` (erx_device_record): the root writes the host link's
 when the boot asks for the host link and the line's for the device the line
 grant's `device` names, a UART's physical record or a virtio console's given
@@ -34,10 +49,15 @@ one, at most one of each. A machine with neither starts no group.
 """.
 -behaviour(supervisor).
 
--export([start_link/0, groups/1, line_grants/1]).
+-export([start_link/0, groups/1, line_grants/1, fresh/2, hold/1]).
 -export([init/1]).
 
 -export_type([member/0]).
+
+-include("generated/erx_abi.hrl").
+
+%% The window every supervisor here counts restarts over, in seconds.
+-define(PERIOD_S, ?ERX_UART_RESTART_WINDOW_S).
 
 %% A device a group starts a service on: the host link's UART, or a line tree's
 %% UART or virtio console.
@@ -67,17 +87,41 @@ on(Line, Role, Members) ->
 init(top) ->
     case members() of
         {ok, Members} ->
-            {ok, {#{strategy => one_for_one, intensity => 3, period => 60},
+            {ok, {#{strategy => one_for_one, intensity => 3, period => ?PERIOD_S},
                   [group(Line, Group) || {Line, Group} <- groups(Members)]}};
         {error, Reason} ->
             {stop, Reason}
     end;
 init({group, Members}) ->
     Owners = erx_irq_line:owners([{erx_pl011, [Spec || {_Role, #{peripheral := pl011} = Spec} <- Members]}]),
-    {ok, {#{strategy => rest_for_one, intensity => 3, period => 60},
+    {ok, {#{strategy => rest_for_one, intensity => 3, period => ?PERIOD_S},
           [owner(Spec, Index) || {Spec, Index} <- Owners] ++ [services(Members)]}};
 init({services, Members}) ->
-    {ok, {#{strategy => one_for_one, intensity => 3, period => 60}, [service(Member) || Member <- Members]}}.
+    {ok, {#{strategy => one_for_one, intensity => length(Members) * starts_within(?PERIOD_S),
+            period => ?PERIOD_S},
+          [service(Member) || Member <- Members]}}.
+
+%% The most starts of one held service that a supervisor counting restarts over Period
+%% seconds can see, as an intensity such starts never exceed (erx_net_driver:starts_within/1
+%% derives the network links' the same way). OTP's supervisor keeps a restart while its
+%% whole second is within Period of the latest one's, so the restarts it counts at once
+%% span less than Period + 1 seconds; two starts of a service are a hold apart at the
+%% least, so at most ceil((Period + 1) s / hold) of them fit, and the supervisor gives up
+%% only at one more than its intensity.
+starts_within(Period) ->
+    ((Period + 1) * 1000 + ?ERX_UART_SERVICE_HOLD_MS - 1) div ?ERX_UART_SERVICE_HOLD_MS.
+
+-doc """
+Waits out the rest of the hold of a service started at Started, a time of
+`erlang:monotonic_time()`: what erx_hostlink's and erx_line's terminate/2 do on
+every end but their supervisor's stop, so each lives at least
+`uart_service_hold_ms` once started. The rest is rounded up to the millisecond, so
+a wait never ends short of the hold.
+""".
+-spec hold(integer()) -> ok.
+hold(Started) ->
+    Lived = erlang:convert_time_unit(erlang:monotonic_time() - Started, native, microsecond),
+    receive after max((?ERX_UART_SERVICE_HOLD_MS * 1000 - Lived + 999) div 1000, 0) -> ok end.
 
 %% The host link's record and the line's, a UART's or a virtio console's, each at most
 %% one.
@@ -86,29 +130,46 @@ members() ->
         {ok, Hostlink} ?= one(hostlink, pl011),
         {ok, Line} ?= one(line, pl011),
         {ok, Console} ?= one(line, virtio_mmio),
-        {ok, Grants} ?= configured_grants(Line),
-        {ok, [{hostlink, Spec} || Spec <- Hostlink] ++ [{line, fresh(Spec, Grants)} || Spec <- Line] ++
-             [{line, Spec} || Spec <- Console]}
+        {ok, [{hostlink, Spec} || Spec <- Hostlink] ++ [{line, Spec} || Spec <- fresh(Line) ++ Console]}
     end.
 
-%% The system manifest's line grants (line_grants/1), when the root wrote a UART's line
-%% record; a virtio console's grant states nothing its driver takes.
-configured_grants([]) ->
-    {ok, #{}};
-configured_grants(_Line) ->
-    maybe
-        {ok, Configured} ?= erx_domain_lib:configured(),
-        {ok, line_grants(Configured)}
-    end.
+%% The UART line records with their grants, which only they need: a virtio console's
+%% grant states nothing its driver takes.
+fresh([]) ->
+    [];
+fresh(Lines) ->
+    fresh(Lines, erx_domain_lib:configured()).
 
-%% A line record as erx_pl011 starts it fresh, with the rate and the flow of the grant
-%% whose device is the record's device row, the one row the root wrote the record for.
-fresh(#{index := Index} = Spec, Grants) ->
-    #{Index := #{rate := Rate, flow := Flow}} = Grants,
-    Spec#{init => fresh, rate => Rate, flow => flow(Flow)}.
+-doc """
+The UART line records Lines as erx_pl011 starts them fresh, each with the rate and the
+flow of the grant Configured, what erx_domain_lib:configured/0 answers, holds for the
+record's device row, the one row the root wrote the record for. A record whose grant
+Configured does not hold, or every record when Configured is a refusal, is left out
+with the reason logged: its line gets no tree, and the host link beside it runs. Pure
+but for the log.
+""".
+-spec fresh([erx_device_record:spec()], {ok, map()} | {error, term()}) -> [erx_device_record:spec()].
+fresh(Lines, Configured) ->
+    [Fresh || #{path := Path, index := Index} = Spec <- Lines,
+              Fresh <- case grant(Index, Configured) of
+                           {ok, Rate, Flow} ->
+                               [Spec#{init => fresh, rate => Rate, flow => Flow}];
+                           {error, Reason} ->
+                               logger:error("line ~ts has no tree: ~ts", [Path, Reason]),
+                               []
+                       end].
 
-flow(<<"none">>) -> none;
-flow(<<"rts_cts">>) -> rts_cts.
+%% The rate and the flow of the line grant of the device row Index among Configured's,
+%% or why there is none.
+grant(Index, {ok, Configured}) ->
+    case line_grants(Configured) of
+        #{Index := #{rate := Rate, flow := <<"none">>}} when is_integer(Rate), Rate > 0 -> {ok, Rate, none};
+        #{Index := #{rate := Rate, flow := <<"rts_cts">>}} when is_integer(Rate), Rate > 0 -> {ok, Rate, rts_cts};
+        #{Index := _} -> {error, io_lib:format("the line grant of device ~b names no rate and flow", [Index])};
+        #{} -> {error, io_lib:format("no line grant names device ~b", [Index])}
+    end;
+grant(_Index, {error, Reason}) ->
+    {error, ["the system manifest's grants cannot be read: ", atom_to_list(erx_report:reason_name(Reason))]}.
 
 -doc """
 The grants of Configured, what erx_domain_lib:configured/0 reads of the

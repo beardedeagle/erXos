@@ -412,7 +412,10 @@ starting its own driver, which joins the owner. So the host link's and
 the line trees' UARTs may share a line, a line has one binder whichever
 services drive it, an owner's end restarts exactly the services on its
 line, one service's end restarts no other, and a failure on one line
-restarts nothing on another. The manifest check refuses a console UART that shares a line
+restarts nothing on another. Each service lives at least its hold once
+started, and the services supervisor's intensity is derived from the
+holds, so no service's restarts end its group
+([design-recovery.md](design-recovery.md#console-and-uarts)). The manifest check refuses a console UART that shares a line
 with any other UART of the system domain (property 8 of
 [design-system.md](design-system.md#the-manifest)): the console would
 start a second owner of the line, whose bind would fail. On the

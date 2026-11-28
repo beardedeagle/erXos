@@ -15,7 +15,10 @@ hostlink pl011 ...`), after the line's owner when the line is shared, and it
 starts erx_pl011 on that record as the driver's owner, so only this process
 hands that line bytes to write. A machine whose manifest names no host link
 has no record, and no group starts it, as a machine without a disk has no
-block driver. Its supervisor restarts it after a crash, which ends the
+block driver. It lives at least its hold, `uart_service_hold_ms`
+(abi/formats/uart.txt), once started, a crash sooner waiting out the rest in
+terminate/2, and it traps exits, so its driver's end ends it the same way.
+Its supervisor restarts it after a crash, which ends the
 session and its facets, as a machine reset does for the host: the tool sees
 no reply to its calls, opens a new session with a hello, and reports the
 outcome of calls whose replies never arrived as unknown.
@@ -60,7 +63,7 @@ no facet: none takes them. A facet's own casts to the host arrive as
 """.
 
 -export([start_link/1, root/2, bounded_measure/1]).
--export([init/1, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
+-export([init/1, handle_continue/2, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
 
 -include("generated/erx_abi.hrl").
 
@@ -95,25 +98,45 @@ no facet: none takes them. A facet's own casts to the host arrive as
     %% Each executing worker's monitor and the call it answers, by its pid.
     workers = #{} :: #{pid() => {reference(), erx_hostlink_session:serial(), pos_integer()}},
     %% The current session's 9P bridge and its monitor.
-    files = none :: none | {pid(), reference()}
+    files = none :: none | {pid(), reference()},
+    %% When the process started, erlang:monotonic_time(), for its hold.
+    started :: integer()
 }).
 
 -spec start_link(erx_device_record:spec()) -> gen_server:start_ret().
 start_link(Spec) ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, Spec, []).
 
+%% The start only records the hold's start: the build identifier and the driver come in
+%% handle_continue/2, after the start has returned, so nothing makes the start fail
+%% and every failure is a running process's, held (erx_uart_sup, "Restarts are paced").
 -doc false.
 init(Spec) ->
-    case erx_build:id() of
-        {ok, Build} ->
-            {ok, Driver} = erx_pl011:start_link(Spec, self()),
-            Core = erx_hostlink_session:new(#{build => Build, versions => versions(),
-                                              measure => fun bounded_measure/1}),
-            {ok, perform(erx_hostlink_session:step({entropy, entropy()}, Core),
-                         #state{driver = Driver, core = Core})};
-        {error, Reason} ->
-            {stop, Reason}
+    process_flag(trap_exit, true),
+    {ok, {starting, Spec, erlang:monotonic_time()}, {continue, start}}.
+
+-doc false.
+handle_continue(start, {starting, Spec, Started} = Starting) ->
+    maybe
+        {ok, Build} ?= erx_build:id(),
+        {ok, Driver} ?= erx_pl011:start_link(Spec, self()),
+        Core = erx_hostlink_session:new(#{build => Build, versions => versions(),
+                                          measure => fun bounded_measure/1}),
+        {noreply, perform(erx_hostlink_session:step({entropy, entropy()}, Core),
+                          #state{driver = Driver, core = Core, started = Started})}
+    else
+        Refused -> {stop, {not_started, Refused}, Starting}
     end.
+
+%% A process that ends before it has lived its hold waits out the rest here; its
+%% supervisor's stop ends it at once.
+-doc false.
+terminate(shutdown, _State) ->
+    ok;
+terminate(_Reason, {starting, _Spec, Started}) ->
+    erx_uart_sup:hold(Started);
+terminate(_Reason, #state{started = Started}) ->
+    erx_uart_sup:hold(Started).
 
 -doc false.
 handle_call(_Request, _From, State) ->
@@ -154,6 +177,8 @@ handle_info({'DOWN', _Ref, process, Pid, _Reason}, #state{workers = Workers} = S
         error ->
             {noreply, step({facet_down, Pid}, State)}
     end;
+handle_info({'EXIT', Driver, Reason}, #state{driver = Driver} = State) ->
+    {stop, {driver_ended, erx_report:reason_name(Reason)}, State};
 handle_info(_Other, State) ->
     {noreply, State}.
 
