@@ -56,6 +56,19 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Medium] `erx_connections`: only the agent opens an `erx_lane` port over a connection's side, but no build check
   enforces it as `area-mappers` (tools/lib/erx/area_mappers.rb) does for `erx_area:map/4`; a side another process
   maps is not counted by the agent, which then answers unmapped while that mapping lives.
+* [Medium] domain service, `erlang/apps/erx_domain/src/erx_domain_srv.erl`: a stop of a domain
+  that has not reported ready has three near-copies (the boot-timeout handler, `stop_bonded/2`,
+  `stop_unready/2`) that differ in what they do with a refused stop: the boot-timeout handler
+  ignores it, so a request's create waits forever when the library refuses that stop. The stops
+  of `stop_request`, `system_side_ended` and `'EXIT'` leave the domain running, so a report that
+  arrives while that stop is under way is still served facets and reaches the mint core, and
+  once the end has begun a second stop is asked. One funnel, `stop_unreported(Id, Refusal,
+  State)`, that marks the domain stopping with a recorded reason and records or answers the
+  create's refusal, would make "a domain asked to stop never becomes ready" hold by construction
+  and let `unreported(stopping, _)` go.
+* [Low] domain service, `erx_domain_srv:ready/5`: a report that arrives after its domain's own
+  end answers a request's create ok even once the machine's end has begun; nothing is served, but
+  the answer should be ending.
 * [Medium] domain service, `erlang/apps/erx_domain/src/erx_domain_mints.erl` (`grant_limits/2`):
   a grant is told a files or an input grant by its service name alone (`files`, `inputs`), though names are
   unique only per server, so a files grant of one server named like another server's input service is minted and

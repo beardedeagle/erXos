@@ -1555,7 +1555,9 @@ settle(Id, #{waiting := Waiting} = State) ->
 create_error(none, Life, Info) -> {error, unreported(Life, Info)};
 create_error({error, _} = Refusal, _Life, _Info) -> Refusal.
 
-%% Stopping for its boot timeout, the domain timed out; otherwise it ended by itself.
+%% Stopping before it reported, the domain timed out; otherwise it ended by itself. One
+%% stopped for a report once the end had begun has its create's refusal set to ending
+%% (stop_unready/2), which create_error/3 answers instead.
 unreported(stopping, _Info) -> timeout;
 unreported(_Life, Info) -> {boot, Info}.
 

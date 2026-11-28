@@ -321,11 +321,14 @@ loses.
 """.
 -spec ready(pos_integer(), pid() | none, state()) -> {ready | ending, state()}.
 ready(Id, _Inspect, #{ending := true} = State) ->
-    {ending, update(Id, running, #{state => stopping}, State)};
+    {ending, stopping(Id, State)};
 ready(Id, Inspect, State) ->
     {ready, update(Id, running, #{state => ready, inspect => Inspect}, State)}.
 
--doc "Domain Id's boot timeout passed before its init reported ready, and it is being stopped.".
+-doc """
+Domain Id is being stopped before its init reported ready: its boot timeout
+passed, or its report came once the machine's end had begun (ready/3).
+""".
 -spec stopping(pos_integer(), state()) -> state().
 stopping(Id, State) ->
     update(Id, running, #{state => stopping}, State).
@@ -431,7 +434,9 @@ due(Counted, #{restarts := Restarts, period_s := PeriodS}, Now) ->
     end.
 
 %% How far an ended domain's boot got, from its life at its end: a stopping domain is
-%% one stopped at its boot timeout (stopping/2).
+%% one stopped before it reported ready (stopping/2), counted as timed out. One stopped
+%% for a report once the end had begun is never counted, since restart/6 answers
+%% ending first.
 reached(stopping) -> timed_out;
 reached(ready) -> ready;
 reached(Life) when Life =:= built; Life =:= running -> before_ready.
