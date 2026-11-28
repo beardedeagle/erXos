@@ -55,8 +55,9 @@ goes on with move Then. A step that raises a size over bytes it does not
 write, a setattr of a larger size or a write that starts past the block
 holding the size, first truncates the file to its old size, so an
 extension reads zeros whatever lay past the old size. A write past the
-largest file answers efbig. A write into an inline file and a size set on
-an inline file answer enotsup. An open or a file make with O_APPEND answers
+largest file answers efbig. A write or a size set on a Linux inline file
+converts it to blocks in its first write move, which writes its block 0
+("Directories"). An open or a file make with O_APPEND answers
 a handle that appends: each write through it starts at the size its first
 step reads ("Operations"). A make of a symlink is one change, its target
 inline; a make of a hard link to a node is one change that raises its
@@ -366,7 +367,9 @@ write_step(Node, Offset, Bytes, Raised) ->
 %% covers, at most ?WRITE_BLOCKS of them, merged, each slot checked. An
 %% append's offset 'end' is the size as this step reads it. A write that
 %% starts past the block holding the size truncates the file to its old
-%% size first.
+%% size first. An inline file's size lies in block 0, so a write into it
+%% covers block 0, which converts it (erx_f2fs_core:write/6), or truncates
+%% it first, which converts it in the same way.
 write(#{i_size := Size} = Inode, 'end', Bytes, Raised, Volume, Blocks) ->
     write(Inode, Size, Bytes, Raised, Volume, Blocks);
 write(_Inode, Offset, <<>>, _Raised, _Volume, _Blocks) ->
@@ -378,7 +381,6 @@ write(#{i_size := Size, footer := #{ino := Ino}} = Inode, Offset, Bytes0, Raised
     Last = (End - 1) div ?BLOCK_SIZE,
     maybe
         ok ?= readable(kind(Inode)),
-        ok ?= supported(not is_map_key(inline_data, Inode)),
         ok ?= fits(End, Inode),
         false ?= not Raised andalso First > Size div ?BLOCK_SIZE andalso
                      truncated(Inode, Size, {then, write_step(erx_f2fs_core:file_ref(Inode), Offset, Bytes0, true)},
@@ -395,9 +397,6 @@ write(#{i_size := Size, footer := #{ino := Ino}} = Inode, Offset, Bytes0, Raised
          max(Size, End), {ok, byte_size(Bytes), Offset}}
     end.
 
-supported(true) -> ok;
-supported(false) -> {reply, {error, enotsup}}.
-
 %% ok when a file of Inode's reaches End bytes, else efbig.
 fits(End, Inode) ->
     case End =< erx_f2fs_core:max_size(Inode) of
@@ -406,7 +405,10 @@ fits(End, Inode) ->
     end.
 
 %% ok when each of Range's slots passes the core's checks; a slot no node
-%% holds yet has its nodes made by the write (erx_f2fs_core:write/6).
+%% holds yet has its nodes made by the write (erx_f2fs_core:write/6). An
+%% inline file has no slot: the write that covers its block 0 converts it.
+mapped(_Volume, #{inline_data := _}, _Range, _Blocks) ->
+    ok;
 mapped(_Volume, _Inode, [], _Blocks) ->
     ok;
 mapped(Volume, Inode, [Block | Range], Blocks) ->
@@ -421,48 +423,47 @@ mapped(Volume, Inode, [Block | Range], Blocks) ->
 %% (docs/design-f2fs.md, "Operations"): its first sets the size and, when
 %% Size falls inside a block a slot holds, rewrites that block with zeros
 %% from Size on, as a write does; the steps after it free the slots and
-%% nodes past the size, at most 64 nodes a step. An inline file answers
-%% enotsup.
+%% nodes past the size, at most 64 nodes a step.
 truncated(#{footer := #{ino := Ino}} = Inode, Size, Next, Volume, Blocks) ->
     maybe
-        ok ?= supported(not is_map_key(inline_data, Inode)),
         {ok, First} ?= sized(Inode, Size, Volume, Blocks),
         {and_then, First, {steps, {prune, Ino, (Size + ?BLOCK_SIZE - 1) div ?BLOCK_SIZE}, Next}}
     end.
 
 %% A truncate's first move: the block holding Size rewritten with its bytes
 %% below Size and zeros past it, the size set exactly, when Size falls
-%% inside a block a slot holds; else a setattr of the size alone.
+%% inside a block a slot holds, and always for an inline file, whose size
+%% lies in block 0 and which that write converts to blocks
+%% (docs/design-f2fs.md, "Directories"); else a setattr of the size alone.
 sized(#{footer := #{ino := Ino}} = Inode, Size, Volume, Blocks) ->
     Block = Size div ?BLOCK_SIZE,
     Kept = Size rem ?BLOCK_SIZE,
-    Resized = {ok, {change, {setattr, Ino, #{size => Size}}, fun(ok) -> ok end}},
-    Slot = case Kept of
-               0 -> {ok, boundary};
-               _ -> erx_f2fs_core:slot(Volume, Inode, Block, Blocks)
+    Rewritten = fun() ->
+                        maybe
+                            {ok, Old} ?= old_block(Volume, Inode, Block, Blocks),
+                            Zeroed = <<(binary:part(Old, 0, Kept))/binary, 0:((?BLOCK_SIZE - Kept) * 8)>>,
+                            {ok, {write, Ino, [{Block, Zeroed}], {exactly, Size}, ok}}
+                        end
+                end,
+    Slot = case Inode of
+               #{inline_data := _} -> {ok, inline};
+               #{} when Kept =:= 0 -> {ok, boundary};
+               #{} -> erx_f2fs_core:slot(Volume, Inode, Block, Blocks)
            end,
     case Slot of
-        {ok, {_Nid, _Index, Address}} when Address =/= ?ERX_F2FS_NULL_ADDR ->
-            maybe
-                {ok, Old} ?= old_block(Volume, Inode, Block, Blocks),
-                Zeroed = <<(binary:part(Old, 0, Kept))/binary, 0:((?BLOCK_SIZE - Kept) * 8)>>,
-                {ok, {write, Ino, [{Block, Zeroed}], {exactly, Size}, ok}}
-            end;
-        {ok, _BoundaryOrHole} ->
-            Resized;
-        Other ->
-            Other
+        {ok, inline} -> Rewritten();
+        {ok, {_Nid, _Index, Address}} when Address =/= ?ERX_F2FS_NULL_ADDR -> Rewritten();
+        {ok, _BoundaryOrHole} -> {ok, {change, {setattr, Ino, #{size => Size}}, fun(ok) -> ok end}};
+        Other -> Other
     end.
 
 %% A setattr of Changes on Inode, reached through Via, checked by the rule
 %% erx_ramfs_core's setattrs follow too (erx_fs:setattr_permitted/5), then
 %% the times F2FS can hold; a size below the old one truncates the file, and
 %% one above it truncates the file to its old size and then raises it, so
-%% the bytes it adds read as zeros. A size of an inline file answers enotsup.
+%% the bytes it adds read as zeros.
 setattr(#{i_mode := Mode, i_size := Old, footer := #{ino := Ino}} = Inode, Changes, Via, Volume, Blocks) ->
     maybe
-        ok ?= supported(not (is_map(Changes) andalso is_map_key(size, Changes) andalso
-                             is_map_key(inline_data, Inode))),
         ok ?= refused(erx_fs:setattr_permitted(Changes, setattr_kind(kind(Inode)), Mode, Via,
                                                erx_f2fs_core:max_size(Inode))),
         ok ?= refused(times(Changes)),

@@ -226,7 +226,15 @@ class ErxF2fsVolumeTest < Minitest::Test
     Seed.new(fault: 'a checkpoint tick writing over a clean epoch', source: VOLUME,
              anchor: 'case committed(ticked(State)) of',
              replacement: 'case checkpoint(ticked(State)) of',
-             caught_by: 'an_idle_clean_volume_writes_nothing_test_')
+             caught_by: 'an_idle_clean_volume_writes_nothing_test_'),
+    Seed.new(fault: "an inline directory's i_dir_level kept at its conversion", source: CORE,
+             anchor: 'D#{i_dir_level := 0, i_size := ?BLOCK_SIZE, i_current_depth := 1}',
+             replacement: 'D#{i_size := ?BLOCK_SIZE, i_current_depth := 1}',
+             caught_by: 'an_inline_directory_converts_with_every_entry_in_its_hash_bucket_test_'),
+    Seed.new(fault: 'an inline file truncated in place, left inline', source: REQUEST,
+             anchor: '#{inline_data := _} -> {ok, inline};',
+             replacement: '#{inline_data := _} -> {ok, boundary};',
+             caught_by: 'inline_files_convert_to_blocks_at_their_first_change_test_')
   ].freeze
 
   def test_eunit_cases_pass

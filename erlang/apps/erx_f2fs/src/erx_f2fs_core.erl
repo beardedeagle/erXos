@@ -1150,14 +1150,25 @@ its path made; a block past the largest a file addresses fails {file,
 unmapped}, which the step that claimed the blocks refused first. A
 write that would take valid_block_count past the space the volume offers
 fails {space, full} (docs/design-f2fs.md, "The space a volume offers").
+An inline file converts to blocks in the write ("Directories"): Placed
+holds its block 0, which carries its bytes below the size, else the write
+fails {file, inline}.
 """.
 -spec write(state(), non_neg_integer(), [{non_neg_integer(), non_neg_integer()}],
             non_neg_integer() | {exactly, non_neg_integer()}, non_neg_integer(), blocks()) ->
           result(state()).
 write(State0, Ino, Placed, Size, Time, Blocks) ->
     run(fun() ->
+                Dirty = dirty_inode(State0, Ino, Blocks),
+                Addressed = case inode_of(Dirty, Ino) of
+                                #{inline_data := _} = Inline ->
+                                    require(lists:keymember(0, 1, Placed), {file, inline}),
+                                    addressed(Dirty, Ino, Inline);
+                                #{} ->
+                                    Dirty
+                            end,
                 State = lists:foldl(fun({Block, Address}, S) -> place_block(S, Ino, Block, Address, Blocks) end,
-                                    dirty_inode(State0, Ino, Blocks), Placed),
+                                    Addressed, Placed),
                 {inode, #{i_size := Old} = Inode} = maps:get(Ino, State#state.nodes),
                 Seconds = Time div 1000000000,
                 Nanos = Time rem 1000000000,
@@ -1255,10 +1266,11 @@ State with Change made at Time, in nanoseconds (docs/design-f2fs.md,
 "Directories" and "Operations"): {ok, {Answer, State1}}, Answer a create's
 {made, Nid, Inode}, a step's done or more, or ok. Every node it changes is
 dirty and every dentry block it changes dirty, written by the next
-checkpoint. It fails {refused, enospc} when the NAT has no free nid, the
-directory's hash levels no room for the name, the volume's space not the
-new blocks, or the orphan list no room for one more; {refused, enotsup}
-for an inline directory, which erXos does not yet convert; {refused,
+checkpoint. A Linux inline directory the change edits converts to a
+block directory first ("Directories"). It fails {refused, enospc} when
+the NAT has no free nid, the directory's hash levels no room for the
+name, the volume's space not the new blocks, a conversion's dentry block
+included, or the orphan list no room for one more; {refused,
 emlink} for an inode at the largest link count; {refused, enametoolong}
 for a symlink's target that leaves no zero byte in the inline area; and {orphan, links}
 for an orphan whose inode has a link.
@@ -1363,14 +1375,31 @@ entry(State, Dir, Name, Blocks) ->
         Entry -> Entry
     end.
 
-%% State with directory Dir dirty, refused when its entries are inline,
-%% which erXos does not yet convert to a dentry block.
+%% State with directory Dir dirty, a Linux inline directory converted to a
+%% block directory (docs/design-f2fs.md, "Directories"): at i_dir_level 0
+%% level 0 is one bucket of two blocks, so inline slot k, whatever its
+%% hash, becomes slot k of block 0 and keeps its readdir position. Block 0
+%% is then the one block in use: i_size one block and i_current_depth 1,
+%% as a new directory has.
 directory_to_change(State0, Dir, Blocks) ->
     State = dirty_inode(State0, Dir, Blocks),
     Inode = inode_of(State, Dir),
     require_directory(Inode),
-    require(not is_map_key(inline_dentries, Inode), {refused, enotsup}),
-    State.
+    case Inode of
+        #{inline_dentries := _} ->
+            #{bitmap := Bitmap, entries := Entries} = ok(erx_f2fs_codec:inline_dentries(Inode)),
+            Leveled = changed_inode(addressed(State, Dir, Inode), Dir,
+                                    fun(D) -> D#{i_dir_level := 0, i_size := ?BLOCK_SIZE, i_current_depth := 1} end),
+            Widened = #{bitmap => <<Bitmap/bitstring, 0:(?DENTRY_SLOTS - bit_size(Bitmap))>>, entries => Entries},
+            edit_area(Leveled, Dir, 0, fun(_Hole) -> Widened end, Blocks);
+        #{} ->
+            State
+    end.
+
+%% State with dirty inline inode Ino, Inode, given an address array of
+%% NULL_ADDR slots in place of its inline body (erx_f2fs_codec:addressed/2).
+addressed(#state{volume = #{superblock := Super}} = State, Ino, Inode) ->
+    put_node(State, Ino, {inode, erx_f2fs_codec:addressed(Super, Inode)}).
 
 inode_of(#state{nodes = Nodes}, Ino) ->
     {inode, Inode} = maps:get(Ino, Nodes),
@@ -1870,11 +1899,20 @@ released(State, Ino, Owner, Addresses, Blocks) ->
 
 -doc """
 The bytes regular file Inode holds at most: its address array's blocks
-and the spans of its five node trees ([F 53]); none for an inline file.
+and the spans of its five node trees ([F 53]). An inline file holds what
+the address array its first write converts it to holds: the inode's 923
+words less the extra attributes' and the inline xattr area's, which
+clearing INLINE_DATA leaves where they are ([F 48]).
 """.
 -spec max_size(erx_f2fs_codec:inode()) -> non_neg_integer().
-max_size(#{addresses := Addresses}) -> (length(Addresses) + lists:sum([span(D) || D <- ?TREE_DEPTHS])) * ?BLOCK_SIZE;
+max_size(#{addresses := Addresses}) -> blocks_size(length(Addresses));
+max_size(#{inline_data := _, i_extra_isize := ExtraSize, inline_xattr := Xattr}) ->
+    blocks_size(?ERX_F2FS_ADDRS_PER_INODE - (ExtraSize + byte_size(Xattr)) div 4);
 max_size(#{}) -> 0.
+
+%% The bytes a file of an address array of Slots slots and the five node
+%% trees addresses.
+blocks_size(Slots) -> (Slots + lists:sum([span(D) || D <- ?TREE_DEPTHS])) * ?BLOCK_SIZE.
 
 -doc """
 State with Node held by Grant (docs/design-f2fs.md, "The interface"):

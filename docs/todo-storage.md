@@ -920,9 +920,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   read-write, writes the mount checkpoint, checkpoints at each fsync, at unmount and every 30 s while anything is dirty, writes anywhere
   in a file, truncates and raises sizes, keeps holds and orphans, and creates regular files and
   directories, unlinks, removes directories, renames and sets attributes, appends through a handle
-  opened with O_APPEND, makes symlinks and hard links, each change adopted through the room rule. A
-  write or a size into an inline file answers `enotsup` until its package lands
-  ([design-f2fs.md](design-f2fs.md#operations)).
+  opened with O_APPEND, makes symlinks and hard links, each change adopted through the room rule, and
+  converts a Linux inline file or directory to blocks at its first change
+  ([design-f2fs.md](design-f2fs.md#directories)).
   The freed generations are not admitted against their share, and the bound of 2^32 epochs a mount
   admits is not kept ([design-f2fs.md](design-f2fs.md#inodes)). A step that finds the NAT out of
   free nids answers `enospc` even when freed nids wait for the next commit, rather than
@@ -935,8 +935,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   size already set; the nodes left past the size are freed by the next one, once the volume has
   room again. A pruning
   step bounds the nodes it frees but not the summary blocks of the segments their blocks lie in,
-  which it reads ([design-f2fs.md](design-f2fs.md#one-process-owns-a-volume)). A Linux inline directory is refused with
-  `enotsup`, not converted ([design-f2fs.md](design-f2fs.md#directories)). The walk does not apply the
+  which it reads ([design-f2fs.md](design-f2fs.md#one-process-owns-a-volume)). The walk does not apply the
   inode-checksum rule, which only replay needs.
 * [Medium] security, F2FS admits any node of its own volume (erx_f2fs_request, erx_f2fs_core):
   a node is its nid and generation, so a stale node never reaches the next file at its nid, but
@@ -954,8 +953,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   or a directory with fewer than two, has its count driven below them; a new inode takes its
   parent's uid and gid, which the design does not state. A change that leaves a Linux inline file or
   directory inline (rename, mode, link, unlink to an orphan) is checked only by the codec's and the
-  fuzz target's write-back round trips; a volume test over an inline fixture, and an inline image in
-  the oracle guest's set that fsck.f2fs checks after erXos rewrote it, are still to write; nor does
+  fuzz target's write-back round trips. The conversions of inline files and directories are tested
+  over inodes the volume tests plant on an erXos volume, not over a Linux-written image: an inline
+  image in the oracle guest's set that fsck.f2fs checks after erXos rewrote and converted it is still
+  to write; nor does
   a test drive a crafted i_links near 0xffffffff to emlink. Regression test still to write: a freed
   image inode in a NAT block the free nid scan has not reached, which only its pending mark keeps
   from a new inode until the commit

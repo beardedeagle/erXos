@@ -1045,15 +1045,145 @@ writes_read_back_across_checkpoints_test_() ->
 
 %% A write needs a node to hold each block's slot, and blocks of the file's
 %% own: one reaching a block no node holds, from it or from the block
-%% before, and one into inline data answer enotsup.
-a_write_makes_the_nodes_a_slot_needs_and_refuses_inline_data_test() ->
+%% before; one into inline data writes block 0, its bytes below the size
+%% merged with the write's, which converts the file.
+a_write_makes_the_nodes_a_slot_needs_and_converts_inline_data_test() ->
     {Ino, Block, File} = erx_f2fs_core_tests:fixture_unmapped_file(),
     ?assertMatch({move, {write, Ino, [{Block, _}], _, _}},
                  requested(writable(File), {write, {opened(writable(File), Ino, ?ERX_P9_O_RDWR), Block * ?BLOCK, <<"x">>}})),
     ?assertMatch({move, {write, Ino, [{_, _}, {Block, _}], _, _}},
                  requested(writable(File), {write, {opened(writable(File), Ino, ?ERX_P9_O_RDWR), Block * ?BLOCK - 1, <<"xy">>}})),
     {InlineIno, Inline} = erx_f2fs_core_tests:fixture_inline_file(),
-    ?assertEqual({error, enotsup}, requested(writable(Inline), {write, {opened(writable(Inline), InlineIno, ?ERX_P9_O_RDWR), 0, <<"x">>}})).
+    Block0 = <<"hexlo", 0:((?BLOCK - 5) * 8)>>,
+    ?assertMatch({move, {write, InlineIno, [{0, Block0}], 5, {ok, 1, 2}}},
+                 requested(writable(Inline), {write, {opened(writable(Inline), InlineIno, ?ERX_P9_O_RDWR), 2, <<"x">>}})).
+
+%% Linux's inline files, planted on an erXos volume, convert to blocks at
+%% their first content change (docs/design-f2fs.md, "Directories"): a write
+%% inside the inline bytes, one past block 0, a truncate and a raised size
+%% each leave the file's bytes as a block file holds them, block 0 its old
+%% bytes below the size and zeros after them, and a remount reads them back
+%% from the file's blocks, the inode inline no more.
+inline_files_convert_to_blocks_at_their_first_change_test_() ->
+    {timeout, 600,
+     fun() ->
+             Names = [<<"inside">>, <<"past">>, <<"cut">>, <<"raised">>],
+             {Base, Files} = made_on(fresh(), fun(Volume, Root) ->
+                                                      [element(1, file(Volume, Root, N)) || N <- Names]
+                                              end),
+             Hello = <<"hello, world">>,
+             Planted = crafted(Base, inline_files_patch([{F, Hello} || F <- Files])),
+             ?assert(lists:all(fun(F) -> is_map_key(inline_data, inode_on(Planted, F)) end, Files)),
+             ?assertEqual([{[N], Hello} || N <- lists:sort(Names)], paths_on(Planted)),
+             {After, _} = made_on(Planted, fun(Volume, Root) ->
+                                                   Open = fun(Name) ->
+                                                                  {ok, F, _} = erx_f2fs:walk(Root, Name, Volume),
+                                                                  {ok, H} = erx_f2fs:open(F, ?ERX_P9_O_RDWR, Volume),
+                                                                  {F, H}
+                                                          end,
+                                                   {_, Inside} = Open(<<"inside">>),
+                                                   {ok, 2, 7} = erx_f2fs:write(Inside, 7, <<"WO">>, Volume),
+                                                   {_, Past} = Open(<<"past">>),
+                                                   {ok, 1, 5000} = erx_f2fs:write(Past, 5000, <<"!">>, Volume),
+                                                   {Cut, _} = Open(<<"cut">>),
+                                                   ok = erx_f2fs:setattr({node, Cut}, #{size => 4}, Volume),
+                                                   {Raised, _} = Open(<<"raised">>),
+                                                   ok = erx_f2fs:setattr({node, Raised}, #{size => 20}, Volume)
+                                           end),
+             Expected = [{[<<"cut">>], <<"hell">>},
+                         {[<<"inside">>], <<"hello, WOrld">>},
+                         {[<<"past">>], <<Hello/binary, 0:((5000 - byte_size(Hello)) * 8), "!">>},
+                         {[<<"raised">>], <<Hello/binary, 0:64>>}],
+             ?assertEqual(Expected, paths_on(After)),
+             ?assert(lists:all(fun(F) -> is_map_key(addresses, inode_on(After, F)) end, Files))
+     end}.
+
+%% A Linux inline directory at i_dir_level 2, planted on an erXos volume
+%% with the entries erXos gave it, converts to a level-0 block directory
+%% at its first change (docs/design-f2fs.md, "Directories"): every entry
+%% keeps its position and is found in its hash's bucket, the new name
+%% among them. At level 2 some entry's level-0 bucket is not block 0's, so
+%% a conversion that kept the level would lose it.
+an_inline_directory_converts_with_every_entry_in_its_hash_bucket_test_() ->
+    {timeout, 600,
+     fun() ->
+             Names = [<<"n", D>> || D <- "01234567"],
+             ?assert(lists:any(fun(N) -> erx_f2fs_codec:dentry_hash(N) rem 4 =/= 0 end, Names)),
+             {Base, Dir} = made_on(fresh(), fun(Volume, Root) ->
+                                                    D = directory(Volume, Root, <<"d">>),
+                                                    _ = [file(Volume, D, N) || N <- Names],
+                                                    D
+                                            end),
+             Planted = crafted(Base, inline_directory_patch(Dir, 2)),
+             ?assertMatch(#{inline_dentries := _, i_dir_level := 2}, inode_on(Planted, Dir)),
+             Expected = [{[<<"d">>], directory} | [{[<<"d">>, N], <<>>} || N <- Names]],
+             ?assertEqual(Expected, paths_on(Planted)),
+             Positions = positions_on(Planted, Dir),
+             {After, _} = made_on(Planted, fun(Volume, Root) ->
+                                                   {ok, D, _} = erx_f2fs:walk(Root, <<"d">>, Volume),
+                                                   file(Volume, D, <<"new">>)
+                                           end),
+             ?assertEqual(lists:sort([{[<<"d">>, <<"new">>], <<>>} | Expected]), paths_on(After)),
+             ?assertMatch(#{i_dir_level := 0, i_size := ?BLOCK, addresses := _}, inode_on(After, Dir)),
+             ?assertEqual(Positions, lists:keydelete(<<"new">>, 1, positions_on(After, Dir)))
+     end}.
+
+%% A patch that rewrites each empty file of Contents, {Node, Bytes} each,
+%% as an inline file holding Bytes, as Linux writes a small file ([F 48]).
+inline_files_patch(Contents) ->
+    fun(Core, Read) ->
+            #{superblock := Super} = View = erx_f2fs_core:view(Core),
+            lists:foldl(fun({Node, Bytes}, Patched) ->
+                                Ino = nid(Node),
+                                Inode = Read(fun(Given) -> erx_f2fs_core:inode(View, Ino, Given) end),
+                                {ok, Inline} = erx_f2fs_codec:inline_data(Super, Inode#{i_size := byte_size(Bytes)},
+                                                                          Bytes),
+                                erx_f2fs_core:put_node(Patched, Ino, {inode, Inline})
+                        end, Core, Contents)
+    end.
+
+%% A patch that rewrites directory Node, which erXos made with one dentry
+%% block, as a Linux inline directory at i_dir_level Level holding the same
+%% entries at the same slots ([F 48], [F 59]): its block freed, INLINE_DENTRY
+%% set, and with it the 50 words of inline xattr area the flag reserves.
+inline_directory_patch(Node, Level) ->
+    Ino = nid(Node),
+    fun(Core, Read) ->
+            View = erx_f2fs_core:view(Core),
+            #{i_inline := Flags, i_extra_isize := Extra, i_blocks := Held} = Inode =
+                Read(fun(Given) -> erx_f2fs_core:inode(View, Ino, Given) end),
+            {Entries, done} = Read(fun(Given) -> erx_f2fs_core:readdir(View, Inode, 0, Given) end),
+            Freed = Read(fun(Given) ->
+                                 erx_f2fs_core:set_slot(erx_f2fs_core:put_node(Core, Ino, {inode, Inode}),
+                                                        Ino, 0, ?ERX_F2FS_NULL_ADDR, Given)
+                         end),
+            Bytes = 4 * (?ERX_F2FS_ADDRS_PER_INODE - ?ERX_F2FS_INLINE_XATTR_WORDS - 1) - Extra,
+            Slots = erx_f2fs_codec:dentry_slots(Bytes),
+            RecordsAt = Bytes - Slots * (?ERX_F2FS_DIR_ENTRY_SIZE + ?ERX_F2FS_NAME_SLOT_SIZE),
+            Area = erx_f2fs_codec_tests:dentry_area(Bytes, {(Slots + 7) div 8, RecordsAt,
+                                                            RecordsAt + ?ERX_F2FS_DIR_ENTRY_SIZE * Slots},
+                                                    [{At, Name, To, Hash} || #{position := At, name := Name, ino := To,
+                                                                               hash_code := Hash} <- Entries]),
+            Inline = (maps:remove(addresses, Inode))#{i_inline := Flags bor ?ERX_F2FS_INLINE_DENTRY,
+                                                      inline_dentries => Area,
+                                                      inline_xattr := <<0:(?ERX_F2FS_INLINE_XATTR_WORDS * 32)>>,
+                                                      i_dir_level := Level, i_blocks := Held - 1},
+            erx_f2fs_core:put_node(Freed, Ino, {inode, Inline})
+    end.
+
+%% Node's inode on Medium, as a mount reads it.
+inode_on({Partition, Blocks}, Node) ->
+    Image = image(Partition, Blocks),
+    {ok, Mounted} = mounted(Image),
+    {ok, Inode} = direct(Image, fun(B) -> erx_f2fs_core:inode(Mounted, nid(Node), B) end),
+    Inode.
+
+%% Directory Node's entries on Medium, {Name, Position} each, sorted.
+positions_on({Partition, Blocks} = Medium, Node) ->
+    Image = image(Partition, Blocks),
+    {ok, Mounted} = mounted(Image),
+    {ok, {Entries, done}} = direct(Image, fun(B) -> erx_f2fs_core:readdir(Mounted, inode_on(Medium, Node), 0, B) end),
+    lists:sort([{Name, At} || #{name := Name, position := At} <- Entries]).
 
 %% A write through a handle opened with O_APPEND lands at the file's end,
 %% whatever offset it names and whatever the medium held past the size, and
