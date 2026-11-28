@@ -357,8 +357,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   closes; it is a design change of "The root service". Cheaper: cap a task's parked faults at its started threads
   and stop a task past it. Also, a receive Fiasco refuses because it cannot allocate the root's reply space reads as
   no message, so the loop retries the same slot for ever at the service's priority until the watchdog ends it.
-* [Low] Fiasco backend, `tools/lib/erx/native_semaphore_race.rb`: the race runs under TCG at 4 CPUs only, as every
-  seed under `make check-native-seeds` does, and no gate runs it under HVF.
+* [Low] Fiasco backend, `tools/lib/erx/native_semaphore_race.rb`: the race runs at 4 CPUs under HVF only, as
+  `make check-native-seeds` runs it, and never under TCG.
 * [Medium] Fiasco backend, `test/fixtures/fiasco_park_driver.c`: the exhaustive model reads the core rather than
   the status mirror, so `parked` not mirrored and a slot epoch mirrored relaxed pass every mode. It has one waker in flight, and judges a lost wake only with
   no event or timeout left, so a stuck absorb with no work passes. A two-waker variant and a check of every

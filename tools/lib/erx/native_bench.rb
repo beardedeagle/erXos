@@ -26,7 +26,7 @@ module Erx
   # files (GUESTS), which times its native landing cells and prints a BENCH line for each
   # and one CLOCK line, which BenchMeasurement.boot judges, and the test task's program its
   # cells launch, if any. Each seeded build of a benchmark (Seed) must come back with the
-  # cell its fault fails.
+  # cell its fault fails, which test/integration/native_seeds_test.rb checks.
   module NativeBench
     MEMORY_MIB = 512
     # The image binds each thread its cells time to the CPU its placement names
@@ -403,9 +403,8 @@ module Erx
     end
 
     # A benchmark's native boot of the landing matrix (docs/design-bench.md, "The gates"):
-    # one boot of its image, recorded (BenchLanding), and one of each seeded build, whose
-    # lines show whether its fault was caught. The record is written before the seeded
-    # boots, so a failure there does not lose it.
+    # one boot of its image, recorded (BenchLanding). Its seeded builds boot under
+    # test/integration/native_seeds_test.rb (make check-native-seeds).
     class Landing
       def initialize(root:, runner: Runner.new(owner_root: root, log_dir: File.join(root, 'build/logs')),
                      run: Run.new(root: root, runner: runner))
@@ -416,19 +415,12 @@ module Erx
       # benchmark's native cells booted as boot (a BenchSuite::Boot) says: the record, the
       # run directory written (nil for a replayed boot), the refused lines' reasons, the
       # boot's timed_out (the guest's deadline's reason, or nil for a boot that ended
-      # done; one past QEMU's deadline raises), and the
-      # names of the seeds whose boots did not show their fault.
+      # done; one past QEMU's deadline raises).
       def call(benchmark, boot:, history:)
         asked = NativeBench.asked(benchmark, cpus: boot.cpus)
-        recorded = @landing.call(asked, boot: boot, memory_mib: MEMORY_MIB, pinned: PINNED, history: history) do |accel|
+        @landing.call(asked, boot: boot, memory_mib: MEMORY_MIB, pinned: PINNED, history: history) do |accel|
           @run.call(benchmark.name, accel: accel, cpus: boot.cpus)
         end
-        accel = boot.kind.delete_prefix('qemu-')
-        missed = NativeBench.guest(benchmark.name).seeds.reject do |seed|
-          seeded = @run.call(benchmark.name, accel: accel, cpus: boot.cpus, seed: seed)
-          seed.caught.call(NativeBench.cells(seeded, asked))
-        end
-        recorded.merge(seeds_missed: missed.map(&:name))
       end
     end
   end

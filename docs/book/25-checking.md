@@ -274,7 +274,10 @@ control run matters as much as the mutant: without it, a gate that
 always failed would pass the test.*
 
 `make check-native-seeds` does the same for the native threads,
-watchdog, task and interrupt suites. All of these seeds are **Built**.
+watchdog, task and interrupt suites, and for the benchmarks' guests:
+each seeded build of the native bench image and of Linux's guests
+must fail the cell its fault breaks. The bench suite's landing
+matrix boots only the unseeded images. All of these seeds are **Built**.
 
 One more seed guards the gates themselves. Gates find what they run
 from files in the tree (section 25.8), so deleting a fuzz target or a

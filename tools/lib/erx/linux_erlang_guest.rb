@@ -346,9 +346,6 @@ module Erx
         @export = export if export
       end
 
-      # The same guest with /init built with seeded's flags, on the same export.
-      def with_seed(seeded) = Guest.new(root: @root, runner: @runner, seeded: seeded, export: export)
-
       def system = 'linux'
       def boot = XdomainBench::BOOT
       def accelerators = %w[hvf]
@@ -404,10 +401,10 @@ module Erx
     end
 
     # Linux's Erlang guest's boot of the bench suite (docs/design-bench.md, "The gates"):
-    # one boot of benchmark's cells as boot (a BenchSuite::Boot), recorded as Linux's, and
-    # one of the seeded /init on the same export, whose cells show whether its fault was
-    # caught. Without the install export, or Linux's fetched pins, it boots nothing and
-    # answers why it did not run.
+    # one boot of benchmark's cells as boot (a BenchSuite::Boot), recorded as Linux's.
+    # The seeded /init boots under test/integration/linux_guest_seed_test.rb (make
+    # check-native-seeds). Without the install export, or Linux's fetched pins, it boots
+    # nothing and answers why it did not run.
     class Landing
       def initialize(root:, runner: Runner.new(owner_root: root, log_dir: File.join(root, 'build/logs')),
                      guest: Guest.new(root: root, runner: runner))
@@ -416,8 +413,8 @@ module Erx
         @guest = guest
       end
 
-      # The record, the run directory written (nil for a replayed boot), the refused lines'
-      # reasons and the seeds missed; or { not_run: } with the reason it did not boot.
+      # The record, the run directory written (nil for a replayed boot) and the refused
+      # lines' reasons; or { not_run: } with the reason it did not boot.
       def call(benchmark, boot:, history:)
         refusal = @guest.refusal
         return { not_run: refusal } if refusal
@@ -427,9 +424,7 @@ module Erx
                                                        load: QemuGate.method(:one_minute_load))
         written = (BenchRecord.write(recorded.record, history: history, erxos_root: @root, logs: recorded.logs) unless
                    recorded.record.run.replayed?)
-        seeded = @guest.with_seed([SEED]).call(benchmark, cells: nil, cpus: boot.cpus, accel: boot.kind.delete_prefix('qemu-'))
-        { record: recorded.record, written: written, refused: recorded.refused,
-          seeds_missed: LinuxErlangGuest.seed_caught?(seeded.cells) ? [] : ['echo cookie'] }
+        { record: recorded.record, written: written, refused: recorded.refused }
       end
     end
   end

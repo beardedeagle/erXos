@@ -35,8 +35,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   guest library of `test/guest/bench/` and the native bench guest `test/guest/native_bench/` with its runner
   `tools/lib/erx/native_bench.rb` exist: its root times `park-deadline`, the two wake handshakes and
   `trigger-take` on two executors of its group and prints their `BENCH` lines and the `CLOCK` line, and its
-  build with `ERX_BENCH_SEED_LOST_WAKE` skips one wake; the `bench` suite boots both, records the first and
-  fails its cell unless the second loses its wake; `bench/erx_wake_bench.erl` times `erlang-timer` in the
+  build with `ERX_BENCH_SEED_LOST_WAKE` skips one wake; the `bench` suite boots and records the first, and
+  `make check-native-seeds` fails unless the second loses its wake; `bench/erx_wake_bench.erl` times `erlang-timer` in the
   `xdomain` bench image. Still to build: the load cells, whose
   spinners are `native_task`'s program in new modes, which the landing matrix does not run yet.
 * [Medium] benchmarks, the landing run's record (`tools/lib/erx/native_bench.rb` `Landing`,
@@ -46,7 +46,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   and link flags; the environment's `host_os` is Ruby's build target, not the host's OS version; a boot without a
   valid `CLOCK` line records `clock: {}`; the record has no `boot-1.qemu.log`; a replayed boot's `reused_from`
   names the gate store's log, not the history run that recorded it. `Landing#call` and the suite's notes have no
-  test (a stub `Run` would cover the replay, the write before the seeded boot and the escaping), and the line fuzz
+  test (a stub `Run` would cover the replay and the escaping), and the line fuzz
   target does not reach `BenchMeasurement.boot`. The pair `[0, cpus - 1]` is stated in `NativeBench.asked` and in
   the guest's choice of executor CPU; `tools/lib/erx/bench.rb`'s load average is a third reader beside
   `QemuGate.one_minute_load`.
@@ -57,13 +57,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   phase. The root polls every 100 us on CPU 0 during `park-deadline`; a cross-CPU sample corrected below
   minus its uncertainty is clamped to 0 instead of making the cell unsupported; and that the root runs on
   CPU 0, which `same-cpu` and the pair assume, is unverified.
-* [Medium] benchmarks, a native boot's deadline and its seeded boots (`tools/lib/erx/native_bench.rb`
-  `Run#boot` and `Landing#call`): a native boot that reaches its QEMU deadline raises, so its benchmark's suite
-  cell is `failed` with no record, where the xdomain boot records its unreported cells `timed_out`; and a
-  seeded boot that fails after the landing's record is written raises out of `Landing#call`, so the suite's
-  notes say `failed` without the record's directory, which was written. A native boot at its deadline should
-  record `timed_out` as the xdomain boot does, and a failed seeded boot should keep the written record in its
-  outcome beside the failure.
+* [Medium] benchmarks, a native boot's deadline (`tools/lib/erx/native_bench.rb` `Run#boot`): a native boot
+  that reaches its QEMU deadline raises, so its benchmark's suite cell is `failed` with no record, where the
+  xdomain boot records its unreported cells `timed_out`. A native boot at its deadline should record
+  `timed_out` as the xdomain boot does.
 * [Medium] benchmarks, `blk` on QEMU's virt (`tools/lib/erx/blk_bench.rb` `Run#typed_boot`,
   [design-bench.md](design-bench.md#the-system-set)): the board and QEMU's `raspi4b` run `blk` as a system set,
   started by `erx_bench_boot` from the command line, but virt still types its two modules as byte lists and

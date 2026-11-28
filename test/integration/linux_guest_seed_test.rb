@@ -4,19 +4,28 @@
 
 require 'minitest/autorun'
 require 'tmpdir'
+require_relative '../../tools/lib/erx/bench_suite'
+require_relative '../../tools/lib/erx/linux_erlang_guest'
 require_relative '../../tools/lib/erx/linux_guest'
 require_relative '../../tools/lib/erx/runner'
 
-# Linux's guest's row of docs/design-bench.md's verification table: a one-CPU boot of the
+# The Linux guests' rows of docs/design-bench.md's verification table.
+#
+# Linux's guest: a one-CPU boot of the
 # guest gives measured cells through BenchMeasurement and a CLOCK line, and erx_peer_bench
 # built with the native bench root's seeded lost wake makes wake-same-cpu come back
 # failed with one lost wake, which only the binary in that initramfs can have produced.
 # The plain boot also ends long before /init's deadline, so /init woke on SIGCHLD. The
 # posix table's seeded faults that Linux can show (docs/design-bench.md, "Their tests")
 # each fail their cell in a one-CPU posix boot; the probe and CPU-count seeds need erXos.
-# Each boots QEMU under HVF and the seeded one waits out B's second of patience, so
-# `make check` excuses this file (STANDALONE_INTEGRATION_TESTS in tools/erx). Needs
-# ERX_CLANG, ERX_LLD and `tools/erx fetch --linux`; a missing one is a failure, not a skip.
+#
+# Linux's Erlang guest: its seeded /init, whose echo node runs with another cookie,
+# fails its cross-node cell beside a measured same-node one.
+#
+# Each boots QEMU under HVF and the seeded lost wake waits out B's second of patience,
+# so `make check` excuses this file (STANDALONE_INTEGRATION_TESTS in tools/erx) and
+# `make check-native-seeds` runs it. Needs ERX_CLANG, ERX_LLD, `tools/erx fetch --linux`
+# and the oracle's install export; a missing one is a failure, not a skip.
 class LinuxGuestSeedTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
 
@@ -58,6 +67,21 @@ class LinuxGuestSeedTest < Minitest::Test
     wake = cell(peer_boot('wake', seed.root_flags).first, 'wake-same-cpu')
     assert_equal 'failed', wake.status
     assert_equal 1, wake.counts.fetch('lost')
+  end
+
+  # Linux's Erlang guest with /init seeded (LinuxErlangGuest::SEED), booted as the bench
+  # suite boots it (BenchSuite::LINUX_ERLANG): the cross-node cell fails while the
+  # same-node one is measured, which shows the cell went to the other node.
+  def test_the_seeded_echo_cookie_fails_the_cross_node_cell
+    runner = Erx::Runner.new(owner_root: ROOT, log_dir: File.join(ROOT, 'build/logs'))
+    guest = Erx::LinuxErlangGuest::Guest.new(root: ROOT, runner: runner, seeded: [Erx::LinuxErlangGuest::SEED])
+    refusal = guest.refusal('landing')
+    flunk refusal if refusal
+    benchmark = Erx::BenchSuite.benchmark(Erx::BenchSuite::LINUX_ERLANG_BENCHMARK)
+    boot = Erx::BenchSuite::LINUX_ERLANG
+    booted = guest.call(benchmark, cells: nil, cpus: boot.cpus, accel: boot.kind.delete_prefix('qemu-'))
+    statuses = booted.cells.map { |kept| [kept.operation, kept.status] }
+    assert Erx::LinuxErlangGuest.seed_caught?(booted.cells), "the seeded echo cookie was not caught: #{statuses}"
   end
 
   # Each seed of the posix program and the operation whose cells it must fail: a close

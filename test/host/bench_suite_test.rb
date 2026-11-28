@@ -70,39 +70,21 @@ class BenchSuiteTest < Minitest::Test
       )] })
     end
   end
-  # A boot's suite cell is its cells' worst, each judged in the record's environment,
-  # and failed when its seeded run's fault went uncaught.
-  def test_a_boots_suite_cell_comes_from_its_record_and_its_seeded_run
-    assert_equal 'passed', Suite.boot_cell(wake_record(1, 'cross-cpu', 'unsupported'), benchmark: 'wake', seed_caught: true, refused: [])
+  # A boot's suite cell is its cells' worst, each judged in the record's environment.
+  def test_a_boots_suite_cell_comes_from_its_record
+    assert_equal 'passed', Suite.boot_cell(wake_record(1, 'cross-cpu', 'unsupported'), benchmark: 'wake', refused: [])
     # A refused line may have been a failure, so the boot is at best partial.
-    assert_equal 'partial', Suite.boot_cell(wake_record(1, 'cross-cpu', 'unsupported'), benchmark: 'wake', seed_caught: true,
+    assert_equal 'partial', Suite.boot_cell(wake_record(1, 'cross-cpu', 'unsupported'), benchmark: 'wake',
                                                                                      refused: ['BENCH line is long'])
-    assert_equal 'partial', Suite.boot_cell(wake_record(4, 'cross-cpu', 'unsupported'), benchmark: 'wake', seed_caught: true, refused: [])
-    assert_equal 'not_run', Suite.boot_cell(wake_record(4, 'cross-cpu', 'not_run'), benchmark: 'wake', seed_caught: true, refused: [])
-    assert_equal 'failed', Suite.boot_cell(wake_record(1, 'cross-cpu', 'unsupported'), benchmark: 'wake', seed_caught: false, refused: [])
+    assert_equal 'partial', Suite.boot_cell(wake_record(4, 'cross-cpu', 'unsupported'), benchmark: 'wake', refused: [])
+    assert_equal 'not_run', Suite.boot_cell(wake_record(4, 'cross-cpu', 'not_run'), benchmark: 'wake', refused: [])
     assert_equal 'not_run', Suite.boot_cell(wake_record(4, 'cross-cpu', 'failed'), benchmark: 'xdomain', refused: [])
   end
 
-  # A benchmark whose seeded run missed its fault fails its own cell, with a note naming
-  # the seed, and the others' cells stand.
-  def test_a_missed_seed_fails_only_its_benchmarks_cell_and_says_so
-    record = wake_record(1, 'cross-cpu', 'unsupported')
-    native = lambda do |declared, **|
-      { record: record, written: nil, refused: [], seeds_missed: declared.name == 'wake' ? ['lost wake'] : [] }
-    end
-    xdomain = ->(*, **) { { record: record, written: nil, refused: [] } }
-    answer = Suite.run(Struct.new(:root).new('/nonexistent'), history: '/nonexistent', native: native, xdomain: xdomain,
-                                                                                         linux_erlang: NOT_RUN)
-    assert_equal 'failed', answer.fetch(:cells).fetch('hvf-4cpu-native-wake')
-    assert_equal 'not_run', answer.fetch(:cells).fetch('hvf-4cpu-native-nullcall')
-    assert_equal 'passed', answer.fetch(:cells).fetch('hvf-4cpu-xdomain-wake')
-    assert_includes answer.fetch(:notes), 'bench: native: wake: the seeded lost wake was not caught'
-  end
-
-  # Linux's Erlang guest's cell is not run, never passed, without the install export; its
-  # missed seed fails it; and a boot that measured its cells with the seed caught passes.
-  def test_the_linux_erlang_cell_is_not_run_without_the_export_and_failed_by_a_missed_seed
-    stub = ->(*, **) { { record: wake_record(1, 'cross-cpu', 'unsupported'), written: nil, refused: [], seeds_missed: [] } }
+  # Linux's Erlang guest's cell is not run, never passed, without the install export, and
+  # a boot that measured its cells passes.
+  def test_the_linux_erlang_cell_is_not_run_without_the_export_and_passed_by_a_measured_boot
+    stub = ->(*, **) { { record: wake_record(1, 'cross-cpu', 'unsupported'), written: nil, refused: [] } }
     ran = lambda do |linux|
       answer = Suite.run(Struct.new(:root).new('/nonexistent'), history: '/nonexistent', native: stub, xdomain: stub,
                                                                   linux_erlang: linux)
@@ -114,17 +96,13 @@ class BenchSuiteTest < Minitest::Test
     measured = wake_record(1, 'cross-cpu', 'unsupported').then do |kept|
       kept.with(boots: kept.boots.map { |boot| boot.with(cells: boot.cells.map { |cell| cell.with(benchmark: 'xdomain') }) })
     end
-    missed = lambda do |declared, boot:, history:|
+    booted = lambda do |declared, boot:, history:|
       raise 'the Linux guest runs xdomain at one CPU' unless
         declared.name == 'xdomain' && boot.cpus == 1 && history == '/nonexistent'
 
-      { record: measured, written: nil, refused: [], seeds_missed: ['echo cookie'] }
+      { record: measured, written: nil, refused: [] }
     end
-    cell, notes = ran.call(missed)
-    assert_equal 'failed', cell
-    assert_includes notes, "bench: linux's Erlang guest: the seeded echo cookie was not caught"
-    caught = ->(declared, **kept) { missed.call(declared, **kept).merge(seeds_missed: []) }
-    assert_equal 'passed', ran.call(caught).first
+    assert_equal 'passed', ran.call(booted).first
   end
 
   # A benchmark whose landing raises is a failed cell with its message as a note, and the
@@ -134,7 +112,7 @@ class BenchSuiteTest < Minitest::Test
     landing = lambda do |declared, **|
       raise Erx::Error, "the guest says \"erx: bench: no task FAILED\"\e[2J" if declared.name == 'nullcall'
 
-      { record: record, written: nil, refused: [], seeds_missed: [] }
+      { record: record, written: nil, refused: [] }
     end
     xdomain = ->(*, **) { { record: record, written: nil, refused: [] } }
     answer = Suite.run(Struct.new(:root).new('/nonexistent'), history: '/nonexistent', native: landing, xdomain: xdomain,
@@ -182,7 +160,7 @@ class BenchSuiteTest < Minitest::Test
         run: Erx::BenchRecord::Run.new(date: Time.at(0).utc, started_by: 'landing', load: nil, host_cpus: nil, reused_from: nil, details: {}),
         boots: [Erx::BenchRecord::Boot.new(position: 1, clock: {}, cells: [cell], details: {})]
       )
-      { record: record, written: File.join(history, 'native'), refused: [], seeds_missed: [], timed_out: nil }
+      { record: record, written: File.join(history, 'native'), refused: [], timed_out: nil }
     end
   end
 

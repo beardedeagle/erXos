@@ -767,7 +767,9 @@ for what counts as evidence.
   file it awaits appears.
 * **Seeds** (`make check-native-seeds`, `make check-qemu-mutant`). Each
   seeded failure of the native threads, watchdog, task and interrupt suites must
-  make its suite fail. A failure seeded into a copy of the Fiasco backend
+  make its suite fail, and each seeded build of a benchmark's guest (erXos's
+  native bench image, Linux's guests) must fail its cell; the Linux guests
+  need `tools/erx fetch --linux` and the oracle's install export. A failure seeded into a copy of the Fiasco backend
   must make the QEMU gate fail, while an unmutated copy passes.
 * **Stack proof** (`make check-stack-proof`, part of `make check`). The
   worst-case stack depth of the C17 cores is computed from their call

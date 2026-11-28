@@ -5,6 +5,7 @@
 require 'fileutils'
 require 'minitest/autorun'
 require 'tmpdir'
+require_relative '../../tools/lib/erx/bench_suite'
 require_relative '../../tools/lib/erx/native_console_ring'
 require_relative '../../tools/lib/erx/native_irq'
 require_relative '../../tools/lib/erx/native_kernel_trap'
@@ -16,10 +17,12 @@ require_relative '../fixtures/generated_tree'
 
 # The threads, watchdog, task and interrupt suites' seeded failures (docs/design-fiasco.md,
 # "Verification"): each seed breaks one thing in a copy of the sources, and the suite's
-# run under TCG must say so, naming the case. A seed that makes no difference means its
-# case does not run the code it claims to. Each boots QEMU and those that lose a wake
-# wait out the guest's patience, so `make check` excuses this file
-# (STANDALONE_INTEGRATION_TESTS in tools/erx) and `make check-native-seeds` runs it.
+# run under HVF must say so, naming the case. A seed that makes no difference means its
+# case does not run the code it claims to. The native bench guests' seeded builds
+# (docs/design-bench.md, "Verification") boot here too, each of whose cells must show its
+# fault. Each boots QEMU and those that lose a wake wait out the guest's patience, so
+# `make check` excuses this file (STANDALONE_INTEGRATION_TESTS in tools/erx) and
+# `make check-native-seeds` runs it.
 # Needs ERX_CLANG, ERX_LLD and a built kernel; a missing tool is a failure, not a skip.
 class NativeSeedsTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
@@ -139,6 +142,23 @@ class NativeSeedsTest < Minitest::Test
     serial = File.binread(Erx::NativeConsoleRing::Run.new(root: ROOT).call(build: true))
     assert_equal({ trap_dumps: 0, stops: 1 },
                  { trap_dumps: serial.scan('EXCEPTION:').size, stops: serial.scan('erx: kernel stop: kernel trap').size })
+  end
+
+  # Each native bench guest's seeded build (Erx::NativeBench::GUESTS), booted as the
+  # native landing boot is (BenchSuite::BOOTS); its seed's own lambda judges the cells. One
+  # test method per seed, named for its benchmark and seed: test_the_wake_bench_seed_lost_wake
+  # and so on.
+  Erx::NativeBench::GUESTS.each do |benchmark, guest|
+    guest.seeds.each do |seed|
+      define_method("test_the_#{benchmark}_bench_seed_#{seed.name.tr(' ', '_')}") do
+        boot = Erx::BenchSuite::BOOTS.fetch('native')
+        cpus = boot.cpus
+        seeded = Erx::NativeBench::Run.new(root: ROOT).call(benchmark, accel: boot.kind.delete_prefix('qemu-'), cpus: cpus,
+                                                                       seed: seed)
+        asked = Erx::NativeBench.asked(Erx::BenchSuite.benchmark(benchmark), cpus: cpus)
+        assert seed.caught.call(Erx::NativeBench.cells(seeded, asked)), "the seeded #{seed.name} was not caught"
+      end
+    end
   end
 
   SEEDS.each do |name, seed|

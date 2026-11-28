@@ -149,6 +149,7 @@ the first time.
   fail on the unfixed tree, then pass.
 * A check that guards something subtle gets a seeded fault: plant it and
   confirm the check fails. `make check-native-seeds` and `make
-  check-qemu-mutant` do this for the native suites and the QEMU gate.
+  check-qemu-mutant` do this for the native suites, the benchmarks'
+  guests and the QEMU gate.
 * Where code does not touch hardware, it also builds for the host, so its
   unit tests, fuzz targets and sanitizers run there.

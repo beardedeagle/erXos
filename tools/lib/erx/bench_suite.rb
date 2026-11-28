@@ -173,12 +173,8 @@ module Erx
 
     # The suite cell of one boot's benchmark from its record: the worst of that
     # benchmark's cells, each judged in the record's environment, at best partial when a
-    # line of the boot was refused, since what it said is unknown, and failed when the
-    # boot's seeded run did not show its fault. A boot with no seeded run passes nothing
-    # for seed_caught.
-    def boot_cell(record, benchmark:, refused:, seed_caught: true)
-      return 'failed' unless seed_caught
-
+    # line of the boot was refused, since what it said is unknown.
+    def boot_cell(record, benchmark:, refused:)
       judged = record.boot.cells.select { |cell| cell.benchmark == benchmark }
                      .map { |cell| [cell.status, expected_unsupported?(cell.conditions, record.environment)] }
       suite_cell(judged + (refused.empty? ? [] : [['rejected', false]]))
@@ -190,11 +186,10 @@ module Erx
     Landed = Data.define(:label, :cells, :outcome)
 
     # The suite's run, one landing after another, each recorded in history: every
-    # benchmark's native boot and its seeded runs (native, a NativeBench::Landing), then
-    # the xdomain boot's cells of every benchmark it runs (xdomain, an
-    # XdomainBench::Landing), then Linux's Erlang guest's boot of the xdomain benchmark
-    # and its seeded run (linux_erlang, a LinuxErlangGuest::Landing), not run without the
-    # oracle's install export. Each landing is given, for a test, or made for context's
+    # benchmark's native boot (native, a NativeBench::Landing), then the xdomain boot's
+    # cells of every benchmark it runs (xdomain, an XdomainBench::Landing), then Linux's
+    # Erlang guest's boot of the xdomain benchmark (linux_erlang, a
+    # LinuxErlangGuest::Landing), not run without the oracle's install export. Each landing is given, for a test, or made for context's
     # tree, except Linux's, which the suite's file makes (LinuxErlangGuest loads the peer
     # benchmark, which loads this module). A landing that fails is a failed cell for each of its benchmarks, so the
     # others' cells stand; an xdomain boot that ends at a QEMU deadline is recorded with
@@ -234,14 +229,13 @@ module Erx
     end
     private_class_method :boot_cells, :outcome
 
-    # benchmark's suite cell from its landing's outcome. A landing without seeded runs
-    # has no seeds_missed.
+    # benchmark's suite cell from its landing's outcome.
     def outcome_cell(outcome, benchmark:)
       case outcome
       in { error: String } then 'failed'
       in { not_run: String } then 'not_run'
       in { record:, refused: }
-        boot_cell(record, benchmark: benchmark, refused: refused, seed_caught: outcome.fetch(:seeds_missed, []).empty?)
+        boot_cell(record, benchmark: benchmark, refused: refused)
       end
     end
     private_class_method :outcome_cell
@@ -258,8 +252,7 @@ module Erx
                 kept = written ? "recorded #{written}" : "replayed the stored log #{record.run.reused_from}, no record added"
                 cells = record.boot.cells.reject { |cell| cell.status == 'measured' }
                               .map { |cell| "#{cell.operation} #{cell.conditions.placement}: #{cell.status} (#{cell.reason})" }
-                [kept, *outcome.fetch(:seeds_missed, []).map { |missed| "the seeded #{missed} was not caught" },
-                 *[outcome[:timed_out]].compact, *cells, *refused.map { |reason| "refused: #{reason}" }]
+                [kept, *[outcome[:timed_out]].compact, *cells, *refused.map { |reason| "refused: #{reason}" }]
               end
       notes.map { |note| "bench: #{label}: #{LineEscape.escape(note)}" }
     end

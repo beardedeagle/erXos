@@ -86,9 +86,12 @@ check-qemu-mutant:
 check-openssl:
 	$(RUBY) test/integration/libcrypto_build_test.rb
 
-# Each seeded failure of the threads, watchdog, task and interrupt suites, seen to fail.
+# Each seeded failure of the threads, watchdog, task and interrupt suites and of the
+# benchmarks' guests, erXos's and Linux's, seen to fail. Needs a built kernel, and for
+# Linux's guests `tools/erx fetch --linux` and the oracle's install export.
 check-native-seeds:
 	$(RUBY) test/integration/native_seeds_test.rb
+	$(RUBY) test/integration/linux_guest_seed_test.rb
 
 # ERTS's imports against sys/erxos/imports.txt, on the built hosted runtime. It
 # fails when the runtime is not built or is older than the tree.
