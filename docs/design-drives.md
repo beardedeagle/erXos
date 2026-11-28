@@ -324,7 +324,10 @@ drive.
   parsed in the media domain, which holds no device; a program handed
   the raw sectors parses them in its own process. The table runs in the medium's reader, each
   volume's probe and format in its own volume process, both under a
-  memory bound, in Erlang; the
+  memory bound that ends the process alone, and which a FAT volume's
+  batch, its table and every request but a listing stay below by
+  construction, so what a client writes never meets it
+  ([Time and memory](#time-and-memory)), in Erlang; the
   medium's supervisor and the volume processes are temporary children,
   so no failure of theirs is counted against any restart intensity, and
   the drive process, which touches no byte of the medium, is the only
@@ -1274,46 +1277,113 @@ Two things finish volumes:
   one a purge of a module whose literals it references gives it, which
   its next collection drops (`erl_gc.c:1197-1228`).
 
-  A request adds the run it reads, which the window caps at 64 KiB and
-  the walk or read that asked for it drops when it returns
-  (`erx_fat_alloc:run_entry/4`), and at most one copy of that run, made
-  only where the batch's view lays an entry over it
-  (`erx_fat_alloc:view/1`). Its garbage lasts until the next collection,
-  which ERTS starts once the binaries live at the last collection and
-  those made since pass the process's binary heap size
-  (`erl_gc.h:131-134`, `erl_gc.c:3288`). The sizes of the young block
-  and of that binary heap follow from the collections before, not from
-  what the volume holds alone: the young block shrinks only below a
-  quarter in use and grows above three quarters (`erl_gc.c:2062-2097`),
-  and the binary heap grows while the binaries live at a collection pass
-  three quarters of it (`erl_gc.c:2915-2959`). The FAT load test runs
-  its short load with the bound at three quarters of
-  `media_volume_bytes`, so that load's peak, which reaches none of the
-  budgets below in full, fits a quarter below the bound.
+  What a collection counts for what a process holds live follows from
+  those rules, and `erx_media_medium:memory_costs/0` states it once,
+  from ERTS's own heap sizes, so no capacity assumes a factor of its
+  own. A heap word live after one collection is counted up to
+  4 x (1 + phi) words, about 10.47, at a later one: the young block
+  stays up to four times what it holds live, since it shrinks only once
+  less than a quarter of it is in use (`erl_gc.c:2078-2093`); a
+  collection counts it whole beside the block it copies into, a size
+  step above the young block's use, garbage included
+  (`erl_gc.c:1875-1905`); and the size steps grow by phi, the golden
+  ratio (`erl_gc.c:262-271`). A byte of binaries live at a collection
+  is counted up to 4/3 x phi bytes, about 2.16, since the binary heap
+  grows by phi while what is live passes three quarters of it
+  (`erl_gc.c:2915-2953`) and a collection starts only once the binaries
+  made since pass it (`erl_gc.h:131-134`); and its least size, 256 KiB
+  (`VH_DEFAULT_SIZE`, `erl_vm.h:67`), may be counted whatever is live,
+  with the last binary made before the next collection on top.
 
-  The FAT server holds a batch's changes until it commits,
-  measured as the sectors the batch will write, file data, directories
-  and FAT alike, a FAT sector once however many FATs the boot sector
-  declares (its plan names the sector once and `erx_fat_plan` writes
-  it to every copy), and commits early once what they cost passes a quarter
-  of the bound, each sector costed at what a collection counts for it:
-  its image and the image a later change replaced, and four times its
-  share of the batch's maps on the heap, 2 KiB in all, so a batch
-  commits past 256 sectors (`erx_fat_alloc:batch_sectors/0`); a change
-  reads its file's chain only as far as its bytes and keeps only the
-  clusters they land in, so no change holds a file's whole chain; its
-  release step frees a long chain over as many batches as its FAT
-  sectors need, each within the same quarter; and the two bit
-  sets of its ownership check, which together stay within half of the
-  bound, are dropped before its first batch
-  ([design-storage.md](design-storage.md#removable-media-fat)); and its
-  table of the files fids name holds as many entries as fit an
-  eighth ("File identity and version",
-  [design-storage.md](design-storage.md#read-write-storage)). So neither
-  writes that never sync, nor many small writes and names, nor many open
-  files, nor the removal of a large file pass the bound. Neither bounds all a volume makes the runtime
-  hold: a heap is checked only at its collections, so it may pass the
-  bound between them, and the decoder's block cache, which lives in ETS,
+  The bound is shared by what a FAT volume holds, each part of it
+  bounded by construction and its share derived from those costs, which
+  at 2 MiB are 83.8 bytes for a live heap word (4 x (1 + phi) words of
+  8 bytes) and 2.16 for a live byte of binaries:
+  1. **The batch**, three eighths, 786,432 bytes: its room
+     ([design-storage.md](design-storage.md#removable-media-fat), "A
+     batch's room"). File data and zeroes never enter it, since a change
+     writes them when it is made; everything it holds, FAT entries,
+     directory sectors' images and chains to free, passes one admission
+     before it is made, so no batch holds more than its room at any
+     moment, however the volume is fragmented and however far past a
+     file's end a write lies; a growth goes in parts of at most the
+     room; and a commit holds the batch and one run, building each run
+     when its turn comes, and at its release the chains it frees, a run
+     at a time, in rounds that keep within the room the clusters they
+     end where a chain enters another FAT sector. Each item is charged
+     what a collection counts for it at a commit's peak: a FAT entry
+     about 9 heap words, its slot in the batch's map with its step and
+     value and its place in the commit's working list, so 754 bytes; a
+     directory image its 512 bytes at 2.16 and about 10 heap words, so
+     1,942 bytes; a chain waiting about 6 heap words, so 503 bytes (the
+     words are estimates, which the volume's test of each item's cost
+     settles). So the room holds about 1,043 FAT entries or 404 images,
+     and a long copy, whose batch is nearly all FAT entries, commits
+     about once every 32 MiB at 32 KiB clusters, every 4 MiB at 4 KiB
+     clusters and twice a MiB at 512-byte clusters.
+  2. **The table** of the files fids name, a quarter, 524,288 bytes,
+     counted in holds, one grant's on one file: as many holds as fit it
+     at what a collection counts for the dearest, a file's first, about
+     54 heap words with its entry and the grant's watch, 4,523 bytes, so
+     115 holds, past which a walk, the one into the volume's root
+     included, a create or a mkdir answers `enfile` ("File identity and
+     version", [design-storage.md](design-storage.md#read-write-storage)).
+     A file is in the table only while a hold names it, and a grant is
+     watched only from its first hold to its last, so neither the files,
+     nor the grants each file records, nor the grants the volume watches
+     outnumber the holds, however many grants come and go.
+  3. **A request**, with the rest of the volume's state, three eighths,
+     786,432 bytes. One request runs at a time. A read holds the run it
+     reads, at most the window's `max_sectors` as the drive's window
+     proxy clamps it, 32 KiB, which the walk or read that asked for it
+     drops when it returns (`erx_fat_alloc:run_entry/4`), and at most
+     one copy of that run, made only where the batch's view lays an
+     entry or an image over it (`erx_fat_dir:view/1`, over
+     `erx_fat_alloc:view/1`); no batch holds file data, so a file's
+     clusters are never copied. A change holds its request's bytes, at
+     most `p9_io_max`, 64 KiB, the two sectors at their ends it patches,
+     its part's runs, cut from the request's bytes, and, while it
+     commits, the commit's run and its patched copy; zeroes are sent from
+     one block of a run's size, 32 KiB, made at mount. A create, a mkdir,
+     a remove or a rename reads its directory once, a sector at a time,
+     and keeps only the slots it selects, each run of them in at most
+     three sectors, never the directory's list of sectors
+     ([design-storage.md](design-storage.md#removable-media-fat),
+     "Directory growth"). So the binaries a request holds live are at
+     most 64 + 1 + 64 + 32 KiB, 161 KiB, counted at 2.16, which passes
+     the binary heap's least size, plus the last binary made before the
+     next collection, at most the request's 64 KiB: 412 KiB. That leaves
+     356 KiB, about 4,350 heap words, for the request's working terms and
+     the rest of the volume's state, which the volume's memory test
+     measures against that allowance.
+
+  The two bit sets of the ownership check, which together stay within
+  half of the bound, and its stack of directories, within an eighth,
+  are arrays outside the heap that the bound counts at their size, and
+  are dropped before the volume's first batch
+  ([design-storage.md](design-storage.md#removable-media-fat)). So
+  neither writes that never sync, nor many small writes and names, nor
+  a write far past a file's end, nor a volume whose free clusters lie
+  one by one, nor many open files, nor many grants holding them, nor a
+  change in a directory of the most entries the format allows, nor the
+  removal of a large file pass the bound, and no share counts a worst
+  case of one change. The FAT
+  load test runs its short load with the bound at three quarters of
+  `media_volume_bytes`, so that load's peak, which reaches none of the
+  shares in full, fits a quarter below the bound; the volume's memory
+  test runs the worst shapes at the bound itself
+  ([design-storage.md](design-storage.md#verification-and-testing)).
+
+  The bound is then a backstop, not the measure: of what a volume
+  holds, it ends one only for what none of the shares bounds, a
+  listing, which holds every name of its directory, up to the format's
+  65,536 (a [todo-storage.md](todo-storage.md) item folds it a page at
+  a time), and it ends that volume alone, its unflushed bytes and its
+  batch lost and its medium left dirty.
+
+  The bound does not cover all a volume makes the runtime hold: a heap
+  is checked only at its collections, so it may pass the bound between
+  them, and the decoder's block cache, which lives in ETS,
   and the queues between processes are outside every heap. Volumes that
   together exhaust the media domain's memory therefore end the media
   domain, and with it every drive's mounts, until the domain service
@@ -1323,7 +1393,11 @@ Two things finish volumes:
   loop is bounded by the size of the structure it walks, as the FAT
   server's and the EROFS reader's designs state, the FAT server's
   ownership check by two reads of the FAT and one of every directory at
-  a writable mount, and each of its sector
+  a writable mount, a growth by the bytes it writes, at most a file's
+  4 GiB, through which the volume answers no other request, as
+  FreeBSD's `deextend` fills a hole before its write returns
+  (`sys/fs/msdosfs/msdosfs_denode.c:501-573` at `release/14.3.0`), and
+  each of its sector
   requests by the deadline of a request through the window proxy, 40 s
   ([design-storage.md](design-storage.md#data-model)). The tree's requests to a volume
   carry no timer of their own: they end when the volume answers or
@@ -1886,6 +1960,8 @@ it whose failure the domain's restart intensity counts.
 | `erx_media_table:place/3` | `{error, erange}` | a request that reaches past its volume |
 | a walk into `sN` | `eio` | the volume's outcome is `none`, or it is finished or ended |
 | a write on a read-only volume | `erofs` | the writable rule mounted it read-only; `sN_ro_reason` and the mount's log line say why |
+| a FAT write, truncate, create or mkdir that needs clusters | `enospc`, with nothing written and the file or directory as it was | it needs more than the allocator's count of free clusters, once a commit has freed the chains its batch held ([design-storage.md](design-storage.md#removable-media-fat), "A batch's room") |
+| a FAT change larger than an empty batch | `eio` | its items do not fit the batch's room even empty, which no change does at the room a volume derives |
 | a write on a grant that is not `rw` | `erofs` | before any callback (F5) |
 | a write after the ordered end's freeze | `erofs` | at the grant (`erx_fs`'s freeze) |
 | a rename or link between two volumes | `exdev` | before either volume is asked |
@@ -2242,8 +2318,23 @@ the chain can be added as the table's next rule.
 ## Open decisions
 
 A drive serves FAT16, FAT32, EROFS and, when it joins, F2FS volumes;
-littlefs and FAT12 are refused by name. Two decisions are
+littlefs and FAT12 are refused by name. Three decisions are
 open:
+
+* **How many files a FAT volume holds.** The table's quarter of
+  `media_volume_bytes` is 115 holds at 2 MiB, each one grant's on one
+  file, so the 116th answers its walk `enfile`
+  ([Time and memory](#time-and-memory)). A shell holds its working
+  directory and the files its commands have open, and a copy of a tree
+  holds the directories on its path and the file it copies, so the
+  common path holds a few; a file manager that keeps a directory's
+  every file walked while it draws them may hold many more (unverified:
+  no such client is designed). Recommendation: keep 2 MiB and the
+  shares until the media domain's own memory is measured, which
+  [todo-storage.md](todo-storage.md) already asks for to choose
+  `media_volume_bytes`; if a workload meets `enfile`, raise
+  `media_volume_bytes`, which raises every share in proportion, rather
+  than take room from the batch, which only commits more often for it.
 
 * **Writing large FAT32 volumes.** The ownership check holds one bit
   per cluster in each of two sets within half of `media_volume_bytes`,
@@ -2318,6 +2409,13 @@ open:
     `b642eab511c6bc5de8c093253a9339b31d04307d0b893717163d87d426e15465`;
   * `usr.sbin/autofs/auto_master`,
     `cc7437b63261d3e3640e4ae0af02be0920a4da7be6ac19fa86ede121fafda509`.
+* FreeBSD's `sys/fs/msdosfs/msdosfs_denode.c` at `release/14.3.0`, for
+  `deextend`, fetched from github.com/freebsd/freebsd-src, SHA-256
+  `d69599d1848242fbfd9f03d78411df86de80ab8d8ea5cfe36f84a0e3d59c456b`
+  ([design-storage.md](design-storage.md#references) lists the
+  `msdosfs` files the FAT server follows).
+* ERTS's garbage collector and heap limits, in the tree:
+  `otp/erts/emulator/beam/erl_gc.c`, `erl_gc.h` and `erl_vm.h`.
 * littlefs v2.11.3, `littlefs/lfs.c` in the tree
   ([littlefs/ORIGIN.md](../littlefs/ORIGIN.md)), and its `SPEC.md` at
   the same commit, `6cb4e86540eca0d9ba62500a298385c9d863c8be`, fetched

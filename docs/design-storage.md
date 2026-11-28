@@ -2217,15 +2217,31 @@ tree beneath an entry"). The path depends on what the format offers:
   found by a walk again, as FreeBSD's `msdosfs` keeps an unlinked but
   open file out of its lookup by entry place
   (`sys/fs/msdosfs/msdosfs_denode.c:129-134` at `release/14.3.0`).
-  The table holds a removed file's entry too, and never evicts one. Its
-  bound is derived, not chosen: as many entries as fit an eighth of the
-  volume's memory bound (`media_volume_bytes`,
-  [design-drives.md](design-drives.md#time-and-memory)) at the words one
-  entry costs at most, its entry, node and key and its slots in the
-  table's two maps, measured on the BEAM; an eighth, since a garbage
-  collection counts the heap's old and new blocks at once, about four
-  times the live words, beside the batch's quarter. When it is full,
-  a walk or a create that would add an entry fails with `enfile`. A file that no fid names leaves the table, so a file closed
+  The table holds a removed file's entry too, and never evicts one. It
+  is counted in **holds**, a hold being one grant's on one file, which
+  a grant takes with the walk or the make that answers the file and
+  lets go when none of its fids names the file any more
+  ([design-files.md](design-files.md#serving-the-erx_fs-behaviour)):
+  a file is in the table exactly while a hold names it, and the server
+  watches a grant's end from its first hold until its last one goes,
+  so the table's entries, each entry's set of grants and the server's
+  watches of grants are each no more than its holds, however many
+  grants come and go. Its bound is derived, not chosen: as many holds
+  as fit a quarter of the volume's memory bound (`media_volume_bytes`)
+  at the words the dearest hold costs, a file's first, which brings the
+  file's entry, node and key, its slots in the table's two maps, the
+  grant's place in the entry's set and the server's watch of that
+  grant, measured on the BEAM, each word at what a garbage collection
+  counts for a live heap word, 4 x (1 + phi) words of 8 bytes, about
+  83.8 bytes ([design-drives.md](design-drives.md#time-and-memory)).
+  At 2 MiB that is 524,288 bytes over 54 words x 83.8 bytes, 4,523
+  bytes a hold, so 115 holds (an estimate: 44 words for the entry, which
+  the volume's test measures today, and about ten for the grant's place
+  and watch, which the same test settles). Every other hold costs less,
+  a grant's place in a file the table already holds, and is counted at
+  that price all the same. When it is full, a walk, the one into the
+  volume's root included, or a create that would add a hold fails with
+  `enfile`. A file that no fid names leaves the table, so a file closed
   and opened again may get a new path, which costs a client's cache a
   miss: a documented limitation of these formats, which store no file
   numbers.
@@ -2313,26 +2329,57 @@ It maps the format onto the file protocol as follows:
 * **Durability.** FAT keeps no journal, so the server orders its writes
   with flushes, which the block driver passes to the medium, and relies on
   a sector being written whole, which a medium that tears a write breaks
-  ([Risks and open questions](#risks-and-open-questions)). Before the
-  first change after a mount, it sets the volume's dirty flag, which FAT16
-  and FAT32 carry in the FAT's second entry, marks FAT32's FSInfo hints
-  unknown (below), and flushes. A write answers as soon as the server
-  holds its bytes, and every read sees every write answered before
-  it. The server then commits changes in **batches**: at `fsync`,
-  at the volume's finish, every 5 s while changes wait, and as soon as
-  what a batch holds costs more than a quarter of the volume's memory
-  bound, `media_volume_bytes`: 256 sectors at 2 KiB each, what a
-  collection counts for a held sector
-  ([design-drives.md](design-drives.md#time-and-memory)). A batch holds
-  its changes as the sectors it will write, file data, directories and
-  FAT alike, each counted once for every step that writes it, and each
-  chain it is to free (below) counted as one sector more; so a
+  ([Risks and open questions](#risks-and-open-questions)), and on a read
+  answering what the last write to its sectors sent, flushed or not, as
+  a medium's cache is transparent to its host (Physical Layer 9.10,
+  section 4.17, p. 179: "Cache shall be transparent to the host";
+  unverified here for USB's SCSI commands). Before the first change
+  after a mount, it sets the volume's dirty flag, which FAT16 and FAT32
+  carry in the FAT's second entry, marks FAT32's FSInfo hints unknown
+  (below), and flushes, so no byte a change writes reaches the medium
+  before the flag.
+
+  A change writes the bytes it puts in clusters when it is made, and
+  only the rest of it waits for a commit. Those bytes are a file's data,
+  the zeroes before them when a write starts past the file's size or a
+  truncate lengthens the file, a new directory's first cluster with its
+  `.` and `..` entries and zeroes, and the zeroes of every cluster that
+  grows a directory; they go to the medium as runs (below) before the
+  change answers, zeroes sent from one block of them made at mount, so a
+  write answers once its bytes are written, not flushed, and every read,
+  which reads a file's clusters from the medium, sees every write
+  answered before it. Between two commits the window so holds unflushed
+  writes most of the time, and a break of the drive's recovery that
+  finds it so ends the window and the volume with it, as a failed write
+  does (below), since the break may have lost what the medium's cache
+  held ([design-recovery.md](design-recovery.md#promises-across-a-break)). A write over bytes a file already holds rewrites
+  them in place, in the clusters the file keeps, as FreeBSD's
+  `msdosfs_write` reads and writes the file's own block
+  (`sys/fs/msdosfs/msdosfs_vnops.c:757-761` at `release/14.3.0`): no
+  cluster is allocated for it and no FAT entry changes. Writing the new
+  bytes to fresh clusters and switching the chain to them would let a
+  cut leave each cluster whole, old or new, which no consumer asks of
+  FAT; it would cost two FAT entries and a release per cluster, and
+  leave a file that every later reader finds fragmented. The rest of a change, the FAT
+  entries it sets and the directory sectors it rewrites, the server
+  holds in a **batch**, which it commits at `fsync`, at the volume's
+  finish, 5 s after a change while changes wait, and whenever a change
+  answers `full`, most often because it does not fit the room the batch
+  has left ("A batch's room" below); so a
   long copy, many tiny scattered writes and a burst of creates and
-  removes all commit at the same measure, and no way of making requests
-  holds more in the volume's process. Each batch runs in five steps with a
-  flush after each, so no write of a step reaches the medium before every
-  write of the steps before it; a step the batch has no write for is
-  skipped with its flush. A sector a step writes holds the medium's bytes
+  removes all commit when the same room is spent, and no way of making
+  requests holds more in the volume's process.
+
+  Each batch runs in five steps with a flush after each, so no write of
+  a step reaches the medium before every write of the steps before it; a
+  step the batch has no write for is skipped with its flush. The bytes
+  the batch's changes wrote are preparation's, sent early: preparation
+  starts at the volume's last flush, the one that ended the batch before
+  or set the dirty flag, and ends at its own, so a batch whose changes
+  wrote a byte has a preparation step
+  even when it has no FAT or directory sector to write there, and an
+  `fsync` after a write that changed only bytes in place still flushes
+  them. A sector a step writes holds the medium's bytes
   with the changes of that step and of the steps before it, and none of a
   later step's, so a directory sector that loses a name in step 1 and
   gains one in step 3 is written twice. A change at a step overwrites its
@@ -2341,35 +2388,49 @@ It maps the format onto the file protocol as follows:
   created and removed in one batch, its entries published in step 3 and
   marked deleted in step 1, leaves them deleted in both images, and an
   entry changed twice holds its later change. The five steps:
-  1. **Preparation**: the directory entries that remove names, a
-     removed file's or directory's, a renamed file's old entry, and the
-     entry of the name a rename replaces; the FAT entries of every
-     cluster the batch allocates, each new run written as a chain of its
-     own that ends in an end-of-chain mark and that nothing reaches yet,
-     except that an entry whose link to the next new cluster crosses into
-     another FAT sector is written here as an end-of-chain mark, its link
-     waiting for linking, so each FAT sector preparation writes holds
-     only new chains that end within it; what the new clusters
-     hold, a file's data, a new directory's first cluster with its `.`
-     and `..` entries and zeroes, and zeroes in every cluster that grows
-     a directory; and the data a file rewrites in place in the clusters
-     it keeps.
+  1. **Preparation**: the bytes the batch's changes wrote in clusters,
+     each sent when its change was made: what the new clusters hold, a
+     file's data, a new directory's first cluster with its `.` and `..`
+     entries and zeroes, and zeroes in every cluster that grows a
+     directory, and the data a file rewrites in place in the clusters it
+     keeps; the directory entries that remove names, a removed file's or
+     directory's, a renamed file's old entry, and the entry of the name a
+     rename replaces; and the FAT entries of every cluster the batch
+     allocates, each new run written as a chain of its own that ends in
+     an end-of-chain mark and that nothing reaches yet, except that an
+     entry whose link to the next new cluster crosses into another FAT
+     sector is written here as an end-of-chain mark, its link waiting
+     for linking, so each FAT sector preparation writes holds only new
+     chains that end within it.
   2. **Linking**: the FAT entry that joins a file's or a directory's old
-     last cluster to its new run, or, for a file the batch cuts and grows
-     again, its cut cluster to a new run no shorter than the part cut off;
-     each link between two new clusters that preparation left as an
-     end-of-chain mark; and the `..` entry of a directory the batch moves
-     to another parent.
+     last cluster to its new run; each link between two new clusters
+     that preparation left as an end-of-chain mark; and the `..` entry of
+     a directory the batch moves to another parent.
   3. **Publication**: the directory entries that add or change names, and
      what they hold: a new file's or directory's entry with its first
      cluster, a renamed or moved file's new entry, and a file's new size,
      times and attributes.
   4. **Cutting**: the end-of-chain marks that cut a shrinking file's
-     chain at its new last cluster, and the link of a cut cluster to a new
-     run shorter than the part cut off.
+     chain at its new last cluster.
   5. **Release**: the FAT entries that free clusters, which since step 4
      no live chain and no name reaches, one round of them in each batch
      (below), and at the finish FAT32's next-free hint (below).
+
+  The step that writes a FAT entry is fixed when a change sets it, by
+  what the change does, and the entry keeps it: an entry of a cluster
+  the batch allocates is preparation's, or, when it links to a new
+  cluster whose entry lies in another FAT sector, preparation's as an
+  end-of-chain mark and linking's as the link; an entry of a cluster
+  already allocated on the medium is linking's when a growth sets it,
+  and cutting's when a shrink does; and an entry set twice keeps its
+  last value and the step of the change that set it. A growth that would link a new run to a
+  cluster the batch has cut answers `full` ("A batch's room" below), so
+  the volume commits the cut first and the growth then links a chain's
+  last cluster as any growth does; so no entry ever replaces a link
+  with another link, which no step could order against the file's size
+  without comparing the old chain's length with the new one's. A file
+  cut short and grown again before a commit, which neither `O_TRUNC`, a
+  cut to nothing, nor an append is, costs that one commit.
 
   The order puts every reference on the medium after what it refers to,
   and takes every reference away before what it referred to goes: a link
@@ -2380,7 +2441,8 @@ It maps the format onto the file protocol as follows:
   `..` names the directory that holds it; a file's size grows only after
   its chain has grown and shrinks before its chain is cut (steps 2, 3,
   4), so a chain is never shorter than its size; and a cluster is freed
-  only once nothing reaches it (steps 3 and 4 before 5). Each FAT entry
+  only once nothing reaches it (steps 3 and 4 before 5, and the rounds
+  of 5). Each FAT entry
   goes to every copy of the FAT in the same step, the first copy first.
   The dirty flag alone goes to the copies in two steps each way: set in
   the FAT the server reads, flushed, then in the others; cleared in the
@@ -2389,15 +2451,32 @@ It maps the format onto the file protocol as follows:
   never leaves a volume that reads clean with FATs that disagree, which
   fsimg's verify refuses ("mirrored FAT entries disagree").
 
-  A step's writes reach the window as **runs**: the step's sectors of the
-  first FAT, data and directories in ascending order, then each copy's,
-  each run the longest stretch of contiguous sectors up to the most one
-  request carries (the window's `max_sectors`), written as one request.
-  No flush lies inside a step, so no rule orders its writes and a medium
-  may land them in any order and any part; the runs change how many
-  requests carry them, not which states a cut can leave. So a sequential
-  copy costs one request for each `max_sectors` of its data, a few for
-  each batch's FAT and directory sectors, and the batch's flushes.
+  A step's writes reach the window as **runs**, each the longest stretch
+  of contiguous sectors up to the most one request carries (the window's
+  `max_sectors`), written as one request, and each built only when its
+  turn comes, from what the medium then holds, as `fsck_fat`'s repair
+  writes its steps
+  ([design-fsck-fat.md](design-fsck-fat.md#the-repair-order)): the
+  step's FAT sectors in ascending order, each run of them read from the
+  first FAT in one request, patched with the batch's entries of that
+  step alone, and written to the first FAT and then to each copy; then
+  the step's directory sectors, whose images the batch holds. A run read
+  at a step's turn already holds what the earlier steps wrote there,
+  since they were flushed before it, so it takes only its own step's
+  entries; and since each entry carries its step from the change that
+  set it (above), a commit decides nothing from the medium, which its
+  own earlier steps have changed. A change's bytes go out
+  the same way, each run a stretch of its clusters' sectors in a row,
+  cut from the request's own bytes, with a sector the bytes cover only
+  in part read and patched first. So a commit holds the batch, with the
+  chains its release keeps within the batch's room, and one run, however
+  many sectors its steps write, and a change its request's bytes and the two sectors at
+  their ends. No flush lies inside a step, so no rule orders its writes
+  and a medium may land them in any order and any part; the runs change
+  how many requests carry them, not which states a cut can leave. So a
+  sequential copy costs one request for each `max_sectors` of its data,
+  sent as the data is written, a few for each batch's FAT and directory
+  sectors, and the batch's flushes.
 
   **Each FAT sector stands alone within its step.** Since a step's
   sectors land in any order and any part, each FAT sector a step writes
@@ -2443,62 +2522,82 @@ It maps the format onto the file protocol as follows:
   such a chain as its first cluster alone, and frees the chains in
   **rounds**, one in each batch's release step, each a pass over the
   chains waiting, with the flush after the batch's last step between
-  one round and the next. A round frees each chain from its first
-  cluster on, following it on the medium as the earlier steps and rounds
-  left it, for as long as the step's FAT sectors stay within the same
-  256. Where the chain crosses into another FAT sector, the round writes
-  the cluster it enters as an end-of-chain mark instead of freeing it,
-  follows that cluster's old link on, and keeps the cluster as a chain
-  of its own, which the next round frees: the entry that linked to it
-  lies in another sector of this round, which a cut may leave unwritten
-  while this one lands. It keeps one only while the chains it leaves
-  waiting, with a place for each it has still to walk, stay within the
-  same 256, and otherwise leaves that chain to wait from the cluster it
-  entered, written as it is; a chain it does not finish waits from the
-  cluster it reached. The next batch, which follows at once, is the next
-  round. So every sector a round writes frees only clusters that nothing
-  on the medium links to or whose one link the same write removes, and a
-  cut anywhere in a release leaves of each chain pieces that are
-  allocated, each ending in an end-of-chain mark or at the chain's own
-  end and reached by nothing: lost clusters, which `fsck_fat` names or
-  keeps ([design-fsck-fat.md](design-fsck-fat.md#lost-chains)), and never
-  an allocated entry that links to a free cluster, which the ownership
-  check (below) refuses as it refuses a crafted one. Freeing or
-  shrinking a file of any length needs memory for one step's FAT sectors
-  and the chains waiting, not for its chain. A chain whose clusters lie
-  in a row, as a long copy leaves them, takes about two rounds for each
-  256 FAT sectors it crosses, and most sectors it crosses into are
-  written twice;
-  a release that freed a sector at a time with a flush between, the
-  other order a cut cannot break, would take a flush for every FAT
-  sector of the chain, 8,192 for a 4 GiB file of 4 KiB clusters on
-  FAT32. A batch chooses what it frees only when it commits, after
-  every allocation it makes, so a cluster freed in a batch is allocated
-  again only in a following batch, after this batch's last flush, and a
-  cut before the frees reach the medium leaves every old entry naming
-  only its own data. A clean unmount runs batches until no chain waits,
-  clears the dirty flag after the last of them, and flushes once more.
+  one round and the next. While chains wait after a commit, the volume
+  commits again at once, before it takes another request, a batch that
+  holds those chains alone, so every commit the volume makes ends with
+  no chain waiting. A round frees each chain from its first cluster on,
+  following it on the medium as the earlier steps and rounds left it: it
+  reads the run that holds the chain's next entry, frees the chain's
+  entries that lie in that run, and writes the sectors it changed, to
+  the first FAT and then to each copy, before it reads another, and a
+  chain that comes back to a sector it left reads what the round wrote
+  there. Where the chain crosses into another FAT sector, the round
+  writes the cluster it enters as an end-of-chain mark instead of
+  freeing it, follows that cluster's old link on, and keeps the cluster
+  as a chain of its own, which the next round frees: the entry that
+  linked to it lies in another sector of this round, which a cut may
+  leave unwritten while this one lands. So every sector a round writes
+  frees only clusters that nothing on the medium links to or whose one
+  link the same write removes, and a cut anywhere in a release leaves
+  of each chain pieces that are allocated, each ending in an
+  end-of-chain mark or at the chain's own end and reached by nothing:
+  lost clusters, which `fsck_fat` names or keeps
+  ([design-fsck-fat.md](design-fsck-fat.md#lost-chains)), and never an
+  allocated entry that links to a free cluster, which the ownership
+  check (below) refuses as it refuses a crafted one, reached by a name
+  or not, and which the crash states' oracle therefore never meets
+  ([design-crash-states.md](design-crash-states.md#the-checks-of-one-state)).
 
-  So a power cut or a removal at any point leaves names and chains, lost
-  ones included, that reach only allocated clusters, with no cluster in
-  two chains or under
+  Each chain waiting is an item of the batch's room ("A batch's room"
+  below), so the chains a round keeps are held within it: a round makes
+  a cluster it enters a chain of its own only while the room left holds
+  one more, and otherwise stops the chain there, leaving the cluster it
+  entered as it is, as the chain's first cluster for the next round, in
+  the place the chain had. A round frees at least the first cluster of
+  every chain it starts with, room or none, so the release ends, and it
+  holds one run and its chains, never a chain's clusters, so freeing or
+  shrinking a file of any length needs no more memory than a short one.
+  A chain whose clusters lie in a row, as a long copy leaves them,
+  crossing N FAT sectors, takes two rounds while N is within the chains
+  the room holds and a round more for each such count beyond, and each
+  sector it crossed into is written twice. A release that freed a sector
+  at a time with a flush between, the other order a cut cannot break,
+  would take a flush for every FAT sector of the chain, 8,192 for a
+  4 GiB file of 4 KiB clusters on FAT32. A batch chooses what it frees
+  only when it commits, after every allocation it makes, so a cluster
+  freed in a batch is allocated again only in a following batch, after
+  this batch's last flush, and a cut before the frees reach the medium
+  leaves every old entry naming only its own data. A clean unmount
+  commits its last batch, clears the dirty flag after it, and flushes
+  once more.
+
+  So a power cut or a removal at any point leaves names and chains,
+  lost ones included, that reach only allocated clusters, with no
+  cluster in two chains or under
   two names, each directory's `..` naming the directory that holds its
   name, and every byte within a file's size one written to that file;
-  loses at most the batch being committed, whose files may hold old or
-  new bytes block by block and their old or new sizes, and whose names,
+  loses at most the batch the cut finds unfinished, the one changes are
+  filling or the one being committed, whose files may hold old or new
+  bytes block by block, since its changes sent their bytes as they were
+  made, and their old or new sizes, and whose names,
   added, removed or renamed, may each be found whole, missing or under
   their short name alone, so that a file the cut batch renames may be
   under its old name, its new name or none, and a name found missing
   may leave its long-name entries live without their short entry, which
-  `fsck_fat` removes ([design-fsck-fat.md](design-fsck-fat.md)); and leaves at most lost
+  `fsck_fat` removes ([design-fsck-fat.md](design-fsck-fat.md)); loses
+  whole a growth that spans batches ("A batch's room" below) and is cut
+  before its last, its file left at its old size with a chain the
+  earlier batches lengthened; and
+  leaves at most lost
   clusters, the clusters of a name found missing among them and the
   pieces of a chain whose release the cut found begun, and chains
   longer than their files' sizes, whose clusters past the size are the
   file's own, allocated and reached by no other chain or name. A volume
   whose flag is clear has no change half made. FAT16's and
   FAT32's entries, two and four bytes at aligned offsets, never straddle
-  a sector, so each entry's write is whole. A write or flush of a batch
-  that fails is a cut: the volume ends, `none failed`, its requests
+  a sector, so each entry's write is whole. A write that fails, of a
+  change's bytes or of a batch, or a flush that fails, is a cut: the
+  volume ends, `none failed`, its requests
   answering `eio` and the writes it had answered but not committed lost,
   and the medium mounts read-only as dirty when it next mounts. A volume
   found dirty, or whose FAT records a hard error, mounts read-only and
@@ -2521,6 +2620,91 @@ It maps the format onto the file protocol as follows:
   finish, which `eject` and the machine's ordered end send
   ([design-drives.md](design-drives.md#finishing-a-volume)).
 
+* **A batch's room.** A batch holds three kinds of item: the FAT entries
+  its changes set, each with the step that writes it ("Durability"
+  above), the image of a directory sector for each step that rewrites
+  it, and the chains it is to free, each as its first cluster;
+  it holds no file data and no zeroes, which its changes have written
+  already. What it may hold is its **room**, the bytes a garbage
+  collection may count for those items, which the volume derives from
+  its memory bound and hands the batch at mount
+  ([design-drives.md](design-drives.md#time-and-memory)): each item costs
+  what the volume's measurement finds one holds at most, in heap words
+  and binary bytes, a commit's working copy of it included, each counted
+  as a collection counts it. Every item enters through one
+  admission, `erx_fat_dir`'s private `admitted/2`, before it is made.
+  The batch is opaque to the volume, and an allocator call changes only
+  an allocator, which nothing but `erx_fat_dir` puts in a batch, so no
+  other module can make a batch hold more. A change asks the admission for
+  each directory image before it builds one, and for each allocator call
+  that adds to the batch at the most that call adds, N entries and the
+  one that links them for a growth of N clusters, an entry and a chain
+  for a cut, a chain for a removed file's release. The admission answers
+  `full` when the room left does not hold the item. A change writes
+  nothing itself, it answers the runs for the volume to write, and it
+  answers a new batch only once all of it is admitted, so `full` leaves
+  the batch as it was: the volume commits it and runs the change again,
+  on the empty batch. So no
+  batch holds more than its room at any moment of a change or of a
+  commit, however the volume's free clusters are scattered, however far
+  past a file's end a write lies and however many names a burst of
+  changes makes, and the bound counts no worst case of one change. A
+  change that does not fit even the empty batch answers `eio`; the room
+  a volume derives holds the largest change the format allows, a rename
+  of a directory between two directories whose old and new names each
+  take 21 slots across sector boundaries, many times over, which a test
+  checks.
+
+  A **growth**, a write past the end of its file's chain or a truncate
+  that lengthens the file, is the one change whose items grow with its
+  request, so it goes in **parts**, from the lesser of its offset and
+  the file's size. Each part covers the next bytes of the file, at most
+  `p9_io_max` of them and no more than the clusters the admission holds,
+  at least one: it writes them in the clusters the chain has and in new
+  clusters it links to the chain's end, and answers the runs that fill
+  them, the request's bytes or zeroes, which the volume writes before it
+  runs the next part from the byte this one reached. A part answers
+  `full`, and the volume commits and runs that part again, when the
+  admission holds no cluster for it, when it would link its new run to
+  a cluster the batch has cut ("Durability" above), or when it needs
+  more clusters than are free while the batch holds chains waiting for
+  their release (below); each commit takes its cause away, since the
+  empty batch's room holds a part of one cluster, holds no cut and
+  holds no chain waiting, so a part runs at most twice. That byte is all
+  a growth carries from part to part; what the parts before it made is
+  on the medium and in the chain.
+  A part publishes nothing of its file but its first cluster when the
+  file had none, and the last part publishes the new size and time. So
+  between two parts, and in every batch a growth spans, the file's chain
+  is longer than its size, which a cut may leave anyway (above), and no
+  batch holds a size that is neither the file's old size nor its new
+  one, as the crash oracle's rule for a cut operation requires
+  ([design-crash-states.md](design-crash-states.md#acknowledgements-and-obligations)).
+
+  A growth asks before its first part whether the volume has the
+  clusters it needs, as FreeBSD's msdosfs refuses a hole it cannot fill
+  from its count of free clusters (`deextend`,
+  `sys/fs/msdosfs/msdosfs_denode.c:528-531` at `release/14.3.0`). The
+  allocator keeps that count: the ownership check's first pass counts
+  the free entries at mount (below), each cluster the allocator takes is
+  one less, and each one a release frees one more; it lives in the
+  allocator the batch carries, so a batch that `full` leaves as it was
+  keeps its count as it was. A growth that needs more answers `full`
+  while the batch holds chains waiting for their release, so the
+  commit frees them and the growth runs again, and `enospc` otherwise,
+  with nothing written; a create or a mkdir that grows its directory
+  asks the same. The count decides only whether a growth starts: each
+  part's search still takes only clusters whose entries are free on
+  the medium and in the batch, as it does today, and one that finds
+  too few answers as the count would have, `full` while chains wait and
+  `enospc` once none does, so a count that is wrong costs a refusal,
+  never a cluster in two chains. So a growth that starts ends,
+  unless the medium fails, which ends the volume, and a write or
+  truncate refused `enospc` leaves its file as it was, as FreeBSD leaves
+  a file whose `write(2)` failed at the size it had (`vn_write` passes
+  `IO_UNIT`, `sys/kern/vfs_vnops.c:1180`, and `msdosfs_write` then cuts
+  the file back, `msdosfs_vnops.c:814-819`).
+
 * **The FAT's second entry and FSInfo.** The server writes the FAT's
   second entry only to set the dirty flag and to clear it, and never sets
   its hard-error flag, the mark another system leaves there after a disk
@@ -2533,10 +2717,12 @@ It maps the format onto the file protocol as follows:
   to search from for the next free one, each `0xFFFFFFFF` when unknown;
   they are untrusted input, and the server reads neither, finding free
   clusters in the FAT itself. It never writes a free count, which would
-  have to be exact at every cut, and the batches do not keep it so: the
+  have to be exact at every cut, and the batches do not keep it so (the
+  allocator's count, "A batch's room" above, is of the volume as its
+  batch leaves it, not as a cut does): the
   dirty flag's step writes both hints `0xFFFFFFFF`, the count stays so,
-  and the finish's last batch, the one after which no chain waits for its
-  release, writes in its release step a next-free hint
+  and the finish's batch writes in the last round of its release a
+  next-free hint
   that is a free cluster of the volume (FreeBSD's `fsck_msdosfs` reports one in
   use while any is free, `sbin/fsck_msdosfs/fat.c:1318-1330`, and `fsck_fat`
   follows it), the first one the allocator's
@@ -2565,9 +2751,10 @@ It maps the format onto the file protocol as follows:
   anything, its process checks that the volume's names and chains form
   one tree, in three passes:
   1. reading the first FAT once from start to end, it marks in one set
-     every cluster that another cluster's entry links to, and finds a
+     every cluster that another cluster's entry links to, finds a
      cluster linked to twice and an entry whose value is neither free,
-     bad, an end-of-chain mark nor a cluster of the volume;
+     bad, an end-of-chain mark nor a cluster of the volume, and counts
+     the free entries, the count the allocator starts from;
   2. walking the directories from the root, each once, it marks in a
      second set the first cluster of every name, the root's on FAT32
      first, and finds a first cluster that is no cluster of the volume,
@@ -2654,8 +2841,8 @@ It maps the format onto the file protocol as follows:
   entries and its short entry, written in the publication step. Where no
   run is long enough, the server appends as many clusters as the name's
   entries need beyond the free slots that end the directory, a run of
-  its own zeroed in the preparation step and linked in the linking step,
-  and the name's entries, which may begin in the old last cluster and
+  its own whose zeroes the change writes when it is made, preparation's
+  bytes, and which is linked in the linking step, and the name's entries, which may begin in the old last cluster and
   end in the new run, are written in the publication step, as FreeBSD's
   `msdosfs` counts the clusters a new entry needs past the directory's
   end (`createde`, `sys/fs/msdosfs/msdosfs_lookup.c:655-660` at
@@ -2666,6 +2853,30 @@ It maps the format onto the file protocol as follows:
   number of slots, and a name that finds no run in it fails with
   `enospc`.
 
+  A change reads its directory once, a sector at a time, and keeps of
+  it only the slots it selects, each as its sector and offset, noted as
+  the read passes it: a lookup, for a remove, a rename's old name or the
+  name a rename replaces, the slots of the name it finds; a placement
+  the first free run long enough for each form its name may take, its
+  short entry alone and its long-name entries with their short entry,
+  since which it writes is known only once the read has met every short
+  name of the directory, each run with the slot after it, and, for a new
+  short name, which numbered tails of its basis are taken, a set of
+  fixed size; and with them the directory's count of slots, its end
+  marker and its first cluster, from which a growth finds the last
+  cluster it links to. The read notes the free slots past the end
+  marker as it notes any other, so a run that starts at the marker is
+  found as any other, and a run that reaches past the marker has its
+  slots from the marker to the one after it zeroed in preparation, so
+  nothing the medium holds past the old marker is read as a name. A run
+  of at most 21 slots and the slot after it lie in at most three
+  sectors, the clusters a growth appends included. So a create, a
+  mkdir, a remove or a rename holds the same of its directory whatever
+  the directory's size, and never the list of its sectors, 4,096
+  numbers and 64 KiB of heap for a directory of 65,536 entries; a
+  listing alone holds every name of its directory
+  ([design-drives.md](design-drives.md#time-and-memory)).
+
 **Reads reach the window as runs.** A read asks the window for the
 sectors that hold the bytes it answers, each stretch of them that lies in
 a row on the medium, up to the most one request carries (the window's
@@ -2673,11 +2884,14 @@ a row on the medium, up to the most one request carries (the window's
 sector it covers whole. A walk along a chain reads the FAT the same way,
 from the sector of the first entry it needs as many sectors as the links
 it still follows fill when they lie in a row, at most a run, so the links
-a run holds cost no request. A run lives only as long as the request that
-reads it: no sector read is kept from one request to the next, so no
-write, the volume's own or one through the raw tree, leaves a later read
-with sectors the medium no longer holds, and a request holds at most one
-run of the FAT beside the bytes it answers.
+a run holds cost no request. A file's clusters are read from the medium
+alone, since no batch holds file data, and only the FAT and directory
+sectors a read meets are read through the batch's entries and images. A
+run lives only as long as the request that reads it: no sector read is
+kept from one request to the next, so no write, the volume's own or one
+through the raw tree, leaves a later read with sectors the medium no
+longer holds, and a request holds at most one run of the FAT beside the
+bytes it answers.
 
 **A read resumes from its file's chain position.** What a read keeps is
 where it reached: the volume's table of nodes holds, with each file's
@@ -3494,14 +3708,34 @@ refusing all of these in a clean image, where none is legal, and needs
 no change. macOS's `fsck_msdos` and
 FreeBSD's `fsck_msdosfs` give second opinions, which the harness reports
 and which fail nothing. Its layouts include a chain whose old last entry
-and new run lie in different FAT sectors, a chain that grows and one
-that shrinks in one batch, a long name across a sector boundary, a
+and new run lie in different FAT sectors, a new run whose own entries
+cross a FAT sector, a chain that grows and one
+that shrinks in one batch, a file cut short and grown again before a
+commit, which commits between the two, a long name across a sector boundary, a
 rename onto an existing name, a directory moved to another parent and
 one moved into a directory the same batch creates, a file removed while
-a fid names it and a new name in its slots, and the removal of a file
-longer than one release step frees. Each seeded fault must fail the
-harness: the release step merged into the cutting step, so a cut leaves
-a chain reaching a free cluster; the linking step merged into the
+a fid names it and a new name in its slots, the removal of a file whose
+chain crosses many runs of the FAT, and of one whose two clusters' entries
+lie in different FAT sectors, the shrink of a file to one cluster across
+a FAT sector, an append inside a file's last
+cluster, which writes no FAT or directory sector in preparation, and,
+at a batch's room of a few entries, a growth that spans commits and a
+release whose chains pass the room, so it stops a chain at a sector it
+enters. Each
+seeded fault must fail the
+harness: preparation's flush skipped when its step has no FAT or
+directory sector, so a cut leaves an append's new size over its last
+cluster's old bytes; each part of a growth publishing the size it
+reached, so a cut leaves a size that is neither old nor new; the
+release step merged into the cutting step, so a cut leaves
+a chain reaching a free cluster; a new run's link across a FAT sector
+written whole in preparation, and a release that frees the cluster its
+chain enters from another FAT sector in the round that frees the one
+before it, so a cut leaves an allocated entry, reached by a name or
+lost, that links to a free cluster; a growth that links its new run to
+a cluster the batch has cut, without the commit before it, so the cut
+cluster's new link lands in linking and a cut leaves a chain shorter
+than its file's old size; the linking step merged into the
 publication step, so a cut leaves a size past its chain's end; the
 cutting step merged into the publication step, so a cut leaves a shrunk
 chain under its old size; the moved directory's `..` written in the
@@ -3547,10 +3781,23 @@ it:
   file's; seeded with the removed file kept under its place's key, so
   the walk to the new name answers the removed file's qid.
 * A file of 1,048,576 clusters, in a sparse FAT32 image of 512-byte
-  clusters, removed and the volume finished: the release runs over
-  several batches with the volume alive, and the finished image passes
-  fsimg's verify; seeded with a release step that frees a whole chain,
-  which the volume's memory bound ends.
+  clusters, removed and the volume finished: the release frees the
+  whole chain in rounds, keeping no more chains than the room holds,
+  with the volume alive under its own bound, and the finished image
+  passes fsimg's verify; seeded with a release that keeps every FAT
+  sector it patches until its round is written, and with one that keeps
+  each of the 8,191 clusters its chain enters from another sector as a
+  chain, whatever the room: the volume's memory bound ends each.
+* A removed file whose chain crosses FAT sectors, its clusters in a row
+  and scattered, and a shrink whose cut-off tail crosses one: laid over
+  the image as the round before left it, every subset of a round's FAT
+  sector writes passes the ownership check (`erx_fat:check/1`); and a
+  growth whose new run crosses a FAT sector, every subset of
+  preparation's FAT sector writes. Seeded with the cluster a chain
+  enters freed in the round that frees the one before it, which the
+  subset holding its sector without that one's fails, and with the new
+  run's crossing link written whole in preparation, which the subset
+  holding the link without its target's sector fails.
 * A rename onto a file and onto an empty directory, a directory onto a
   directory with entries (`enotempty`) and into its own subtree
   (`einval`); seeded with the subtree walk dropped, so the moved
@@ -3564,21 +3811,91 @@ it:
   the next live entry, with one cluster appended for any name, so the
   long name's entries run past the directory's end, and with FAT16's
   root grown by a cluster.
-* With no `fsync`, a copy of four times `media_volume_bytes`, 100,000
-  one-byte writes at scattered offsets of a 64 MiB file, and the
+* In a directory of 65,536 entries of 512-byte clusters, 4,096 sectors,
+  with the batch near its room and the table full: a create placed in
+  its last free slots, which grows it, and a remove and a rename of a
+  name in its last sector each complete with the volume alive, and the
+  change's peak, measured as the room's costs are, stays within the
+  request's share; seeded with the directory's read keeping every
+  sector's number, which passes the share.
+* Holds: 10,000 grants in turn, each walking into the volume's root and
+  then letting it go, leave the table holding only the root, which the
+  mount itself holds, and the volume watching no grant; with the table full of holds of
+  distinct grants on one file, a further grant's walk into the root
+  answers `enfile` and changes nothing. Seeded with a grant's hold on a
+  file it shares not counted, so the grants holding one file pass the
+  table's share, and with a grant watched until its end, so the watched
+  grants outnumber the holds.
+* With no `fsync`, under the volume's own spawn options and bound, with
+  the table full of holds and a 64 KiB read between changes: on a
+  FAT32 image of 512-byte clusters, a copy of four times
+  `media_volume_bytes`, 100,000 one-byte writes at scattered offsets of
+  a 64 MiB file, a 64 KiB write 16 MiB past a file's end, and the
   creation and then removal of 100,000 empty files across 1,000
-  directories each complete with the volume alive; seeded with the
-  early commit counting file data alone, so the scattered writes or the
-  names end the volume at its memory bound.
+  directories; and on one whose free clusters lie one in each FAT
+  sector, a truncate that lengthens a file by 1 MiB, so that every
+  entry of a full batch lies in a FAT sector of its own. Each completes
+  with the volume alive, and after every change the batch holds at most
+  its room. Seeded with the admission skipped for directory images, so
+  the names pass the room; with a growth that takes every cluster it
+  needs in one part, so the truncate passes it; with a gap's zeroes
+  built as one binary before its first part; and with a commit that
+  builds every FAT sector of a step before it writes the first: the
+  bound ends the volume under each.
+* The words a FAT entry, a directory image and a chain to free cost at
+  a commit's peak, measured on the BEAM, are at most the costs the room
+  is derived from, and the words a file's first hold costs, with the
+  grant's watch, at most the cost the table is derived from, and the
+  heap words a request and the rest of the volume's state hold at the
+  peak of the memory test below, at most the 4,350 the request's share
+  leaves ([design-drives.md](design-drives.md#time-and-memory)); seeded
+  with each cost stated a word below what is measured. The largest change the format allows, a rename of a
+  directory between two directories whose old and new names each take
+  21 slots across sector boundaries, into a directory that must grow,
+  fits the empty batch at the room a volume derives, and at a
+  room that cannot hold it answers `eio`; seeded with the change run
+  again after a commit of the empty batch, which never answers.
+* A file truncated to one cluster and then written past it, in one
+  batch: the window's record shows the truncate's commit, its cutting
+  step flushed, before the write's link of the cut cluster, which lands
+  in the next batch's linking step; seeded with the growth's `full` for
+  a cluster the batch has cut dropped, so the link lands in the batch
+  that cuts it.
+* The first change after a mount, a write in place: the window's record
+  shows the dirty flag's two steps, each flushed, before the write's
+  bytes; seeded with the flag set at the first commit, so the bytes come
+  first. An append inside a file's last cluster, then `fsync`: the
+  record shows the bytes, a flush, and then the size's publication; a
+  write in place through a removed file's fid, which adds no item to the
+  batch, then `fsync`, which flushes. Seeded with preparation's flush
+  skipped when its step has no FAT or directory sector, so the size
+  shares the bytes' epoch and the removed file's `fsync` sends no flush.
+* At a room of four entries, a truncate that lengthens a file by 100
+  clusters commits more than 30 batches, none before the last publishes
+  the file's size, and the image read back holds the new size and
+  zeroes; seeded with each part publishing the size it reached.
+* A write 16 MiB past its file's end, on a volume with fewer clusters
+  free than that, answers `enospc` with no write sent and its file as it
+  was; on a full volume, a file
+  truncated to 0 and written again is written, after the commit that
+  frees its chain; and after the fuzz target's rounds the allocator's
+  count equals the free entries of the FAT. Seeded with the count
+  unused, so the write sends zeroes before it fails; with `enospc`
+  answered while chains wait; and with a release that adds nothing to
+  the count, so it falls behind.
 * A write the window fails in the middle of a batch ends the volume
-  `none failed`, and the next mount is read-only as dirty; seeded with
-  the failure ignored, so the batch's later steps are written.
+  `none failed`, and the next mount is read-only as dirty, and so does a
+  write of a change's own bytes that the window fails; seeded with the
+  failure ignored, so the batch's later steps are written, or the change
+  answered `ok`.
 
 The FAT server's fuzz target also runs random writes, removes and
-renames over mutated images: each round ends with the volume mounted
+renames over mutated images, at the room a volume derives and at a room
+of a few entries: each round ends with the volume mounted
 read-only, a finding, or a finished image on which `Erx::FatVolume`
 finds no cluster in two chains or under two names, and which fsimg's
-verify passes whenever it passed the starting image.
+verify passes whenever it passed the starting image; and after every
+change of every round the batch holds at most its room.
 
 Name matching
 is compared with Windows' rules over Basic Multilingual Plane letters with
@@ -3633,7 +3950,18 @@ per lookup, a binary search over cached directory blocks, is an estimated
 1 to 5 us under BeamAsm. Writes to the data partition and to FAT are
 bounded by the medium: an SD card's 20 to 100 MB/s is 40 to 200 us per
 4 KiB block (an estimate from the cards' rated speeds), against an
-estimated few microseconds of Erlang per block. The driver's cost per
+estimated few microseconds of Erlang per block. A long copy to a FAT
+volume sends its data as it arrives and commits a batch, three steps
+and their flushes, each time the batch's room is spent, about a
+thousand FAT entries at 2 MiB: an estimated once every 32 MiB at
+32 KiB clusters, every 4 MiB at 4 KiB clusters and about twice a MiB at
+512-byte clusters, beside the commit every 5 s (unverified: an estimate
+from about nine heap words an entry, which the volume's measurement of
+an entry settles,
+[design-drives.md](design-drives.md#time-and-memory)). A FAT write that
+covers a sector only in part reads it first, so many small writes into
+one sector cost a read and a write each
+([todo-performance.md](todo-performance.md)). The driver's cost per
 request is an Erlang message to the window, the NIF's descriptor post and
 one interrupt delivered through the runtime's event loop, so
 interrupt-to-completion latency includes the runtime's scheduling; gate G9
@@ -3996,17 +4324,18 @@ serves every request that can still be answered in time. Rejected.
 | Erlang file systems are slower than the boards need, on the Raspberry Pi 4 above all, which has no SHA-256 instructions | medium | medium | `tools/erx bench fs` on both boards; metadata caching in the reader; the per-byte work already in C; G12 and G13 measure before littlefs is replaced |
 | A parser bug in the EROFS reader | low | low | on the boot medium and in packages it parses only blocks that passed a hash tree whose root the boot image pins, through a package's header or the system partition's root hash, so a crafted file or partition reaches no parser; a drive's image, which it parses unauthenticated, reaches it only in that volume's process of the media domain; a malformed structure fails the operation with `eio`; its fuzz target; fsimg's images as its oracle |
 | The kiosk and every app depend on the storage domain that serves `system`, which in the default configuration also serves the data partition | medium | medium | the same dependency every installed package and principal's file already has; every domain's release lies in the boot image, so the console's login and the update path run without it; a configuration may give the `system` window to a storage domain of its own; the boot-to-first-frame measurement of [todo-performance.md](todo-performance.md) |
-| A FAT volume removed or cut off while written loses files or clusters | high, for removable media | low | the dirty flag set and flushed before the first change; an ownership check before a volume mounts writable; batches of five flushed steps, new chains allocated and written before they are linked, sizes grown after their chains and shrunk before them, and chains cut before they are freed; clusters freed in a batch allocated only in a following one; FAT12 refused; a harness that reorders writes between flushes; a dirty volume mounts read-only; repair on another machine |
+| A FAT volume removed or cut off while written loses files or clusters | high, for removable media | low | the dirty flag set and flushed before the first change; an ownership check before a volume mounts writable; batches of five flushed steps, new chains allocated and written before they are linked, sizes grown after their chains and shrunk before them, and chains cut before they are freed; each FAT sector of a step keeping the FAT's rule on its own, a link across sectors written after its target is allocated and a chain freed across sectors in rounds; clusters freed in a batch allocated only in a following one; FAT12 refused; a harness that reorders writes between flushes; a dirty volume mounts read-only; repair on another machine |
 | The SD controller's base clock in the capabilities register is wrong on the board | low: FreeBSD runs EMMC2 on it | a card clock too fast fails identification or transfers with CRC errors; too slow costs throughput | the board probe's timed slow read; the platform record's `clock` for the SD unit if the probe disagrees |
 | A fact the SD design leaves to the board probe (1.8 V signalling at hand-over, card detect, write spacing above 400 kHz, the base clock, command inhibit after a timeout, a cache the firmware left on) proves different on the board | medium | the card fails identification, or a step fails its deadline; a card the firmware left at 1.8 V cannot be driven, since only the firmware switches its regulator | each is a line in the log and no device process, never a wrong answer; [the board probe](#the-board-probe) settles each before the board pass counts |
 | The first boot's rewrite of the master boot record is torn so that the firmware no longer boots the card | low: once per medium, a few milliseconds | the card does not boot | the master boot record is the only sector in use of its erase unit; a torn extended boot record is rewritten at the next boot while the flag is set; the Raspberry Pi 4 checklist records what the firmware does with a damaged extended entry or signature; the image written again from a host |
 | The fresh sector is lost, or cannot be read, before the first boot clears a flag | low: a cut of a clear during the first boot, or a read the device fails | the vault's or the data partition that still holds its stamp is refused, a data partition whose flag was lost before it grew keeps its packed length, and a table a cut left mixed is refused whole; no earlier volume mounts, since the stamps removed both | a failed read is read again at the next boot; `erx.data=format` for the data partition; the image written again for the vault and the table |
 | A device reports more capacity than it has | low, for counterfeit cards | the format and mount succeed, and writes fail with `eio` once allocation reaches the missing storage | none on erXos, which does not test capacity; the card replaced |
 
-Beyond the SD controller's board probe above, one question of the first
-boot ([The first boot](#the-first-boot)) is open; the clean room's legal
-review, the refusal to convert either partition, and the custody of the
-release key outside this design are decided
+Beyond the rows marked open and the SD controller's board probe above,
+one question of the first boot ([The first boot](#the-first-boot)) is
+open; the clean room's legal review, the refusal to convert either
+partition, and the custody of the release key outside this design are
+decided
 ([plan.md](plan.md#beyond-the-plan)).
 
 1. **A reset from inside the system.** From a host, a reset is the image
@@ -4113,11 +4442,19 @@ release key outside this design are decided
 * For the allocation unit, discards and the cache: FreeBSD's `mmc.c`, `mmcreg.h` and `mmcsd.c` at `release/15.1.0` above, whose hashes the files read again for them matched; Linux v6.18's `Documentation/driver-api/mmc/mmc-dev-attrs.rst`, documentation only, from git.kernel.org (SHA-256 `f47dd61f02c6a9fc55288c8dd1506c13cf8edccd62e28cf7f07e5d85374e7576`); the OASIS VIRTIO 1.2 specification, committee specification draft 01, `virtio-v1.2-csd01.html` (SHA-256 `e18d68ee81b03bb9d8fb493356704fa77e3a9eac1c10f79111940cbd482f7bc1`), sections 5.2.3 to 5.2.6; and Arnd Bergmann, "Optimizing Linux with cheap flash drives", LWN, 2011-02-18, https://lwn.net/Articles/428584/ (SHA-256 of the page read `ad4f19b8af5609f3a2462b668ed8a06f038907bb63e84bc37d988ac603df9923`).
 * FreeBSD's `msdosfs` at `release/14.3.0` (BSD-2-Clause), for the FAT
   server's last-reference release, its lookup that skips an unlinked open
-  file and its count of the clusters a new entry needs:
+  file, its count of the clusters a new entry needs, its refusal of a
+  hole the free clusters cannot fill, its write in place and its cut
+  back after a failed write:
   `sys/fs/msdosfs/msdosfs_denode.c`
-  (`d69599d1848242fbfd9f03d78411df86de80ab8d8ea5cfe36f84a0e3d59c456b`)
-  and `sys/fs/msdosfs/msdosfs_lookup.c`
-  (`96eb87c33da8e98de72c3bc16fd4e9784f42e3f30b062372f0b211fd2cbe66e6`).
+  (`d69599d1848242fbfd9f03d78411df86de80ab8d8ea5cfe36f84a0e3d59c456b`),
+  `sys/fs/msdosfs/msdosfs_lookup.c`
+  (`96eb87c33da8e98de72c3bc16fd4e9784f42e3f30b062372f0b211fd2cbe66e6`)
+  and `sys/fs/msdosfs/msdosfs_vnops.c`
+  (`e045945f744179eec46e909f6403ac24ee41b1545cf5482adede6c72f50dd71f`),
+  with `sys/kern/vfs_vnops.c`
+  (`4fdfc177e63d3154ee3ac1ce36a9401a11e3a208e13b8d806c8f873b49074b5b`)
+  for the `IO_UNIT` a `write(2)` passes, fetched from
+  github.com/freebsd/freebsd-src.
 * fsimg, https://github.com/stass/fsimg (BSD-2-Clause), at commit
   `807cd027ad99b06cc1f53cecc2890f90d4158470`, which `deps.lock` pins; its
   manual, `docs/fsimg.1`, defines the options the packer passes (`c`, `W`,

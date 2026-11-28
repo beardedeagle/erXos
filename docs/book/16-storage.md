@@ -614,10 +614,24 @@ reports files as mode `0644`, since FAT has no owners. A read resumes
 from where the file's last read reached along its cluster chain, so a
 file read in order follows its chain once, while the loop check still
 counts every link from the chain's first cluster. FAT keeps no
-journal, so the server commits changes in batches whose steps it orders
-with flushes, each step sent as runs of contiguous sectors as long as
-one request carries, as its reads are, each reference written after what it refers to, and a
-power cut loses at most the batch it interrupts; and since the batches
+journal, so the server writes a file's bytes to the medium as they
+arrive and commits the rest of its changes, FAT entries and directory
+sectors, in batches whose steps it orders with flushes, each step sent
+as runs of contiguous sectors as long as one request carries, as its
+reads are, each built when its turn comes and each reference written
+after what it refers to, and a power cut loses at most the batch it
+interrupts. Since a medium may land the sectors of one step in any
+order, every FAT sector a step writes keeps the chains sound on its
+own: a link into another sector waits for the next step, and a chain
+is freed in rounds, the cluster where it enters another sector a round
+after the one before it, so no cut leaves a cluster in use pointing at
+a free one. A batch holds only what fits a fixed room, which everything
+it holds passes on its way in, and a write that would need more, far
+past a file's end, goes in parts whose file keeps its old size until
+the last; the table of open files is counted in holds, one client's on
+one file, and a change keeps of its directory only the entries it
+touches, so no way of writing, opening or naming makes the server hold
+more than its memory bound allows. Since the batches
 keep every cluster in one file only on a volume that starts so, it
 mounts a volume writable only after checking that no two names share a
 cluster and that every directory's `..` names its parent. The FAT server

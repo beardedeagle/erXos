@@ -415,8 +415,9 @@ first cluster and the size set. A lost chain that fails any of these is
 `kept: /LOST.DIR/51000 exists`, `kept: larger than 4 GiB`).
 
 A kept chain is wasted space, not an inconsistency: the ownership check
-does not look at clusters no name reaches, so the volume is marked clean
-and mounts writable. To recover kept chains as files, the user makes the
+passes clusters no name reaches as long as every link among them
+reaches an allocated cluster, so the volume is marked clean and mounts
+writable. To recover kept chains as files, the user makes the
 directory (`mkdir /media/disk0/s1/LOST.DIR`, which the next report
 suggests) and runs the command again; to reclaim the space, they delete
 the recovered files.
@@ -922,7 +923,7 @@ would be one checker, the system's, and no user could run a better one,
 and the checker stays reusable as a library.
 
 **Precomputed sector images.** The checker could answer every step's
-sector images up front, as `erx_fat_dir` answers a batch's. A later
+sector images up front, before it writes the first. A later
 step's image of a sector would then start from the medium as read, not
 as the earlier steps left it, and could write back what they changed:
 the clean bit, an entry, the FSInfo hints. Computing each step at its

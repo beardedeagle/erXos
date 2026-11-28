@@ -436,10 +436,17 @@ the batch's write order treats apart
 ([design-storage.md](design-storage.md#removable-media-fat), "Each FAT
 sector stands alone within its step"); the fixture checks that each
 image it makes places the file so. A write is at most 1,024 bytes,
-two of the FAT32 image's clusters. A persistence point is an operation
+two of the FAT32 image's clusters. Each workload runs at the batch's
+room a volume derives and again at the least room that admits a part
+of one cluster, so that every growth past one cluster spans commits and
+a change that does not fit commits the batch before it
+([design-storage.md](design-storage.md#removable-media-fat), "A batch's
+room"). A persistence point is an operation
 whose answer the volume's design names durable
-([design-drives.md](design-drives.md)): an `fsync`, a commit, the
-finish at eject. The workloads place `fsync` as their persistence
+([design-drives.md](design-drives.md)): an `fsync` or the finish at
+eject, each of which commits; a commit the server makes on its own,
+every 5 s or when a change answers `full`, answers no operation and is
+none. The workloads place `fsync` as their persistence
 point, and the generator inserts one after the last operation of
 every workload, so each workload ends acknowledged. `seq-N` is every
 sequence of N operations over the file set, with every placement of
@@ -495,8 +502,8 @@ and a sample named under another version is refused.
 
 | Gate | Bound per epoch | Workloads | Mode |
 | --- | --- | --- | --- |
-| landing | 4,096 | FAT `seq-1` whole, and a fixed sample of `seq-2` with a fixed seed | `atomic` |
-| milestone | 65,536 | FAT `seq-2` whole, and `seq-3` over a narrowed operation set (Ace's guidance) | `atomic` and `torn` |
+| landing | 4,096 | FAT `seq-1` whole at both rooms, and a fixed sample of `seq-2` with a fixed seed at the volume's | `atomic` |
+| milestone | 65,536 | FAT `seq-2` whole at both rooms, and `seq-3` over a narrowed operation set (Ace's guidance) | `atomic` and `torn` |
 
 The landing gate's target is under a minute on the development host;
 its `seq-2` sample is 400 workloads drawn with the seed 20261127, a
@@ -528,9 +535,9 @@ operation**. A file system plugs into the oracle by supplying two
 things: the scope of its acknowledgements and that rule. FAT supplies
 these:
 
-* **Scope.** An `fsync`, a commit or the finish acknowledges the whole
-  tree as it stood when the point began, since the server commits every
-  waiting change in one batch at each of them
+* **Scope.** An `fsync` or the finish acknowledges the whole tree as it
+  stood when the point began, since the server commits every waiting
+  change at each of them
   ([design-storage.md](design-storage.md#removable-media-fat)).
 * **Rule.** design-storage's rule for a cut batch, in which files hold
   old or new bytes block by block within old or new sizes, and names
@@ -545,8 +552,21 @@ these:
   hold what was written under its new one; and each name is whole under some
   entry, missing, or under its short name alone. The whole history
   counts because the server also commits every 5 s while changes wait,
+  and inside a request whenever a change answers `full`, either of
   which can make a state between two persistence points durable before
-  a later batch is cut.
+  a later batch is cut; neither is a persistence point, and the request
+  stays open until it answers. A change's bytes, which the server sends
+  to the medium when the change is made, before its batch commits, land
+  in the epoch that the batch's preparation flush ends, so the rule
+  covers them as it covers preparation's own writes: a preparation
+  write may be file data, zeroes or a new directory's first cluster,
+  and a cut may land any of them without the rest. A growth larger
+  than the batch's room spans commits and publishes its file's size
+  only in the last, so no state holds a size that no entry of the
+  history has; the chain the earlier commits lengthened is a chain
+  longer than its file's size, which step 4 allows under the dirty flag
+  ([design-storage.md](design-storage.md#removable-media-fat), "A
+  batch's room").
 
 A later file system plugs in the same way: F2FS's `fsync`, for one,
 acknowledges its file, so writing two files and syncing one promises
@@ -562,8 +582,13 @@ In order, each a step whose failure names the state and the step:
    refuses with a reason; any exception fails the state.
 2. **Ownership.** In `atomic` mode, `erx_fat:check/1` answers `ok`, which
    is design-storage's structural rule for every cut image (no cluster
-   in two chains or under two names, no name or chain reaching a free
-   cluster, every `..` naming its parent).
+   in two chains or under two names, no name and no chain reaching a
+   free cluster, a lost chain that no name reaches included, every `..`
+   naming its parent); the release's rounds and preparation's
+   end-of-chain marks at a FAT sector's edge are what keep a lost piece
+   from linking to a free cluster when a step's sectors land apart
+   ([design-storage.md](design-storage.md#removable-media-fat), "Each
+   FAT sector stands alone within its step").
 3. **Obligations.** In `atomic` mode, the tree read through `erx_fat`
    meets every path's obligation at each of the state's moments.
 4. **`fsck_fat`'s checker.** In `atomic` mode, `erx_fat_check:check/2`
@@ -695,6 +720,9 @@ Each passing case is paired with a seeded fault that must make it fail.
 | --- | --- |
 | a FAT `seq-1` run over FAT16 and FAT32 finds no failing state | the flush after `erx_fat_dir`'s `preparation` step dropped from `erx_fat_plan`'s step loop: a state with a published name whose chain reaches a free cluster fails step 2 |
 | the same run | a publication write sent before the preparation step's flush: a state holding the new name over a zeroed directory cluster fails step 3 |
+| the same run, whose appends inside a file's last cluster write bytes and no FAT or directory sector before their size's publication | preparation's flush skipped when its step has no FAT or directory sector: a state holding the new size over the last cluster's old bytes fails step 3 |
+| FAT `seq-1` at the least room, whose growths span commits | each part of a growth publishing the size it reached: a state holding a size that is neither the old nor the new one fails step 3 |
+| the same run, at the milestone | the dirty flag set at the first commit instead of before the first change: a state that reads clean and holds a write's bytes in place fails step 5, where `Erx::FatVolume` takes a clean flag only with every batch committed |
 | the same `seq-1` run, whose cut steps leave differing FAT copies and invalid long-name runs under the dirty flag that pass step 4 | the dirty flag cleared in the FAT the server reads before the other copies: a state whose copies differ while that FAT reads clean fails step 4 |
 | the same `seq-1` run, each workload ended by the finish | the release step dropped from every plan: a state that reads clean with a lost chain fails step 4 |
 | a FAT `seq-1` run over the second file set, whose file's removal and truncation to one cluster free a chain across FAT sectors, finds no failing state | the release freeing the cluster a chain enters from another FAT sector in the round that frees the one before it: a state holding the entered sector's write without the one before, an allocated lost entry linking to a free cluster, fails step 2 |
