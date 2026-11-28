@@ -10,6 +10,7 @@ require_relative 'boot_partition'
 require_relative 'bounded_file'
 require_relative 'fat_short_names'
 require_relative 'fat_volume'
+require_relative 'native_bench'
 require_relative 'no_follow'
 require_relative 'pi_medium'
 
@@ -38,7 +39,6 @@ module Erx
     # A boot name: thirty-two lowercase hexadecimal digits (docs/design-bench.md, "The boot
     # name").
     NAME = /\A[0-9a-f]{32}\z/
-    WORD = 'erx.arg='
     LABEL = 'ERXOSBOOT'
     KEY_BITS = 2048
     # A PEM RSA-2048 private key is under 2 KiB; anything far larger is not one.
@@ -157,18 +157,17 @@ module Erx
       (names | [BootPartition::CMDLINE])
     end
 
-    # The entry's kernel command line: the set's line followed by the boot name word, or
-    # that word alone when the set has none, with no newline (docs/design-bench.md, "The
-    # boot name"). A set's line that holds a line break is refused, since the word after
-    # it would not be on the line the firmware passes.
+    # The entry's kernel command line, NativeBench.entry_command_line of the set's line
+    # and the boot name (docs/design-bench.md, "The boot name"). A set's line that holds
+    # a line break is refused, since the words after it would not be on the line the
+    # firmware passes.
     def command_line(files, names, name)
-      word = "#{WORD}#{name}"
-      return word unless names.include?(BootPartition::CMDLINE)
+      return NativeBench.entry_command_line(nil, name) unless names.include?(BootPartition::CMDLINE)
 
       line = BoundedFile.read(File.join(files, BootPartition::CMDLINE), maximum: MAX_CMDLINE)
       raise Error, "netboot: the set's #{BootPartition::CMDLINE} holds a line break" if line.match?(/[\r\n]/)
 
-      "#{line} #{word}"
+      NativeBench.entry_command_line(line, name)
     end
 
     # The image's size: the slot's boot start, each file in whole 1 KiB clusters and the

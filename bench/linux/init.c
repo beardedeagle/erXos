@@ -14,8 +14,8 @@
  *
  * Built with ERX_INIT_BOARD, it is process 1 of Linux on the Raspberry Pi 4
  * (docs/design-bench.md, "Linux on the same board"). The netboot entry appends its boot
- * name to the command line as a last word "erx.arg=NAME", which reaches init after
- * "--"; init takes it off the program's arguments and prints the naming line
+ * name to the command line as the last two words "erx.arg=-erx_bench_boot erx.arg=NAME",
+ * which reach init after "--"; init takes them off the program's arguments and prints the naming line
  * "erx: bench: boot NAME" before the run and its end line after, as erXos's bench root
  * does, so the board's log ties the console's lines to the entry. A board is not
  * powered off, which would halt it until a person cycles its power: once the end line
@@ -33,6 +33,7 @@
 
 #define PEER		"/erx_peer_bench"
 #define EXEC_FAILED	127
+#define FLAG_WORD	"erx.arg=-erx_bench_boot"
 #define BOOT_WORD	"erx.arg="
 
 /*
@@ -94,8 +95,9 @@ run(char **argv)
 
 #ifdef ERX_INIT_BOARD
 /*
- * The boot name of the last of the argc words of argv when it is the netboot entry's
- * "erx.arg=NAME", taken off argv; NULL when there is none.
+ * The boot name of the last two of the argc words of argv when they are the netboot
+ * entry's "erx.arg=-erx_bench_boot erx.arg=NAME", both taken off argv; NULL when there
+ * are none.
  */
 static const char *
 boot_name(int argc, char **argv)
@@ -103,12 +105,12 @@ boot_name(int argc, char **argv)
 	const size_t word = sizeof(BOOT_WORD) - 1;
 	char *last;
 
-	if (argc < 2)
+	if (argc < 3)
 		return (NULL);
 	last = argv[argc - 1];
-	if (strncmp(last, BOOT_WORD, word) != 0)
+	if (strcmp(argv[argc - 2], FLAG_WORD) != 0 || strncmp(last, BOOT_WORD, word) != 0)
 		return (NULL);
-	argv[argc - 1] = NULL;
+	argv[argc - 2] = NULL;
 	return (last + word);
 }
 

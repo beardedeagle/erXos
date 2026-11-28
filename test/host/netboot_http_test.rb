@@ -43,8 +43,8 @@ class NetbootHttpTest < Minitest::Test
 
     assert_equal %w[1 2], Dir.children(File.join(queue, 'sets')).sort, 'each distinct set is copied once'
     assert_equal %w[1 2 3 4 sets], Dir.children(queue).sort
-    { 1 => ['a', "erx.hostlink=1 erx.arg=#{NAMES[0]}"], 2 => ['b', "erx.arg=#{NAMES[1]}"],
-      3 => ['a', "erx.hostlink=1 erx.arg=#{NAMES[2]}"] }.each do |number, (tag, cmdline)|
+    { 1 => ['a', "erx.hostlink=1 erx.arg=-erx_bench_boot erx.arg=#{NAMES[0]}"], 2 => ['b', "erx.arg=-erx_bench_boot erx.arg=#{NAMES[1]}"],
+      3 => ['a', "erx.hostlink=1 erx.arg=-erx_bench_boot erx.arg=#{NAMES[2]}"] }.each do |number, (tag, cmdline)|
       entry = File.join(queue, number.to_s)
       assert_equal files(tag).merge('cmdline.txt' => cmdline), image_files(File.join(entry, 'boot.img'), files(tag).keys + ['cmdline.txt'])
       assert_signed entry
@@ -69,7 +69,7 @@ class NetbootHttpTest < Minitest::Test
     second = Erx::Netboot.stage_http(medium: medium('b'), root: @root, key: @key, **tools)
     refute File.exist?(first.directory)
     assert_equal %w[1 sets], Dir.children(second.directory).sort
-    assert_match(/\Aerx\.arg=\h{32}\z/, image_files(File.join(@root, '1', 'boot.img'), ['cmdline.txt']).fetch('cmdline.txt'))
+    assert_match(/\Aerx\.arg=-erx_bench_boot erx\.arg=\h{32}\z/, image_files(File.join(@root, '1', 'boot.img'), ['cmdline.txt']).fetch('cmdline.txt'))
     assert_equal Digest::SHA256.hexdigest(files('b').fetch('kernel8.img')), second.kernel
   end
 

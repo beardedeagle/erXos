@@ -159,7 +159,7 @@ class NativeBenchTest < Minitest::Test
   # the guest ended at its deadline is timed out, so its unreported cells are timed_out.
   def test_a_boot_ended_at_the_guests_deadline_is_timed_out
     name = Erx::NativeBench::QEMU_BOOT_NAME
-    assert_equal "erx.arg=#{'0' * 32}", Erx::NativeBench::QEMU_COMMAND_LINE
+    assert_equal "erx.arg=-erx_bench_boot erx.arg=#{'0' * 32}", Erx::NativeBench::QEMU_COMMAND_LINE
     assert_match(/deadline/, Erx::NativeBench.timed_out("erx: bench: boot #{name}\nerx: bench: boot #{name} deadline\r\n"))
     assert_nil Erx::NativeBench.timed_out("erx: bench: boot #{name}\nerx: bench: boot #{name} done\r\n")
   end
@@ -170,9 +170,9 @@ class NativeBenchTest < Minitest::Test
   # with the rings off is told from one with them on.
   def test_the_native_boot_runs_with_the_rings_off_unless_the_caller_turns_them_on
     line = Erx::NativeBench.command_line([])
-    assert_equal "erx.arg=#{'0' * 32} erx.trace=0", line
-    assert_equal "erx.arg=#{'0' * 32} erx.trace=1", Erx::NativeBench.command_line(['erx.trace=1'])
-    assert_equal "erx.arg=#{'0' * 32} erx.trace=0 erx.det=1", Erx::NativeBench.command_line(['erx.det=1'])
+    assert_equal "erx.arg=-erx_bench_boot erx.arg=#{'0' * 32} erx.trace=0", line
+    assert_equal "erx.arg=-erx_bench_boot erx.arg=#{'0' * 32} erx.trace=1", Erx::NativeBench.command_line(['erx.trace=1'])
+    assert_equal "erx.arg=-erx_bench_boot erx.arg=#{'0' * 32} erx.trace=0 erx.det=1", Erx::NativeBench.command_line(['erx.det=1'])
     ['erx.trace=1 erx.det=1', "erx.trace=1\nerx.det=1", ''].each do |word|
       assert_raises(Erx::Error) { Erx::NativeBench.command_line([word]) }
     end
@@ -223,9 +223,9 @@ class NativeBenchTest < Minitest::Test
 
   # An entry's cmdline.txt is its set's line and the name's word, or the word alone.
   def test_an_entrys_command_line_follows_its_sets_line_with_the_name
-    assert_equal "erx.hostlink=1 erx.arg=#{NAME}", Erx::NativeBench.entry_command_line('erx.hostlink=1', NAME)
-    assert_equal "erx.arg=#{NAME}", Erx::NativeBench.entry_command_line(nil, NAME)
-    assert_equal "erx.arg=#{NAME}", Erx::NativeBench.entry_command_line('', NAME)
+    assert_equal "erx.hostlink=1 erx.arg=-erx_bench_boot erx.arg=#{NAME}", Erx::NativeBench.entry_command_line('erx.hostlink=1', NAME)
+    assert_equal "erx.arg=-erx_bench_boot erx.arg=#{NAME}", Erx::NativeBench.entry_command_line(nil, NAME)
+    assert_equal "erx.arg=-erx_bench_boot erx.arg=#{NAME}", Erx::NativeBench.entry_command_line('', NAME)
     assert_raises(Erx::Error) { Erx::NativeBench.entry_command_line(nil, NAME.upcase) }
     assert_raises(Erx::Error) { Erx::NativeBench.entry_command_line(nil, "#{NAME} erx.hostlink=0") }
   end

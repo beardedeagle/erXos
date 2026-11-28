@@ -9,8 +9,9 @@
  * own file gives (bench_root.h), prints one BENCH line per cell and one CLOCK line, then
  * ends the machine.
  *
- * Every boot names itself (docs/design-bench.md, "The bench image's boot set"): the first
- * erx.arg word of the command line is its boot name, and the root prints
+ * Every boot names itself (docs/design-bench.md, "The bench image's boot set"): the
+ * erx.arg word after the command line's first "-erx_bench_boot" erx.arg word is its
+ * boot name, and the root prints
  * "erx: bench: boot NAME" once it is up and after each BENCH and CLOCK line, and
  * "erx: bench: boot NAME done" or "... deadline" as its last line before the end. Every
  * end, a setup failure's too, is the machine's end with a reset, so a board downloads its
@@ -62,6 +63,8 @@ erx_bench_hist_t bench_hist;
 static _Alignas(16) uint8_t thread_stacks[BENCH_THREADS + 1][STACK_BYTES];
 /* The boot's name, NUL-ended, once root_main has read it. */
 static char boot_name[NAME_DIGITS + 1];
+/* The erx.arg word whose next erx.arg word is the boot's name. */
+#define NAME_FLAG	"-erx_bench_boot"
 /*
  * How every end of the boot ends the machine: with a reset, so a board boots again from
  * its boot server; the end's seed ends it off instead, which halts a board.
@@ -184,9 +187,25 @@ name_digit(char c)
 	return ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
 }
 
+/* Whether the erx.arg word of length bytes at word is NAME_FLAG. */
+static bool
+name_flag(const char *word, size_t length)
+{
+	static const char flag[] = NAME_FLAG;
+
+	if (length != sizeof(flag) - 1)
+		return (false);
+	for (size_t at = 0; at < length; at++) {
+		if (word[at] != flag[at])
+			return (false);
+	}
+	return (true);
+}
+
 /*
- * Takes the command line's first erx.arg word as the boot's name, if it is one: thirty-two
- * lowercase hexadecimal digits. A line the parser refuses names no boot.
+ * Takes the erx.arg word after the command line's first "-erx_bench_boot" erx.arg word as
+ * the boot's name, if it is one: thirty-two lowercase hexadecimal digits. A line the
+ * parser refuses, or one with no such flag word or no word after it, names no boot.
  */
 static bool
 read_name(const erx_boot_handoff_view_t *handoff)
@@ -195,8 +214,13 @@ read_name(const erx_boot_handoff_view_t *handoff)
 	const char *word;
 	size_t cursor = 0, length;
 
-	if (!erx_boot_args_parse(handoff->bootargs, handoff->bootargs_len, &args) ||
-	    !erx_boot_args_next_arg(handoff->bootargs, handoff->bootargs_len, &cursor, &word, &length) ||
+	if (!erx_boot_args_parse(handoff->bootargs, handoff->bootargs_len, &args))
+		return (false);
+	do {
+		if (!erx_boot_args_next_arg(handoff->bootargs, handoff->bootargs_len, &cursor, &word, &length))
+			return (false);
+	} while (!name_flag(word, length));
+	if (!erx_boot_args_next_arg(handoff->bootargs, handoff->bootargs_len, &cursor, &word, &length) ||
 	    length != NAME_DIGITS)
 		return (false);
 	for (size_t at = 0; at < NAME_DIGITS; at++) {

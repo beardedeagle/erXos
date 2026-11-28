@@ -113,12 +113,16 @@ module Erx
     # ended by the guest first.
     LANDING_DEADLINE_SECONDS = 540
     DEADLINE_MARGIN_SECONDS = 60
-    # The word the root takes its boot's name from (docs/design-bench.md, "The boot name").
+    # The flag word whose next erx.arg word is the boot's name, which the bench root, a
+    # system set's erx_bench_boot and Linux's /init read (docs/design-bench.md, "The boot
+    # name"); in a system set the words are init's arguments, so the flag keeps the name
+    # apart from every other word there.
+    FLAG_WORD = 'erx.arg=-erx_bench_boot'
     NAME_WORD = 'erx.arg='
     # Under QEMU each boot has a console of its own, so every boot takes this one name
     # (docs/design-bench.md, "The boot name"), on its command line.
     QEMU_BOOT_NAME = '0' * 32
-    QEMU_COMMAND_LINE = "#{NAME_WORD}#{QEMU_BOOT_NAME}".freeze
+    QEMU_COMMAND_LINE = "#{FLAG_WORD} #{NAME_WORD}#{QEMU_BOOT_NAME}".freeze
 
     # A QEMU boot's kernel command line: the boot name, then every benchmark boot's words
     # with the caller's (KernelWords.bench, bench --kernel-words), which the run's record keeps.
@@ -237,12 +241,13 @@ module Erx
       others + outside.map { |index| lines[index] }
     end
 
-    # An entry's cmdline.txt: its set's line followed by the name's word, or that word
-    # alone when the set has no line, with no newline (docs/design-bench.md, "The boot name").
+    # An entry's cmdline.txt: its set's line followed by the flag word and the name's word,
+    # or those two alone when the set has no line, with no newline (docs/design-bench.md,
+    # "The boot name"). NetbootEntry writes every entry's line through it.
     def entry_command_line(set_line, name)
       raise Error, "bench: #{name.inspect} is not a boot name" unless name.match?(/\A[0-9a-f]{32}\z/)
 
-      [set_line.to_s.chomp, "#{NAME_WORD}#{name}"].reject(&:empty?).join(' ')
+      [set_line.to_s.chomp, FLAG_WORD, "#{NAME_WORD}#{name}"].reject(&:empty?).join(' ')
     end
 
     class Run
