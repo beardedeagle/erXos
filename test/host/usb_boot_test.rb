@@ -166,7 +166,7 @@ class UsbBootTest < Minitest::Test
     layout = Erx::UsbBoot::OFF_STICK
     image = STICK.image(fat_volume(Erx::UsbBoot::OFF_TREE, layout: layout), layout: layout)
     assert_equal [0x0c, STICK::VOLUME_START, layout.sectors], image.byteslice(446 + 4, 12).unpack('Cx3V2')
-    console = "1.0 notice durability froze\r\n2.0 critical powered off by root\r\nerx: end off\r\n"
+    console = "1.0 notice domain 4 principal 1 system: durability froze\r\n2.0 critical powered off by root\r\nerx: end off\r\n"
     after = { verified: true, tree: Erx::UsbBoot::OFF_TREE }
     passed = ->(bytes, text, checked) { Erx::UsbBoot.off_host_passed(image: bytes, console: text, checked: checked) }
     assert_equal %w[off_ended off_froze off_clean off_verified off_extracted], passed.call(image, console, after)
@@ -275,7 +275,7 @@ class UsbBootTest < Minitest::Test
   # is granted, so the console's login starts root's session with /media mounted, and the
   # media service's durability facet, granted the system domain, which the off boot's end
   # freezes.
-  def test_both_boots_keep_root_s_session_and_its_media_facet
+  def test_every_boot_keeps_root_s_session_its_media_facet_and_the_durability_facet
     source = Erx::UsbBoot.manifest_source(ROOT, platform: PLATFORM)
     Erx::UsbBoot::BOOTS.map { |boot| boot.manifest.call(source) }.each do |manifest|
       assert_includes manifest, "facet durability\n  grantee system\n  service @service.durability\n"

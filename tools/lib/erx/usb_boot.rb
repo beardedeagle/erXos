@@ -606,19 +606,15 @@ MEDIA_BODY = [
 
     # The host stages of the off boot, from the image's bytes, the console's text and
     # Stick.check's answer: the end logged as root's power-off and no crash frame
-    # (off_ended), the media service's durability facet frozen (off_froze), and the volume
+    # (off_ended), the coordinator's line for the media service's durability facet that froze, erx_machine:outcome/2 (off_froze), and the volume
     # clean, verified and holding OFF_TREE exactly. Pure.
     def self.off_host_passed(image:, console:, checked:)
       { 'off_ended' => console.b.match?(SessionDomain::MACHINE_END_LOG.fetch('halt')) &&
                        CrashFrame.read(console.b).status == :absent,
-        'off_froze' => console.b.match?(OFF_FROZE),
+        'off_froze' => console.b.match?(/ system: durability froze\r?$/n),
         'off_clean' => Stick.clean?(image, layout: OFF_STICK), 'off_verified' => checked.fetch(:verified),
         'off_extracted' => checked.fetch(:tree) == OFF_TREE }.filter_map { |stage, passed| stage if passed }
     end
-    # The coordinator's line for the media service's durability facet that froze
-    # (erx_machine:outcome/2).
-    OFF_FROZE = /durability froze/n
-
     # text, UTF-8, as an Erlang string written as the list of its characters' code
     # points, which Erlang reads as that string whatever the text holds. Pure.
     private_class_method def self.chars(text) = "[#{text.encode(Encoding::UTF_8).codepoints.join(',')}]"

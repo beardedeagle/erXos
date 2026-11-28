@@ -11,7 +11,9 @@ require_relative '../qemu_gate'
 # through QMP, and the stick's, from its medium served to its sectors read, written, read
 # back and flushed, its unplugging and its log lines. A second boot is the restart cell's: its
 # USB domain may restart once, and a key typed after the domain's first incarnation is
-# killed must reach the display through the new input facet. Its boots carry a QMP socket
+# killed must reach the display through the new input facet. A third is the off boot's: a
+# FAT32 stick written with no sync, then the machine's `halt`, after which the stick must
+# hold the write and be clean. Its boots carry a QMP socket
 # and a disk, which no remote host serves, so it does not declare offload. check_qemu builds the
 # kernel before any suite runs, so this suite does not.
 cpus = [1]

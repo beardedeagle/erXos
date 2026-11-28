@@ -164,8 +164,7 @@ handle_call({request, End, Principal}, From,
             %% The begin comes first, so no domain the freeze finished starts again; the
             %% stop runs whatever the begin and the freeze came to, an exception included.
             try
-                began(Begin()),
-                freeze(Durability)
+                try began(Begin()) after freeze(Durability) end
             after
                 ok = Stop(End)
             end,
@@ -182,11 +181,12 @@ handle_info(_Message, State) ->
     {noreply, State}.
 
 %% The begin's outcome: nothing to log once the domain service holds it, and one error
-%% line when it did not answer, after which the end goes on.
+%% line when it did not answer in time, after which the end goes on; the request stays in
+%% the service's queue, so a service that answers late still sets the mark.
 began(ok) ->
     ok;
 began(unknown) ->
-    logger:error("~ts", [<<"the domain service did not take the end's begin: a domain may still be restarted">>]).
+    logger:error("~ts", [<<"the domain service did not answer the end's begin within 1 s">>]).
 
 %% Step 2: every held facet's freezing checkpoint asked at once, each by a process of its
 %% own; then the facets the manifest grants read against the same deadline, a query that

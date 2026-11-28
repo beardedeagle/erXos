@@ -59,7 +59,8 @@ or stopped.
 -type start() :: #{console => term(), display => atom(), default_display => atom(), ends_with => [pid()]}.
 
 -doc """
-Creates a domain: {ok, Domain}, or {error, Reason}, Reason bad_identifier,
+Creates a domain: {ok, Domain}, or {error, Reason}, Reason ending (the
+machine's end has begun, end_begin/0), bad_identifier,
 name_taken, quota, system_limit, no_memory, badarg (a field of the wrong
 shape), {bad_spec, Key} (a key the spec does not take, a boot_timeout
 that is no timeout, a boot that is missing or no identifier or args that

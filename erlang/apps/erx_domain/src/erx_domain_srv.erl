@@ -499,11 +499,11 @@ handle_call({line, Name, Session, Peer, Opening}, From, State) ->
 handle_call({inspect_view, Scope}, _From, #{core := Core} = State)
   when Scope =:= all; is_tuple(Scope), tuple_size(Scope) =:= 2, element(1, Scope) =:= principal ->
     {reply, erx_domain_core:inspect_view(Scope, Core), State};
-%% The system domain's grants of one interface, as the manifest states them (erx_domain:system_granted/1).
 %% The machine's end has begun (erx_domain:end_begin/0): no domain is created or restarted
 %% from now on (erx_domain_core:end_begin/1).
 handle_call(end_begin, _From, #{core := Core} = State) ->
     {reply, ok, State#{core := erx_domain_core:end_begin(Core)}};
+%% The system domain's grants of one interface, as the manifest states them (erx_domain:system_granted/1).
 handle_call({system_granted, Interface}, _From, #{mints := Mints} = State) ->
     {reply, erx_domain_mints:granted_of(system, Interface, Mints), State};
 handle_call(mints, _From, #{mints := Mints, mint_counts := Counts} = State) ->

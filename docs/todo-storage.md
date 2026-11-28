@@ -60,8 +60,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      `erx_media_sup:freeze/0` directly, which closes the mount counter first, so a medium put in
      afterwards mounts as `idle failed erofs`, but a finished volume answers later requests `eio`
      where design-drives.md's "The ordered end" says `erofs`; the frozen mark lives in the media
-     domain's own memory, and no restart of the media domain follows the freeze, since the end
-     began at the domain service first, which restarts no domain from then on); the drive grants of design-drives.md's "How the grant reaches the media domain":
+     domain's own memory, and no restart of the media domain begins after the freeze, since the end
+     began at the domain service first, which creates and restarts no domain from then on, but see the
+     residual of a domain already booting at the begin below); the drive grants of design-drives.md's "How the grant reaches the media domain":
      `abi/services/drive.txt`, one operation `window` and the five quantities design-drives.md
      gives, marked `served_by drive` (a value the closed set of `tools/lib/erx/abi_contracts.rb`
      gains, whose quantity rule it meets); the domain service's grant for each drive window row and
@@ -112,6 +113,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      FAT32 and EROFS; an MBR and
      a GPT writer; signature-only images of the refused formats, littlefs's among them), and the QEMU cases of design-drives.md
      in the `usb` suite, over its stick plumbing.
+  * [Medium] ordered end, `erlang/apps/erx_domain/src/erx_domain_srv.erl` (`build/7`, the ready
+    report): a domain whose start was made before the end began (a media domain restarted just
+    before `halt`, still waiting for its ready report) is not ended by the begin; the freeze finds
+    its durability facet not installed and logs it, but the domain may then report ready, mount
+    and take writes the end loses. Close it where the mark is: once the core is ending, a ready
+    report ends the domain instead of giving it its facets.
   * [Medium] The drive grant (`erx_blk_drive`) holds every ask that arrives while a medium ends,
     those of proxies the facet has since ended included, and answers the one window to all of them:
     the held list grows with each re-ask during a stuck end, outside any `max_heap_size`, and a

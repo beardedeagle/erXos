@@ -181,8 +181,8 @@ end_begins_before_the_freeze_test_() ->
         try
             ?assertEqual(ok, erx_machine:request(off, <<"root">>)),
             ?assertEqual({stopped, off}, receive {stopped, _} = E2 -> E2 after 10000 -> none end),
-            ?assert(lists:member({logged, error, <<"the domain service did not take the end's begin: "
-                                                   "a domain may still be restarted">>}, drained()))
+            ?assert(lists:member({logged, error, <<"the domain service did not answer the end's begin "
+                                                   "within 1 s">>}, drained()))
         after
             _ = logger:remove_handler(?MODULE),
             unlink(Silent),
