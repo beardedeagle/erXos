@@ -60,21 +60,18 @@ module Erx
     # (check_permissive), which every kernel build must pass, since a development
     # kernel's closure is all permissive too: :receipt, the development build's
     # receipt for its image, or :permissive, a release kernel's pass record.
-    # distribution is the report's statement of where the
-    # build may go, nil for a release kernel, whose gate decides that.
     # boards are the boards whose own bootstrap (Fiasco::BOARD_BOOTSTRAPS) the audit
     # also reads: a release's gate reads every one, which build_release_kernel builds
     # first; a development build makes them only when an image for the board is packed.
-    Plan = Data.define(:kind, :kernel, :image, :pinned, :check, :distribution, :boards)
+    Plan = Data.define(:kind, :kernel, :image, :pinned, :check, :boards)
 
     def self.plan(root:, kind:)
       require_relative 'fiasco'
       kernel = Fiasco.kernel_directory(root: root, kind: kind)
       if BuildKind.development?(kind)
-        Plan.new(kind: kind, kernel: kernel, image: true, pinned: true, check: :receipt,
-                 distribution: 'project-only: Fiasco with parts that are not permissive', boards: [])
+        Plan.new(kind: kind, kernel: kernel, image: true, pinned: true, check: :receipt, boards: [])
       else
-        Plan.new(kind: kind, kernel: kernel, image: false, pinned: false, check: :permissive, distribution: nil,
+        Plan.new(kind: kind, kernel: kernel, image: false, pinned: false, check: :permissive,
                  boards: Fiasco::BOARD_BOOTSTRAPS.keys)
       end
     end
@@ -212,13 +209,12 @@ module Erx
       @inputs.verify if @inputs
       report = { 'version' => 1, 'kind' => 'fiasco-link-audit',
         'state' => @unresolved.empty? ? 'complete' : 'blocked',
-        'build_kind' => @plan.kind, 'distribution' => @plan.distribution,
+        'build_kind' => @plan.kind,
         'generation_profile' => reference(@generation_profile),
         'build_inputs' => @inputs && @inputs.reference, 'host_generated' => host_generated,
         'license_notices' => license_notices,
         'tools' => tools, 'image' => image, 'executables' => executables, 'sources' => @sources.values.sort_by { |item| item.fetch('path') },
         'unresolved' => @unresolved.uniq.sort }
-      report = report.except('distribution') unless @plan.distribution
       report = report.except('host_generated') unless @plan.pinned
       report.freeze
       @audit_complete = report.fetch('state') == 'complete'
