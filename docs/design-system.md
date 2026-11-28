@@ -2072,8 +2072,9 @@ installs an **ending record** with that request and an absolute 10 s
 deadline, above the 2 s and 5 s of the two preparation steps, before
 returning. There is one record: another begin cannot
 replace it or extend the deadline. From then until the machine ends, no
-domain is created or restarted, so a prepared service cannot come back
-writable, and the fault thread checks the deadline at every timeout of
+domain is created or restarted, and a domain started before the begin
+that reports ready after it is stopped instead of getting its facets, so
+a prepared service cannot come back writable, and the fault thread checks the deadline at every timeout of
 its open wait and calls `erx_machine_end(res, reset)` on expiry, including
 when the coordinator has stopped answering; it runs no Erlang, so no
 Erlang hang can extend the end. The decision to end is irreversible once

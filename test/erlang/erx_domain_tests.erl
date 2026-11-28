@@ -249,6 +249,18 @@ ending_test() ->
     [?assertEqual({error, ending}, erx_domain_core:admit(erx_ident:new(<<"media">>), 1, Origin, Ending))
      || Origin <- [{configured, 0}, request, {session, 1}]].
 
+%% A domain admitted before the machine's end began, still waiting for its ready report
+%% when the end begins, is not made ready by a later report: it is stopping, as at its
+%% boot timeout, so it never gets its facets and the end loses nothing it took.
+a_report_once_ending_stops_the_domain_test() ->
+    {ok, #{id := Id}, Core1} = erx_domain_core:admit(erx_ident:new(<<"media">>), 1, {configured, 0},
+                                                     erx_domain_core:new(<<"erxos">>)),
+    Running = erx_domain_core:running(Id, erx_domain_core:built(Id, #{connection => 7, ctl_slots => 0, reader => 4096},
+                                                               self(), make_ref(), Core1)),
+    ?assertMatch({ready, _}, erx_domain_core:ready(Id, none, Running)),
+    {ending, Stopping} = erx_domain_core:ready(Id, none, erx_domain_core:end_begin(Running)),
+    ?assertMatch({ok, #{state := stopping}}, erx_domain_core:fetch(Id, Stopping)).
+
 %% A held start is counted from when it starts, however late its timer is delivered:
 %% held to 110 and started at 120, two restarts a period are those at 120 and 121.
 late_held_start_counts_from_its_start_test() ->
@@ -452,6 +464,50 @@ no_restart_once_the_end_begins() ->
         [next_call() || _ <- lists:seq(1, 7)],
     ?assertEqual({error, ending}, erx_domain:create(#{boot => <<"base">>, name => <<"late">>, memory => 4096})),
     ?assertEqual(timeout, next_call()).
+
+%% A domain created before the machine's end began and still waiting for its ready report
+%% when it begins (a media domain restarted just before halt) is ended by that report
+%% instead of being given its facets: it would otherwise mount and take writes the end
+%% loses. Its create answers ending once nothing of it remains.
+a_report_once_ending_ends_the_domain_test_() ->
+    {setup,
+     fun() ->
+             persistent_term:put({erx_domain_fake_lib, boot}, #{domains => []}),
+             ok = erx_domain_fake_lib:start_ns(),
+             Log = erx_domain_fake_lib:start_log(),
+             {ok, Service} = erx_domain_srv:start_link(#{lib => erx_domain_fake_lib, agent => erx_domain_fake_lib,
+                                                          exports => erx_domain_fake_lib,
+                                                          principals => ?PRINCIPALS}),
+             unlink(Service),
+             {Log, Service}
+     end,
+     fun(Started) ->
+             stop_service(Started),
+             persistent_term:erase({erx_domain_fake_lib, boot})
+     end,
+     {timeout, 30, fun a_report_once_ending_ends_the_domain/0}}.
+
+a_report_once_ending_ends_the_domain() ->
+    Self = self(),
+    spawn_link(fun() -> Self ! {created, erx_domain:create(#{boot => <<"base">>, name => <<"silent">>, memory => 4096,
+                                                             boot_timeout => infinity})} end),
+    {create, #{id := Id, domain_pid := Pid}} = next_call(),
+    [{open_side, Id, 'silent@erxos', _}, {export, Id, [send]}, {start, Id}] = [next_call() || _ <- lists:seq(1, 3)],
+    _ = erlang:trace(Pid, true, ['receive', {tracer, Self}]),
+    ?assertEqual({reply, ok}, gen_server:receive_response(erx_domain:end_begin(), 1000)),
+    Pid ! {erx_origin, Id, {erx_ready, #{connections => erx_domain_fake_lib:agent(<<"silent">>, Id)}}},
+    ?assertEqual([{stop, Id}, {close_side, Id, {domain_down, Id, stopped}}, {disconnect, Id * 10}, {retire, Id}],
+                 [next_call() || _ <- lists:seq(1, 4)]),
+    ?assertEqual({created, {error, ending}}, receive {created, _} = Created -> Created after 5000 -> none end),
+    ?assertEqual([], facets_received(Pid)).
+
+%% The facets answer domain pid Pid received, as its trace shows.
+facets_received(Pid) ->
+    receive
+        {trace, Pid, 'receive', {_, facets, _, _} = Facets} -> [Facets | facets_received(Pid)];
+        {trace, Pid, 'receive', _} -> facets_received(Pid)
+    after 200 -> []
+    end.
 
 hung_row_held() ->
     %% Each start: configure, open, export, start, then at its timeout stop, close,

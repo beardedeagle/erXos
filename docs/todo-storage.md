@@ -113,12 +113,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      FAT32 and EROFS; an MBR and
      a GPT writer; signature-only images of the refused formats, littlefs's among them), and the QEMU cases of design-drives.md
      in the `usb` suite, over its stick plumbing.
-  * [Medium] ordered end, `erlang/apps/erx_domain/src/erx_domain_srv.erl` (`build/7`, the ready
-    report): a domain whose start was made before the end began (a media domain restarted just
-    before `halt`, still waiting for its ready report) is not ended by the begin; the freeze finds
-    its durability facet not installed and logs it, but the domain may then report ready, mount
-    and take writes the end loses. Close it where the mark is: once the core is ending, a ready
-    report ends the domain instead of giving it its facets.
   * [Medium] The drive grant (`erx_blk_drive`) holds every ask that arrives while a medium ends,
     those of proxies the facet has since ended included, and answers the one window to all of them:
     the held list grows with each re-ask during a stuck end, outside any `max_heap_size`, and a

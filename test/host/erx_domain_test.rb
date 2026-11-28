@@ -403,7 +403,15 @@ class ErxDomainTest < Minitest::Test
     Fault.new(name: 'a refused start not held again', file: SERVICE,
               from: '                    again(Entry, built, fun(Level, Then) ->',
               to: '                    (fun(_, _, _, Refused) -> Refused end)(Entry, built, fun(Level, Then) ->',
-              caught_by: 'refused_held_start_held_again_test_')
+              caught_by: 'refused_held_start_held_again_test_'),
+    # The ordered end (docs/design-system.md, "Shutting down"): a core that takes a ready
+    # report once the end has begun gives a domain started just before it its facets, so a
+    # media domain restarted before halt mounts and takes writes the end loses.
+    Fault.new(name: 'a ready report taken once the end has begun',
+              file: File.join(APPLICATION, 'erx_domain_core.erl'),
+              from: 'ready(Id, _Inspect, #{ending := true} = State) ->',
+              to: 'ready(Id, _Inspect, #{ending := never} = State) ->',
+              caught_by: 'a_report_once_ending_ends_the_domain_test_')
   ].freeze
   
   def test_the_cases_catch_each_seeded_fault

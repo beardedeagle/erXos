@@ -29,8 +29,9 @@ bounds them.
 A domain's life: building (admitted, the library not yet asked) -> built
 (the library made it) -> running (its first thread started) -> ready (its
 init reported ready), and at its end the domain leaves the table, as the
-library retires it then. A running domain whose boot timeout passed is stopping instead of
-ready, so no late report makes it ready; a domain may end from built,
+library retires it then. A running domain whose boot timeout passed, or whose report
+arrives once the machine's end has begun, is stopping instead of ready, so no late
+report makes it ready; a domain may end from built,
 running, ready or stopping. A creation the library refuses
 goes from building to nothing, freeing its name. A transition from any other
 state is a bug of the caller and fails with a badmatch.
@@ -127,8 +128,9 @@ host(#{host := Host}) -> Host.
 The state once the machine's end has begun (docs/design-system.md, "Shutting
 down"): from then until the machine ends no domain is created or restarted,
 so a service the end prepared cannot come back writable. admit/4 refuses
-every domain with ending and restart/6 answers every row ending, and the
-holds go, so each hold's timer is stale. Nothing undoes it: an end, once
+every domain with ending, restart/6 answers every row ending, a domain
+admitted before and reporting after is stopping, not ready (ready/3), and
+the holds go, so each hold's timer is stale. Nothing undoes it: an end, once
 begun, is not taken back.
 """.
 -spec end_begin(state()) -> state().
@@ -310,11 +312,18 @@ running(Id, State) ->
 
 -doc """
 Domain Id's init reported ready, naming Inspect as its inspection agent, which
-the domain's pid kept only when the domain owns it, or none.
+the domain's pid kept only when the domain owns it, or none: ready, and the
+domain gets its facets. Once the machine's end has begun (end_begin/1) the
+report is answered ending and the domain is stopping instead, as at its boot
+timeout: a domain started before the end began, such as a media domain
+restarted just before halt, would otherwise mount and take writes the end
+loses.
 """.
--spec ready(pos_integer(), pid() | none, state()) -> state().
+-spec ready(pos_integer(), pid() | none, state()) -> {ready | ending, state()}.
+ready(Id, _Inspect, #{ending := true} = State) ->
+    {ending, update(Id, running, #{state => stopping}, State)};
 ready(Id, Inspect, State) ->
-    update(Id, running, #{state => ready, inspect => Inspect}, State).
+    {ready, update(Id, running, #{state => ready, inspect => Inspect}, State)}.
 
 -doc "Domain Id's boot timeout passed before its init reported ready, and it is being stopped.".
 -spec stopping(pos_integer(), state()) -> state().

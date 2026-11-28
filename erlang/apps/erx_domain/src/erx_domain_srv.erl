@@ -1124,7 +1124,8 @@ build(Ident, Principal, Origin, Make, Record, Timeout, #{core := Core} = State) 
                     Domain = {erx_domain, Id, Node, Pid},
                     case started(Id, Pid, Ref, Created#{node => Node}, Next) of
                         ok when Connection =:= 0 ->
-                            Ready = erx_domain_core:ready(Id, none, erx_domain_core:running(Id, Built)),
+                            %% Admitted in this call, so not once the end began: ready.
+                            {ready, Ready} = erx_domain_core:ready(Id, none, erx_domain_core:running(Id, Built)),
                             {{ready, Domain}, Next#{core := Ready}};
                         ok ->
                             boot_timer(Id, Timeout),
@@ -1210,25 +1211,52 @@ boot_timer(Id, Timeout) -> _ = erlang:start_timer(Timeout, self(), {boot_timeout
 %% its lines, at its node, after the answer
 %% to the report, so the answer reaches the domain before any installation the report
 %% starts. Only a running domain's report is taken, so the core hears a session's
-%% report at most once and before its end (unprovide/3).
+%% report at most once and before its end (unprovide/3). Once the machine's end has
+%% begun, a running domain's report stops it instead (stop_unready/2).
 ready(Id, Ref, Provides, Inspect, #{core := Core, waiting := Waiting} = State) ->
     case {erx_domain_core:fetch(Id, Core), Waiting} of
-        {{ok, #{ref := Ref, state := running, origin := Origin, node := Node, start := Start} = Domain}, _} ->
-            {Links, Actions} = erx_domain_links:ready(Id, maps:get(links, State)),
-            Ready = State#{core := erx_domain_core:ready(Id, Inspect, Core), links := Links},
-            Answered = answer_ready(Id, grant_facets(Id, served(Origin, Domain, Ready), granted(Origin, Domain, Ready),
-                                                     perform(Actions, Ready))),
-            case Origin of
-                {configured, Row} -> mints({ready, Row, Id, Node, Provides}, Answered);
-                {session, _Template} -> mints({session_ready, minted_rows(Domain), Id, Node, marked(Start), Provides},
-                                              Answered);
-                request -> Answered
+        {{ok, #{ref := Ref, state := running} = Domain}, _} ->
+            case erx_domain_core:ready(Id, Inspect, Core) of
+                {ready, Ready} -> serve(Id, Domain, Provides, State#{core := Ready});
+                {ending, Stopping} -> stop_unready(Id, State#{core := Stopping})
             end;
         {_, #{Id := #{ref := Ref, ended := {running, _Info}}}} ->
             answer_ready(Id, State);
         _ ->
             State
     end.
+
+%% Ready domain Id, Domain as it was running, gets its facets and grants, and its create
+%% and the mint core hear of its report (ready/5).
+serve(Id, #{origin := Origin, node := Node, start := Start} = Domain, Provides, State) ->
+    {Links, Actions} = erx_domain_links:ready(Id, maps:get(links, State)),
+    Ready = State#{links := Links},
+    Answered = answer_ready(Id, grant_facets(Id, served(Origin, Domain, Ready), granted(Origin, Domain, Ready),
+                                             perform(Actions, Ready))),
+    case Origin of
+        {configured, Row} -> mints({ready, Row, Id, Node, Provides}, Answered);
+        {session, _Template} -> mints({session_ready, minted_rows(Domain), Id, Node, marked(Start), Provides},
+                                      Answered);
+        request -> Answered
+    end.
+
+%% Domain Id reported ready once the machine's end had begun and is stopping instead
+%% (erx_domain_core:ready/3), so it serves nothing the end would lose: it gets no facet,
+%% grant or connection, and the mint core never hears of it. Its create answers ending
+%% once it has ended (settle/2), or now if the library refuses the stop and no end will
+%% come; a session waiting for its row's grant is answered, as at a boot timeout.
+stop_unready(Id, #{waiting := Waiting} = State) ->
+    logger:notice("erx_domain: domain ~b reported ready once the machine's end had begun; stopping it", [Id]),
+    Answered = case {stop(Id, State), Waiting} of
+                   {ok, #{Id := #{refusal := none} = Waiter}} ->
+                       State#{waiting := Waiting#{Id := Waiter#{refusal := {error, ending}}}};
+                   {refused, #{Id := #{from := From}}} ->
+                       gen_server:reply(From, {error, ending}),
+                       State#{waiting := maps:remove(Id, Waiting)};
+                   _ ->
+                       State
+               end,
+    answer_in_place(Answered).
 
 %% The grant a session's ready report marks (erx_domain_mints): the one on the display its
 %% start named with display, and none for a default_display, which names only the
