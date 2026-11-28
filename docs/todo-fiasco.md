@@ -194,40 +194,18 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the app template's object limit passes the page index's 4,096 labels beside the configured domains'. Its run-time
   half is the domain service's admission of a session from the unreserved part, with a test: apps started to
   `max` and a configured domain then ended restarts; admission that does not reserve the configured shares fails it.
-* [High] 0.2, littlefs, `tools/fuzz`: the request fuzz target of the release contract's Requests row
-  ([design-stopgap.md](design-stopgap.md#release-contract)), `tools/fuzz/lfs_request_fuzz.c` with its seed
-  generator `tools/fuzz/lfs_request_target.rb` beside `lfs_image_target.rb`, driving operation sequences through the
-  NIF's argument decoder, under an `enif_*` shim, into littlefs built with `erx_lfs_config`, at
-  its full `check-fuzz` budget under AddressSanitizer; seeded failure: `bin.size >= len` deleted from `get_path`
-  (`otp/erts/emulator/nifs/erxos/erx_littlefs_nif.c`).
-* [High] 0.2, littlefs, the release build's check (`tools/lib/erx/release_files.rb`, `RELEASE_SCRIPTS`): refuse a
-  system release that names `erx_storage`, whose `erx_littlefs` loads the NIF, so no release runs littlefs in the
-  system domain, with a system release naming it as the seeded failure
-  ([design-stopgap.md](design-stopgap.md#release-contract), Placement).
-* [High] 0.2, littlefs (`littlefs/lfs.c`): a crafted image whose directory tail points back at itself, off the
-  list a mount walks, makes `lfs_dir_find` and `lfs_dir_read` loop forever on a dirty I/O thread, and every caller
-  of `/data` waits with it (`erx_lfs` calls have no timeout). Not reproduced. Apply the mount's cycle check
-  (`lfs_tortoise_detectcycles`) to both walks, `lfs_dir_read`'s state kept in the open directory since its walk
-  spans calls, so the walk fails with `LFS_ERR_CORRUPT`, which the NIF answers `{error, eio}`; add the seed to
-  `tools/fuzz/lfs_image_target.rb` and a host test, whose seeded failure leaves the check out of `lfs_dir_find`.
-  Blocks 0.2 ([design-stopgap.md](design-stopgap.md#release-contract), Failure).
-* [High] 0.2, littlefs, the data service's grants (`erlang/apps/erx_storage/src/erx_lfs_mint.erl`, `erx_lfs.erl`):
-  root an app's `data` grant at `apps/NAME/SIGNER/`, with the owner checking each path against its grant's
-  root, and the release case (property 19's tenth clause keeps the whole-volume grant out of a release's
-  manifest, so a user's session holds only its home): a session of a second user opens a file of the first user's home and gets `enoent`; a
-  grant minted at the volume's root fails it ([design-stopgap.md](design-stopgap.md#release-contract),
-  Grants). It closes the `data` items under
-  Security residuals (`rc.conf`, packages, the log's store) and gives `tree apps` its root.
-* [High] 0.2, littlefs, the restart-intensity test: the storage domain ended six times within 600 seconds is restarted
-  five times and then held until its next start is due, reported by the domain service; the intensity not applied,
-  so the sixth end is restarted at once, fails it ([design-stopgap.md](design-stopgap.md#release-contract), Failure).
-* [High] 0.2, littlefs, the Input row of the release contract
-  ([design-stopgap.md](design-stopgap.md#release-contract)): the seeded fault of the image fuzz target, a
-  bound removed from littlefs's directory-entry read, which the target must report under AddressSanitizer;
-  `tools/fuzz/lfs_image_target.rb` and `test/host/gate_baseline_test.rb` carry seeds only.
-* [High] 0.2, littlefs, the vault's partition, the Keys row of the release contract
-  ([design-stopgap.md](design-stopgap.md#release-contract)): a test that reads the vault's files raw
-  from the partition and finds no key in the clear, with a file written unsealed as the seeded failure
+* [High] 0.2, storage, the data service's grants (`erlang/apps/erx_storage/src/erx_lfs_mint.erl`, `erx_lfs.erl`,
+  and erXos's F2FS's when it replaces littlefs): root an app's `data` grant at `apps/NAME/SIGNER/`, with the owner
+  checking each path against its grant's root, and the release case (property 19's tenth clause keeps the
+  whole-volume grant out of a release's manifest, so a user's session holds only its home): a session of a second
+  user opens a file of the first user's home and gets `enoent`; a grant minted at the volume's root fails it
+  ([design-files.md](design-files.md#building-binding-and-mounting), "A user's home"). It closes the `data` items
+  under Security residuals (`rc.conf`, packages, the log's store) and gives `tree apps` its root.
+* [High] 0.2, storage, the restart-intensity test: the storage domain ended six times within 600 seconds is
+  restarted five times and then held until its next start is due, reported by the domain service; the intensity
+  not applied, so the sixth end is restarted at once, fails it ([design-storage.md](design-storage.md#failure-handling-diagnostics-and-debuggability)).
+* [High] 0.2, storage, the vault's partition: a test that reads the vault's files raw from the partition and finds
+  no key in the clear, with a file written unsealed as the seeded failure
   ([design-system.md](design-system.md#the-vault)).
 * [Medium] 0.2 on Fiasco, `liberx/backend/fiasco/service_task.c` (`:747-750`): a memory object records its
   `ERX_MEM_JIT` flag at its create, and `erx_mem_copy` refuses a JIT object with `ERX_ETYPE`, as the call table

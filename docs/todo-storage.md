@@ -5,8 +5,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Major initiatives
 
-* [High] storage and USB, drives: every medium's FAT16, FAT32 and EROFS volumes at `/media`, and littlefs
-  volumes in development builds and test images ([design-drives.md](design-drives.md),
+* [High] storage and USB, drives: every medium's FAT16, FAT32 and EROFS volumes at `/media` ([design-drives.md](design-drives.md),
   [plan.md](plan.md#track-u-usb), part (e)). Steps, each with the host tests and fuzz target its section
   names, landing in this order:
   1. `abi/manifest.txt` and the manifest check: the window role `fat` becomes `drive`, which names no
@@ -107,16 +106,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      `erx_storage_system`; the compression refusal by name; `Erx::ErofsReads` extended to the two callers
      of `mount_source/2`; and `erx_verity`'s `unchecked` form deleted, its tests and fuzz target moved to
      `erx_media_blocks`.
-  7. littlefs for development builds and test images, through its port once the port exists (the port
-     item under "Stopgap replacements"): the media domain's row's `spaces none` grown to the sub-spaces
-     of the ports (design-drives.md, "Manifest rows"); the owner's placement and write admission of the port's block
-     requests, the port's budget, and the port's channel decoders with their fuzz targets. A steerable
-     memory error in littlefs on a crafted stick reaches the port's sub-space, its own volume through
-     its owner's checks, the kernel's calls and the CPU: a residual of development builds, which run only
-     trusted code, and of no release, since none serves littlefs volumes.
-  8. The harness: stick images from a declared tree with their files' SHA-256 (fsimg's FAT12, FAT16,
-     FAT32 and EROFS; a host tool that writes a littlefs volume's files with `erx_lfs_config`; an MBR and
-     a GPT writer; signature-only images of the refused formats), and the QEMU cases of design-drives.md
+  7. The harness: stick images from a declared tree with their files' SHA-256 (fsimg's FAT12, FAT16,
+     FAT32 and EROFS; an MBR and
+     a GPT writer; signature-only images of the refused formats, littlefs's among them), and the QEMU cases of design-drives.md
      in the `usb` suite, over its stick plumbing.
   * [Medium] The drive grant (`erx_blk_drive`) holds every ask that arrives while a medium ends,
     those of proxies the facet has since ended included, and answers the one window to all of them:
@@ -142,9 +134,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
     has no type of its own; `erx_media_drive_tests` kills the proxy without waiting for its
     `'DOWN'` before the next ask, a race.
   Open findings of step 3's reviews:
-  * [Medium] `erx_lfs` lies in `erx_storage`, which the media domain's release may not name, so
-    step 4's littlefs volumes need it moved to an application of its own, as `erx_fat_read` moved to
-    `erx_fat`, before the release check of step 4 can pass with littlefs in a development build.
   * [Medium] `erx_media_volume`'s read-only log line names the volume (`volume s1`) but not its drive,
     which the volume process does not know, so two sticks' lines read alike; pass `diskN` to the volume
     at its start.
@@ -192,26 +181,16 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Stopgap replacements
 
-* [Medium] storage: littlefs's sub-space port, its next placement
-  ([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain), "The port";
-  [design-storage.md](design-storage.md#read-write-storage)): littlefs's C code in a sub-space of the
-  storage domain holding its channel and data area alone, so a memory error in it reaches the port and the
-  volume, not the storage domain's runtime, its DMA-capable block device or the vault's keys, which closes the
-  NIF form's published downside. It waits for track S's port driver (1b-B). With it: the confinement case,
-  the port's space read through `/proc` holding no handle but its channel and no mapping but its data area,
-  with a port given the storage domain's window as its seeded failure, and the production image's check
-  refusing a release manifest that runs the NIF form. Drives' tests need it too: a drive's littlefs volume,
-  which only development builds and test images serve, runs only in the port
-  ([design-drives.md](design-drives.md#littlefs-through-its-port)); no release waits for it.
-* [Medium] storage: replace littlefs, which runs as a NIF in the storage domains of
+* [High] storage: replace littlefs, which runs as a NIF in the storage domains of
   the data partition and of the vault's partition, with erXos's F2FS, written in Erlang, at parity over the file-semantics
   corpus, by gate G13. Nothing written under littlefs is converted: erXos's
   F2FS arrives by an installation, which creates both partitions afresh,
   and an update whose storage formats differ from the running system's is
   refused ([design-storage.md](design-storage.md#system-updates),
-  [plan.md](plan.md)). It blocks no release: 0.2 ships littlefs
-  under its release contract
-  ([design-stopgap.md](design-stopgap.md#release-contract)).
+  [plan.md](plan.md)). It blocks 0.2, which ships erXos's F2FS in its 0.2 form
+  and no littlefs: every `fsync` a checkpoint, and a volume another writer left with a
+  roll-forward chain refused at mount; erXos's `fsync` records and the replay of chains follow
+  0.2 ([plan.md](plan.md#m13-erxoss-f2fs)).
 * [Medium] production image, `tools/lib/erx/production_image.rb`: OTP's and musl's archives are attributed whole, though `libz`, `libzstd`, `libepcre` and `libryu` carry their own licenses. `libbeam.a`'s littlefs objects (and, in the BeamAsm flavour, asmjit's) are the one exception, by a hand-written case in `emulator_license` (`EMULATOR_ARCHIVE`) that nothing checks against the build: moving `lfs.o` out of `OS_OBJS` drops or misplaces littlefs's notice and its stopgap status silently. Replace the case with one table of the imports each archive holds, take each import's grant and notice from `config/provenance/import-notices.json`, and check the archive's members at pack time, as `CoreArchive::Built.objects` does for the boot cores.
 * [Low] production image, `ProductionImage#catalog`: the build record lists Fiasco's QEMU virt
   bootstrap even when the image's first stage is the board's (`Fiasco#first_stage_path`), and a build
@@ -710,11 +689,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   within `restart_period_s 600` the domain is held until its next start is due. The system domain and root's
   session reach `/data` through the `data` facet, so a client whose requests can end
   littlefs's owner or worker, or break the volume, six times in a minute takes down
-  every partition's driver, not only `/data`. The facet's design bounds what a client can make the grant do (its own lane),
-  or littlefs moves into a sub-space port whose end the domain survives
-  (design-storage.md), which waits for track S's port driver (1b-B), so no build
-  yet ends only a port on a littlefs crash. A device that fails six times in ten minutes
-  keeps the domain down too.
+  every partition's driver, not only `/data`. The facet's design bounds what a client can make the grant do (its own lane).
+  erXos's F2FS, an Erlang volume process, replaces littlefs's NIF before 0.2. A device that fails six
+  times in ten minutes keeps the domain down too.
 * [Medium] Storage domain, file data in crash dumps (`erx_blk_window.erl`, `erx_blk.erl`,
   the `erx_fs` grant): a littlefs failure halts the storage node, whose crash dump goes to
   the domain's crash area (design-runtime.md). `erx_lfs`'s owner and worker are
@@ -835,12 +812,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   ([design-storage.md](design-storage.md), `abi/medium.txt`, the image packer): order the
   partitions with the populated ones first (record, system A, boot A), end the image after boot
   A's last used cluster, and let the partition table describe boot B, system B, the vault and
-  data beyond the image's end; first boot formats the vault and data (data taking the rest of the
-  card), and the B slots stay empty until an update writes one. A reused card holds old bytes
-  there, so the record carries a first-boot mark and no such partition is read before it is
-  formatted. About 100 MiB to write instead of 718 MiB. Needs a short design first, and a QEMU
-  test that boots a truncated image on a card full of old bytes. Covers growing the data partition
-  at first boot.
+  data beyond the image's end, and the B slots stay empty until an update writes one. It comes
+  with the first boot (the item below), in 0.2, after F2FS replaces littlefs: the record partition's fresh
+  flags make whatever a reused card holds in the vault and data partitions leftovers the first boot
+  formats over ([design-storage.md](design-storage.md#the-first-boot)), so the image need not
+  reach them. About 100 MiB to write instead of 718 MiB. Needs a short design first, and a QEMU
+  test that boots a truncated image on a card full of old bytes.
 * [Medium] storage, the release medium for QEMU (`tools/lib/erx/medium_image.rb`,
   `tools/erx pack --medium`): its slots hold no FAT: the bootable file lies at `medium_slot_boot_start`
   after 4 MiB of zeros, where
@@ -997,13 +974,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   consumer needs it, with its per-cluster work in a per-byte primitive.
   Until then the flag is refused, as every unimplemented feature is
   ([design-storage.md](design-storage.md#read-write-storage)).
-* [Medium] storage, the data partition: a medium as packed holds the layout's minimum data partition, 128 MiB,
-  and the medium ends there, so a card writes fast and the rest of a larger card lies unused. Grow the data
-  partition to the medium's end at first boot, as Raspberry Pi OS grows its root file system: rewrite the data
-  partition's extended boot record and the master boot record's extended entry, which the block driver already
-  admits at any length up to the medium's end (docs/design-storage.md, "The boot medium's table"), and grow the
-  littlefs volume. It needs its own design first: who may write the table (only the slot writer writes the
-  record and slots today), how a power cut midway is recovered, and how littlefs grows in place.
 * [Medium] storage, F2FS read-write volume review residuals: a mount checkpoint that does not fit would
   fail the mount with eio rather than mount read-only (design-f2fs.md, "Read-write mounts: the mount
   checkpoint"), though no volume reaches it yet: it writes into the logs only the nodes its orphans'
@@ -1020,3 +990,27 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   copies erx_f2fs_core's; the walk
   reruns the whole mount per block it reads
   ([design-f2fs.md](design-f2fs.md#operations)).
+* [Medium] storage, the first boot ([design-storage.md](design-storage.md#the-first-boot); `abi/medium.txt`,
+  `erx_blk_table`, `erx_blk_service`, `erx_blk_window`, `erx_storage`, the boot information, the medium writers):
+  build it with erXos's F2FS, at M13's seam change, in 0.2; littlefs keeps its host format until it is deleted.
+  (1) `medium_record_fresh_start`, the sector after the reset count's, and the three encodings
+  `medium_fresh_both`, `medium_fresh_vault` and `medium_fresh_data` in `abi/medium.txt`. (2) `erx_blk_table`:
+  admission takes the data partition's length from its own record, up to the grown end (the medium's end rounded
+  down to 1 MiB, capped at 2^32 sectors less 1 MiB), and requires the extended and link entries to equal the
+  derivation for that length; a pure function derives the three records for a length, keeping sector 0's bytes
+  before its entries; a pure decoder of the fresh sector. (3) `erx_blk_service`: read the fresh sector before
+  admission; under the data flag write the records that differ from the grown length's, flush, then admit; serve
+  `clear_fresh` from the flags it holds, write, flush and read back. (4) `erx_blk_window`: `fresh` in `info`, and
+  `clear_fresh/1`, refused on a window whose partition has no flag. (5) The storage domain's mount step: on a fresh
+  window `format/2`, mount, `clear_fresh`, and only then serve; otherwise mount, and on failure `eintegrity`, or
+  under `ERX_BOOT_DATA_FORMAT` on the data partition the warning line, `format/2` and a mount. (6) `erx.data=format`:
+  the kernel's and the Fiasco root's command-line key and `ERX_BOOT_DATA_FORMAT` in `abi/erx_abi.txt`, passed to
+  every domain as `ERX_BOOT_DEVSYNC` is; the guide's recovery section, which says to remove the option once
+  `/data` mounts. (7) Delete `Erx::DataVolume`, `tools/host/lfs_format.c` and its `PackTools` recipe; every medium
+  writer writes `medium_fresh_both` and no volume; host tests format through the plan on the host's stock OTP;
+  `site/README.md` follows. (8) Check that no start deadline of the storage domain ends it during a first boot's
+  format, and that the storage domain's memory row covers the format. (9) The tests of
+  [design-storage.md](design-storage.md#verification-and-testing), "The first boot", each with its seed.
+* [Low] storage, the vault's partition at its first boot: the vault decides what a freshly formatted vault
+  partition means on a machine whose vault was provisioned before, its TPM state included
+  ([design-storage.md](design-storage.md#the-first-boot)).

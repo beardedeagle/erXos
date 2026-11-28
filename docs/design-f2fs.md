@@ -1955,14 +1955,18 @@ failure named for them:
 
 ## Formatting a volume
 
-A mount never formats ([design-storage.md](design-storage.md#read-write-storage)).
+The storage domain formats a partition that the medium names fresh, on
+the first boot of an installation, and the data partition whose mount
+fails under the recovery option `erx.data=format`
+([design-storage.md](design-storage.md#the-first-boot)).
 `erx_f2fs_format:plan(Geometry, Options)` answers the blocks of a new
 volume, every block that must hold given bytes, zeros included, in three
-phases each ending in a flush. The installation's medium writer runs it
-on the host's stock OTP and places the blocks through `Erx::DataVolume`,
-for the data partition and the vault's, turning each flush into a sync
-of the medium. It is the same Erlang the guest runs, so the format has
-one implementation; F2FS in fsimg would be a second, and would need the
+phases each ending in a flush, and the volume process writes them to its
+window as `format/2` of the callback module. The geometry follows from
+the window's length, which on the data partition the block driver has
+already grown to the medium's end. Host tests run the same plan on the
+host's stock OTP, so the format has one implementation and no host step
+makes a volume; F2FS in fsimg would be a second, and would need the
 clean room's facts too.
 
 * **Section.** One segment per section and one section per zone, on
@@ -2015,7 +2019,7 @@ clean room's facts too.
   next block, the walk's first, zeros ([T 25]); pack 1 an unmount
   checkpoint with `CRC_RECOVERY`, normal summaries and empty journals, and
   pack 2's header zeros, which fails its CRC. The version is an
-  odd 31-bit number the caller passes, random for an installation and
+  odd 31-bit number the caller passes, random at a first boot and
   fixed for a test; the UUID and the times likewise.
 * **Order.** Phase 1 writes zeros over blocks 0 and 1, so no superblock
   an earlier volume left on the medium survives it; phase 2 writes every
@@ -2029,7 +2033,14 @@ clean room's facts too.
   mounts. A cut in phase 3 finds the volume complete, and each new copy
   the cut kept whole valid, while a torn or lost copy fails its checksum
   ([F 13]), so nothing mounts or the new volume mounts behind one or two
-  copies. An installation cut short runs again in every case. Stale
+  copies. A format on a fresh partition runs again after every cut,
+  since the flag is cleared only once the new volume mounts, so there
+  phase 1 changes nothing. It is the recovery option's format that needs
+  it: that format runs over a volume whose mount failed, and the next boot
+  mounts what a cut left, so phase 1 makes every state before phase 3
+  hold either that earlier volume, which fails its mount again and is
+  formatted again, or no volume, never an earlier superblock over new
+  metadata. Stale
   blocks of an earlier volume elsewhere on the medium are reached by
   nothing: the second NAT and SIT copies are unselected, both packs are
   written, and the walk ends at the zeroed warm node block.
@@ -2047,18 +2058,20 @@ owner, and its supervisors, at a restart intensity of 0, end the storage
 domain, whose restart mounts the volume afresh
 (`erx_storage_sup.erl`). The installation formats the volume on the host
 with `tools/host/lfs_format.c` through `Erx::DataVolume`
-(`tools/lib/erx/data_volume.rb`), and the rest of a fresh volume is zeros.
+(`tools/lib/erx/data_volume.rb`), at the layout's minimum size, and the
+rest of a fresh volume is zeros; littlefs has no first boot
+([design-storage.md](design-storage.md#read-write-storage)).
 
 The seam is the `erx_fs` callback module and the storage domain's
 supervisor: `erx_storage_sup`'s data child changes from `erx_lfs_sup` to
 `erx_f2fs_sup`, of the `erx_f2fs` application the storage domain's
-release carries, and the
-medium writer's `DataVolume` runs F2FS's format plan instead of
-`lfs-format`. Nothing above `erx_fs` sees the change, and the mount
+release carries, whose `format/2` makes the volumes on the first boot,
+and the medium writers stop formatting and write the fresh flags instead
+([design-storage.md](design-storage.md#the-first-boot)). Nothing above `erx_fs` sees the change, and the mount
 shows `f2fs` where it showed `littlefs`. At gate G13, which decides the
-replacement ([plan.md](plan.md#m13-erxoss-f2fs)), `erx_lfs`, the littlefs
-NIF, `littlefs/`, `tools/host/lfs_format.c` and littlefs's dependency row
-are deleted.
+replacement before 0.2 ([plan.md](plan.md#m13-erxoss-f2fs)), `erx_lfs`, the littlefs
+NIF, `littlefs/`, `tools/host/lfs_format.c`, `Erx::DataVolume` and
+littlefs's dependency row are deleted.
 
 Nothing littlefs wrote is converted: an installation creates both
 partitions afresh, and an update whose storage formats differ from the
@@ -2067,7 +2080,9 @@ running system's is refused
 nothing more for the move: no reader of littlefs volumes, no format
 marker beyond the superblock's magic, which a littlefs volume does not
 carry, so a release with F2FS fails the mount of a littlefs partition as
-it fails any partition that holds no volume.
+it fails any partition that holds no volume; the installation that
+brings F2FS sets both fresh flags, so its first boot formats both
+partitions.
 
 ## Failure handling
 

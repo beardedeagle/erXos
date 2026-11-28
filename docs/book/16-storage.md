@@ -20,8 +20,10 @@
 > FAT and EROFS volumes the media domain serves at `/media`, checking
 > and repairing a drive's FAT volume with `fsck_fat` over its raw sectors,
 > erXos's F2FS as a mounted file system with its power-cut harness,
-> the SD driver's discard, and block drivers that reset their devices and
-> restart without ending their domain.
+> the SD driver's discard, block drivers that reset their devices and
+> restart without ending their domain, and the first boot that grows the
+> data partition to the card's end and formats it; today the build
+> formats `/data` on the host.
 
 **Background needed.** [Chapter 1](01-operating-systems.md) (block
 devices, file systems, journals), [chapter 10](10-domains.md)
@@ -107,6 +109,21 @@ the vault (chapter 11, section
 last, holds `/data`. Every boundary falls on a 1 MiB line, the erase
 unit the layout assumes. The layout is built: the packer writes it to
 a card image, and the QEMU disk image has it too.
+
+The image carries no volume on the vault's partition or the data
+partition, and a data partition of 128 MiB. Instead the record
+partition holds a **fresh sector**, whose flags name the partitions of
+an installation that has not made its volumes yet. On the first boot
+the driver grows the data partition to the end of whatever card it was
+written to, and the storage domain formats both partitions over
+whatever a reused card left there, then asks the driver to clear the
+flag, and serves the partition only once the clear is on the card. A
+power cut anywhere before that leaves the flag set, and the next boot
+starts again; since nothing is served under a set flag, a flag never
+wipes anyone's files. Without a flag, a partition that does not mount
+is refused, never formatted, unless the user boots with
+`erx.data=format`, a recovery option that formats the data partition,
+and never the vault's, whenever it does not mount.
 
 ### 16.1.2 Partition windows
 
@@ -302,7 +319,9 @@ grows, and spreads writes over the blocks it rewrites (dynamic wear
 levelling). The storage domain runs it as a NIF (chapter 3), C code
 inside the domain's runtime
 ([littlefs in the storage
-domain](../design-stopgap.md#littlefs-in-the-storage-domain)).
+domain](../design-stopgap.md#littlefs-in-the-storage-domain)). It is a
+stopgap: erXos's F2FS (section 16.4) replaces it before the first
+release, which ships no littlefs.
 
 > **Background: how a file system survives a cut.** A file system
 > changes several blocks for one operation: the file's data, its size,
@@ -341,7 +360,9 @@ Two kinds of untrusted input reach littlefs. The partition's bytes
 reach it through littlefs's own bounds checks and checksums, and a
 fuzz target feeds it crafted images under the NIF's own configuration. A client's paths, sizes and offsets
 reach it through the NIF's argument decoding, which bounds each before
-littlefs sees it. A mount that fails never formats the partition.
+littlefs sees it. A mount that fails never formats the partition:
+littlefs volumes are made on the host, and the first boot of section
+16.1.1 arrives with erXos's F2FS.
 
 Any block failure breaks the volume and, as section 16.1.3 traced,
 ends the storage domain; a littlefs assertion aborts the runtime with
@@ -353,12 +374,9 @@ may be lost.
 Running C as a NIF has a cost. A memory error in littlefs that
 crashes the runtime ends the domain, but one a crafted partition could
 steer reaches everything the runtime holds: every file of the volume
-and the block driver itself. This is a limitation of the
-system. The design places littlefs in a sub-space port of the
-storage domain (chapter 13, section
-[13.1](13-native-programs.md#131-a-program-is-a-port)), holding only
-its channel and a data area, so that a fault ends only the port. That
-placement is designed and not built.
+and the block driver itself. This is a limitation of development
+builds, since no release ships littlefs: erXos's F2FS, in Erlang, replaces it at
+the switch of milestone M13 and `littlefs/` and its NIF are deleted then.
 
 ### 16.3.3 Who reaches `/data`
 
@@ -607,9 +625,8 @@ or covers the table's own sectors. Each partition, a **volume**, gets
 one process, in which a probe that follows FreeBSD's `fstyp` names its
 file system from its own bytes, so a stick formatted as exFAT or ext4
 is refused by that name, and the volume is then mounted: FAT behind
-the FAT server, EROFS behind the same decoder the system uses, and, in
-development builds only, littlefs behind its owner and a sub-space of
-its own for littlefs's C. Sessions that hold the
+the FAT server, EROFS behind the same decoder the system uses, and
+erXos's F2FS behind its volume process. Sessions that hold the
 `media` facet, which each board's manifest grants root's session
 alone, see the
 drives at `/media/disk0/s1` and so on, beside
@@ -620,8 +637,8 @@ namespace, `mount /media/disk0/s1 /mnt`, and takes it away with
 `umount /mnt`, which removes the entry and ejects nothing.
 
 The rule that keeps the design safe is that everything a medium's
-bytes reach belongs to that medium. The reader, the volume processes
-and littlefs's sub-spaces are children of one supervisor per medium,
+bytes reach belongs to that medium. The reader and the volume processes
+are children of one supervisor per medium,
 which ends when the medium's window does, and each runs under a memory
 bound; only volumes that together exhaust the media domain's memory
 end more than their own mounts, and the domain's restart recovers
@@ -645,10 +662,8 @@ the code that mounts it, live only in the media domain's own
 application, and a build check keeps every other runtime's mounts on
 the hash-checked path, so the rule of section 16.2.2 holds for the
 system's own images unchanged. Compressed EROFS images are refused by
-name. No release serves littlefs from a stick: development builds do,
-for tests, and only in its sub-space form, never as the NIF of section
-16.3, so a memory error in it reaches its own volume, the kernel's
-calls and the CPU, and no runtime
+name. No drive serves littlefs: the probe names a littlefs stick and
+refuses it, so no C parses a stranger's medium
 ([design-stopgap.md, littlefs on a
 drive](../design-stopgap.md#littlefs-on-a-drive)). Drives are designed
 and not built; the USB stick's transport and its medium's lifetime
@@ -815,7 +830,7 @@ domain. The reset count is designed and not built.
 | --- | --- | --- |
 | A bug or assertion in littlefs | the storage domain, then restarted | `/data` answers `eio` for a moment; open files must be reopened |
 | A block driver crash | the storage domain, then restarted | the same; files synced before it are kept |
-| A crafted data partition | the storage domain, at every restart | `/data` stays unavailable; the partition is never formatted |
+| A crafted data partition | the storage domain, at every restart | `/data` stays unavailable; the partition is never formatted, since its flag is clear |
 | A changed block of a system partition | the one read | `eio` on that file; the machine boots, since nothing at boot reads the partition |
 | A crafted stick | that volume's mount, or the stick's for a crafted table, in the design | `eio` in that volume; every other drive goes on |
 | A stick pulled out | its volumes, in the design | open files on it answer `eio`; the next stick mounts afresh |
@@ -856,6 +871,16 @@ process per volume under one supervisor per medium, in a domain that
 holds no device, keeps a crafted volume to its own mount and leaves
 nothing of a pulled stick behind, at the cost that a fault of the
 media domain itself ends every drive's mounts at once.
+
+**Format on the first boot, by a flag.** Formatting on the host would
+fix the data partition at the image's size and need a host step for
+every card. Formatting whenever a mount fails would turn every damaged
+volume into an empty one. Taking a partition of zeros for an empty one
+would need the image to cover every partition, and a reused card's old
+bytes would be refused. A flag the image sets and the first boot clears
+says what a partition's bytes cannot, that this installation has not
+made its volume yet, and clearing it before anything is served keeps a
+flag from ever wiping files.
 
 **No recorded progress.** A note saying "spare complete" would
 have to be right after every cut. Checking the spare against a

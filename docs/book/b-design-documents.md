@@ -124,7 +124,7 @@ gives the question the document settles.
 | [design-tmp.md](../design-tmp.md) | The RAM file system at `/tmp` |
 | [design-storage.md](../design-storage.md) | Partitions, the boot image, system partitions, EROFS, FAT and updates through two slots |
 | [design-f2fs.md](../design-f2fs.md) | erXos's F2FS, the main read-write file system, in Erlang |
-| [design-stopgap.md](../design-stopgap.md) | littlefs in the storage domain and its contract |
+| [design-stopgap.md](../design-stopgap.md) | littlefs in the storage domain, which no release ships |
 | [design-drives.md](../design-drives.md) | Drives: every medium but the boot card, served whole; its table, its formats and its volumes at `/media` |
 | [design-shared-devices.md](../design-shared-devices.md) | Devices that share a register page or an interrupt line |
 | [design-device-dma.md](../design-device-dma.md) | DMA by devices that are not cache-coherent, and the descriptor forms the device NIF drives |

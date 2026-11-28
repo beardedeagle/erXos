@@ -1850,9 +1850,8 @@ added:
   data volume, and no other grant reaches a part of it for one user.
   Root's session also holds `data`, the whole volume, as the
   administrator, and reaches the other homes under `/data/home` as
-  FreeBSD's root does; that grant is a development build's alone
-  ([the littlefs release contract](design-stopgap.md#release-contract),
-  Grants), and no other user's session holds it ("The row").
+  FreeBSD's root does; that grant is a development build's alone,
+  and no other user's session holds it ("The row").
 * **Creation.** A home grant's start makes its directory when the
   volume lacks it, `/home` before `/home/NAME`, through the owner's own
   `make`, so a user's first login creates the home. A directory that
@@ -2871,7 +2870,7 @@ other client's request can come between its parts:
   ([design-storage.md](design-storage.md#interfaces)).
 
 Every file server is such a module: the storage services, erXos's F2FS
-and the littlefs port among them
+and littlefs among them
 ([design-storage.md](design-storage.md#read-write-storage)), the FAT
 server, `/proc`, `/dev` and a session's export. So one implementation of
 the protocol's decoding and checks stands in front of every tree, and

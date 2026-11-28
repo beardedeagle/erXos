@@ -88,8 +88,7 @@ consumers are:
 * **domains** and their connections: the web domain, the session domain, the display domain,
   the network domain, the storage domain and test domains, each a task the domain library builds;
 * **programs in sub-spaces**: toybox and recompiled programs, started by a session's port driver
-  with their channels, pipe ends and code objects; 0.2 runs littlefs as a NIF in the storage
-  domain, not in a sub-space ([design-stopgap.md](design-stopgap.md#release-contract));
+  with their channels, pipe ends and code objects;
 * **drivers in their own domains**: virtio-mmio block, net, gpu and input, each held by the
   domain the manifest names.
 
@@ -1719,7 +1718,7 @@ reason on refusal, with checked arithmetic on every offset. Each entry only gath
 | Field | The native root | The hosted entry |
 | --- | --- | --- |
 | `version`, `abi_version`, `domain_id`, `seal_addr` | 1, `ERX_ABI_VERSION`, 4, 0 | the same |
-| `flags` | `ERX_BOOT_ROOT`, with `ERX_BOOT_DET` under `erx.det=1` and `ERX_BOOT_DEVSYNC` under `erx.devsync=1` | `ERX_BOOT_ROOT` |
+| `flags` | `ERX_BOOT_ROOT`, with `ERX_BOOT_DET` under `erx.det=1` `ERX_BOOT_DEVSYNC` under `erx.devsync=1` and `ERX_BOOT_DATA_FORMAT` under `erx.data=format` | `ERX_BOOT_ROOT` |
 | `pack_flags`, `release_addr` | the handoff's flags; its archive start, which `sigma0` maps one to one | the archive header's flags; the address of its `mmap` |
 | `group` | what `erx_group_create` returned | `ERX_CAP_SELF`, which a bind accepts |
 | `time_page` | a handle to the time page's object ([the call table](#the-call-table)), which the domain library passes to each domain; the root's own reads find the page with no handle | `ERX_CAP_NULL`: the hosted clock is the host's |

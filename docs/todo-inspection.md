@@ -398,8 +398,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `/data/log` past `erx_logfs`: they can rewrite, truncate or forge either family, the kernel's included, so the
   store's one writer and its attribution hold only for what no such session touched. Development builds run
   trusted code alone. Closed by a release's manifest granting no session the whole volume, so each holds only
-  its home, with the test that root's session finds no `log`; it blocks 0.2, whose littlefs release contract roots every grant
-  ([design-stopgap.md](design-stopgap.md#release-contract)).
+  its home, with the test that root's session finds no `log`; it blocks 0.2, whose data partition roots every grant
+  ([design-files.md](design-files.md#building-binding-and-mounting)).
 * [Medium] erx_logfs ([design-log.md](design-log.md#security)): `/var/log` serves the store's bytes as stored.
   The log service stores only lines that passed the line escape, but a storage domain, or a holder of write access
   to `/data/log`, can put terminal controls in a stored file that `cat /var/log/messages` writes to a terminal.

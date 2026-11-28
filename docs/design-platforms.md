@@ -1379,7 +1379,9 @@ request its one-shot `tryboot` flag
   Raspberry Pi 4's is 2022-12-01 ([the card's checklist](#trying-a-card-on-a-board)).
 * **The reset count**, the count of consecutive unordered ends
   ([design-storage.md](design-storage.md#system-updates)), is a sector of
-  its own in the record partition's reserved area, alone in its MiB, which
+  its own in the record partition's reserved area, in a MiB it shares
+  only with the first boot's fresh sector
+  ([design-storage.md](design-storage.md#the-first-boot)), which
   neither the firmware nor any FAT reader reads. So `autoboot.txt` keeps its two encodings and is rewritten
   only at a commit, and a torn write of the count, which the slot writer
   makes at every boot, never leaves the firmware a record it cannot read.

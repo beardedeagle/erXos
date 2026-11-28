@@ -11,13 +11,11 @@ table and mounts each partition, a **volume**, behind one process,
 which names the volume's file system from its contents and parses it;
 it serves every drive's volumes as files at `/media/diskN/sN`, and a
 session places any of them wherever it likes in its own namespace with
-`mount`. A release
-serves FAT16, FAT32 and EROFS volumes; development builds and test
-images serve littlefs volumes too; erXos's F2FS joins as one row of the
-same format table. The key idea is that everything a medium's bytes
-reach, the table reader, each volume's process and littlefs's C code in
-its sub-space, is a child of that medium's supervisor and ends with the
-medium's window, and that a medium's earlier mount is gone before a
+`mount`. A drive
+serves FAT16, FAT32 and EROFS volumes, and erXos's F2FS as one more row
+of the same format table. The key idea is that everything a medium's
+bytes reach, the table reader and each volume's process, is a child of
+that medium's supervisor and ends with the medium's window, and that a medium's earlier mount is gone before a
 later one starts, so a crafted medium ends at most its own mounts, no state of one medium reaches the
 next, and "any format on any drive" is the product of one drive path and
 one format table rather than a matrix of cases.
@@ -46,9 +44,8 @@ Decisions every reader needs:
   follows FreeBSD's `fstyp`. No manifest row, table type byte or user
   names a format.
 * **A volume's failure ends its mount.** Each volume's probe and parser
-  run in that volume's own process under a memory bound, and littlefs's
-  C in a sub-space with a budget of its own, so a crash, an exhausted
-  allowance or a memory error ends only that volume and never costs the
+  run in that volume's own process under a memory bound, so a crash or an
+  exhausted allowance ends only that volume and never costs the
   media domain a restart; a crafted table ends that medium's mounts, and
   only volumes that together exhaust the media domain's memory end more
   ([Time and memory](#time-and-memory)).
@@ -73,11 +70,10 @@ Decisions every reader needs:
   reach it only through the media application's own frontend and block
   source, which only the media domain's release holds. E1 holds for the
   system's own images as it stands.
-* **littlefs from a drive is for development and tests, as its port.**
-  No release serves it. Where it is served, each littlefs volume has its
-  own sub-space that holds its channel and data area alone, and its
-  owner checks every block it asks for against the volume and every
-  write against the volume's right to be written.
+* **No C parses a drive.** Every format a drive serves is Erlang in the
+  volume's own process. littlefs, whose C would need a sub-space of its
+  own, serves no drive; it names the volume, which is refused as not
+  served.
 
 ## Context
 
@@ -144,14 +140,11 @@ behind its protective entry, and behind one it is the only reading; and
 a GPT's usable area must lie apart from every metadata sector the reader
 knows, where FreeBSD checks only the array's two ends.
 
-littlefs v2.11.3, the tree's copy (`littlefs/ORIGIN.md`), mounts a
-volume only when the superblock's block size equals the configuration's
-(`lfs.c:4618-4622`) and its block count equals the configuration's
-unless that is 0 (`:4608-4616`). Its specification at the same commit
-puts the superblock first in the metadata pair of blocks 0 and 1 and its
-name tag first in the pair, so the string `littlefs` lies at byte 8 of
-a valid superblock block (`SPEC.md:444-447`); the mount itself finds
-the superblock by matching tags, not by offset (`lfs.c:4496-4520`).
+littlefs's specification, v2.11.3, the tree's copy
+(`littlefs/ORIGIN.md`), puts the superblock first in the metadata pair
+of blocks 0 and 1 and its name tag first in the pair, so the string
+`littlefs` lies at byte 8 of a valid superblock block (`SPEC.md:444-447`).
+The probe uses it to name a littlefs volume and refuse it.
 
 ### What it builds on
 
@@ -198,17 +191,12 @@ the superblock by matching tags, not by offset (`lfs.c:4496-4520`).
 * The FAT server's format rules
   ([design-storage.md](design-storage.md#removable-media-fat)); the EROFS reader
   and E1 ([design-storage.md](design-storage.md#reading-erofs-images));
-  littlefs's sub-space port and its owner's deadline
-  ([design-storage.md](design-storage.md#read-write-storage),
-  [design-programs.md](design-programs.md#a-program-is-a-port)), and
-  littlefs's stopgap rules
-  ([design-stopgap.md](design-stopgap.md#littlefs-on-a-drive)).
+  and F2FS ([design-f2fs.md](design-f2fs.md)).
 
 ## Requirements
 
 * **DR-R1. Any drive, any served format.** Every drive serves FAT16,
-  FAT32 and EROFS volumes, and in development builds and test images
-  littlefs volumes, on a medium with an MBR, a GPT or no table; every
+  FAT32, EROFS and F2FS volumes, on a medium with an MBR, a GPT or no table; every
   other format, FAT12 among them, is named and refused. A new format is
   one row of the format table and a new kind of drive one transport.
 * **DR-R2. Confinement.** A crafted volume ends at most its own mount,
@@ -241,8 +229,8 @@ the superblock by matching tags, not by offset (`lfs.c:4496-4520`).
   bounded and has a fuzz target; text a medium supplies reaches a sink
   only through its escape; a link on a drive is never followed.
 * **DR-R7. No new mechanism.** Drives reach their files through windows,
-  grants, one files service, `erx_fs` keepers and its freeze, the
-  littlefs port and a `status` and `ctl` pair, each named here; a
+  grants, one files service, `erx_fs` keepers and its freeze
+  and a `status` and `ctl` pair, each named here; a
   drive's grant reaches the media domain through the grant records,
   mints and facets every configured domain's service uses, and its
   window through a process its facet starts.
@@ -255,7 +243,7 @@ the superblock by matching tags, not by offset (`lfs.c:4496-4520`).
   shell's `mount` and `umount`, over namespace calls that exist.
 
 Non-goals: FAT12, exFAT, NTFS, ext2, UFS, HFS+, APFS and ISO 9660, each
-named by the probe and refused; littlefs volumes in a release; logical
+named by the probe and refused, littlefs among them; logical
 partitions inside an MBR's extended partition; repairing a table or a
 volume in the media domain, which programs do over the drive's raw
 sectors ([Raw sectors](#raw-sectors)); media whose blocks are not 512
@@ -277,7 +265,7 @@ drive.
        medium supervisor (one per medium; ends when the window ends)
          reader: table (MBR | GPT | none) -> volumes s1..sN, then ends
          one volume process per volume: probe, then mount:
-           fat (the FAT server) | erofs | littlefs (owner + port sub-space)
+           fat (the FAT server) | erofs | f2fs
    media tree, /media: each request on a volume goes to its volume process
 ```
 
@@ -309,22 +297,20 @@ drive.
    flushes ([Finishing a volume](#finishing-a-volume)).
 7. **The end.** When the medium's window ends, or its mount is finished,
    the drive process ends the medium's supervisor, and with it every
-   volume process and every littlefs port; a node a fid holds names its
-   volume process, so every later request on it answers `eio`.
+   volume process; a node a fid holds names its volume process, so every later request on it answers `eio`.
 
 ### How each requirement follows
 
 * **DR-R1.** Steps 2 to 7 do not depend on the transport: a medium is a
   window, whoever serves it. They do not depend on the format either: a
   volume is a range of sectors and a format name, and the format table
-  maps the name to a volume module. FAT, EROFS and littlefs are its
-  rows; F2FS is one more ([F2FS](#f2fs-when-it-joins)).
+  maps the name to a volume module. FAT, EROFS and F2FS are its
+  rows ([F2FS](#f2fs-when-it-joins)).
 * **DR-R2.** Every byte of the medium that erXos's own code parses is
   parsed in the media domain, which holds no device; a program handed
   the raw sectors parses them in its own process. The table runs in the medium's reader, each
   volume's probe and format in its own volume process, both under a
-  memory bound, and littlefs's C in its own sub-space under a budget of
-  its own, whose block requests its owner checks against the volume; the
+  memory bound, in Erlang; the
   medium's supervisor and the volume processes are temporary children,
   so no failure of theirs is counted against any restart intensity, and
   the drive process, which touches no byte of the medium, is the only
@@ -336,8 +322,8 @@ drive.
   block source no release but the media domain's holds
   ([EROFS, unauthenticated](#erofs-unauthenticated)).
 * **DR-R4.** Step 7: the supervisor is the medium's, so its end takes
-  every holder of the medium's state with it, the EROFS block cache and
-  the littlefs port included. Asked for a window it already answered, the
+  every holder of the medium's state with it, the EROFS block cache
+  included. Asked for a window it already answered, the
   grant ends and restarts the medium's block service through the one
   process that issues the medium's commands, so every request of the
   earlier mount is answered or refused before the new mount sends its
@@ -398,10 +384,8 @@ drive.
 * A handover of its own for drive grants, and a manifest row to declare
   each: a drive window row is a grant, carried by the grant records,
   mints and facets every configured domain's service uses.
-* A second-signature condition in a release: a release writes one
-  format, so no other format it writes can be found.
 * A placement rule per format: every format runs in its volume's
-  process, and the one exception, C, runs in its volume's sub-space.
+  process.
 * The `fat` window role and the exchange partition of the boot medium: a
   medium to exchange files on is a drive, whatever its format.
 * The hash-checking reader's `unchecked` mode, which only tests used:
@@ -835,14 +819,11 @@ The manifest check refuses:
   ([design-packaging.md](design-packaging.md#the-apps-row)).
 
 The media domain's row allows it no sub-spaces (`spaces none`), since
-FAT and EROFS run in its own processes; a row that serves littlefs
-volumes allows the sub-spaces of their ports. The row serves the one
+every format runs in its own processes. The row serves the one
 service `media`, and gives the system domain its durability facet ([Finishing a volume](#finishing-a-volume)). The
 release check refuses a release other than the media domain's that names
-`erx_media`; a media domain's release that names `erx_storage`, whose
-`erx_littlefs` loads the NIF, or `erx_blk`, the block driver; and, in a
-release build, a media domain's release that names `erx_lfs` or carries
-the littlefs port. FAT's read core, `erx_fat_read`, lies in `erx_fat`,
+`erx_media`, and a media domain's release that names `erx_storage`,
+whose `erx_littlefs` loads the NIF, or `erx_blk`, the block driver. FAT's read core, `erx_fat_read`, lies in `erx_fat`,
 the FAT server's application, a library application with no `mod` that
 depends on neither, so the media domain's release and the storage
 domain's both name it and `erx_media` depends on it, never on
@@ -951,7 +932,7 @@ offset first, with erXos's formats placed by where their headers lie:
 | 4 | `ext2fs` | no | the ext2 magic in the superblock at 1,024 bytes (`fstyp/ext2fs.c:39-63`) |
 | 5 | `f2fs` | when it joins | F2FS's magic at 1,024 bytes (`abi/formats/f2fs.txt`) |
 | 6 | `erofs` | yes | EROFS's magic at 1,024 bytes (`abi/formats/erofs.txt`) |
-| 7 | `littlefs` | in development builds and test images | `littlefs` at byte 8 of block 0 or of block 1, 4 KiB blocks, where littlefs's specification puts the superblock's name (`SPEC.md:444-447`) |
+| 7 | `littlefs` | no | `littlefs` at byte 8 of block 0 or of block 1, 4 KiB blocks, where littlefs's specification puts the superblock's name (`SPEC.md:444-447`) |
 | 8 | `apfs` | no | `NXSB` in the container superblock at byte 0 (`fstyp/apfs.c:77-93`) |
 | 9 | `exfat` | no | `EXFAT   ` as the boot sector's file-system name (`fstyp/exfat.c:333`) |
 | 10 | `fat` | FAT16 and FAT32 | `fstyp`'s FAT test (`fstyp/msdosfs.c:48-115`), and the FAT type from the volume's count of clusters |
@@ -966,9 +947,9 @@ A FAT12 volume is refused by name there: `sN fat`, `sN_fat 12`,
 `sN_mount none format`, since FAT12's entries of a byte and a half
 would need a decoder and a write rule of their own. littlefs's row is
 the specification's statement, which the host tests check on volumes
-formatted, modified, compacted and cut mid-commit
-([Host tests](#host-tests)); littlefs's own mount, in its port, stays
-the test of whether a volume is one. A volume where none matches is
+the tree's littlefs formats, modifies, compacts and cuts mid-commit
+([Host tests](#host-tests)); it names a littlefs volume only so that it
+is refused as not served. A volume where none matches is
 `unknown`. A volume too short for a signature's sector simply lacks
 that signature.
 
@@ -988,14 +969,14 @@ its medium's supervisor, under the memory bound of
 [Time and memory](#time-and-memory). It probes its volume, then holds
 its format's state and runs its format's operations one at a time, in
 the order they arrive: the FAT server's state, the EROFS reader's mount
-and cache, or littlefs's owner and its port. Its process is the
+and cache, or F2FS's volume state. Its process is the
 volume's mount: the mount is made when it starts, and ends when it ends.
 
 | Format | Module | Writes | Served by |
 | --- | --- | --- | --- |
 | `fat` | `erx_fat`, the FAT server ([design-storage.md](design-storage.md#removable-media-fat)) | FAT16 and FAT32 | every build |
 | `erofs` | `erx_media_erofs` over the EROFS decoder ([EROFS, unauthenticated](#erofs-unauthenticated)) | never | every build |
-| `littlefs` | `erx_lfs`'s owner over the littlefs port ([littlefs, through its port](#littlefs-through-its-port)) | yes | development builds and test images |
+| `f2fs` | F2FS's volume process ([F2FS, when it joins](#f2fs-when-it-joins)) | as that section says | when it joins |
 
 ### The writable rule
 
@@ -1008,15 +989,13 @@ refused on it answers `erofs`, since a 9P error carries an errno
 alone:
 
 1. its format is one erXos writes on a drive (`format`): FAT16, FAT32 or
-   littlefs, not EROFS;
+   F2FS, not EROFS;
 2. the probe found on it no signature of another format the build
    writes (`also NAME`), since a medium formatted twice may keep the
    first format's header, and writing the wrong one destroys the other's
    files. The formats the build writes are the format table's rows that
-   write: in a release, FAT alone, so the condition never holds and no
-   `also` is shown; in a development build, FAT and littlefs, so a FAT
-   volume that kept an old littlefs superblock is read as littlefs and
-   written as neither;
+   write: FAT, and F2FS once it joins, so a FAT volume that kept an old
+   F2FS superblock is read as F2FS and written as neither;
 3. its mount's one flush, sent before anything is written, answered `ok`
    (`flush` when it answered `enotsup`, a medium that cannot flush);
 4. its format's own state allows it. A FAT volume's state allows it
@@ -1164,63 +1143,15 @@ The image's label and UUID, from its superblock, are shown as
 links; the resolver does not follow them ([Links and
 rights](#links-and-rights)).
 
-### littlefs, through its port
+### littlefs, named and refused
 
-littlefs volumes are served by development builds and test images, so
-the drives' tests can mount littlefs sticks; no release serves them, and
-a release's probe names a littlefs volume and refuses it as not served
-([design-stopgap.md](design-stopgap.md#littlefs-on-a-drive)). littlefs
-is C, so where it is served it runs only in its target placement, the
-**port**: a sub-space of the media domain for each littlefs volume,
-holding its channel and its data area and nothing else, with the shape
-of a program and a budget of its own
-([design-storage.md](design-storage.md#read-write-storage),
-"littlefs, the stopgap"; [design-programs.md](design-programs.md#a-program-is-a-port);
-[Time and memory](#time-and-memory)). The volume process is the port's
-owner, `erx_lfs`: it sends the volume's operations on the channel and
-serves the port's block requests itself, checking each against two
-things the volume holds:
-
-* **its sectors**: a request is placed in the volume, and one that
-  reaches past it is refused with an error answer;
-* **its right to be written**: a program or an erase is answered only
-  while the owner carries out an operation that may change the volume,
-  a write, a create, a remove, a rename, a sync or the finish, on a
-  volume the writable rule admitted. During the mount and every other
-  operation, on a read-only volume, and after the finish, each is
-  refused with an error answer, which littlefs takes as an I/O error. So
-  looking at a littlefs volume writes nothing, whatever its port asks,
-  and a port whose code a crafted volume has taken over writes only
-  inside an operation a client asked for, and only on its own volume. A
-  littlefs whose mount wrote would fail every mount; whether the tree's
-  littlefs mount writes is unverified, and the owner's host test over it
-  settles that.
-
-So:
-
-* a crash, a littlefs assertion or the port's exit ends the port, which
-  the owner sees as `{exit_status, N}` and ends with it: the volume is
-  `none failed`, its requests answer `eio`, and nothing else ends; a port
-  that stops answering is ended at its owner's deadline, the same way;
-* a memory error that a crafted volume steers reaches the port's
-  sub-space, its channel, and through its owner's checks the sectors of
-  its own volume, as far as the volume may be written, and the answers
-  to its own volume's requests, which the owner decodes as untrusted
-  input; it reaches no window, no other volume, no device and no runtime;
-* the port ends with its volume's process, which ends with the medium,
-  so no littlefs code that read one medium runs when the next arrives.
-
-The port is built with `erx_lfs_config`, the geometry of the data
-partition's volumes and of the fuzz targets: 4 KiB blocks, 512-byte
-reads and programs, and a block count equal to the volume's length in
-blocks. A volume of another geometry fails its mount with littlefs's
-own check, shown as `geometry` in `sN_mount`, so no geometry is taken
-from the medium at run time and the fuzz targets cover exactly what
-mounts. littlefs volumes are read-write: littlefs's copy-on-write
-commits leave a removed stick at its last commit, as a power cut does,
-which FAT's batches only approach. No drive volume reaches the NIF
-form: the media domain's release holds no `erx_littlefs`
-([Manifest rows](#manifest-rows)).
+No drive serves littlefs. It is a stopgap that F2FS replaces on the
+data partition, and its C would need a sub-space of its own for each
+volume, a mechanism with no consumer. The probe names a littlefs volume, which the media tree shows as
+`sN littlefs`, `sN_mount none format`, as it shows any format it has no
+module for. The format table's `littlefs` row exists for that refusal
+alone; the volume gets no process of a format module and nothing of
+littlefs's runs in the media domain.
 
 ### F2FS, when it joins
 
@@ -1238,7 +1169,7 @@ and refuses it. Joining takes:
   gate;
 * **its mount allowance** taken from `media_volume_bytes`, 2 MiB, so a volume
   larger than the allowance admits answers `enomem`, refused by name;
-* **qid paths drawn per mount**, as FAT's and littlefs's are, since its
+* **qid paths drawn per mount**, as FAT's are, since its
   own 64-bit path does not fit beside the mount's number
   ([Identity](#identity));
 * **a finish**, its checkpoint, as every writable format has
@@ -1252,10 +1183,9 @@ A volume is closed while its medium stays only by **finish**, a request
 of its process that is its last. The process answers every request it
 holds or was sent before it, as it answers any; then, for a writable
 volume, it writes what it has not yet written, FAT's last batch with its
-dirty flag cleared or every open littlefs file synced, and has the
+dirty flag cleared, and has the
 window flush. From then the volume is closed: every later request on it
-answers `eio` without reaching its format, and a littlefs owner refuses
-its port's programs and erases. The finish answers `ok`, or the first
+answers `eio` without reaching its format. The finish answers `ok`, or the first
 failure of its writes or its flush. Every request reaches a volume only
 through its process, which takes them one at a time, so the finish is
 the volume's one admission barrier: a write answered before it is in
@@ -1360,10 +1290,7 @@ Two things finish volumes:
   eighth ("File identity and version",
   [design-storage.md](design-storage.md#read-write-storage)). So neither
   writes that never sync, nor many small writes and names, nor many open
-  files, nor the removal of a large file pass the bound. A littlefs port's budget is a wall of `media_volume_bytes`
-  carved from the media domain's, so the port draws on nothing the
-  runtime was promised, and a carve the domain cannot promise fails that
-  mount with `enomem`. Neither bounds all a volume makes the runtime
+  files, nor the removal of a large file pass the bound. Neither bounds all a volume makes the runtime
   hold: a heap is checked only at its collections, so it may pass the
   bound between them, and the decoder's block cache, which lives in ETS,
   and the queues between processes are outside every heap. Volumes that
@@ -1377,13 +1304,7 @@ Two things finish volumes:
   ownership check by two reads of the FAT and one of every directory at
   a writable mount, and each of its sector
   requests by the window's deadline, 35 s
-  ([design-storage.md](design-storage.md#data-model)). littlefs's port
-  is C and may spin without asking for a sector, so its owner keeps the
-  deadline the storage design gives it, 60 s (`DEADLINE_MS` in
-  `erx_lfs.erl`), and ends a port that misses it: the volume is
-  `failed timeout`. Until then the port runs in its own group, under
-  the media domain's sub-space group, and shares the domain's CPU with
-  its runtime and its other volumes. The tree's requests to a volume
+  ([design-storage.md](design-storage.md#data-model)). The tree's requests to a volume
   carry no timer of their own: they end when the volume answers or
   ends.
 
@@ -1480,7 +1401,7 @@ medium ([Finishing a volume](#finishing-a-volume)); any other answers
 A file's qid path is its volume's mount number, drawn from the media
 domain's counter at each mount, in its high 24 bits, and the path its
 format gives it within the volume in its low 40: EROFS's inode number,
-bounded by the image's length, and FAT's and littlefs's paths drawn per
+bounded by the image's length, and FAT's paths drawn per
 mount as the storage design draws them
 ([design-storage.md](design-storage.md#read-write-storage), "File
 identity and version"). A volume draws its mount number when its process
@@ -1586,9 +1507,7 @@ a drive mounts its medium. That writes nothing but, on a FAT volume
 whose only fault is its dirty flag, the flag cleared
 ([The writable rule](#the-writable-rule)): a writable FAT volume
 writes nothing before its first change
-([design-storage.md](design-storage.md#removable-media-fat)), and a
-littlefs volume's mount is held to the same by its owner's write
-admission ([littlefs, through its port](#littlefs-through-its-port)).
+([design-storage.md](design-storage.md#removable-media-fat)).
 
 ### Placing a volume
 
@@ -1838,7 +1757,6 @@ every drive.
 | the probe | the volume's process, Erlang | that volume | nothing |
 | FAT | the volume's process, Erlang | that volume | nothing |
 | EROFS | the volume's process, Erlang | that volume | nothing |
-| littlefs, in development builds and test images | the volume's port, C, in its own sub-space | that volume | the port's sub-space and channel; its volume's sectors, as far as the volume may be written, and its answers, through its owner's checks; the kernel's call surface and, on Fiasco, the CPU's branch predictors, as any sub-space's code does ([design-fiasco.md](design-fiasco.md#downsides-against-erxoss-kernel), FD24, FD32) |
 | F2FS, when it joins | the volume's process, Erlang | that volume | nothing |
 | whatever a program reads through `data` or `sN.data` | that program's own process: an Erlang command's in its session's domain, a native program's in its own address space | that program | for an Erlang command, nothing; for a native program, its address space and the grants its starter handed it, so a starter narrows them ([Raw sectors](#raw-sectors)) |
 
@@ -1914,10 +1832,9 @@ it whose failure the domain's restart intensity counts.
 | the selected format's mount fails: a structure check, its allowance, its geometry | the format's mount | that volume; no other format is tried | `sN_mount none failed REASON`; `eio` in `sN` |
 | a mount's flush fails | the writable rule | that volume's mount, with nothing written | `sN_mount none flush eio`; out and in again to retry |
 | a volume's process crashes or passes its memory bound | its supervisor's link, temporary | that volume; its requests answer `eio` | `sN_mount none failed`; the drive's other volumes go on |
-| a littlefs port exits, asserts, faults, passes its budget or misses its owner's deadline | the owner's `{exit_status, N}`, its allocation's refusal, its deadline | that volume | as above, with `timeout` for the deadline |
-| the medium removed, changed or failing | the window's end ([design-usb.md](design-usb.md#media-and-drives)) | the medium's supervisor: every volume and port of it | open files answer `eio`; `diskN` empty but for `status` and `ctl`; the next medium mounts at the next walk |
+| the medium removed, changed or failing | the window's end ([design-usb.md](design-usb.md#media-and-drives)) | the medium's supervisor: every volume of it | open files answer `eio`; `diskN` empty but for `status` and `ctl`; the next medium mounts at the next walk |
 | a finish whose writes or flush fail | its answer | the medium, as an eject ends it | `eject` answers `eio`; FAT volumes show `dirty` at the next mount |
-| a write on a trial boot | the write path (U4) | that write, `erofs` | a FAT write answers `erofs`; a littlefs volume, whose block write failed, ends |
+| a write on a trial boot | the write path (U4) | that write, `erofs` | a FAT write answers `erofs` |
 | a FAT volume removed while written | its next mount: the dirty flag | nothing | that volume writable when the check at mount finds nothing but the dirty flag; otherwise read-only, `sN_ro_reason` naming the dirty flag, until `fsck_fat` repairs it |
 | the drive process ends | `erx_media_sup` | that drive's medium mounts | `eio` on its open files; the next walk mounts the medium afresh, its block service restarted first |
 | the media domain ends | the domain service | every drive's mounts | `/media` answers `eio` until the restarted domain's re-grant; open files keep answering `eio`; each medium mounts afresh at its next walk |
@@ -1941,7 +1858,6 @@ it whose failure the domain's restart intensity counts.
 | a `serve/3` to a drive grant | dropped, its window's monitor forgotten | its issuer is not the drive's occupant, or the drive has none |
 | `erx_media_table:read/2` | `{refused, Finding}`: `gpt header`, `gpt array`, `gpt metadata`, `past the end`, `overlap`, `backwards`, `before the first usable sector` | the scheme's checks; each finding names the copy or the entries |
 | `erx_media_table:place/3` | `{error, erange}` | a request that reaches past its volume |
-| a littlefs port's program or erase | an error answer | the volume is read-only or finished |
 | a walk into `sN` | `eio` | the volume's outcome is `none`, or it is finished or ended |
 | a write on a read-only volume | `erofs` | the writable rule mounted it read-only; `sN_ro_reason` and the mount's log line say why |
 | a write on a grant that is not `rw` | `erofs` | before any callback (F5) |
@@ -1957,7 +1873,7 @@ it whose failure the domain's restart intensity counts.
 | an EROFS volume's mount | `{error, enotsup, Text}`, `Text` `erofs: compressed images are not supported` for a compression feature, and naming the bits or the size otherwise | a compression feature, any other incompatible feature, another block size, extended superblock slots |
 | a compressed or chunked EROFS inode | `enotsup` | when it is reached |
 | the manifest check | the build fails | each rule of [Manifest rows](#manifest-rows) |
-| the release check | the build fails | `erx_media` in another release; `erx_storage` or `erx_blk` in the media domain's; `erx_lfs` or the littlefs port in a release build's media domain |
+| the release check | the build fails | `erx_media` in another release; `erx_storage` or `erx_blk` in the media domain's |
 | the EROFS calls check | the build fails | `erx_erofs:mount_source/2` called by any module but `erx_erofs` and `erx_media_erofs`; an `unchecked` form in `erx_verity` |
 
 ## Security
@@ -1968,7 +1884,7 @@ crafted table its own medium's, and reaches nothing else of the system
 through anything erXos parses. The transport's domain, which holds a
 DMA-capable controller, moves sectors and parses none of the medium.
 The media domain holds no device and no window of the boot medium, so
-neither an Erlang defect in a parser nor littlefs's port reaches a
+no defect in a parser reaches a
 device, the data partition, the vault or the slots. Erlang parsers fail
 processes, not memory, and each runs under its own heap bound; volumes
 that together exhaust the media domain's memory end the media domain,
@@ -1981,19 +1897,9 @@ what its requests can make that domain hold and spend is the grant's
 declared limits
 ([How the grant reaches the media domain](#how-the-grant-reaches-the-media-domain)).
 
-Three things lie outside what this design can confine, and qualify every
+Two things lie outside what this design can confine, and qualify every
 statement above:
 
-* **littlefs's port**, in the development builds and test images that
-  serve littlefs: littlefs's C is confined to a sub-space per volume,
-  whose every block request its owner places in that volume and every
-  write its owner checks against the volume's right to be written. What
-  remains is what any code in a sub-space can do: call the kernel and
-  run on the CPU. On Fiasco that is FD24's system-call surface and
-  FD32's branch predictors, which a crafted littlefs volume reaches only
-  through a memory error in littlefs that it can steer; the image and
-  request fuzz targets are the defence, and a release serves no littlefs
-  volume.
 * **The transport's DMA**: where no IOMMU confines the controller, the
   media domain's sectors pass through a domain that can write any memory
   (FD12), as every medium's do.
@@ -2030,8 +1936,8 @@ so a pass shows the code under test ran.
 | `erx_media_table` over written cases of each rule: an MBR with one and with four entries; a FAT boot sector with zero entries and a plausible BPB, read as no table; a boot sector whose status bytes are not 0 or `0x80`, read as no table; entries of type `0x00` and of start or length 0 skipped; an extended entry listed and not served; an entry past the end, one that runs backwards and two overlapping entries, each refusing the table, the overlap in both orders | the status-byte test dropped, so a boot sector with code is read as a table; the overlap check made order-dependent, so the second order passes; the backwards check dropped |
 | the GPT cases: a GPT behind its protective entry; a primary header that fails its signature, its CRC, its usable area's bounds, an area past the medium's end among them, and its array's bounds in turn, each read from the backup at the last sector; a primary header that passes over an array that fails its CRC, read from the backup at the primary's alternate sector, which is not the last; both copies failing, refused and never read as an MBR or as no table; a signed sector 0 with an `0xEE` entry and a status byte neither `0x00` nor `0x80` over an otherwise mountable FAT boot sector, refused and never mounted whole; an array of 17 KiB; nine used entries, eight served; a primary array that starts at sector 0, one that starts and one that ends inside the usable area, each read from the backup, and one that ends on the last sector, where the backup header is then read, refused; both arrays inside their usable areas, refused `gpt header`; a usable area that meets a header, the other copy's array, and an array that encloses the usable area, each refused `gpt metadata` | a missing primary signature taken as no GPT, so the medium falls back to no table; the status-byte test made before the `0xEE` test, so the protective sector's FAT mounts whole; the usable area's bounds dropped, so the primary whose area lies past the end is taken and the backup never read; the backup read at the last sector after a passing header, so the alternate copy is missed; the array compared by its ends alone, so the enclosing array passes; the other copy's array left out of the metadata set; the array bound removed; the array's place bounded by the medium alone, so the array at sector 0 is taken |
 | the table as a property test: for every MBR and GPT the generator writes, the served volumes lie inside the medium, pairwise apart and apart from every metadata sector, and `place/3` never answers a sector outside its volume | the end check written `<` for `=<` |
-| `erx_media_probe` on a seed of each table row; on a FAT32 volume holding EROFS's magic at 1,024 bytes, which selects `erofs`; on a FAT32 volume that kept a littlefs superblock in block 1, which selects `littlefs` with `fat` also found, mounting `ro` for `fat` also found in a development build and `none format` in a release, which serves no littlefs; and on a FAT12 volume fsimg writes, refused `none format` | the order reversed, so the first volume selects `fat`; the written-formats check dropped, so the littlefs volume is found alone; the FAT type left to the mount, so the FAT12 volume is selected and mounted |
-| littlefs's signature over volumes the tree's littlefs writes with `erx_lfs_config`: freshly formatted, after many commits, after compactions of the root pair that leave its current superblock in block 1, and cut mid-commit and mounted again, each found by the probe and mounted | the signature read in block 0 alone, so the compacted volume is `unknown` |
+| `erx_media_probe` on a seed of each table row; on a FAT32 volume holding EROFS's magic at 1,024 bytes, which selects `erofs`; on a FAT32 volume that kept a littlefs superblock in block 1, which selects `littlefs` and is refused `none format`; and on a FAT12 volume fsimg writes, refused `none format` | the order reversed, so the first volume selects `fat`; the FAT type left to the mount, so the FAT12 volume is selected and mounted |
+| littlefs's signature over volumes the tree's littlefs writes with its data partition's configuration: freshly formatted, after many commits, after compactions of the root pair that leave its current superblock in block 1, and cut mid-commit and mounted again, each named by the probe and refused `none format` | the signature read in block 0 alone, so the compacted volume is `unknown` |
 | the writable rule over every combination of format, written formats also found, flush answer, dirty flag, hard-error flag, FAT32's mirroring, cluster count and ownership check (its own cases are the storage design's) | the `also` condition removed, so the doubly formatted volume mounts writable; every flush answer but `ok` taken as `enotsup`; the hard-error, mirroring, cluster-count and ownership conditions each removed, so a volume that fails one mounts writable |
 | a selected format whose mount fails: the FAT32 volume holding EROFS's magic is `none failed` and nothing is written | a fall-through to the next format found, which mounts it as FAT |
 | the drive process and the media tree, under `erx_media_sup` against a fake drive grant and window: a medium's mount, a listing, a read; the window's end, after which an open fid answers `eio` and `diskN` lists `status` and `ctl`; a new window, mounted at the next walk; a volume process killed, the others still served; a volume past its memory bound; the drive process killed with a write outstanding, after which the next walk mounts the medium afresh and the outstanding write is answered before the new mount's first read | the drive process not monitoring the window, so the open fid reads after the end; a volume process started as a permanent child, so the kill restarts it; `max_heap_size` given `media_volume_bytes` as words unconverted, so a volume eight times its allowance is not ended; the grant answering the old window again without its restart, so the old write reaches the window after the new mount's read |
@@ -2040,12 +1946,11 @@ so a pass shows the code under test ran.
 | the window proxy, `erx_blk_drive_proxy`, over a fake window that holds its answers and a grantee stand-in: nine reads sent at once, eight reaching the window and the ninth answered `busy` without reaching it; a request from a second stand-in domain, and one past `max_request`, dropped and counted; a call naming no window request answered `einval`; a window whose `info` names 128 sectors answered a `max_sectors` below it, a write of which reaches the window, even from the longest caller names, while a window naming 32 keeps them; a flood past the share pausing the proxy until the period turns, with the account's spent count past the share by at most one step; the window's end ending the proxy; the facet's end ending it with the window running; a second `window` ask ending the first proxy before the second starts | the facet answering the grant's `{ok, Window}` unchanged, so the ninth read reaches the window and is not refused `busy`; the clamp written as a `max`, so `info` answers the window's 128 sectors; the clamp leaving no room for the envelope, so a write from the longest caller names passes `max_request`; the proxy forwarding without charging the account, so the flood is never paused; the facet starting the next proxy without ending the one it has, so the first proxy still forwards after the second ask |
 | the domain service's grant records, `erx_domain_mints`, over a manifest with two USB drives and a block drive: three records, each served by the domain that holds its drive's device, installed under `{drive, N}` in the media domain's registry, with the service `drive` in its mint request, and `drive => N`, the operation `window` and the five quantities of `abi/services/drive.txt` in its limits; each minted again at the media domain's next incarnation and at its serving domain's; a ready report that provides `drive` from a domain no drive window lies on refused | the server keyed on the window's holder, so the media domain is asked to mint its own drive; the provider admission skipped for `drive`, so the refused report is taken; the provider looked up by the installed name, so no `{drive, N}` record finds the serving domain's mint and all three stay `idle`; the record keyed by the service alone, so the two USB drives share one record and one of them is never installed |
 | the restart handoff over `erx_blk`'s device process and a fake device: a request the old window forwards after the reference ended is answered `gone` and never issued; a write issued before the restart completes before the new window's first request; an `eject` whose last finish's flush races the restart answers `eio` and the FAT volume mounts next read-only for its dirty flag, or clean, never torn | the reference check removed, so the late request is issued; the restart taken while a write is issued, so the new window's read is issued before it; `eject` answering `ok` after its drive process ended |
-| `eject` over two FAT volumes and a littlefs volume of one medium, with writers on every volume running through it: every write answered `ok` before the eject is on the fake window before its last flush, every write after a volume's finish answers `eio`, and the FAT images pass fsimg's verify | the finish not closing its volume, so a write to an already finished volume is answered `ok` and never flushed; `eject` answering before the last finish's flush |
+| `eject` over two FAT volumes and an EROFS volume of one medium, with writers on every volume running through it: every write answered `ok` before the eject is on the fake window before its last flush, every write after a volume's finish answers `eio`, and the FAT images pass fsimg's verify | the finish not closing its volume, so a write to an already finished volume is answered `ok` and never flushed; `eject` answering before the last finish's flush |
 | the media service's freezing checkpoint with writers on two drives: it answers once every volume has finished, later writes answer `erofs` | the media tree answering the checkpoint before its volumes' finishes |
 | `erx_erofs:mount_source/2` over `erx_media_blocks` on fsimg images and on the reader's existing cases, which leave `erx_verity`'s `unchecked` mode; an fsimg image with a compression feature bit set refused with `erofs: compressed images are not supported`, and one with a compressed inode answering `enotsup` there | `erx_media_blocks` reading past its volume, which a fixture image at a partition's start shows; the compression bits taken as any other incompatible bit, so the refusal names bits instead of compression |
 | the EROFS calls check: no module but `erx_erofs` and `erx_media_erofs` calls `mount_source/2`; `erx_verity` has no `unchecked` | each with a seeded violation: `erx_ns` calling `mount_source/2`; `unchecked` restored |
 | the manifest check's drive rules and the release check | each rule with a seeded manifest or release that breaks it alone |
-| the littlefs owner over a fake port on the host: a block request past the volume refused; a program and an erase during the mount of a writable volume, during a read, on a read-only volume and after the finish each refused with the fake window's sectors unchanged, and during a write on a writable volume answered; the port's exit, and its silence past the deadline, ending the volume | the placement check removed; the write admission removed, so the read-only volume's fake window receives the program |
 | the media tree's renames: a rename between two volumes answers `exdev` with neither volume asked, one inside a volume reaches it | the volume comparison dropped, so the rename reaches the source volume |
 | `mount` and `umount`: `mount /media/disk0/s1 /mnt` reads the volume at `/mnt`, `mount -r` refuses a write through `/mnt` with `erofs` while `/media/disk0/s1` still writes, `umount /mnt` removes the entry, a `/dev` source and `-t` are refused naming the working form, `umount` of a path that is no entry names `eject` | `-r` dropped, so the write through `/mnt` succeeds; `umount` that ejects, so `/media/disk0/s1` ends |
 | raw sectors over the fake window, with sentinel sectors around each volume: a `media_raw` grant lists `data` and `sN.data` under each drive, and a `media` grant of either rights reaches no raw file, nor does a program's entry on it narrowed to `rw`; a read of `s2.data` at 0 answers volume 2's first sector; offsets and counts not multiples of 512, and writes past the end or whose sum overflows, answer `einval`; a 64 KiB read whose last 4 KiB lie past the end answers 60 KiB; a 64 KiB write lands as 16 pieces of 8 sectors on a window whose `info` names 8 and as 2 of 64 on one that names 64, in order; a reading open leaves `s1` mounted; a writing open of `s1.data` finishes `s1` (its last batch on the fake window first), answers `eio` to an old fid, shows `sN_mount none raw` and leaves `s2` served; a writing open on a window whose flush answers `enotsup` is refused `erofs`, no second flush is sent, and `s1` mounts again; while a first writer of `s1.data` holds a write at the fake window, a second writer whose flush fails and one of `data` whose finish of `s2` fails are each refused, and `s1` returns only after the first writer closes and its write is answered; two writers closing in both orders, writers of `data` and `s1.data` together, and readers during writes, after each of which `s1` returns only when the last writer has closed; a write held at the fake window while its writer closes, while its holder ends, and while its grant ends: `s1` returns only after that write is answered and the window flushed; the raw process killed with a writing open, after which the medium shows `idle failed` and no walk mounts it; `eject` with a write queued behind the raw process's finish, which answers `eio` and reaches no window; a writing open of `data` shows `medium raw` and its last close mounts the medium afresh, the table read again; a volume whose boot sector is unreadable has its `sN.data` | the open answered before the finish, so the volume's last batch lands after the program's first write; the placement skipped for `sN.data`, so a write past the volume's end touches a sentinel; the holder's end not counted as a close, so `s1` never returns; the volume returned at the last close without waiting for unanswered writes, so the held write lands after the new mount's first read; the raw process's finish not closing admission, so the queued write is answered `ok` after the eject's flush; a refused open handing back its volumes itself, so `s1` mounts while the first writer's write is held; the barrier flushing with no write sent, so the `enotsup` refusal ends the medium `idle failed` |
@@ -2064,9 +1969,6 @@ Each lands with its parser and builds the same sources for the host:
 * the FAT server's decoders, already a target of the storage design;
 * the EROFS decoder, through `erx_media_blocks`, the reader's existing
   target moved off `unchecked`;
-* littlefs's image target and its request target, built with
-  `erx_lfs_config` as now, and the port's channel decoder on each side,
-  landing with the port.
 
 ### QEMU cases
 
@@ -2083,10 +1985,9 @@ when the names and hashes equal the harness's.
 | a FAT16 and a FAT32 stick on an MBR, a FAT32 stick with no table and a FAT32 stick on a GPT, each listed and read | the no-table rule dropped, so the bare stick shows no volume; the drive's facet answering the window's own pid, which takes no call from another domain, so the media domain's first read of a stick times out and it shows `medium idle failed` |
 | a FAT12 stick fsimg writes, refused `none format` with `sN_fat 12`, its bytes unchanged | the probe's FAT type dropped, so the stick mounts |
 | an EROFS stick, uncompressed, fsimg's | the volume module mounting with `erx_erofs:mount/2`, which no layout opens |
-| a littlefs stick of erXos's geometry, written by the harness's littlefs tool, on a development build | the owner's placement check removed, while the port asks for a block past the volume |
 | a stick of each refused name (an exFAT, an NTFS and an ext2 signature, each the format's header alone) refused by name, its bytes unchanged | the probe answering `unknown` for every unserved format |
 | a FAT32 stick that also holds EROFS's magic at 1,024 bytes: `none failed`, its bytes unchanged | a fall-through to the next format found |
-| a FAT32 and, on a development build, a littlefs stick written, synced, ejected through `ctl`, read again after the stick is put back; the FAT image passes fsimg's verify after the run | the finish's flush skipped, so the FAT image is dirty |
+| a FAT32 stick written, synced, ejected through `ctl`, read again after the stick is put back; the FAT image passes fsimg's verify after the run | the finish's flush skipped, so the FAT image is dirty |
 | a FAT32 stick written without a sync, then the machine ended by an ordered `off`; the stick, read on the host, holds every write and passes fsimg's verify | the media service left out of the ordered end, so the stick is dirty |
 | a file open on a stick when QMP ejects its medium: the next read answers `eio`, `ls /media/disk0` shows `status` and `ctl`; the medium put back through QMP mounts again and reads equal | the volume's node naming the drive rather than the volume process, so the old fid reads the new medium |
 | `device_del` mid-write, then `device_add`: the stick mounts again, FAT read-only `dirty` | the dirty flag ignored at mount |
@@ -2126,8 +2027,8 @@ deletes the rows.
 **One domain per drive, or per medium.** A domain per drive would give
 each drive a runtime of its own, and a domain incarnation per medium
 would end every state of a medium with its domain. It loses: Erlang
-parsers already fail only their processes and littlefs's C is already in
-a sub-space per volume, so the extra runtimes buy nothing, and an
+parsers already fail only their processes, so the extra runtimes buy
+nothing, and an
 incarnation per medium would spend the domain's restart intensity on
 every stick pulled out and add a restart to every insertion.
 
@@ -2267,10 +2168,13 @@ rule, the mount number in each qid, a slow volume delaying its
 session's other calls into the tree, and one `mount` line whatever is
 plugged in.
 
-**littlefs's NIF in the media domain.** It loses: an assertion or crash
-would end the media domain and every drive's mounts, a stick that fails
-at every mount would use up its restarts, and a memory error would reach
-every drive it serves and the next medium in its own drive.
+**littlefs's NIF in the media domain, or in a sub-space per volume.**
+It loses: in the domain, an assertion or crash would end the media
+domain and every drive's mounts, a stick that fails at every mount would
+use up its restarts, and a memory error would reach every drive it
+serves and the next medium in its own drive; in a sub-space, it would
+keep a channel, a block-request check and a deadline for a stopgap that
+F2FS replaces, with no consumer of a littlefs stick.
 
 **The `unchecked` mode of `erx_verity` for drives.** It loses: the
 funnel E1 rests on would carry a form that checks nothing, held apart
@@ -2309,9 +2213,8 @@ the chain can be added as the table's next rule.
 
 ## Open decisions
 
-A release serves FAT16, FAT32 and EROFS volumes from drives; littlefs
-volumes are served only by development builds and test images, and
-littlefs stays a stopgap; FAT12 is refused by name. Two decisions are
+A drive serves FAT16, FAT32, EROFS and, when it joins, F2FS volumes;
+littlefs and FAT12 are refused by name. Two decisions are
 open:
 
 * **Writing large FAT32 volumes.** The ownership check holds one bit
@@ -2339,14 +2242,12 @@ open:
 ## References
 
 * [design-storage.md](design-storage.md): the block service, windows,
-  FAT, EROFS, littlefs's port, the durability facet.
+  FAT, EROFS, the durability facet.
 * [design-usb.md](design-usb.md): media, drives, the SCSI subset.
 * [design-files.md](design-files.md), [design-app-trees.md](design-app-trees.md):
   `erx_fs`, keepers, its freeze, facet mounts, links, `status` and
   `ctl`.
 * [design-system.md](design-system.md#shutting-down): the ordered end.
-* [design-stopgap.md](design-stopgap.md#littlefs-on-a-drive): littlefs
-  on a drive.
 * [design-f2fs.md](design-f2fs.md): F2FS.
 * [design-fsck-fat.md](design-fsck-fat.md): checking and
   repairing a FAT volume.
