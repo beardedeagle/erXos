@@ -162,10 +162,19 @@ hints() ->
     <<_:488/binary, Count:32/little, Next:32/little, _/binary>> = sector(1),
     {Count, Next}.
 
-committed(A) ->
+%% A committed, each plan applied, until no chain waits, as the volume commits.
+committed(A) -> rounds(A, ok, fun(Plan, ok) -> apply_plan(Plan), ok end).
+
+%% A committed until no chain waits, Apply(Plan, Acc) applying each plan in turn: the
+%% batch's steps and the release's first round in the first, a round more in each
+%% after it.
+rounds(A, Acc, Apply) ->
     {ok, Plan, A1} = erx_fat_alloc:commit(A),
-    apply_plan(Plan),
-    A1.
+    Acc1 = Apply(Plan, Acc),
+    case erx_fat_alloc:held(A1) of
+        0 -> A1;
+        _ -> rounds(A1, Acc1, Apply)
+    end.
 
 %% ---------------------------------------------------------------------------
 %% Batches
@@ -208,7 +217,16 @@ batches(A, L, Tops, Pre, Left) ->
     ?assertEqual([], New -- Free),
     ?assertEqual([], [C || C <- New, lists:member(C, Freed)]),
     Runs = [Run || K := Chain <- Post, [_ | _] = Run <- [Chain -- maps:get(K, Pre, [])]],
-    {ok, Plan, A2} = erx_fat_alloc:commit(A1),
+    A2 = rounds(A1, Pre, fun(Plan, Published) -> steps_hold(Plan, Published, L, Tops, Post, Own, Runs, Freed) end),
+    files_hold(L, Tops, Post, Own),
+    [?assertEqual(Chain, walk(L, First)) || _ := [First | _] = Chain <- Post],
+    ?assertEqual(lists:sort(lists:append(maps:values(Post))), allocated(L)),
+    ?assertEqual(0, erx_fat_alloc:held(A2)),
+    batches(A2, L, Tops, Post, Left - 1).
+
+%% One commit's Plan applied a step at a time, the batch's invariants checked before
+%% and after each step; the files Published as they were before it, and after it.
+steps_hold(Plan, Before, L, Tops, Post, Own, Runs, Freed) ->
     Steps = [Step || {Step, _} <- Plan],
     ?assertEqual([S || S <- [preparation, linking, cutting, release], lists:member(S, Steps)], Steps),
     lists:foldl(fun({Step, Writes}, Published) ->
@@ -222,12 +240,7 @@ batches(A, L, Tops, Pre, Left) ->
                         [?assertEqual([], [C || C <- Freed, value(L, C) =:= 0]) || Step =/= release],
                         files_hold(L, Tops, Shown, Own),
                         Shown
-                end, Pre, Plan),
-    files_hold(L, Tops, Post, Own),
-    [?assertEqual(Chain, walk(L, First)) || _ := [First | _] = Chain <- Post],
-    ?assertEqual(lists:sort(lists:append(maps:values(Post))), allocated(L)),
-    ?assertEqual(0, erx_fat_alloc:held(A2)),
-    batches(A2, L, Tops, Post, Left - 1).
+                end, Before, Plan).
 
 %% Every FAT equal with its top bits kept, and each of Files' chains, as the medium
 %% holds it from the file's first cluster, whole and at least as long as the file,
@@ -360,10 +373,13 @@ long_chain(Clusters, Last) ->
       fsinfo => 1}.
 
 %% A chain of 140,000 clusters cut to its first: the cut's sector, counted for linking
-%% and cutting, and one waiting chain are what the batch holds; its release frees a
-%% batch's worth of FAT sectors (erx_fat_alloc:batch_sectors/0) from cluster 3 on
-%% and leaves the rest waiting, allocated and reached by nothing; the next batch can
-%% allocate what the first freed; and the finish frees the rest, a batch's worth at a time, before it cleans.
+%% and cutting, and one waiting chain are what the batch holds; its release's first
+%% round writes a batch's worth of FAT sectors (erx_fat_alloc:batch_sectors/0) from
+%% cluster 3 on, freeing their clusters but the first of each sector after the first,
+%% which it enters from the sector before and writes as a chain of its own, an
+%% end-of-chain mark; it leaves those and the rest waiting, allocated and reached by
+%% nothing; the next batch can allocate what the first freed; and the finish frees
+%% the rest, a batch's worth at a time, before it cleans.
 a_long_chain_is_released_over_several_batches_each_within_the_bound_test_() ->
     {timeout, 120,
      fun() ->
@@ -377,8 +393,10 @@ a_long_chain_is_released_over_several_batches_each_within_the_bound_test_() ->
              Released = proplists:get_value(release, Plan),
              ?assertEqual(lists:seq(2, 2 + Bound - 1), [Sector || {Sector, _} <- plan_writes(Released)]),
              apply_plan(Plan),
-             ?assertEqual(1, erx_fat_alloc:held(A1)),
+             ?assertEqual(Bound, erx_fat_alloc:held(A1)),
              ?assertEqual([2], walk(L, 2)),
+             ?assertEqual([[K * 128] || K <- lists:seq(1, Bound - 1)], [walk(L, K * 128) || K <- lists:seq(1, Bound - 1)]),
+             ?assertEqual(0, value(L, 129)),
              ?assertEqual(lists:seq(Bound * 128, Clusters + 1), walk(L, Bound * 128)),
              ?assertEqual(0, value(L, Bound * 128 - 1)),
              ?assertMatch({ok, [3], _}, erx_fat_alloc:grow(A1, none, 1)),
@@ -388,17 +406,21 @@ a_long_chain_is_released_over_several_batches_each_within_the_bound_test_() ->
              ?assertEqual([2], allocated(L))
      end}.
 
-%% A chain that ends in a loop back to its second cluster, on a medium that forgets
-%% every write, as a device may answer: each release reads the chain as it was, so
-%% only the waiting chain's budget, the volume's count of clusters, ends the finish,
-%% with does_not_read.
+%% Chains cut to their first cluster on a medium that forgets every write, as a
+%% device may answer, so each round reads the chain as it was: one of 140,000
+%% clusters that ends in a loop back to its second, whose release ends with
+%% does_not_read; and one of 200 that crosses one FAT sector, whose first round
+%% keeps the cluster it enters as a chain of its own, which the next reads with its
+%% old link, past its budget of the one cluster it is, and so does_not_read too.
 a_release_ends_on_a_medium_that_forgets_its_writes_test_() ->
     {timeout, 120,
      fun() ->
              L = long_chain(140000, 3),
              {ok, A} = erx_fat_alloc:shrink(erx_fat_alloc:new(L), 2, 1),
              Passes = 140000 div (erx_fat_alloc:batch_sectors() * 128) + 2,
-             ?assertEqual({error, does_not_read}, forgetful(A, Passes))
+             ?assertEqual({error, does_not_read}, forgetful(A, Passes)),
+             {ok, Short} = erx_fat_alloc:shrink(erx_fat_alloc:new(long_chain(200, 16#0fffffff)), 2, 1),
+             ?assertEqual({error, does_not_read}, forgetful(Short, 3))
      end}.
 
 %% A plan names each FAT sector once, whatever count of FATs the boot sector
@@ -426,6 +448,21 @@ a_plan_names_each_fat_sector_once_whatever_the_count_of_fats_test_() ->
              #{fat_start := Start, fat_sectors := FatSectors} = L,
              ?assertEqual(plan_writes(One), [W || {S, _} = W <- Writes, S < Start + FatSectors])
      end}.
+
+%% More chains of a cluster each, in FAT sectors of their own, than a release step
+%% names FAT sectors: the first round frees a batch's worth of them
+%% (erx_fat_alloc:batch_sectors/0), and the last waits for the next.
+a_round_names_at_most_a_batch_of_fat_sectors_test() ->
+    Bound = erx_fat_alloc:batch_sectors(),
+    L = synthetic(32, 128 * (Bound + 1), 1, fun zero/1),
+    Chains = [2 + 128 * K || K <- lists:seq(0, Bound)],
+    craft(L, [{C, eoc(L)} || C <- Chains]),
+    A = lists:foldl(fun(C, Ai) -> checked(erx_fat_alloc:free(Ai, C)) end, erx_fat_alloc:new(L), Chains),
+    {ok, [{release, Released}], A1} = erx_fat_alloc:commit(A),
+    ?assertEqual(Bound, length(Released)),
+    ?assertEqual(1, erx_fat_alloc:held(A1)),
+    apply_plan([{release, Released}]),
+    ?assertEqual([lists:last(Chains)], allocated(L)).
 
 forgetful(_A, 0) -> gave_up;
 forgetful(A, Left) ->
@@ -642,13 +679,14 @@ cut_release(Name, Keep) ->
 
 %% A committed until nothing waits, each release step's every cut checked.
 released(Fat, A) ->
-    {ok, Plan, A1} = erx_fat_alloc:commit(A),
-    [begin
-         Writes = plan_writes(Images),
-         Step =:= release andalso cuts_pass(Fat, Writes),
-         write(Writes)
-     end || {Step, Images} <- Plan],
-    case erx_fat_alloc:held(A1) of 0 -> A1; _ -> released(Fat, A1) end.
+    rounds(A, ok, fun(Plan, ok) ->
+                          [begin
+                               Writes = plan_writes(Images),
+                               Step =:= release andalso cuts_pass(Fat, Writes),
+                               write(Writes)
+                           end || {Step, Images} <- Plan],
+                          ok
+                  end).
 
 %% Every subset of Writes laid over the image as it is passes the ownership check.
 cuts_pass(Fat, Writes) ->

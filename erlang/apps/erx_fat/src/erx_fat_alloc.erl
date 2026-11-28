@@ -26,13 +26,21 @@ and no chain reaches a free cluster.
   entry of the steps before it, so no write undoes an earlier step's. The
   allocator writes nothing in `publication`, which holds directory entries alone.
 * **Release.** What a shrink cuts off, or a chain freed whole, waits as its first
-  cluster alone. commit/1 frees the waiting chains in its `release` step, in the
-  order they came, each from its first cluster on through the batch's entries and
-  the medium, for as long as the step's FAT sectors stay within ?BATCH_SECTORS; a
-  chain it does not finish waits from the cluster it reached, for the next
-  commit. Releases are chosen only at commit, after every allocation of the
-  batch, and a waiting chain's entries are not free on the medium, so a cluster
-  freed in a batch is allocated again only in a later one, by construction.
+  cluster alone. Each commit/1 frees the waiting chains in one round, its
+  `release` step, each from its first cluster on through the batch's entries and
+  the medium, for as long as the step's FAT sectors stay within ?BATCH_SECTORS.
+  Each FAT sector stands alone within its step, since a medium lands a step's
+  sectors in any order and any part: a round frees only clusters that nothing
+  links to or whose one link the same sector's write removes, so where a chain
+  enters another FAT sector it writes the cluster it enters as an end-of-chain
+  mark, follows that cluster's old link on, and keeps the cluster as a chain of
+  its own, which the next commit's round frees after the flush between them
+  (release/3). A cut then leaves lost pieces of a chain, never an allocated entry
+  linking to a free cluster. A chain a round does not finish waits from the
+  cluster it reached, for the next commit. Releases are chosen only at commit,
+  after every allocation of the batch, and a waiting chain's entries are not
+  free on the medium, so a cluster freed in a batch is allocated again only in a
+  later one, by construction.
 * **Every copy.** Each sector goes to every FAT, built from the first's bytes; a
   FAT32 entry keeps the top four bits it was read with. A plan names each FAT
   sector once, as its place and its copies (erx_fat_plan:copies/3), and
@@ -61,9 +69,9 @@ and no chain reaches a free cluster.
   FSInfo sector without its signatures is left as it is.
 * **Chains read from the medium** are untrusted: one is followed only through
   clusters of the data area, at most as many links as the volume has clusters,
-  and a release frees each cluster it reaches before it follows the next, so a
-  release that comes back to a cluster reads it free; a free, reserved or bad
-  link and a loop are each `does_not_read`.
+  and a release frees or keeps each cluster it reaches before it follows the
+  next, so a release that comes back to a cluster reads it free or kept; a free,
+  reserved or bad link and a loop are each `does_not_read`.
 
 A run the function does not answer whole is `read_failed`; a request
 for more clusters than are free is `no_space`. Each finding leaves through one
@@ -525,7 +533,7 @@ batch_plan(Alloc) ->
     Steps = [{Step, fat_writes(Alloc, [{Index, patched(Alloc, Index, upto(Step, Entries))}
                                    || {Index, Entries} <- BySector, lists:keymember(Step, 1, Entries)])}
              || Step <- ?STEPS],
-    {Released, Waiting} = release(Alloc, maps:from_list(BySector), Alloc#alloc.waiting, #{}),
+    {Released, Waiting} = release(Alloc, maps:from_list(BySector), Alloc#alloc.waiting),
     {[{Step, Writes} || {Step, Writes} <- Steps ++ [{release, fat_writes(Alloc, Released)}], Writes =/= []], Waiting}.
 
 %% Entries' {Cluster, Value} of Step and of the steps before it.
@@ -559,32 +567,71 @@ crosses(Alloc, Cluster, Value) ->
     not end_of_chain(Alloc, Value)
         andalso entry_sector(Alloc, data_cluster(Alloc, Value)) =/= entry_sector(Alloc, Cluster).
 
-%% The waiting chains freed in order, each from its first cluster on, each entry read
-%% from its sector as the overlay's steps leave it, for as long as the release's FAT
-%% sectors stay within ?BATCH_SECTORS: the release's sectors, sorted, and the chains
-%% still waiting, the first from the cluster the release reached with what is left of
-%% its budget; a chain past its budget loops. A cluster is freed
-%% before its link is followed, so a link back to one reads it free.
-release(_Alloc, _BySector, [], Sectors) ->
-    {lists:sort(maps:to_list(Sectors)), []};
-release(_Alloc, _BySector, [{_Cluster, 0} | _Rest], _Sectors) ->
+%% One round of the release (docs/design-storage.md, "Durability"): the waiting
+%% chains freed in order, each from its first cluster on, each entry read from its
+%% sector as the overlay's steps and the round leave it, for as long as the round's
+%% FAT sectors stay within ?BATCH_SECTORS. A medium lands the round's sectors in any
+%% order and any part, so each sector frees only clusters that nothing links to or
+%% whose one link the same sector's write removes: where a chain enters another FAT
+%% sector, the round writes the cluster it enters as an end-of-chain mark, follows
+%% that cluster's old link on, and keeps the cluster as a chain of its own, which the
+%% next round frees once this one's flush has freed the entry that linked to it. It
+%% keeps one only while the chains it leaves waiting, with a place for each it has
+%% still to walk, stay within ?BATCH_SECTORS, and otherwise leaves that chain to wait
+%% from the cluster it entered, written as it is, and goes on with the next.
+%%
+%% The round's sectors, sorted, and the chains still waiting: when its sectors filled,
+%% the one it stopped in, from the cluster it reached with what is left of its budget,
+%% and those it did not reach; then those it left, each from the cluster it left with
+%% its budget, a kept cluster's the one cluster it is. A chain past its budget loops;
+%% a cluster is freed or left before its link is followed, so a link back to one
+%% reads it free or left, and either is does_not_read.
+release(Alloc, BySector, Waiting) ->
+    round(Alloc, BySector, [{Cluster, Left, free} || {Cluster, Left} <- Waiting], #{}, #{}).
+
+%% Walk holds the chains the round has still to walk, the one it is walking first,
+%% each as {Cluster, Left, How}: How is what the round writes in Cluster's entry, free
+%% for a chain's first cluster and for one its chain reaches within a FAT sector, keep
+%% for one it enters from another. Kept maps each cluster the round leaves waiting to
+%% its budget.
+round(_Alloc, _BySector, [], Sectors, Kept) ->
+    {lists:sort(maps:to_list(Sectors)), lists:sort(maps:to_list(Kept))};
+round(_Alloc, _BySector, [{_Cluster, 0, _How} | _Rest], _Sectors, _Kept) ->
     fail(does_not_read);
-release(Alloc, BySector, [{Cluster, Left} | Rest] = Waiting, Sectors) ->
+round(Alloc, BySector, [{Cluster, Left, keep} | Rest] = Walk, Sectors, Kept)
+  when map_size(Kept) + length(Walk) >= ?BATCH_SECTORS ->
+    is_map_key(Cluster, Kept) andalso fail(does_not_read),
+    round(Alloc, BySector, Rest, Sectors, Kept#{Cluster => Left});
+round(Alloc, BySector, [{Cluster, Left, How} | Rest] = Walk, Sectors, Kept) ->
     Index = entry_sector(Alloc, Cluster),
     case Sectors of
         #{Index := Sector} ->
-            Freed = Sectors#{Index := put_entry(Alloc, Cluster, ?FREE, Sector)},
+            is_map_key(Cluster, Kept) andalso fail(does_not_read),
             Value = entry_value(Alloc, Cluster, Sector),
+            {Entry, Kept1} = case How of
+                                 free -> {?FREE, Kept};
+                                 keep -> {eoc(Alloc), Kept#{Cluster => 1}}
+                             end,
+            Round = Sectors#{Index := put_entry(Alloc, Cluster, Entry, Sector)},
             case end_of_chain(Alloc, Value) of
-                true -> release(Alloc, BySector, Rest, Freed);
-                false -> release(Alloc, BySector, [{data_cluster(Alloc, Value), Left - 1} | Rest], Freed)
+                true ->
+                    round(Alloc, BySector, Rest, Round, Kept1);
+                false ->
+                    Next = data_cluster(Alloc, Value),
+                    Next1 = case entry_sector(Alloc, Next) of Index -> free; _ -> keep end,
+                    round(Alloc, BySector, [{Next, Left - 1, Next1} | Rest], Round, Kept1)
             end;
         #{} when map_size(Sectors) >= ?BATCH_SECTORS ->
-            {lists:sort(maps:to_list(Sectors)), Waiting};
+            stopped(Walk, Sectors, Kept);
         #{} ->
             Overlay = upto(lists:last(?STEPS), maps:get(Index, BySector, [])),
-            release(Alloc, BySector, Waiting, Sectors#{Index => patched(Alloc, Index, Overlay)})
+            round(Alloc, BySector, Walk, Sectors#{Index => patched(Alloc, Index, Overlay)}, Kept)
     end.
+
+%% The round ended, its sectors full, before Walk's first cluster, which it leaves as
+%% it is.
+stopped(Walk, Sectors, Kept) ->
+    {lists:sort(maps:to_list(Sectors)), [{Cluster, Left} || {Cluster, Left, _How} <- Walk] ++ lists:sort(maps:to_list(Kept))}.
 
 %% FAT sector Index of the first FAT with Entries, each of which lies in it, written,
 %% a later entry of a cluster over an earlier one. The sector is built once, whatever

@@ -1905,16 +1905,22 @@ designed. It maps the format onto the file protocol as follows:
   1. **Preparation**: the directory entries that remove names, a
      removed file's or directory's, a renamed file's old entry, and the
      entry of the name a rename replaces; the FAT entries of every
-     cluster the batch allocates, each new run written whole as a chain
-     of its own that ends in an end-of-chain mark; what the new clusters
+     cluster the batch allocates, each new run written as a chain of its
+     own that ends in an end-of-chain mark and that nothing reaches yet,
+     except that an entry whose link to the next new cluster crosses into
+     another FAT sector is written here as an end-of-chain mark, its link
+     waiting for linking, so each FAT sector preparation writes holds
+     only new chains that end within it; what the new clusters
      hold, a file's data, a new directory's first cluster with its `.`
      and `..` entries and zeroes, and zeroes in every cluster that grows
      a directory; and the data a file rewrites in place in the clusters
      it keeps.
   2. **Linking**: the FAT entry that joins a file's or a directory's old
      last cluster to its new run, or, for a file the batch cuts and grows
-     again, its cut cluster to a new run no shorter than the part cut off,
-     and the `..` entry of a directory the batch moves to another parent.
+     again, its cut cluster to a new run no shorter than the part cut off;
+     each link between two new clusters that preparation left as an
+     end-of-chain mark; and the `..` entry of a directory the batch moves
+     to another parent.
   3. **Publication**: the directory entries that add or change names, and
      what they hold: a new file's or directory's entry with its first
      cluster, a renamed or moved file's new entry, and a file's new size,
@@ -1923,8 +1929,8 @@ designed. It maps the format onto the file protocol as follows:
      chain at its new last cluster, and the link of a cut cluster to a new
      run shorter than the part cut off.
   5. **Release**: the FAT entries that free clusters, which since step 4
-     no live chain and no name reaches, and at the finish FAT32's
-     next-free hint (below).
+     no live chain and no name reaches, one round of them in each batch
+     (below), and at the finish FAT32's next-free hint (below).
 
   The order puts every reference on the medium after what it refers to,
   and takes every reference away before what it referred to goes: a link
@@ -1953,11 +1959,33 @@ designed. It maps the format onto the file protocol as follows:
   requests carry them, not which states a cut can leave. So a sequential
   copy costs one request for each `max_sectors` of its data, a few for
   each batch's FAT and directory sectors, and the batch's flushes.
+
+  **Each FAT sector stands alone within its step.** Since a step's
+  sectors land in any order and any part, each FAT sector a step writes
+  must keep the FAT's structural rule on its own, whichever of the
+  step's other sectors land with it: no allocated entry links to a free
+  cluster, whether a name reaches the entry or not. Within one sector an
+  entry and the entry of the cluster it links to land together; across
+  two sectors nothing ties them. So no entry a step writes depends on
+  another FAT sector of the same step, and two rules, one for links and
+  one for frees, are all that takes: a link between two clusters the
+  batch allocates whose entries lie in different FAT sectors is an
+  end-of-chain mark in preparation and the link in linking, after the
+  flush that makes the cluster it reaches allocated on the medium
+  (step 1 above); and a release frees a cluster that its chain enters
+  from another FAT sector only in a round after the one that frees the
+  cluster before it, after the flush that makes that free durable
+  (below). Every other link a step writes reaches a cluster that an
+  earlier step allocated or that the same sector's write allocates, and
+  every other free a cluster that nothing on the medium links to or
+  whose one link the same sector's write removes.
   Every flush but one serves a rule above: after preparation and linking, so a
   link or a name reaches only what is on the medium; after publication,
   so a size shrinks before its chain is cut; after cutting, so nothing
   reaches a cluster that release frees; after a batch's last step, so an
-  `fsync` and the finish answer only what is durable and the 5 s commit
+  `fsync` and the finish answer only what is durable, a round of the
+  release frees a cluster a chain enters from another FAT sector only
+  once the cluster before it is free on the medium, and the 5 s commit
   leaves nothing in the medium's cache; and after each of the dirty
   flag's steps: set in the FAT the server reads before the others, and
   in the others, with FSInfo's hints marked unknown, before the first
@@ -1971,23 +1999,49 @@ designed. It maps the format onto the file protocol as follows:
 
   Every cluster a batch frees belongs to a chain that no name reaches: a
   removed file's, once no fid names the file ("Removing a file" below),
-  or the tail that a shrink's cut leaves. The server keeps such a chain
-  as its first cluster alone, and a batch's release step frees chains
-  from their first clusters on, following each on the medium, for as
-  long as the step's FAT sectors stay within the same 256; a chain it does not
-  finish waits from the cluster it reached, and the next batch, which
-  follows at once, goes on with it. So freeing or shrinking a file of any
-  length needs memory for one step's FAT sectors, not for its chain, and
-  a cut in the middle leaves the rest of the chain allocated and reached
-  by nothing. A batch chooses what it frees only when it commits, after
+  or the tail that a shrink's cut leaves; once cutting is flushed,
+  nothing on the medium links to its first cluster. The server keeps
+  such a chain as its first cluster alone, and frees the chains in
+  **rounds**, one in each batch's release step, each a pass over the
+  chains waiting, with the flush after the batch's last step between
+  one round and the next. A round frees each chain from its first
+  cluster on, following it on the medium as the earlier steps and rounds
+  left it, for as long as the step's FAT sectors stay within the same
+  256. Where the chain crosses into another FAT sector, the round writes
+  the cluster it enters as an end-of-chain mark instead of freeing it,
+  follows that cluster's old link on, and keeps the cluster as a chain
+  of its own, which the next round frees: the entry that linked to it
+  lies in another sector of this round, which a cut may leave unwritten
+  while this one lands. It keeps one only while the chains it leaves
+  waiting, with a place for each it has still to walk, stay within the
+  same 256, and otherwise leaves that chain to wait from the cluster it
+  entered, written as it is; a chain it does not finish waits from the
+  cluster it reached. The next batch, which follows at once, is the next
+  round. So every sector a round writes frees only clusters that nothing
+  on the medium links to or whose one link the same write removes, and a
+  cut anywhere in a release leaves of each chain pieces that are
+  allocated, each ending in an end-of-chain mark or at the chain's own
+  end and reached by nothing: lost clusters, which `fsck_fat` names or
+  keeps ([design-fsck-fat.md](design-fsck-fat.md#lost-chains)), and never
+  an allocated entry that links to a free cluster, which the ownership
+  check (below) refuses as it refuses a crafted one. Freeing or
+  shrinking a file of any length needs memory for one step's FAT sectors
+  and the chains waiting, not for its chain. A chain whose clusters lie
+  in a row, as a long copy leaves them, takes two rounds for each 255 FAT
+  sectors it crosses, and each sector it crossed into is written twice;
+  a release that freed a sector at a time with a flush between, the
+  other order a cut cannot break, would take a flush for every FAT
+  sector of the chain, 8,192 for a 4 GiB file of 4 KiB clusters on
+  FAT32. A batch chooses what it frees only when it commits, after
   every allocation it makes, so a cluster freed in a batch is allocated
   again only in a following batch, after this batch's last flush, and a
   cut before the frees reach the medium leaves every old entry naming
   only its own data. A clean unmount runs batches until no chain waits,
   clears the dirty flag after the last of them, and flushes once more.
 
-  So a power cut or a removal at any point leaves names and chains that
-  reach only allocated clusters, with no cluster in two chains or under
+  So a power cut or a removal at any point leaves names and chains, lost
+  ones included, that reach only allocated clusters, with no cluster in
+  two chains or under
   two names, each directory's `..` naming the directory that holds its
   name, and every byte within a file's size one written to that file;
   loses at most the batch being committed, whose files may hold old or
@@ -1997,7 +2051,8 @@ designed. It maps the format onto the file protocol as follows:
   under its old name, its new name or none, and a name found missing
   may leave its long-name entries live without their short entry, which
   `fsck_fat` removes ([design-fsck-fat.md](design-fsck-fat.md)); and leaves at most lost
-  clusters, the clusters of a name found missing among them, and chains
+  clusters, the clusters of a name found missing among them and the
+  pieces of a chain whose release the cut found begun, and chains
   longer than their files' sizes, whose clusters past the size are the
   file's own, allocated and reached by no other chain or name. A volume
   whose flag is clear has no change half made. FAT16's and
@@ -2094,7 +2149,13 @@ designed. It maps the format onto the file protocol as follows:
   tree whose `..` entries name their parents. A chain that no name
   reaches, lost clusters or a loop of them, passes and is left alone:
   its entries are not free, so the server never allocates its clusters,
-  and nothing reaches them. A file whose chain is longer or shorter than
+  and nothing reaches them. One that links to a free cluster does not
+  pass, reached by a name or not, since the server could allocate that
+  cluster to a file and leave it in two chains, which a repair that
+  names the lost one would turn into two files sharing a cluster; so
+  the batches never leave one, a release cut in its middle included
+  ("Durability" above), and the check needs no walk of the chains to
+  tell lost ones from reached ones. A file whose chain is longer or shorter than
   its size passes too, since its clusters are its own either way, and a
   read or write past its chain's end answers `eio`. Each set holds one
   bit per cluster and is sized from the boot sector's count before the

@@ -428,7 +428,14 @@ longer), `remove`, `rename` (to a new name and onto an existing one,
 across directories), `mkdir` and `rmdir`, over the volume tests' tree
 (`test/fixtures/fat_volumes.rb`): the root with two files, `sub` with
 one file and the nested directory `sub/Deeper`, which holds one; on its
-FAT16 and FAT32 images made by fsimg. A write is at most 1,024 bytes,
+FAT16 and FAT32 images made by fsimg. A second file set adds one file
+whose chain crosses a FAT sector of each image and ends at a sector's
+last entry, so that removing or truncating it frees a chain across
+sectors and extending it allocates a new run across one, the two cases
+the batch's write order treats apart
+([design-storage.md](design-storage.md#removable-media-fat), "Each FAT
+sector stands alone within its step"); the fixture checks that each
+image it makes places the file so. A write is at most 1,024 bytes,
 two of the FAT32 image's clusters. A persistence point is an operation
 whose answer the volume's design names durable
 ([design-drives.md](design-drives.md)): an `fsync`, a commit, the
@@ -690,6 +697,8 @@ Each passing case is paired with a seeded fault that must make it fail.
 | the same run | a publication write sent before the preparation step's flush: a state holding the new name over a zeroed directory cluster fails step 3 |
 | the same `seq-1` run, whose cut steps leave differing FAT copies and invalid long-name runs under the dirty flag that pass step 4 | the dirty flag cleared in the FAT the server reads before the other copies: a state whose copies differ while that FAT reads clean fails step 4 |
 | the same `seq-1` run, each workload ended by the finish | the release step dropped from every plan: a state that reads clean with a lost chain fails step 4 |
+| a FAT `seq-1` run over the second file set, whose file's removal and truncation to one cluster free a chain across FAT sectors, finds no failing state | the release freeing the cluster a chain enters from another FAT sector in the round that frees the one before it: a state holding the entered sector's write without the one before, an allocated lost entry linking to a free cluster, fails step 2 |
+| the same run, whose extension of that file allocates a new run across a FAT sector | the new run's crossing link written whole in preparation: a state holding the link's sector without its target's fails step 2 |
 | a `fsck_fat` repair of the cross-linked image leaves no failing state | the dirty mark merged into the first repair step: a state that reads clean with half a repair fails FK-R3's rule |
 | a repair that names a lost chain passes step 4's comparison on the repaired copy | the repair naming the chain in the root directory instead of `/LOST.DIR`: an unpromised root name fails the comparison |
 | a FAT file committed, then overwritten in a batch that is cut: states holding some of the overwrite's blocks pass step 3 | the model judging every path by its acknowledged value alone, ignoring operations begun since: those states fail |
