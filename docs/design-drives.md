@@ -1307,7 +1307,8 @@ Two things finish volumes:
   `kill` and `include_shared_binaries` set, so a volume whose heap,
   stack and the binaries it holds pass that at a garbage collection is
   ended alone (`erlang.erl:8120-8165`, `process_flag(max_heap_size,
-  ...)`). A volume's process also starts with `fullsweep_after` 0, so
+  ...)`). Both also start with `fullsweep_after` 0, from the one list
+  `erx_media_medium:spawn_options/0` gives them, so
   every collection is a major one and the process keeps no old
   generation. What a major collection counts is the young block whole,
   a new block sized to the young heap's use, garbage included, and the
