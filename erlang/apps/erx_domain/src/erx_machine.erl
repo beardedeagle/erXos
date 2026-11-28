@@ -13,10 +13,19 @@ which the system shell's `reboot` and `halt` ask (erx_machine_fs).
 The coordinator takes requests one at a time. The first one it accepts is
 the machine's end: it writes the one log line, at `critical`, `rebooted
 by P` for `reset` or `powered off by P` for `off`, where P is the
-user's name, answers `ok`, runs the ordered end's freeze and asks init to
-stop. Every later request, whatever its source, is answered `busy` and logs
-nothing. The request it accepted stands in for the ending record until
-erx_dom_end_begin keeps one (TODO.md, the ordered end).
+user's name, answers `ok`, begins the end at the domain service, runs the
+ordered end's freeze and asks init to stop. Every later request, whatever its
+source, is answered `busy` and logs nothing.
+
+**The begin** tells the domain service that the end has begun
+(erx_domain:end_begin/0), before anything is prepared: from then until the
+machine ends it creates and restarts no domain (erx_domain_core:end_begin/1),
+so a service the freeze finished cannot come back writable, as a media domain
+restarted after the freeze would mount its volumes again. The domain service
+keeps that mark, as the domain library's ending record of erx_dom_end_begin
+would (TODO.md, the ordered end), and the coordinator waits for its answer at
+most 1 s; a domain service that does not answer prevents no end, and the
+coordinator logs that a domain may still be restarted.
 
 **The freeze** is step 2 of "Shutting down": the coordinator asks every
 durability facet the system domain holds (erx:caps/1), each a service that
@@ -34,7 +43,8 @@ answer cannot prevent it.
 
 The decisions are pure, decide/3 and outcome/2; the log lines, the answer,
 the checkpoints and init's stop are the effects, and a test hands
-start_link/1 stand-ins for the stop, the facets the freeze asks and the grants.
+start_link/1 stand-ins for the stop, the begin, the facets the freeze asks and the
+grants.
 """.
 -behaviour(gen_server).
 
@@ -48,6 +58,8 @@ start_link/1 stand-ins for the stop, the facets the freeze asks and the grants.
 %% How long the freeze waits for every durability facet's answer (docs/design-system.md,
 %% "Shutting down", step 2).
 -define(FREEZE_TIMEOUT, 5000).
+%% How long the begin waits for the domain service's answer, before the freeze.
+-define(BEGIN_TIMEOUT, 1000).
 
 -doc "An end a request asks for: a reset or a power-off.".
 -type 'end'() :: reset | off.
@@ -69,12 +81,15 @@ start_link() ->
 
 -doc """
 As start_link/0, with a test's stand-ins: for init's stop under `stop`, a fun
-of the accepted end; for the facets the freeze asks under `held`, a fun
+of the accepted end; for the begin under `end_begin`, a fun answering `ok`, or
+`unknown` for no answer, as the domain service's answer to
+erx_domain:end_begin/0 comes to; for the facets the freeze asks under `held`, a fun
 answering them by name, as erx:caps/1 does; and for the names the manifest
 grants under `granted`, a fun of the freeze's deadline answering them, or
 `unknown` for no answer, as erx_domain:system_granted/1 does.
 """.
--spec start_link(#{stop => fun(('end'()) -> ok), held => fun(() -> #{atom() => pid()}),
+-spec start_link(#{stop => fun(('end'()) -> ok), end_begin => fun(() -> ok | unknown),
+                   held => fun(() -> #{atom() => pid()}),
                    granted => fun((integer()) -> [atom()] | unknown)}) ->
           {ok, pid()}.
 start_link(Args) when is_map(Args) ->
@@ -129,6 +144,7 @@ outcome(Name, not_installed) ->
 -doc false.
 init(Args) ->
     {ok, #{ending => none, stop => maps:get(stop, Args, fun stop/1),
+           end_begin => maps:get(end_begin, Args, fun end_begin/0),
            durability => #{held => maps:get(held, Args, fun held/0),
                            granted => maps:get(granted, Args, fun granted/1)}}}.
 
@@ -138,15 +154,21 @@ init(Args) ->
 %% domain service's own records, so no text a session wrote reaches the log.
 -doc false.
 handle_call({request, End, Principal}, From,
-            #{ending := Ending, stop := Stop, durability := Durability} = State) ->
+            #{ending := Ending, stop := Stop, end_begin := Begin, durability := Durability} = State) ->
     case decide(Ending, End, Principal) of
         busy ->
             {reply, busy, State};
         {accept, Accepted, Line} ->
             logger:critical("~ts", [Line]),
             gen_server:reply(From, ok),
-            %% The stop runs whatever the freeze came to, an exception included.
-            try freeze(Durability) after ok = Stop(End) end,
+            %% The begin comes first, so no domain the freeze finished starts again; the
+            %% stop runs whatever the begin and the freeze came to, an exception included.
+            try
+                began(Begin()),
+                freeze(Durability)
+            after
+                ok = Stop(End)
+            end,
             {noreply, State#{ending := Accepted}}
     end.
 
@@ -158,6 +180,13 @@ handle_cast(_Message, State) ->
 -doc false.
 handle_info(_Message, State) ->
     {noreply, State}.
+
+%% The begin's outcome: nothing to log once the domain service holds it, and one error
+%% line when it did not answer, after which the end goes on.
+began(ok) ->
+    ok;
+began(unknown) ->
+    logger:error("~ts", [<<"the domain service did not take the end's begin: a domain may still be restarted">>]).
 
 %% Step 2: every held facet's freezing checkpoint asked at once, each by a process of its
 %% own; then the facets the manifest grants read against the same deadline, a query that
@@ -215,6 +244,14 @@ held() -> erx:caps(?ERX_SERVICE_DURABILITY).
 granted(Deadline) ->
     case gen_server:receive_response(erx_domain:system_granted(?ERX_SERVICE_DURABILITY), {abs, Deadline}) of
         {reply, Names} when is_list(Names) -> Names;
+        _NoAnswer -> unknown
+    end.
+
+%% The domain service's answer to the end's begin (erx_domain:end_begin/0) within
+%% ?BEGIN_TIMEOUT, or unknown.
+end_begin() ->
+    case gen_server:receive_response(erx_domain:end_begin(), ?BEGIN_TIMEOUT) of
+        {reply, ok} -> ok;
         _NoAnswer -> unknown
     end.
 

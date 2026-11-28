@@ -233,6 +233,22 @@ held_start_takes_only_its_own_timer_test() ->
     {start, Core4} = erx_domain_core:held_start(0, New, 110, Core3),
     ?assertEqual({stale, Core4}, erx_domain_core:held_start(0, New, 111, Core4)).
 
+%% Once the machine's end has begun (docs/design-system.md, "Shutting down"), no domain
+%% is created or restarted, so a service its end prepared cannot come back writable: a
+%% row's restart is answered ending, the hold it had is gone and its timer stale, and
+%% every admission is refused ending, whatever asked for the domain.
+ending_test() ->
+    One = #{restarts => 1, period_s => 10},
+    {now, Core1} = erx_domain_core:restart(0, One, ready, 100, make_ref(), erx_domain_core:new(<<"erxos">>)),
+    Timer = make_ref(),
+    {{at, 110}, Core2} = erx_domain_core:restart(0, One, ready, 101, Timer, Core1),
+    Ending = erx_domain_core:end_begin(Core2),
+    ?assertEqual(#{}, erx_domain_core:held(Ending)),
+    ?assertEqual({stale, Ending}, erx_domain_core:held_start(0, Timer, 110, Ending)),
+    ?assertMatch({ending, _}, erx_domain_core:restart(0, One, ready, 200, make_ref(), Ending)),
+    [?assertEqual({error, ending}, erx_domain_core:admit(erx_ident:new(<<"media">>), 1, Origin, Ending))
+     || Origin <- [{configured, 0}, request, {session, 1}]].
+
 %% A held start is counted from when it starts, however late its timer is delivered:
 %% held to 110 and started at 120, two restarts a period are those at 120 and 121.
 late_held_start_counts_from_its_start_test() ->
@@ -401,6 +417,41 @@ hung_row_held_test_() ->
              persistent_term:erase({erx_domain_fake_lib, boot})
      end,
      {timeout, 60, fun hung_row_held/0}}.
+
+%% A configured domain that ends once the machine's end has begun is not started again
+%% (docs/design-system.md, "Shutting down"): the media domain's frozen mark lives in its
+%% own memory, so a restart after the freeze would mount and take writes the end loses.
+%% Row silent may restart, the end begins while it boots, and its boot timeout ends it;
+%% a request for a new domain is refused too.
+no_restart_once_the_end_begins_test_() ->
+    {setup,
+     fun() ->
+             persistent_term:put({erx_domain_fake_lib, boot},
+                                 #{boot_timeout_s => 1,
+                                   domains => [#{row => 0, place => 0, name => <<"silent">>, principal => 1,
+                                                 kind => service, restarts => 5, restart_period_s => 60, drives => []}]}),
+             ok = erx_domain_fake_lib:start_ns(),
+             Log = erx_domain_fake_lib:start_log(),
+             {ok, Service} = erx_domain_srv:start_link(#{lib => erx_domain_fake_lib, agent => erx_domain_fake_lib,
+                                                          exports => erx_domain_fake_lib,
+                                                          principals => ?PRINCIPALS}),
+             unlink(Service),
+             {Log, Service}
+     end,
+     fun(Started) ->
+             stop_service(Started),
+             persistent_term:erase({erx_domain_fake_lib, boot})
+     end,
+     {timeout, 30, fun no_restart_once_the_end_begins/0}}.
+
+no_restart_once_the_end_begins() ->
+    {configured, Id, 0} = next_call(),
+    ?assertEqual({reply, ok}, gen_server:receive_response(erx_domain:end_begin(), 1000)),
+    [{open_side, Id, 'silent@erxos', _}, {export, Id, [send]}, {start, Id}, {stop, Id},
+     {close_side, Id, {domain_down, Id, stopped}}, {disconnect, _}, {retire, Id}] =
+        [next_call() || _ <- lists:seq(1, 7)],
+    ?assertEqual({error, ending}, erx_domain:create(#{boot => <<"base">>, name => <<"late">>, memory => 4096})),
+    ?assertEqual(timeout, next_call()).
 
 hung_row_held() ->
     %% Each start: configure, open, export, start, then at its timeout stop, close,

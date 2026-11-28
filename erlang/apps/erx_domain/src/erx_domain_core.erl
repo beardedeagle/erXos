@@ -36,7 +36,7 @@ goes from building to nothing, freeing its name. A transition from any other
 state is a bug of the caller and fails with a badmatch.
 """.
 
--export([new/1, host/1, admit/4, built/5, running/2, ready/3, stopping/2, failed/2, ended/5,
+-export([new/1, host/1, end_begin/1, admit/4, built/5, running/2, ready/3, stopping/2, failed/2, ended/5,
          restart/6, held_start/4, held/1, intensity/4, fetch/2, find_pid/2, deaths/2, domains/1, info/1, fault_where/2, session_prefix/3,
          session_name/3, session_reserved/1, names_quota/0, system_user/0, app_session/4]).
 -export([inspect_scope/3, inspect_view/2]).
@@ -111,27 +111,43 @@ state is a bug of the caller and fails with a badmatch.
                      domains := #{pos_integer() => domain()},
                      deaths := #{pos_integer() => [death()]},
                      restarts := #{non_neg_integer() => [restart()]},
-                     held := #{non_neg_integer() => hold()}}.
+                     held := #{non_neg_integer() => hold()},
+                     ending := boolean()}.
 
 -doc "The state of a boot whose machine is named Host, an identifier.".
 -spec new(binary()) -> state().
 new(Host) when is_binary(Host) ->
     #{host => Host, next_id => ?ERX_SYSTEM_DOMAIN_ID + 1, names => #{}, bound => #{}, domains => #{},
-      deaths => #{}, restarts => #{}, held => #{}}.
+      deaths => #{}, restarts => #{}, held => #{}, ending => false}.
 
 -spec host(state()) -> binary().
 host(#{host := Host}) -> Host.
 
 -doc """
+The state once the machine's end has begun (docs/design-system.md, "Shutting
+down"): from then until the machine ends no domain is created or restarted,
+so a service the end prepared cannot come back writable. admit/4 refuses
+every domain with ending and restart/6 answers every row ending, and the
+holds go, so each hold's timer is stale. Nothing undoes it: an end, once
+begun, is not taken back.
+""".
+-spec end_begin(state()) -> state().
+end_begin(State) ->
+    State#{ending := true, held := #{}}.
+
+-doc """
 Admits a domain named Name for Principal: spends the next id, binds the name
-and records the domain as building. It refuses with system_limit, name_taken
-or quota, leaving the state as it was. A name session naming keeps
+and records the domain as building. It refuses with ending once the
+machine's end has begun (end_begin/1), and otherwise with system_limit,
+name_taken or quota, leaving the state as it was. A name session naming keeps
 (session_reserved/1) is name_taken for every origin but a session, which the
 service names (session_name/3), so one funnel keeps each prefix's session names
 for its own principal's sessions.
 """.
 -spec admit(erx_ident:t(), pos_integer(), origin(), state()) ->
-          {ok, domain(), state()} | {error, system_limit | name_taken | quota}.
+          {ok, domain(), state()} | {error, ending | system_limit | name_taken | quota}.
+admit(_Name, _Principal, _Origin, #{ending := true}) ->
+    {error, ending};
 admit(_Name, _Principal, _Origin, #{next_id := Id}) when Id > ?ID_MAX ->
     {error, system_limit};
 admit(Name, Principal, Origin, #{names := Names, bound := Bound} = State) ->
@@ -346,10 +362,13 @@ the service arms for Due, until held_start/4 takes it. A row has at most one
 hold, and none while it starts: another answer replaces or ends it, and the
 replaced timer's delivery is stale. A row
 whose restarts is 0 declares a domain started once, at boot, and is answered
-never.
+never. Once the machine's end has begun (end_begin/1), every row is answered
+ending and nothing is held.
 """.
 -spec restart(non_neg_integer(), intensity(), life(), integer(), reference(), state()) ->
-          {now | {at, integer()} | never, state()}.
+          {now | {at, integer()} | never | ending, state()}.
+restart(_Row, _Intensity, _Life, _Now, _Timer, #{ending := true} = State) ->
+    {ending, State};
 restart(Row, #{restarts := 0}, _Life, _Now, _Timer, #{held := Held} = State) ->
     {never, State#{held := maps:remove(Row, Held)}};
 restart(Row, Intensity, Life, Now, Timer, #{restarts := History, held := Held} = State) ->

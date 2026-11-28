@@ -504,7 +504,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `otp/erts/preloaded/src/init.erl` (edit 68) and `erlang/apps/erx_domain/src/erx_machine.erl`:
   the machine's end is only its last step. design-system.md "Shutting down" also has
   `erx_dom_end_begin` with its ending record and absolute deadline, which the fault thread
-  enforces; no domain created or restarted once the end has begun; the vault's quiesce and
+  enforces (no domain is created or restarted once the end has begun: the coordinator begins
+  the end at the domain service before its freeze, `erx_domain:end_begin/0`, whose core
+  refuses every admission and restart from then on, `erx_domain_core:end_begin/1`, a mark the
+  library's ending record replaces once it exists); the vault's quiesce and
   the storage services' freeze (`erx_lfs` serves no durability facet; the coordinator's step 2
   asks every durability facet the system domain holds, the media domain's alone so far, and logs
   each outcome), with a trial chosen from their outcomes. The coordinator's one entry,

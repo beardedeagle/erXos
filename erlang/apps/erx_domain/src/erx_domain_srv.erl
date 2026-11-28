@@ -500,6 +500,10 @@ handle_call({inspect_view, Scope}, _From, #{core := Core} = State)
   when Scope =:= all; is_tuple(Scope), tuple_size(Scope) =:= 2, element(1, Scope) =:= principal ->
     {reply, erx_domain_core:inspect_view(Scope, Core), State};
 %% The system domain's grants of one interface, as the manifest states them (erx_domain:system_granted/1).
+%% The machine's end has begun (erx_domain:end_begin/0): no domain is created or restarted
+%% from now on (erx_domain_core:end_begin/1).
+handle_call(end_begin, _From, #{core := Core} = State) ->
+    {reply, ok, State#{core := erx_domain_core:end_begin(Core)}};
 handle_call({system_granted, Interface}, _From, #{mints := Mints} = State) ->
     {reply, erx_domain_mints:granted_of(system, Interface, Mints), State};
 handle_call(mints, _From, #{mints := Mints, mint_counts := Counts} = State) ->
@@ -1826,7 +1830,8 @@ restart({configured, Row}, Id, Life, Info, Where, #{configured := Configured} = 
 %% or, its restart intensity spent, once its next start is due, which is a warning, and
 %% the message {held_start, Row, Timer} of the hold's own timer starts it then
 %% (docs/design-recovery.md, "A domain is paced too"). A start refused again is held
-%% again, so the row is never left down.
+%% again, so the row is never left down until the machine's end begins, after which no
+%% row starts again.
 again(#{row := Row, restarts := Restarts, restart_period_s := Period} = Entry, Life, Log, #{core := Core} = State) ->
     Now = erlang:monotonic_time(second),
     Timer = make_ref(),
@@ -1840,6 +1845,9 @@ again(#{row := Row, restarts := Restarts, restart_period_s := Period} = Entry, L
             State#{core := Next};
         {never, Next} ->
             Log(notice, "its row allows no restarts"),
+            State#{core := Next};
+        {ending, Next} ->
+            Log(notice, "the machine is ending"),
             State#{core := Next}
     end.
 

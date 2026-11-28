@@ -131,6 +131,7 @@ freeze_reports_every_granted_facet_and_sends_from_its_own_processes_test_() ->
         Answers = answers(),
         ok = logger:add_handler(?MODULE, ?MODULE, #{config => Self}),
         {ok, Pid} = erx_machine:start_link(#{stop => fun(End) -> Self ! {stopped, End}, ok end,
+                                             end_begin => fun() -> ok end,
                                              held => fun() -> #{a_answers => Answers} end,
                                              granted => fun(_Deadline) -> [a_answers, b_absent] end}),
         try
@@ -145,6 +146,47 @@ freeze_reports_every_granted_facet_and_sends_from_its_own_processes_test_() ->
             _ = logger:remove_handler(?MODULE),
             unlink(Pid),
             [exit(P, kill) || P <- [Pid, Answers]]
+        end
+    end}.
+
+%% The end begins at the domain service before any durability facet is asked to freeze
+%% (docs/design-system.md, "Shutting down"), so no domain that ends after its freeze is
+%% started again; a domain service that does not take the begin prevents no end, and its
+%% silence is logged.
+end_begins_before_the_freeze_test_() ->
+    {timeout, 30, fun() ->
+        Self = self(),
+        Answers = answers(),
+        ok = logger:add_handler(?MODULE, ?MODULE, #{config => Self}),
+        Begin = fun(Answer) -> fun() -> Self ! began, Answer end end,
+        Start = fun(Answer) ->
+                        erx_machine:start_link(#{stop => fun(End) -> Self ! {stopped, End}, ok end,
+                                                 held => fun() -> #{a_answers => Answers} end,
+                                                 granted => fun(_Deadline) -> [a_answers] end,
+                                                 end_begin => Begin(Answer)})
+                end,
+        {ok, Pid} = Start(ok),
+        try
+            ?assertEqual(ok, erx_machine:request(off, <<"root">>)),
+            ?assertEqual({stopped, off}, receive {stopped, _} = E -> E after 10000 -> none end),
+            ?assertEqual([began, {answers, {checkpoint, #{freeze => true}}}],
+                         [M || M <- drained(), M =:= began orelse element(1, M) =:= answers])
+        after
+            unlink(Pid),
+            Down = monitor(process, Pid),
+            exit(Pid, kill),
+            receive {'DOWN', Down, process, Pid, _} -> ok end
+        end,
+        {ok, Silent} = Start(unknown),
+        try
+            ?assertEqual(ok, erx_machine:request(off, <<"root">>)),
+            ?assertEqual({stopped, off}, receive {stopped, _} = E2 -> E2 after 10000 -> none end),
+            ?assert(lists:member({logged, error, <<"the domain service did not take the end's begin: "
+                                                   "a domain may still be restarted">>}, drained()))
+        after
+            _ = logger:remove_handler(?MODULE),
+            unlink(Silent),
+            exit(Silent, kill)
         end
     end}.
 

@@ -59,10 +59,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      calling the freeze, and answering every later write `erofs` (the durability facet, built, calls
      `erx_media_sup:freeze/0` directly, which closes the mount counter first, so a medium put in
      afterwards mounts as `idle failed erofs`, but a finished volume answers later requests `eio`
-     where design-drives.md's "The ordered end" says `erofs`, and the frozen mark lives in the media
-     domain's own memory, so a restart of the media service after the freeze, before the machine ends,
-     mounts and takes raw writes again, which the end loses: the mark belongs with the ending record
-     of `erx_dom_end_begin`, which outlives a domain's restart); the drive grants of design-drives.md's "How the grant reaches the media domain":
+     where design-drives.md's "The ordered end" says `erofs`; the frozen mark lives in the media
+     domain's own memory, and no restart of the media domain follows the freeze, since the end
+     began at the domain service first, which restarts no domain from then on); the drive grants of design-drives.md's "How the grant reaches the media domain":
      `abi/services/drive.txt`, one operation `window` and the five quantities design-drives.md
      gives, marked `served_by drive` (a value the closed set of `tools/lib/erx/abi_contracts.rb`
      gains, whose quantity rule it meets); the domain service's grant for each drive window row and
