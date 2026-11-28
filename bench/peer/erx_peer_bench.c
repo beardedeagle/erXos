@@ -105,7 +105,7 @@
 
 #define READ_PAIRS	10000u
 #define ROUNDS		1000u
-#define LINE_BYTES	65536u
+#define LINE_BYTES	(65536u + ERX_BENCH_LINE_CHECKSUM_BYTES)
 /*
  * The longest piece of a line the program writes, its newline not counted. A longer line
  * is written as its first PIECE_BYTES bytes and then MORE lines, each MORE and at most the

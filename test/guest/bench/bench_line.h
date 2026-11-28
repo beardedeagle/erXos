@@ -4,9 +4,12 @@
  */
 
 /*
- * The guests' BENCH and CLOCK lines (docs/design-bench.md, "A benchmark"): each formats
- * one line, prefix and JSON object without a newline, into a caller's buffer, and fails
- * whole when the line does not fit, so a cut line is never printed. The host's
+ * The guests' BENCH, CLOCK and WINDOW lines (docs/design-bench.md, "A benchmark"): each
+ * formats one line, prefix, JSON object and checksum without a newline, into a caller's
+ * buffer, and fails whole when the line does not fit, so a cut line is never printed.
+ * A line's checksum is a space and the CRC-32 of its bytes before it, as zlib computes
+ * it, in eight lowercase hexadecimal digits, so a line damaged on its way to the host is
+ * refused rather than read; a line's bounds are of the line without it. The host's
  * Erx::BenchMeasurement is the lines' one validator; the strings given here are the
  * guest's own constants, written as they are.
  */
@@ -24,6 +27,8 @@
 #include "bench_window.h"
 
 #define	ERX_BENCH_LARGEST	16
+/* The bytes a line's checksum adds: a space and eight hexadecimal digits. */
+#define	ERX_BENCH_LINE_CHECKSUM_BYTES	9u
 
 /* A sample and its sequence number in the run. */
 typedef struct {

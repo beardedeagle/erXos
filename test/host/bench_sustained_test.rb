@@ -36,7 +36,7 @@ class BenchSustainedTest < Minitest::Test
                                  'clock' => 'counter', 'batch' => 1 },
                'frequency_hz' => HZ, 'status' => 'measured', 'samples' => 3,
                'counts' => { 'lost' => 0, 'early' => 0, 'missed' => 0 } }
-    "BENCH #{JSON.generate(fields.merge(overrides.transform_keys(&:to_s)))}"
+    Measurement.sealed("BENCH #{JSON.generate(fields.merge(overrides.transform_keys(&:to_s)))}")
   end
 
   def boot(lines)
@@ -51,9 +51,10 @@ class BenchSustainedTest < Minitest::Test
   def every_pass = ->(_window, _thread) { 1000 }
 
   def test_a_window_line_is_held_to_its_bound
-    text = Fuzz.window_line
-    padded = ->(bytes) { text.sub('{', "{#{' ' * (bytes - text.bytesize)}") }
-    assert_equal 160, padded.call(160).bytesize
+    # The bound is of the line without its checksum.
+    text = Fuzz.unsealed_window_line
+    padded = ->(bytes) { Measurement.sealed(text.sub('{', "{#{' ' * (bytes - text.bytesize)}")) }
+    assert_equal 160 + Measurement::CHECKSUM_BYTES, padded.call(160).bytesize
     assert_equal 98_765, Measurement.window(padded.call(160)).fetch('longest')
     error = assert_raises(Erx::Error) { Measurement.window(padded.call(161)) }
     assert_equal 'WINDOW line is longer than 160 bytes', error.message
@@ -69,6 +70,16 @@ class BenchSustainedTest < Minitest::Test
     assert_equal 1.0, cell.summary.fetch('windows').first.fetch('ratio')
     assert_equal [72_000, 96_000, 72_000, 72_000], cell.summary.fetch('windows')[1].fetch('longest')
     assert_equal({ 'value' => 96_000 }, cell.summary.fetch('longest'))
+  end
+
+  # A WINDOW line damaged on its way fails its checksum (docs/design-bench.md, "A
+  # benchmark"): its cell is rejected, never measured from a wrong window.
+  def test_a_window_line_that_fails_its_checksum_rejects_the_cell
+    lines = window_lines(iterations: every_pass)
+    lines[5] = lines[5].sub('"lost":250', '"lost":260')
+    answer = boot([*lines, bench_line])
+    assert_equal ['rejected'], answer.fetch(:cells).map(&:status)
+    assert_match(/WINDOW line: the line's checksum does not match/, answer.fetch(:refused).first)
   end
 
   def test_a_missing_or_misplaced_window_line_rejects_the_cell

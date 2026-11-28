@@ -56,7 +56,7 @@ class BenchLineTest < Minitest::Test
     hostile = "\e]8;;x\a"
     [Fuzz.line('wake-same-cpu', reason: hostile, status: 'partial'),
      Fuzz.line('wake-same-cpu', hostile => 1),
-     "BENCH {\"#{hostile}\": 1}"].each do |text|
+     Erx::BenchMeasurement.sealed("BENCH {\"#{hostile}\": 1}")].each do |text|
       message = refusal(text)
       refute_includes message, "\e"
       refute_includes message, ']8;;'
@@ -64,13 +64,13 @@ class BenchLineTest < Minitest::Test
   end
 
   def test_a_histogram_past_its_samples_is_refused
-    assert_match(/histogram is not ascending/, refusal(Fuzz.repeat_bucket(Fuzz.line('wake-same-cpu'), 2)))
+    assert_match(/histogram is not ascending/, refusal(Fuzz.resealed(Fuzz.line('wake-same-cpu')) { |body| Fuzz.repeat_bucket(body, 2) }))
     assert_match(/histogram does not hold every sample/,
                  refusal(Fuzz.line('wake-same-cpu', histogram: [[1000, 1000, 41]], min: 1000, max: 1000)))
   end
 
   def test_fields_that_disagree_are_refused
-    largest = JSON.parse(Fuzz.line('wake-same-cpu').delete_prefix('BENCH ')).fetch('largest')
+    largest = JSON.parse(Fuzz.unsealed_line('wake-same-cpu').delete_prefix('BENCH ')).fetch('largest')
     {
       { 'samples' => 39 } => /histogram does not hold every sample/,
       { 'samples' => 41 } => /samples is not a count/,
@@ -88,16 +88,19 @@ class BenchLineTest < Minitest::Test
     end
   end
 
-  def without(text, field)
-    fields = JSON.parse(text.delete_prefix('BENCH '))
-    fields.delete(field)
-    "BENCH #{JSON.generate(fields)}"
+  # A line with field taken out, sealed again.
+  def without(line, field)
+    Fuzz.resealed(line) do |body|
+      fields = JSON.parse(body.delete_prefix('BENCH '))
+      fields.delete(field)
+      "BENCH #{JSON.generate(fields)}"
+    end
   end
 
   # A cell reports its sixteen largest samples, or every sample when it has fewer, and
   # an expensive cell every sample.
   def test_the_largest_and_the_raw_samples_are_complete
-    largest = JSON.parse(Fuzz.line('wake-same-cpu').delete_prefix('BENCH ')).fetch('largest')
+    largest = JSON.parse(Fuzz.unsealed_line('wake-same-cpu').delete_prefix('BENCH ')).fetch('largest')
     assert_match(/largest is not the sixteen largest/, refusal(Fuzz.line('wake-same-cpu', largest: largest.first(15))))
     assert_match(/raw/, refusal(without(Fuzz.line('trigger-take'), 'raw')))
   end
@@ -106,7 +109,7 @@ class BenchLineTest < Minitest::Test
   # park-deadline's must, and erlang-timer's, declared sweep: false, must not.
   def test_phases_belong_to_a_swept_periodic_operation_alone
     assert_equal 'measured', cell(Fuzz.line('erlang-timer')).status
-    swept = JSON.parse(Fuzz.line('park-deadline').delete_prefix('BENCH '))
+    swept = JSON.parse(Fuzz.unsealed_line('park-deadline').delete_prefix('BENCH '))
     %w[phases excess].each do |field|
       assert_match(/phases or excess of an operation with no sweep/,
                    refusal(Fuzz.line('erlang-timer', field.to_sym => swept.fetch(field))))
@@ -152,7 +155,7 @@ class BenchLineTest < Minitest::Test
     assert_equal [['measured', nil]], measured.fetch(:cells).map { |cell| [cell.status, cell.reason] }
     assert_equal 24_000_000, measured.fetch(:clock).fetch('frequency_hz')
     # A refused line costs only its own cell, and its reason never quotes it.
-    kept = boot(lines + ['BENCH zz-secret', nil, Fuzz.clock_line])
+    kept = boot(lines + [Erx::BenchMeasurement.sealed('BENCH zz-secret'), nil, Fuzz.clock_line])
     assert_equal ['measured'], kept.fetch(:cells).map(&:status)
     assert_equal 2, kept.fetch(:refused).size
     refute kept.fetch(:refused).any? { |reason| reason.include?('zz-secret') }
@@ -268,9 +271,9 @@ class BenchLineTest < Minitest::Test
     [['BENCH ', /not one JSON object/], ['BENCH []', /not a JSON object/], ['BENCH {"a":1,"a":1}', /not one JSON/],
      ["BENCH #{'[' * 5}1#{']' * 5}", /nested at most four/], ["BENCH {\"benchmark\":\"wake\"}\n", /printable/],
      ["BENCH {#{' ' * (64 << 10)}}", /longer than 65536 bytes/], ['bench {}', /does not begin with BENCH/],
-     [Fuzz.line('wake-same-cpu', status: 'partial', reason: 'x').sub('"x"', '"\udfff"'), /backslash/],
+     [Fuzz.unsealed_line('wake-same-cpu', status: 'partial', reason: 'x').sub('"x"', '"\udfff"'), /backslash/],
      ['BENCH {/* */}', /slash/]].each do |text, reason|
-      assert_match(reason, refusal(text))
+      assert_match(reason, refusal(Erx::BenchMeasurement.sealed(text)))
     end
   end
 
@@ -289,7 +292,10 @@ class BenchLineTest < Minitest::Test
     assert_equal [[line, 'CLOCK x'], []], Erx::BenchMeasurement.joined([*split, 'CLOCK x'])
     assert_equal [[], ['a MORE line continues no line']], Erx::BenchMeasurement.joined(split.drop(1))
     assert_equal [['CLOCK x'], ['a MORE line carries no bytes']], Erx::BenchMeasurement.joined([*split, 'MORE ', 'CLOCK x'])
-    long = Fuzz.pieces("BENCH #{'x' * Erx::BenchMeasurement::LINE_BYTES}", piece_bytes: 4096)
-    assert_equal [[], ['a line and its MORE lines are longer than 65536 bytes']], Erx::BenchMeasurement.joined(long)
+    longest = ->(extra) { Erx::BenchMeasurement.sealed("BENCH #{'x' * (Erx::BenchMeasurement::LINE_BYTES - 6 + extra)}") }
+    assert_equal Erx::BenchMeasurement::JOINED_BYTES, longest.call(0).bytesize
+    assert_equal [[longest.call(0)], []], Erx::BenchMeasurement.joined(Fuzz.pieces(longest.call(0), piece_bytes: 4096))
+    assert_equal [[], ['a line and its MORE lines are longer than 65536 bytes and a checksum']],
+                 Erx::BenchMeasurement.joined(Fuzz.pieces(longest.call(1), piece_bytes: 4096))
   end
 end

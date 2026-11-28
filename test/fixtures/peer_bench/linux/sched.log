@@ -1,16 +1,16 @@
 erx: bench: timing
-WINDOW {"window":0,"thread":0,"iterations":8798061,"longest":5441589,"lost":73,"waited":22081804}
-WINDOW {"window":0,"thread":1,"iterations":7325557,"longest":4561948,"lost":63,"waited":21172143}
-WINDOW {"window":0,"thread":2,"iterations":8178359,"longest":2655519,"lost":77,"waited":20138313}
-WINDOW {"window":0,"thread":3,"iterations":7723972,"longest":3378312,"lost":58,"waited":21121452}
-WINDOW {"window":1,"thread":0,"iterations":4741173,"longest":5464146,"lost":36,"waited":21811481}
-WINDOW {"window":1,"thread":1,"iterations":4707372,"longest":6953355,"lost":48,"waited":24578637}
-WINDOW {"window":1,"thread":2,"iterations":7048942,"longest":4212730,"lost":50,"waited":20724010}
-WINDOW {"window":1,"thread":3,"iterations":5557796,"longest":3043328,"lost":48,"waited":20843905}
-WINDOW {"window":2,"thread":0,"iterations":2534233,"longest":6664176,"lost":30,"waited":23725828}
-WINDOW {"window":2,"thread":1,"iterations":3749511,"longest":3555917,"lost":40,"waited":20538001}
-WINDOW {"window":2,"thread":2,"iterations":3217042,"longest":5902160,"lost":31,"waited":23713245}
-WINDOW {"window":2,"thread":3,"iterations":3030542,"longest":6153063,"lost":27,"waited":23801132}
-BENCH {"benchmark":"sched","operation":"share-equal","conditions":{"load":"idle","placement":"other-cpu","parameters":{"threads":4,"window-ms":1000},"clock":"counter","batch":1},"frequency_hz":24000000,"status":"measured","samples":3,"counts":{"lost":0,"early":0,"missed":0}}
-CLOCK {"clock":"counter","frequency_hz":24000000,"increment":1,"read_cost":1,"wait_rounding":1,"cycles_per_tick":"unknown","pairs":[{"cpus":[0,15],"before":[-2,2],"after":[-4,3]}]}
+WINDOW {"window":0,"thread":0,"iterations":8798061,"longest":5441589,"lost":73,"waited":22081804} 96c1261b
+WINDOW {"window":0,"thread":1,"iterations":7325557,"longest":4561948,"lost":63,"waited":21172143} 604cc071
+WINDOW {"window":0,"thread":2,"iterations":8178359,"longest":2655519,"lost":77,"waited":20138313} 8c841eaf
+WINDOW {"window":0,"thread":3,"iterations":7723972,"longest":3378312,"lost":58,"waited":21121452} 58958099
+WINDOW {"window":1,"thread":0,"iterations":4741173,"longest":5464146,"lost":36,"waited":21811481} bfccc3c1
+WINDOW {"window":1,"thread":1,"iterations":4707372,"longest":6953355,"lost":48,"waited":24578637} 2d224fcb
+WINDOW {"window":1,"thread":2,"iterations":7048942,"longest":4212730,"lost":50,"waited":20724010} a844d599
+WINDOW {"window":1,"thread":3,"iterations":5557796,"longest":3043328,"lost":48,"waited":20843905} 27174f50
+WINDOW {"window":2,"thread":0,"iterations":2534233,"longest":6664176,"lost":30,"waited":23725828} 1075737e
+WINDOW {"window":2,"thread":1,"iterations":3749511,"longest":3555917,"lost":40,"waited":20538001} 08abf218
+WINDOW {"window":2,"thread":2,"iterations":3217042,"longest":5902160,"lost":31,"waited":23713245} 94f40e71
+WINDOW {"window":2,"thread":3,"iterations":3030542,"longest":6153063,"lost":27,"waited":23801132} 12a5f0c6
+BENCH {"benchmark":"sched","operation":"share-equal","conditions":{"load":"idle","placement":"other-cpu","parameters":{"threads":4,"window-ms":1000},"clock":"counter","batch":1},"frequency_hz":24000000,"status":"measured","samples":3,"counts":{"lost":0,"early":0,"missed":0}} b9786710
+CLOCK {"clock":"counter","frequency_hz":24000000,"increment":1,"read_cost":1,"wait_rounding":1,"cycles_per_tick":"unknown","pairs":[{"cpus":[0,15],"before":[-2,2],"after":[-4,3]}]} c77e8df8
 erx: bench: done

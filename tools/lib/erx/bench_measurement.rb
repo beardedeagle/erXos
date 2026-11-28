@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # frozen_string_literal: true
 
+require 'zlib'
+
 require_relative 'bench_record'
 require_relative 'error'
 require_relative 'json_input'
@@ -85,17 +87,23 @@ module Erx
     WINDOW_COUNTS = BenchRecord::WINDOW_COUNTS
     THREADS = (1..8)
     WINDOW_MS = (1..60_000)
+    # Every BENCH, CLOCK and WINDOW line ends with its checksum (docs/design-bench.md, "A
+    # benchmark"): a space and eight lowercase hexadecimal digits, the CRC-32 of the line's
+    # bytes before that space as zlib computes it. A line's bounds are of the line without it.
+    CHECKSUM_BYTES = 9
+    # The most a line and its MORE lines join to: a line, its kind and its checksum.
+    JOINED_BYTES = LINE_BYTES + CHECKSUM_BYTES
 
     # The cell one BENCH line reports for one of asked's benchmarks, which the line's
     # benchmark field names. Raises Erx::Error naming the first field that is wrong; the
     # line's text is never quoted. A sustained cell's windows are its WINDOW lines, the
     # lines between the boot's previous BENCH line and this one.
-    def cell(text, asked, windows: []) = refusing('BENCH') { bench_cell(text, asked, windows: windows) }
+    def cell(text, asked, windows: []) = refusing('BENCH') { bench_cell(unsealed(text, 'BENCH'), asked, windows: windows) }
 
     # One thread's window from a WINDOW line: its window and thread, and its passes,
     # longest gap, lost turns and the ticks they took. Raises Erx::Error naming the first
     # wrong field; the line's text is never quoted.
-    def window(text) = refusing('WINDOW') { window_sample(text) }
+    def window(text) = refusing('WINDOW') { window_sample(unsealed(text, 'WINDOW')) }
 
     # A sustained cell's windows from its WINDOW lines: exactly one for each of windows
     # windows and threads threads, window by window and thread by thread, in the order
@@ -129,7 +137,26 @@ module Erx
     # or null where the stamps contradicted each other. cycles_per_tick is a number, or
     # unknown where the CPU's cycle counter could not be read. Raises Erx::Error naming
     # the first wrong field.
-    def clock(text) = refusing('CLOCK') { clock_group(text) }
+    def clock(text) = refusing('CLOCK') { clock_group(unsealed(text, 'CLOCK')) }
+
+    # The checksum of a line's bytes: eight lowercase hexadecimal digits of their CRC-32.
+    def checksum(line) = format('%08x', Zlib.crc32(line.b))
+
+    # A line as a guest writes it, ending with its checksum: what the host tests and the
+    # fuzz seeds make their lines through, as the guests' formatters do.
+    def sealed(line) = "#{line} #{checksum(line)}"
+
+    # The line without its checksum, the one check of a line's checksum, made on every line
+    # (each joined from its MORE pieces) before any field of it is read. A line whose
+    # checksum is missing or does not match its bytes is refused whole: a line damaged on
+    # its way, on a serial line or by a console that splits or merges lines, costs its cell
+    # and never reaches the validator as a number.
+    def unsealed(text, kind)
+      line, space, sum = text.is_a?(String) ? text.b.rpartition(' ') : []
+      raise Error, "#{kind} line: the line's checksum does not match" unless space == ' ' && sum == checksum(line)
+
+      line
+    end
 
     # One benchmark a boot runs (docs/design-bench.md, "The gates"): the declared
     # benchmark (a BenchSuite::Benchmark), its landing cells in that boot, and the
@@ -195,8 +222,8 @@ module Erx
     # pieces were refused. A guest whose console splits a long line writes it as its
     # first piece and then MORE lines, each MORE, a space and the next piece
     # (docs/design-bench.md, "A benchmark"). A MORE line that continues no line or carries
-    # no byte, or pieces that join to more than LINE_BYTES, are refused with the line they
-    # continue; nothing longer than LINE_BYTES is ever built. A line with no MORE lines
+    # no byte, or pieces that join to more than LINE_BYTES and a checksum, are refused with
+    # the line they continue; nothing longer is ever built. A line with no MORE lines
     # passes as it came, whatever it is, for the line's own reader to judge.
     def joined(lines)
       answers = lines.slice_before { |text| !line_of?(text, 'MORE') }.map do |head, *more|
@@ -211,8 +238,8 @@ module Erx
 
       pieces = more.map { |text| text.b.delete_prefix('MORE ') }
       raise Error, 'a MORE line carries no bytes' if pieces.any?(&:empty?)
-      raise Error, "a line and its MORE lines are longer than #{LINE_BYTES} bytes" if
-        head.bytesize + pieces.sum(&:bytesize) > LINE_BYTES
+      raise Error, "a line and its MORE lines are longer than #{LINE_BYTES} bytes and a checksum" if
+        head.bytesize + pieces.sum(&:bytesize) > JOINED_BYTES
 
       [head.b + pieces.join]
     end

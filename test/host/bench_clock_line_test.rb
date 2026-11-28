@@ -62,7 +62,7 @@ class BenchClockLineTest < Minitest::Test
 
   def test_a_line_that_is_not_a_clock_line_is_refused_without_quoting_it
     assert_match(/does not begin with CLOCK/, refusal(Fuzz.line('wake-same-cpu')))
-    assert_match(/backslash/, refusal('CLOCK {"clock":"\u001b[31m"}'))
+    assert_match(/backslash/, refusal(Erx::BenchMeasurement.sealed('CLOCK {"clock":"\u001b[31m"}')))
     refute_includes refusal(Fuzz.clock_line(clock: 'zz-secret')), 'zz-secret'
   end
 

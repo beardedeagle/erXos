@@ -183,11 +183,44 @@ start(char *buf, size_t size, const char *kind)
 	return (t);
 }
 
-/* Closes the line; a line that did not fit leaves buf an empty string. */
+/*
+ * The CRC-32 of n bytes as zlib computes it: reflected, polynomial 0xedb88320, starting
+ * from and finishing with all bits inverted. A line is written once, after its run, so
+ * the bitwise form's eight steps a byte cost nothing timed.
+ */
+static uint32_t
+crc32_of(const char *bytes, size_t n)
+{
+	uint32_t crc = UINT32_MAX;
+
+	for (size_t i = 0; i < n; i++) {
+		crc ^= (uint8_t)bytes[i];
+		for (unsigned bit = 0; bit < 8; bit++)
+			crc = (crc >> 1) ^ (UINT32_C(0xedb88320) & -(crc & 1u));
+	}
+	return (~crc);
+}
+
+/*
+ * Closes the line and ends it with its checksum (docs/design-bench.md, "A benchmark"): a
+ * space and the CRC-32 of every byte before it in eight lowercase hexadecimal digits. A
+ * line that did not fit, checksum and all, leaves buf an empty string.
+ */
 static size_t
 finish(text_t *t)
 {
+	static const char digits[] = "0123456789abcdef";
+	char checksum[ERX_BENCH_LINE_CHECKSUM_BYTES + 1] = " ";
+
 	close_value(t, "}");
+	if (!t->full) {
+		const uint32_t crc = crc32_of(t->buf, t->len);
+
+		/* After the space, the digits, the most significant first. */
+		for (unsigned i = 1; i < ERX_BENCH_LINE_CHECKSUM_BYTES; i++)
+			checksum[i] = digits[(crc >> (4 * (ERX_BENCH_LINE_CHECKSUM_BYTES - 1 - i))) & 0xfu];
+		put(t, checksum);
+	}
 	if (t->full) {
 		if (t->size != 0)
 			t->buf[0] = '\0';

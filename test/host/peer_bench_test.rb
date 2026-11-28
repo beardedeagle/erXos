@@ -10,7 +10,9 @@ require_relative '../../tools/lib/erx/peer_bench'
 # systems on the same Raspberry Pi 4"): test/fixtures/peer_bench/linux holds one run of each
 # benchmark, as printed by the file built with PeerBench.flags: nullcall, wake and posix by Linux's
 # guest under HVF at 4 CPUs (LinuxGuest.build and .boot, the serial log from the program's
-# first line), the others by gcc in an arm64 Linux container with 16 CPUs. Each run's
+# first line), the others by gcc in an arm64 Linux container with 16 CPUs, each result
+# line then given its checksum by BenchMeasurement.sealed, which the program writes
+# itself (a split line re-cut as the program cuts it). Each run's
 # lines go through BenchMeasurement.boot as a native boot's do: nothing is refused, every
 # cell the counterparts table names a counterpart for is measured, and every other asked
 # cell is unsupported, so a change to the reader or to the

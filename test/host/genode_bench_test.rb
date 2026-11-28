@@ -25,7 +25,8 @@ class GenodeBenchTest < Minitest::Test
   # Genode's LOG prints a message longer than its line as several lines, each behind the
   # label, so the program writes a long record as its first piece and MORE lines that fit
   # (test/fixtures/genode_bench/posix.serial.log: a boot's CLOCK, getpid and
-  # clock-gettime records re-split as the program splits them). The importer keeps the
+  # clock-gettime records, each given its checksum by BenchMeasurement.sealed and re-split
+  # as the program splits them). The importer keeps the
   # MORE lines and the reader joins them, so each record is judged whole.
   def test_records_written_in_pieces_are_judged_whole
     serial = File.binread(File.expand_path('../fixtures/genode_bench/posix.serial.log', __dir__))

@@ -5,6 +5,7 @@
 
 require 'minitest/autorun'
 require 'open3'
+require 'zlib'
 require 'tmpdir'
 require 'fileutils'
 require_relative '../fixtures/sanitizer_environment'
@@ -37,6 +38,11 @@ class BenchGuestLinesTest < Minitest::Test
 
   def test_the_guests_lines_pass_the_hosts_validator
     fast, periodic, costly, clock, boundary, window = guest_lines
+    # Each line ends with a space and zlib's CRC-32 of its bytes before it, in lowercase hex.
+    [fast, periodic, costly, clock, window].each do |line|
+      body, checksum = line.b.split(/ (?=[0-9a-f]{8}\z)/n)
+      assert_equal format('%08x', Zlib.crc32(body)), checksum
+    end
     cell = Erx::BenchMeasurement.cell(fast, Erx::BenchLineFuzz::ASKED)
     # Batch 1: the total is the samples' sum, 40,780 with 192 and 97 more for the two outliers.
     assert_equal [40, 1000, 1199, 40, 41_069], cell.summary.values_at('samples', 'min', 'max', 'count', 'total')
@@ -50,7 +56,7 @@ class BenchGuestLinesTest < Minitest::Test
     assert_equal [[-40, 12], [-35, 15], nil, [-(1 << 63), (1 << 63) - 1]],
                  calibration.fetch('pairs').flat_map { |pair| pair.values_at('before', 'after') }
     assert_equal 'boundary ok', boundary
-    assert_operator window.bytesize, :<=, Erx::BenchMeasurement::WINDOW_LINE_BYTES
+    assert_operator window.bytesize - Erx::BenchMeasurement::CHECKSUM_BYTES, :<=, Erx::BenchMeasurement::WINDOW_LINE_BYTES
     assert_equal [9, 7, (1 << 64) - 1], Erx::BenchMeasurement.window(window).values_at('window', 'thread', 'waited')
   end
 end

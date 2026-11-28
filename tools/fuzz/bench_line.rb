@@ -16,7 +16,9 @@ require_relative '../lib/erx/board_record'
 # .window) over mutated lines, as a guest could print them, and the board log's reader
 # (Erx::BoardLog) over mutated board logs, as a console could deliver them, and the block
 # driver's start line reader (Erx::BlkBench.driver) over every input, which answers its
-# fields or unknown and never raises.
+# fields or unknown and never raises. A single line is given its checksum after it is
+# mutated, so the fuzzer explores the validators behind the checksum; the checksum
+# itself is test/host/bench_line_checksum_test.rb's.
 # Each input either raises Erx::Error and nothing else, or answers a clock group, a
 # window of a line within its bound, or a cell whose histogram holds no more samples
 # than its profile asked for, or, for a board log, one boot per entry whose slices are
@@ -96,9 +98,12 @@ module Erx
     def board_lines = [*BOARD_NAMES.flat_map { |name| entry_lines(name) }, *FIRMWARE_LINES, banner(**FOUND), 'erXos']
     def board_log(lines = board_lines) = lines.map { |text| "#{text}\r\n" }.join
 
-    # A valid line for operation: samples spread over a few buckets, the fields its
-    # profile adds, and overrides merged over the top level.
-    def line(operation, **overrides)
+    # A valid line for operation, ending with its checksum: samples spread over a few
+    # buckets, the fields its profile adds, and overrides merged over the top level.
+    def line(operation, **overrides) = MEASUREMENT.sealed(unsealed_line(operation, **overrides))
+
+    # The BENCH line for operation without its checksum.
+    def unsealed_line(operation, **overrides)
       profile = PROFILES.fetch(operation)
       samples = (0...profile.samples).map { |index| 1000 + (index * 37 % 200) }
       buckets = samples.tally.sort.map { |value, count| [value, value, count] }
@@ -120,7 +125,9 @@ module Erx
     end
 
     # A valid CLOCK line, a two-CPU guest's calibration, and overrides merged over it.
-    def clock_line(**overrides)
+    def clock_line(**overrides) = MEASUREMENT.sealed(unsealed_clock_line(**overrides))
+
+    def unsealed_clock_line(**overrides)
       fields = { 'clock' => 'counter', 'frequency_hz' => 24_000_000, 'increment' => 1, 'read_cost' => 2,
                  'wait_rounding' => 24, 'cycles_per_tick' => 'unknown',
                  'pairs' => [{ 'cpus' => [0, 1], 'before' => [-40, 12], 'after' => [-35, 15] }] }
@@ -128,14 +135,20 @@ module Erx
     end
 
     # A valid WINDOW line, a thread's window as a spinner writes it, and overrides merged over it.
-    def window_line(**overrides)
+    def window_line(**overrides) = MEASUREMENT.sealed(unsealed_window_line(**overrides))
+
+    def unsealed_window_line(**overrides)
       fields = { 'window' => 0, 'thread' => 2, 'iterations' => 81_234_567, 'longest' => 98_765, 'lost' => 250,
                  'waited' => 18_000_000 }
       "WINDOW #{JSON.generate(fields.merge(overrides.transform_keys(&:to_s)))}"
     end
 
     # The longest WINDOW line a spinner writes: its last window and thread, every count at its most.
-    def longest_window_line = window_line(window: 9, thread: 7, **MEASUREMENT::WINDOW_COUNTS.to_h { |name| [name, (1 << 64) - 1] })
+    def unsealed_longest_window_line = unsealed_window_line(window: 9, thread: 7, **MEASUREMENT::WINDOW_COUNTS.to_h { |name| [name, (1 << 64) - 1] })
+    def longest_window_line = MEASUREMENT.sealed(unsealed_longest_window_line)
+
+    # A sealed line with its bytes before the checksum changed by the block and sealed again.
+    def resealed(line) = MEASUREMENT.sealed(yield(MEASUREMENT.unsealed(line, 'BENCH')))
 
     # A line as a guest whose console splits long lines writes it (erx_peer_bench's
     # peer_print_line): its first piece_bytes bytes, then MORE lines of at most piece_bytes.
@@ -148,14 +161,17 @@ module Erx
     # rounding 1 ms, cycles unknown, no pair, and a failed cell with samples; and WINDOW
     # lines, a typical one and the longest; and a boot of a console that splits lines, at
     # Genode's piece size, and a line near its bound whose first piece holds its histogram.
+    # A single line's seed is its bytes without the checksum, which exercise adds after
+    # mutating them, so the fuzzer reaches the validator behind the checksum; a boot's
+    # seeds are its lines as they came, checksums and all.
     def seeds
       split = pieces(line('wake-same-cpu'), piece_bytes: 230)
-      near = pieces(repeat_bucket(line('wake-same-cpu'), 4000), piece_bytes: 4096)
-      PROFILES.keys.map { |operation| line(operation) } + [[clock_line, *split].join("\n"), near.join("\n")] +
-        [clock_line, clock_line(frequency_hz: 1_000_000_000, increment: 41, wait_rounding: 1_000_000, pairs: []),
-         line('erlang-timer', frequency_hz: 1_000_000_000, status: 'failed', reason: 'a timer message did not come',
-                              counts: { 'lost' => 1, 'early' => 0, 'missed' => 3 }),
-         window_line, longest_window_line, board_log,
+      near = pieces(MEASUREMENT.sealed(repeat_bucket(unsealed_line('wake-same-cpu'), 4000)), piece_bytes: 4096)
+      PROFILES.keys.map { |operation| unsealed_line(operation) } + [[clock_line, *split].join("\n"), near.join("\n")] +
+        [unsealed_clock_line, unsealed_clock_line(frequency_hz: 1_000_000_000, increment: 41, wait_rounding: 1_000_000, pairs: []),
+         unsealed_line('erlang-timer', frequency_hz: 1_000_000_000, status: 'failed', reason: 'a timer message did not come',
+                                    counts: { 'lost' => 1, 'early' => 0, 'missed' => 3 }),
+         unsealed_window_line, unsealed_longest_window_line, board_log,
          "#1 2.000000 debug space 7: erx_blk: SD card, high capacity, 1953792 sectors, 4-bit bus at 25000000 Hz\r\n"]
     end
 
@@ -187,15 +203,15 @@ module Erx
 
       return board(text) if text.include?("\r\n")
       return split_boot(text) if text.include?("\n")
-      return MEASUREMENT.clock(text) if text.start_with?('CLOCK')
+      return MEASUREMENT.clock(MEASUREMENT.sealed(text)) if text.start_with?('CLOCK')
       if text.start_with?('WINDOW')
-        MEASUREMENT.window(text)
+        MEASUREMENT.window(MEASUREMENT.sealed(text))
         raise 'an accepted WINDOW line past its bound' if text.bytesize > MEASUREMENT::WINDOW_LINE_BYTES
 
         return
       end
 
-      cell = MEASUREMENT.cell(text, ASKED)
+      cell = MEASUREMENT.cell(MEASUREMENT.sealed(text), ASKED)
       samples = cell.summary.fetch('samples', 0)
       raise 'an accepted histogram past its profile' if samples > PROFILES.fetch(cell.operation).samples
     rescue Erx::Error
@@ -207,7 +223,7 @@ module Erx
     def split_boot(text)
       lines = text.split("\n")
       whole, = MEASUREMENT.joined(lines)
-      raise 'a joined line past its bound' if (whole - lines).any? { |joined| joined.bytesize > MEASUREMENT::LINE_BYTES }
+      raise 'a joined line past its bound' if (whole - lines).any? { |joined| joined.bytesize > MEASUREMENT::JOINED_BYTES }
 
       MEASUREMENT.boot(lines, ASKED)
     rescue Erx::Error

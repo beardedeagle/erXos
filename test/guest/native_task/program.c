@@ -459,8 +459,11 @@ share_spinner(uint64_t index)
 	erx_fiasco_sleep_forever();
 }
 
-/* A WINDOW line and its newline, well inside one task write (docs/design-bench.md, "A sustained cell"). */
-#define SHARE_LINE_BYTES	160u
+/*
+ * A WINDOW line, its checksum and its newline, well inside one task write
+ * (docs/design-bench.md, "A sustained cell").
+ */
+#define SHARE_LINE_BYTES	(160u + ERX_BENCH_LINE_CHECKSUM_BYTES)
 
 /* Blocks until spinner has published every window, or the patience after the last one's end runs out. */
 static bool

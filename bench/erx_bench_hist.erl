@@ -177,4 +177,9 @@ clock_line(Clock) -> line(<<"CLOCK ">>, Clock).
 -spec cell_line(map()) -> binary().
 cell_line(Cell) -> line(<<"BENCH ">>, Cell).
 
-line(Kind, Fields) -> iolist_to_binary([Kind, json:encode(Fields)]).
+%% A line and its checksum (docs/design-bench.md, "A benchmark"): a space and the CRC-32 of
+%% the line's bytes before it, in eight lowercase hexadecimal digits, so a line damaged on
+%% its way to the host is refused rather than read.
+line(Kind, Fields) ->
+    Line = iolist_to_binary([Kind, json:encode(Fields)]),
+    <<Line/binary, " ", (binary:encode_hex(<<(erlang:crc32(Line)):32>>, lowercase))/binary>>.

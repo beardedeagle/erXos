@@ -62,8 +62,8 @@ class BlkBenchTest < Minitest::Test
     end
   end
 
-  def clock = "CLOCK #{JSON.generate('clock' => 'counter', 'frequency_hz' => HZ, 'increment' => 1, 'read_cost' => 1,
-                                     'wait_rounding' => 1000, 'cycles_per_tick' => 'unknown', 'pairs' => [])}"
+  def clock = Erx::BenchMeasurement.sealed("CLOCK #{JSON.generate('clock' => 'counter', 'frequency_hz' => HZ, 'increment' => 1, 'read_cost' => 1,
+                                     'wait_rounding' => 1000, 'cycles_per_tick' => 'unknown', 'pairs' => [])}")
 
   # A BENCH line as erx_bench_hist:cell/2 builds one, every sample value ticks.
   def bench(operation, sectors, status: 'measured', value: 50, reason: nil)
@@ -78,7 +78,7 @@ class BlkBenchTest < Minitest::Test
                'counts' => { 'lost' => 0, 'early' => 0, 'missed' => 0 }, 'raw' => samples }
     fields.merge!('min' => value, 'max' => value) unless samples.empty?
     fields['reason'] = reason if reason
-    "BENCH #{JSON.generate(fields)}"
+    Erx::BenchMeasurement.sealed("BENCH #{JSON.generate(fields)}")
   end
 
   def test_the_report_gives_a_sequential_cells_throughput_and_a_random_cells_rate

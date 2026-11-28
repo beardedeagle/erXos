@@ -4,6 +4,7 @@
 
 require 'minitest/autorun'
 require 'open3'
+require 'zlib'
 require 'tmpdir'
 require 'fileutils'
 require_relative '../../tools/lib/erx/bench_suite'
@@ -71,6 +72,17 @@ class ErxBenchHistTest < Minitest::Test
     assert_equal 1_000_000_000, answer.fetch(:clock).fetch('frequency_hz')
     timer = answer.fetch(:cells).find { |cell| cell.operation == 'erlang-timer' }
     assert_equal [2000, 0, 0], [timer.summary.fetch('samples'), *timer.counts.values_at('lost', 'early')]
+  end
+
+  # Each line ends with its checksum (docs/design-bench.md, "A benchmark"): a space and
+  # zlib's CRC-32 of its bytes before it, in eight lowercase hexadecimal digits.
+  def test_each_line_ends_with_zlibs_crc32_of_its_bytes
+    lines = evaluate(format(RUN, 'fun(T) -> T end'), compiled(stand_in: true)).grep(Erx::NativeBench::GUEST_LINE)
+    assert_equal 4, lines.size
+    lines.each do |line|
+      body, checksum = line.b.split(/ (?=[0-9a-f]{8}\z)/n)
+      assert_equal format('%08x', Zlib.crc32(body)), checksum
+    end
   end
 
   # A lateness taken against a later deadline makes every message early, a wrong answer.

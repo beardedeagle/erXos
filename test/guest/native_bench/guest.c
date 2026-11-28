@@ -47,7 +47,7 @@
 #define ROUNDS		1000u
 #define POLL_US		UINT64_C(100)
 #define STACK_BYTES	16384u
-#define LINE_BYTES	65536u
+#define LINE_BYTES	(65536u + ERX_BENCH_LINE_CHECKSUM_BYTES)
 #define NAME_DIGITS	32u
 /* The deadline thread's index, past every benchmark's own (bench_root.h). */
 #define DEADLINE_THREAD	BENCH_THREADS
