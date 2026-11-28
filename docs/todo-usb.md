@@ -6,50 +6,30 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 ## Bugs by subsystem
 
 * [High] USB on the Raspberry Pi 4, a write to a Bulk-Only stick lands the wrong bytes and never completes
-  (`erx_xhci` and the VL805, the bulk-out data phase): the
-  stick, high speed behind the board's USB 2 hub, takes every CBW and every read, but not a write's data.
-  The stick drops the first data packet of every write: a 4 KiB write of eight labelled
-  blocks to sector 500000 left blocks 1 to 7 at offsets 0 to 3583 and, at 3584, the CBW of
-  the write resent after reset recovery. So the stick acknowledged block 0 and discarded
-  it as a repeat, as a device does a packet with the data toggle it last took (USB 2.0,
-  data toggle synchronization), waited for 512 more bytes, never gave the CSW, and took the next CBW and the
-  start of the resent data as the rest. The hardware writes right: the same stick on the
-  same port under Linux netbooted on the board writes and reads back 512 B, 4 KiB, 64 KiB
-  and 1 MiB. Every completion on the bulk-OUT ring reports success with the full length
-  (CBWs 31, data 512 or 4096), and the first write of a boot fails with no pipe reset in
-  the step trace before it. Ruled out: cache maintenance of the bulk-out buffer; the bulk
-  endpoint context's Max ESIT Payload (0, as FreeBSD writes it, xhci.c:2525-2537, fails the
-  same way); a race with the CBW's handshake (the data TD posted 20 ms after the CBW's
-  completion fails the same way); the data TRB and its buffer (a dump right before the
-  doorbell shows the TRB naming the filled buffer with the right length, and block 0 at its
-  start); the Normal TRB's ISP on an OUT TRB, which FreeBSD sets only on IN
-  (xhci.c:1960-1966; cleared, the write fails the same way); the order of the TRB's writes
-  (written whole with the live cycle bit, instead of with the other bit and then flipped,
-  fails the same way); and the bulk endpoint context's Average TRB Length (3072, the
-  initial value xHCI 1.2, 4.14.1.1, suggests for bulk, fails the same way). Only the first
-  write of a boot shows this; after the stick's port reset and re-attach every write's data
-  TD STALLs within a few milliseconds whatever is varied, and the stick is gone after one or
-  two of them, so the STALLs seen with TDs queued together were that state, not effects of
-  the queueing. The one good write: the same 4096-byte write posted as a 4608-byte TD that
-  sends block 0 twice, first, completes with a good CSW in 18 ms, so the stick takes one
-  packet fewer than the TD sends, at the start of the data phase; the next CBW then STALLs,
-  which fits all nine packets arriving and the first being consumed before the data phase
-  rather than dropped as a toggle repeat (unconfirmed: the stick was lost before a
-  readback). Also not the cause, each on a first write: a read of the doorbell register
-  before and after its store (what the Raspberry Pi's Linux does on its non-coherent
-  PCIe, so that TRBs and data are visible before the doorbell arrives) together with the
-  data in another pool buffer than the CBW's; the SYNCHRONIZE CACHE that the raw window's
-  flush sends before the write (TEST UNIT READY in its place fails the same way); and the
-  TD's place in the 16-TRB ring (every earlier first write had its CBW at index 1, just
-  past the link; with the CBW at index 7 it fails the same way). The controller reports
-  the data TD done, 4096 bytes, within 1 ms of the CBW's completion. VL805 overfetch past
-  a segment's link and a Set TR Dequeue Pointer onto a link cannot reach a first write
-  whose TRBs sit mid-ring with no dequeue command before it. A second doorbell is still
-  untried on a first write. A host test of the TRB form can pin the cause once found.
-  Board logs: `~/erxos-history/pi-stick-2026-11-27`,
-  `~/erxos-history/pi-stick-write-2026-11-27`, `~/erxos-history/pi-stick-toggle-2026-11-27`,
-  `~/erxos-history/pi-stick-fix-2026-11-27`, `~/erxos-history/pi-stick-trb-2026-11-27` and
-  `~/erxos-history/pi-stick-db-2026-11-27`.
+  (`erlang/apps/erx_usb/src/erx_usb_bot_core.erl`, the start-time reset recovery): the SanDisk Cruzer Fit
+  (0781:5571), high speed behind the board's USB 2 hub, mishandles the first write after a Bulk-Only Mass
+  Storage Reset. With the endpoint halts cleared after the reset, as reset recovery does (BOT 1.0, 5.3.4),
+  it takes the CBW and the data, drops one 512-byte packet, waits for one more and never sends the CSW
+  (a 4 KiB write at 500000 left blocks 1 to 7 and the next CBW); without the clears it STALLs the data
+  phase. Reads, CBWs and CSWs are unaffected, and the effect outlives the thirteen commands between the
+  reset and the write. erXos runs reset recovery at the function's start, before Get Max LUN, so its first
+  write always fails, and rung 2 of the recovery ladder is the same reset, so every write after a recovery
+  fails too (the after-reattach STALLs). Bisected with Linux netbooted on the board driving the stick from
+  user space through usbfs with no kernel driver: erXos's sequence fails the same way on Linux's xHCI
+  driver, so the controller programming is not at fault; the same sequence without the Mass Storage Reset
+  writes and reads back right, CLEAR_FEATURE(ENDPOINT_HALT) on either bulk endpoint before a write is
+  harmless, and the reset alone, or the full recovery, before a write reproduces the fault. Neither Linux's
+  usb-storage nor FreeBSD's umass sends the reset at attach: FreeBSD's attach sends Get Max LUN and no reset
+  (sys/dev/usb/storage/umass.c:1104-1110 at 95719d8a), and resets only after a failed transfer. Fix: drop
+  the start-time reset recovery (Get Max LUN first, as umass does), with a host test of the engine's first
+  actions, and decide what rung 2 does for a device whose writes a reset breaks (a quirk that goes straight
+  to the port reset, or the port reset for every stick); the design's "Recovery" section in
+  `docs/design-usb.md` and the engine's module doc change with it. Whether a port reset brings this stick
+  back from the broken state is open (neither erXos nor Linux re-addressed it). Board logs:
+  `~/erxos-history/pi-stick-linux-2026-11-28` (the bisection), and the earlier rounds
+  `~/erxos-history/pi-stick-2026-11-27`, `pi-stick-write-2026-11-27`, `pi-stick-toggle-2026-11-27`,
+  `pi-stick-fix-2026-11-27`, `pi-stick-trb-2026-11-27` and `pi-stick-db-2026-11-27`, whose ruled-out
+  controller variants this result explains.
 * [Low] USB, `erlang/apps/erx_usb/src/erx_usb_bot_core.erl`: a flush sends SYNCHRONIZE CACHE even when nothing was
   written since the last one (the raw window flushes before the first write of a boot); FreeBSD's da driver makes
   such a flush a no-op (sys/cam/scsi/scsi_da.c:3478-3490 at 95719d8a, DA_FLAG_DIRTY). Skip it when the medium is clean.
