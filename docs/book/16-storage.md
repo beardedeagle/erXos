@@ -502,6 +502,25 @@ whether a later stage tells the card of each section a checkpoint frees
 with a **discard**, so the card learns of a whole free section. This is
 designed and not built.
 
+### 16.4.5 Names, links and appends
+
+Every change to the namespace is one step of the core, so a checkpoint
+commits it whole or not at all, and a power cut leaves the tree before
+it or after it
+([design-f2fs.md, Operations](../design-f2fs.md#operations)). A
+**symlink** is a single inode holding its target in the inode block
+itself, the inline form Linux uses for short contents. A symlink's
+target never changes, so it never needs to grow into data blocks, and
+making one writes one node and no data. A target too long for the inode
+is refused. The volume never follows a symlink; following one is the
+namespace's job, as for every tree. A **hard link** adds a name and
+raises the inode's link count; removing a name lowers it, and the last
+removal makes the inode an orphan, freed once no one holds it open. A
+directory takes no hard link. A file opened to **append** takes each
+write's offset from the file's size when the write runs, and the one
+process that owns the volume runs one request at a time, so two
+appenders never overwrite each other.
+
 ## 16.5 FAT, drives and the SD controller
 
 ### 16.5.1 FAT

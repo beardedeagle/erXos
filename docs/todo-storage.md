@@ -912,9 +912,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [High] storage, F2FS's read-write volume beyond its first operations: erx_f2fs_volume mounts
   read-write, writes the mount checkpoint, checkpoints at each fsync and at unmount, writes anywhere
   in a file, truncates and raises sizes, keeps holds and orphans, and creates regular files and
-  directories, unlinks, removes directories, renames and sets attributes, each change adopted
-  through the room rule. Inline files, an open or a create asking for O_APPEND, symlinks and hard
-  links answer `enotsup` until their packages land ([design-f2fs.md](design-f2fs.md#operations)). An
+  directories, unlinks, removes directories, renames and sets attributes, appends through a handle
+  opened with O_APPEND, makes symlinks and hard links, each change adopted through the room rule. A
+  write or a size into an inline file answers `enotsup` until its package lands
+  ([design-f2fs.md](design-f2fs.md#operations)). An
   inode's nid freed in a mount is never handed out again in it, while a direct or indirect node's
   freed by a truncate may be: the free nid pool's recycling and the freed generations are not built
   ([design-f2fs.md](design-f2fs.md#the-interface)). An orphan whose freeing fails a check or a read

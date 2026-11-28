@@ -966,7 +966,8 @@ symlink's `i_size` is open in the facts record (part 1, open question
 4); erXos reads `i_size` bytes, which is what it reads from the
 symlinks of the Linux-made corpus, and the zero byte after the target
 serves either reading. The oracle guest checks that Linux reads the
-target erXos wrote ([The Linux oracle guest](#the-linux-oracle-guest)).
+target erXos wrote as its `i_size` bytes, a long one and short ones, with
+the link counts of hard links ([The Linux oracle guest](#the-linux-oracle-guest)).
 The volume never follows a symlink: a walk to one answers its own qid,
 `getattr` its own attributes, `readlink` its target and `open` `eloop`;
 following one is the namespace's job, as for every tree
