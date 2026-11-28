@@ -165,13 +165,18 @@ configured; and `NativeBench` builds native_task's program beside `NativeTask`'s
   cause: what differs is the `raspi4b` platform's image. Typed on `raspi4b` under TCG, the program names the
   reason: `pipe failed with errno 12`, so root's session's pipe server refuses the pipe itself; every other
   cell, thread creation and `mmap` included, measures (`~/erxos-history/pipe-cells-2026-11-28/raspi4b/`).
-  The server answers `enomem` for any failed make of a lock page, lane or doorbell
-  (`erx_pipe_srv.erl`, `run/3`; `erx_pipe_nif.c`) and drops the status beneath, so which object and which
-  budget or quota refused is not known. In that boot the `pcie`, `network` and `bt` domains, whose hardware
-  QEMU's `raspi4b` lacks, restart 18 times before the pipe cells, and root's session holds connections to two
-  of them (`net`, `bluetooth`); nothing restarts on `virt`. Next: have the server log the make's status, and
-  read root's session's budget under `/proc/budgets` before and after the restarts, to tell exhaustion of
-  its own budget from a leak per reconnect. Not yet run on the board.
+  With the server naming the status, the refusal is no budget: every pipe cell fails with `ENFILE`, and the
+  session logs `status: limit, pipe_make: make_lane`, the first make of the pipe
+  (`~/erxos-history/pipe-cells-2026-11-28/raspi4b-2/`). On Fiasco a memory create answers `ERX_ELIMIT` when
+  the creating task's handle table holds every entry its limit allows
+  (`liberx/backend/core/handles.c`, `entries_grow`), and a domain's table is 64 entries
+  (`liberx/system/dom_boot_view.c`, `BOOT_CAP_LIMIT`). So root's session's handle table is full by the time
+  the program asks for its first pipe, after the `pcie`, `network` and `bt` domains, whose hardware QEMU's
+  `raspi4b` lacks, have restarted 18 times; root's session holds connections to two of them (`net`,
+  `bluetooth`), and nothing restarts on `virt`. Next: find what root's session keeps per connection to a
+  peer that restarts (its handles through `erx_connections` and the lane driver) and never closes, and fix
+  it at its class with a test that fails first; the session's handle count at boot and before the pipe
+  cells would settle it (whether `/proc` shows that count is not yet checked). Not yet run on the board.
 * [Low] benchmarks, the typed set's accelerator (`SystemBench::TypedSets`, `tools/erx`'s `board_deadline`,
   [design-bench.md](design-bench.md#the-program-rows-on-the-board)): `TypedSets#call` takes the accelerator that
   sets both the program's compiled run deadline and the laid set's, but a set handed to the walk with `--set DIR`
