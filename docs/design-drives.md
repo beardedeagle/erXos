@@ -1308,29 +1308,38 @@ Two things finish volumes:
   stack and the binaries it holds pass that at a garbage collection is
   ended alone (`erlang.erl:8120-8165`, `process_flag(max_heap_size,
   ...)`). A volume's process also starts with `fullsweep_after` 0, so
-  every collection is a major one and it has no old generation, which
-  makes what a collection counts follow from what the volume holds
-  rather than from the collector's history. The check adds to the heap
-  it collects the free space of both generations and the new block the
-  collection copies into (`erl_gc.c:1431-1457` for a minor collection,
-  `erl_gc.c:1892-1905` for a major one), and a process with an old
-  generation is given an old block sized to its young heap's use at the
-  first minor collection that has survivors (`erl_gc.c:1443-1448`),
-  which the check then counts beside the young block, empty or not.
-  With no old generation the binaries it counts are
-  the young heap's alone (`erl_gc.c:3730-3738`), and no garbage outlives
-  the collection after it, so a request's transient memory is what it
-  makes between two collections: the run it reads, which the window
-  caps at 64 KiB and the walk or read that asked for it drops when it
-  returns (`erx_fat_alloc:run_entry/4`), at most one copy of that run
-  where the batch's view lays an entry over it, and none where it lays
-  none (`erx_fat_alloc:view/1`), and the run's garbage, which ERTS
-  collects once the binaries made since the last collection pass the
-  process's binary heap size (`erl_gc.h:131-134`), a size that grows
-  only while the binaries live at a collection pass three quarters of it
-  (`erl_gc.c:2915-2959`). The FAT load test runs its short load with
-  the bound at three quarters of `media_volume_bytes`, so every budget
-  below fits with a quarter of the bound to spare. The FAT server holds a batch's changes until it commits,
+  every collection is a major one and the process keeps no old
+  generation. What a major collection counts is the young block whole,
+  a new block sized to the young heap's use, garbage included, and the
+  binaries counted since the last collection (`erl_gc.c:1872-1905`,
+  `erl_gc.c:3730-3738`); each collection sets the old generation's
+  binaries to none (`erl_gc.c:3283-3289`). A process with an old
+  generation is also counted an old block, which its first minor
+  collection with data that survived an earlier one allocates a size
+  step above the young heap's use (`erl_gc.c:1463-1479`), and which
+  every minor collection's check counts whole, empty or not
+  (`erl_gc.c:1431-1457`). The only old heap the volume can hold is the
+  one a purge of a module whose literals it references gives it, which
+  its next collection drops (`erl_gc.c:1197-1228`).
+
+  A request adds the run it reads, which the window caps at 64 KiB and
+  the walk or read that asked for it drops when it returns
+  (`erx_fat_alloc:run_entry/4`), and at most one copy of that run, made
+  only where the batch's view lays an entry over it
+  (`erx_fat_alloc:view/1`). Its garbage lasts until the next collection,
+  which ERTS starts once the binaries live at the last collection and
+  those made since pass the process's binary heap size
+  (`erl_gc.h:131-134`, `erl_gc.c:3288`). The sizes of the young block
+  and of that binary heap follow from the collections before, not from
+  what the volume holds alone: the young block shrinks only below a
+  quarter in use and grows above three quarters (`erl_gc.c:2062-2097`),
+  and the binary heap grows while the binaries live at a collection pass
+  three quarters of it (`erl_gc.c:2915-2959`). The FAT load test runs
+  its short load with the bound at three quarters of
+  `media_volume_bytes`, so that load's peak, which reaches none of the
+  budgets below in full, fits a quarter below the bound.
+
+  The FAT server holds a batch's changes until it commits,
   measured as the sectors the batch will write, file data, directories
   and FAT alike, a FAT sector once however many FATs the boot sector
   declares (its plan names the sector once and `erx_fat_plan` writes
