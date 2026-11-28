@@ -64,13 +64,13 @@ mint(System, Freeze) ->
             mint(System, Freeze)
     end.
 
-facet(#{grantee := Grantee} = Grant) ->
-    case erx_connections:connection(Grantee) of
-        {ok, Connection} ->
-            erx_facet:start(?MODULE, Grant#{ends_with => [Connection, self()], exports => erx_dist}, #{});
-        {error, _} = Refused ->
-            Refused
-    end.
+%% The facet of the system domain, the one grantee (mint_request/2): it travels on this
+%% domain's system connection, which no introduction makes and which lasts as long as
+%% this domain, so the facet ends only with the mint, as the system domain's grants of
+%% erx_fs_mint and erx_driver_ctl do. erx_connections holds no connection to the
+%% system domain, so asking it for one refuses every mint.
+facet(Grant) ->
+    erx_facet:start(?MODULE, Grant#{ends_with => [self()], exports => erx_dist}, #{}).
 
 -doc """
 The mint's decision on Message, given the system domain's number System: a grant of
