@@ -41,7 +41,9 @@ class PosixBenchTest < Minitest::Test
     board = Erx::Platform.load(root: ROOT, name: 'raspi4b')
     machine = Erx::PosixBench.machine(board)
     assert_equal board.memory_mib, machine.memory_mib
-    framebuffer = board.record.fetch('units').flat_map { |unit| unit.fetch('devices') }.find { |device| device.fetch('role') == 'framebuffer' }
+    devices = board.record.fetch('units').flat_map { |unit| unit.fetch('devices') }
+    framebuffer = devices.find { |device| device.fetch('role') == 'framebuffer' }
+    refute_nil framebuffer, 'the raspi4b record has a framebuffer window'
     assert_operator board.record.fetch('ram_first') + (machine.memory_mib * MIB), :<=, framebuffer.fetch('base')
   end
 

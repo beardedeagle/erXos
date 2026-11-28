@@ -5,7 +5,6 @@
 require 'digest'
 require_relative 'bench_landing'
 require_relative 'bench_measurement'
-require_relative 'boot_partition'
 require_relative 'error'
 require_relative 'fiasco'
 require_relative 'kernel_words'
@@ -54,14 +53,13 @@ module Erx
       Manifest::Edit.set(grown, { ['runtime_limits session', 'tmp'] => tmp, ['runtime_limits system', 'tmp'] => tmp })
     end
 
-    # The machine the image boots on: the platform's own. On QEMU's virt, whose RAM the
-    # plan chooses, it has TMP_MIB more RAM for the root_memory the manifest adds; a
-    # board's RAM is its hardware's, ending where the firmware's framebuffer window
-    # starts on the Raspberry Pi 4, so there the added root_memory comes out of the room
-    # the platform's RAM already has.
+    # The machine the image boots on: the platform's own. QEMU virt's RAM is whatever -m
+    # gives, so it grows by TMP_MIB for the root_memory the manifest adds; any other
+    # platform's RAM is its hardware's, and the manifest's check proves the grown
+    # root_memory within it.
     def machine(platform)
       development = ProductionImage::Machine.development(platform)
-      return development if BootPartition.boot_partition_medium?(platform)
+      return development unless platform.name == Platform::DEVELOPMENT_NAME
 
       development.with(memory_mib: platform.memory_mib + TMP_MIB)
     end
