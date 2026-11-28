@@ -4052,18 +4052,21 @@ it is created from a pinned image with no network, an init, private IPC
 and cgroup namespaces, no capabilities or privilege gain, no engine log,
 restart or health check, and no mounts; its swap is bounded by its
 memory; the engine's inspection of it must show it offline, unprivileged
-and unmounted before anything is copied in; its sources and tools are
-copied in owned by root, so the build, as a non-root user started under
-`env -i`, cannot write them; its log is bounded at 64 MiB and its output
-is a bounded archive unpacked only when it holds exactly the expected
-regular files, read only when printable where it is text. The build
-runs on that host, as the remote cells run there, and every command
-names that host's engine by its local UNIX socket, so no engine is
-reached over the network. The tool chain is Genode's pre-compiled one, published
-for Debian 12.10 and Ubuntu 24.04 with its SHA-256 and installed at
-`/usr/local/genode/tool/<version>` with the prefix `genode-aarch64-`
-(References), fetched by the fetch step and copied into the container,
-never fetched by the build.
+and unmounted before anything is copied in; its sources are copied in
+owned by root, so the build, as a non-root user started under `env -i`,
+cannot write them, and its tools are unpacked owned by root; its log is bounded at 64 MiB
+and its output is a bounded archive unpacked only when it holds exactly
+the expected regular files, read only when printable where it is text.
+Its tools sit at the image's root, so the build unpacks them as uid 0
+with no capabilities and offline, in a container of their own under the
+same flags, then builds offline as a non-root user (Third-party
+sources, below). The build runs on that host, as the remote cells run
+there, and every command names that host's engine by its local UNIX
+socket, so no engine is reached over the network. The tool chain is
+Genode's pre-compiled one, published for Debian 12.10 and Ubuntu 24.04
+with its SHA-256 and installed at `/usr/local/genode/tool/<version>`
+with the prefix `genode-aarch64-` (References), fetched by the fetch
+step and unpacked in the container, never fetched by the build.
 
 **Third-party sources.** Genode's tools learn what a build needs, and
 the build never downloads it: the archives of Genode's ports, and the
@@ -4127,33 +4130,30 @@ in the image ("required file not found"); the ABI check starts with
 Tcl's packages, and the run tool only with `expect`'s as well. A script
 that does not start while its file is present names an interpreter
 missing at the path it gives, so a prefix, as L4Re's packages use, does
-not serve, and every tool package is installed one way: the host checks
-the package's SHA-256, takes out its `data.tar.xz` member and nothing
-else (no control archive, so no maintainer script, and nothing of the
-package runs on the host), and refuses a data archive unless each entry
-is a directory, a regular file, a hard link to an earlier file or a
-relative symbolic link under `./usr/`. Two tar readers need not read one
-archive alike (a V7 header's prefix field, bytes after a NUL in a name,
-a missing end block), so the engine never gets the archive the host
-read: the host writes each accepted archive afresh as plain ustar from
-its own reading (`CheckedTar`), every entry owned by uid 0 as the tree
-is, every directory 0755 and no other entry set-id or writable but by
-its owner, and the engine extracts that one into the container's file
-system (`docker cp -`) before the container starts. The archives bound
-for the container's root are read as one: each path but a directory is
-named once across them, no entry lies beneath a link or file of any of them, and
-a symbolic link climbs only with leading `..`, so among them a link's
-text alone says where it points. The image has links of its own
-(`/usr/lib/ssl/certs`), which the engine would follow to extract a file
-beneath one, so every directory above an entry is written as an entry
-of its own before it, and the engine refuses a directory entry over
-anything that is not a directory (`docker cp` asks for
-`noOverwriteDirNonDir`; moby v27.5.1, `pkg/archive/archive.go`,
-`Unpack`): nothing is extracted through a link the host did not read.
-The engine also decompresses a stream that starts with a compression
-magic (`DecompressStream`), so every written archive starts with a
-`./` directory entry, which the engine skips, and never with a name
-the archive chose.
+not serve: every tool package is unpacked at the image's root, as
+is the tool chain at `/usr/local/genode/tool/<version>`. A first
+container does it, created from the pinned image under the same flags
+as the build's container (no network, no capabilities, no privilege
+gain, no devices, no mounts, private namespaces) but as uid 0, and the
+engine's inspection must show it so before anything is copied in. The host copies in, unread, only the
+files the fetch step checked against their pins; inside, the image's
+own `tar` extracts the tool chain's archive at `/`, its files owned by
+root rather than by the archive's owners, and the image's own
+`dpkg-deb -x` extracts each package's files, taking its data archive
+and nothing else, so no maintainer script runs. That container's root is committed as an
+image of the build's own, from which the build's container is created,
+and the build runs every removal of both containers and that image
+whether it succeeds, fails or is interrupted. The host never reads the archives'
+entries: whatever their links, headers or device entries would do lands
+only in the unpack container's file system, where root holds no
+capability, so it can neither give a file another owner nor make a
+device. A package's modes are its own, set-id ones included, which
+the build cannot use, since its container gains no privilege
+(`no-new-privileges`); the build reads the result as one more untrusted
+input of a container whose output is checked as a whole. uid 0 in the container is
+uid 0 of the engine's host unless the engine remaps users; with no
+capability, no mount and no network it reaches only that container's
+own files.
 
 `erx_peer_bench` is built as a Genode component from a target
 description of erXos's (`bench/genode/`) that links Genode's `posix`,

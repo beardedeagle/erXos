@@ -124,7 +124,7 @@ module Erx
                 end)
     end
 
-    def check_container(value) = GuestBuild.check_container(value, label: LABEL)
+    def check_container(value) = GuestBuild.check_container(value, user: GuestBuild::USER, label: LABEL)
 
     # The build record of the exported outputs in out: the pins of every source and
     # package, the image, the compiler, the resolved configurations and the difference of
@@ -178,8 +178,7 @@ module Erx
       trees = L4ReFetch::LAYOUT.to_h { |id, path| [path, fetched.fetched_tree(id)] }
       archive = File.join(directory, 'out.tar')
       steps = plan(endpoint: endpoint, name: name, image: image, inputs: inputs, trees: trees, archive: archive, jobs: jobs, target: target)
-      GuestBuild.execute(runner: runner, endpoint: endpoint, name: name, steps: steps, feeds: steps.fetch(:copies),
-                         label: LABEL)
+      GuestBuild.execute(runner: runner, steps: steps, feeds: steps.fetch(:copies), label: LABEL)
       out = File.join(directory, 'out')
       unpack(archive: archive, out: out, target: target)
       publish(root: root, out: out, target: target,

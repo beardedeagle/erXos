@@ -6,9 +6,7 @@ require 'digest'
 require 'fileutils'
 require 'json'
 require 'securerandom'
-require 'stringio'
 require 'tmpdir'
-require_relative 'checked_tar'
 require_relative 'dependencies'
 require_relative 'error'
 require_relative 'genode_fetch'
@@ -24,15 +22,17 @@ module Erx
   # whose engine the docker context names by its local UNIX socket.
   #
   # Genode is AGPL-3.0 and a test oracle: its tree, its tool chain, its ports' archives
-  # and the Debian tool packages are untrusted data that nothing on the host runs. The
-  # host reads the archives the engine extracts at the container's root only to check
-  # them and write them afresh (CheckedTar), so the engine extracts exactly what was
-  # checked. Genode's run tool takes a Tcl script, which run_script writes from erXos's
-  # own values into the container's inputs; no Tcl file is in erXos's tree.
+  # and the Debian tool packages are untrusted data that nothing on the host runs or
+  # reads. A first container, offline and as uid 0 with no capabilities, unpacks the
+  # pinned tool archives at its root with the image's own tar and dpkg-deb; its root is
+  # committed as the image the build's container starts from, offline and as the
+  # non-root user (GuestBuild.prepare_steps). Genode's run tool takes a Tcl script, which
+  # run_script writes from erXos's own values into the container's inputs; no Tcl file
+  # is in erXos's tree.
   #
-  # The decisions are pure (run_script, data_archive, plan, record); build stages the
-  # inputs and the checked archives, runs the plan's docker commands (GuestBuild.execute)
-  # and always removes the container and its work directory.
+  # The decisions are pure (run_script, plan, record); build stages the inputs and the
+  # tool archives, runs the plan's docker commands (GuestBuild.execute) and always
+  # removes the containers, the committed image and its work directory.
   module GenodeBuild
     LABEL = "Genode's build"
     TAG = 'genode-build'
@@ -76,14 +76,16 @@ module Erx
     OUTPUTS = { 'image.elf' => 64 << 20, 'compiler' => 4096 }.freeze
     DEADLINE = 4 * 3600
     ARCHIVE_BYTES = OUTPUTS.values.sum + (64 << 10)
-    # The most bytes a tool archive may decompress to on the host for its check.
-    UNPACKED_BYTES = 8 << 30
-    # Where each archive the engine extracts at the container's root may write: Debian's
-    # packages under usr/, the tool chain under its own install directory.
-    PACKAGE_PREFIX = 'usr/'
-    TOOLCHAIN_PREFIX = 'usr/local/genode/tool/'
-    # An ar member's header: name, modification time, owner, group, mode, size, magic.
-    AR_MEMBER = 'A16 A12 A6 A6 A8 A10 a2'
+    # What the unpack container runs as root at the image's root, with the pinned archives
+    # in /tmp/tools (stage_tools): the image's tar extracts the tool chain's archive, its
+    # files owned by root, since root without capabilities cannot give them the
+    # archive's owners; the image's dpkg-deb extracts each tool package's files and
+    # nothing else of it, so none of its maintainer scripts runs.
+    UNPACK = ['/bin/sh', '-eu', '-c',
+              'tar -x -J -f /tmp/tools/toolchain.tar.xz -C / --no-same-owner --no-same-permissions; ' \
+              'for package in /tmp/tools/*.deb; do dpkg-deb -x "$package" /; done'].freeze
+    UNPACK_ENVIRONMENT = ['PATH=/usr/bin:/bin', 'LANG=C.UTF-8'].freeze
+    UNPACK_DEADLINE = 1800
 
     module_function
 
@@ -140,40 +142,24 @@ module Erx
       TCL
     end
 
-    # The data archive of the Debian package bytes: its data.tar.xz member, the one the
-    # engine extracts. Neither the control archive nor any script of the package is taken.
-    def data_archive(bytes)
-      package = StringIO.new(bytes)
-      raise Error, "#{LABEL}: a tool package is not a Debian package (no ar header)" unless package.read(8) == "!<arch>\n"
-
-      until package.eof?
-        header = package.read(60).to_s
-        name, *, size, magic = header.unpack(AR_MEMBER)
-        data = package.read(size.to_i).to_s if size&.match?(/\A[0-9]{1,10}\z/)
-        raise Error, "#{LABEL}: a tool package has a malformed ar member" unless
-          header.bytesize == 60 && magic == "`\n" && data&.bytesize == size.to_i
-        return data if name.delete_suffix('/') == 'data.tar.xz'
-
-        package.read(size.to_i & 1)
-      end
-      raise Error, "#{LABEL}: a tool package has no data.tar.xz"
-    end
-
-    # The docker commands of one build on the engine at endpoint (GuestBuild.container_steps),
-    # with the copies that feed the container: each checked tool archive (archives, host
-    # paths) on standard input, extracted at its root, then the tree to /tmp/<directory>
-    # with its two directories the build writes, and the inputs to /tmp/inputs.
-    def plan(endpoint:, name:, image:, inputs:, tree:, directory:, writable:, archives:, archive:, jobs:, toolchain:)
+    # The docker commands of one build on the engine at endpoint: the unpack of the tool
+    # archives in the host directory tools (GuestBuild.prepare_steps), committed as the
+    # image the build's container starts from (GuestBuild.container_steps), with the
+    # copies that feed the build's container: the tree to /tmp/<directory> with its two
+    # directories the build writes, and the inputs to /tmp/inputs.
+    def plan(endpoint:, name:, image:, inputs:, tree:, directory:, writable:, tools:, archive:, jobs:, toolchain:)
       genode = "/tmp/#{directory}"
+      unpacked = "#{name}:prepared"
       environment = ['HOME=/tmp/home', "PATH=/usr/local/genode/tool/#{toolchain}/bin:/usr/local/bin:/usr/bin:/bin",
                      'LANG=C.UTF-8']
-      copy = lambda do |from, to, **options|
-        GuestBuild.copy_step(endpoint: endpoint, name: name, tag: TAG, from: from, to: to, **options)
-      end
-      GuestBuild.container_steps(endpoint: endpoint, name: name, tag: TAG, platform: PLATFORM, image: image,
+      copy = ->(from, to) { GuestBuild.copy_step(endpoint: endpoint, name: name, tag: TAG, from: from, to: to) }
+      unpack = GuestBuild.prepare_steps(endpoint: endpoint, name: name, tag: TAG, platform: PLATFORM, image: image,
+                                        environment: UNPACK_ENVIRONMENT, command: UNPACK, files: tools, to: '/tmp/tools',
+                                        jobs: jobs, deadline: UNPACK_DEADLINE, committed: unpacked)
+      GuestBuild.container_steps(endpoint: endpoint, name: name, tag: TAG, platform: PLATFORM, image: unpacked,
                                  environment: environment, command: ['/bin/sh', '/tmp/inputs/build.sh', jobs.to_s, genode],
                                  jobs: jobs, deadline: DEADLINE, archive: archive, archive_bytes: ARCHIVE_BYTES)
-                .merge(extracts: archives.map { |path| copy.call('-', '/', stdin: path, deadline: 1800) },
+                .merge(unpack: unpack,
                        copies: [copy.call(tree, genode), copy.call("#{writable}/.", genode), copy.call(inputs, '/tmp/inputs')])
     end
 
@@ -268,10 +254,10 @@ module Erx
       archive = File.join(directory, 'out.tar')
       steps = plan(endpoint: endpoint, name: name, image: image, inputs: inputs, tree: fetched.fetched_tree('genode'),
                    directory: genode.fetch('directory'), writable: writable,
-                   archives: stage_archives(runner: runner, fetched: fetched, directory: directory),
+                   tools: stage_tools(fetched: fetched, directory: directory),
                    archive: archive, jobs: jobs, toolchain: toolchain)
-      GuestBuild.execute(runner: runner, endpoint: endpoint, name: name, steps: steps,
-                         feeds: steps.fetch(:extracts) + steps.fetch(:copies), label: LABEL)
+      GuestBuild.execute(runner: runner, steps: steps, feeds: steps.fetch(:copies), prepare: steps.fetch(:unpack),
+                         label: LABEL)
       out = File.join(directory, 'out')
       GuestBuild.unpack(archive: archive, out: out, outputs: OUTPUTS, label: LABEL)
       publish(root: root, out: out, record: record(sources: fetched.sources, image: image, out: out, arguments: arguments,
@@ -298,33 +284,20 @@ module Erx
     end
     private_class_method :stage_inputs
 
-    # The tool archives the engine extracts at the container's root: the tool chain's
-    # archive and each tool package's data archive, each decompressed by xz on the host,
-    # read and written afresh under its prefix as one root's archives (CheckedTar), in
-    # the order the engine extracts them, and its decompressed original removed.
-    # Returns the checked archives' paths. Nothing of them runs on the host.
-    def stage_archives(runner:, fetched:, directory:)
-      packages = fetched.sources.select { |source| source.fetch('id').start_with?(GenodeFetch::TOOL) }.map do |source|
-        path = File.join(directory, "#{source.fetch('id')}.tar.xz")
-        File.binwrite(path, data_archive(File.binread(fetched.fetched_file(source.fetch('id')))))
-        [path, PACKAGE_PREFIX]
+    # The host directory the unpack container's /tmp/tools is copied from: the tool
+    # chain's archive as toolchain.tar.xz and each tool package as <id>.deb, each the file
+    # the fetch step checked against its pinned SHA-256. Nothing of them is read or run
+    # on the host.
+    def stage_tools(fetched:, directory:)
+      tools = File.join(directory, 'tools')
+      FileUtils.mkdir_p(tools)
+      FileUtils.copy_file(fetched.fetched_file('genode-toolchain'), File.join(tools, 'toolchain.tar.xz'))
+      fetched.sources.select { |source| source.fetch('id').start_with?(GenodeFetch::TOOL) }.each do |source|
+        FileUtils.copy_file(fetched.fetched_file(source.fetch('id')), File.join(tools, "#{source.fetch('id')}.deb"))
       end
-      reading = CheckedTar::Root.new
-      [[fetched.fetched_file('genode-toolchain'), TOOLCHAIN_PREFIX], *packages].map do |path, prefix|
-        unpacked = File.join(directory, 'unpacked.tar')
-        checked = File.join(directory, "#{File.basename(path, '.tar.xz')}.checked.tar")
-        runner.run(['xz', '--decompress', '--stdout', path], name: 'genode-build-xz', deadline: 1800,
-                                                             output_limit: UNPACKED_BYTES, stdout: unpacked)
-        File.open(unpacked, 'rb') do |input|
-          File.open(checked, 'wb') do |output|
-            reading.rewrite(input, output, prefix: prefix, label: "#{LABEL}'s #{File.basename(path)}")
-          end
-        end
-        FileUtils.rm_f(unpacked)
-        checked
-      end
+      tools
     end
-    private_class_method :stage_archives
+    private_class_method :stage_tools
 
     def publish(root:, out:, record:)
       destination = OutputDirectory.prepare(root: root, path: File.join(root, output(record.fetch('cpus'))))

@@ -79,12 +79,16 @@ class L4ReBuildTest < Minitest::Test
   # The engine's own view of the container: a dropped flag or an added mount is refused.
   def test_a_container_the_engine_holds_other_than_as_created_is_refused
     held = { 'HostConfig' => { 'NetworkMode' => 'none', 'Init' => true, 'Privileged' => false, 'CapDrop' => ['ALL'],
-                               'CapAdd' => nil, 'SecurityOpt' => ['no-new-privileges'], 'Binds' => nil },
+                               'CapAdd' => nil, 'SecurityOpt' => ['no-new-privileges'], 'IpcMode' => 'private',
+                               'CgroupnsMode' => 'private', 'PidMode' => '', 'UsernsMode' => '', 'Devices' => [],
+                               'Binds' => nil },
              'Config' => { 'User' => '1000:1000' }, 'Mounts' => [] }
     Erx::L4ReBuild.check_container(held)
     [held.merge('Mounts' => [{ 'Type' => 'bind' }]),
      held.merge('HostConfig' => held.fetch('HostConfig').merge('NetworkMode' => 'bridge')),
      held.merge('HostConfig' => held.fetch('HostConfig').merge('CapAdd' => ['SYS_ADMIN'])),
+     held.merge('HostConfig' => held.fetch('HostConfig').merge('PidMode' => 'host')),
+     held.merge('HostConfig' => held.fetch('HostConfig').merge('IpcMode' => 'host')),
      held.merge('Config' => { 'User' => '' }), []].each do |value|
       assert_raises(Erx::Error) { Erx::L4ReBuild.check_container(value) }
     end

@@ -298,8 +298,8 @@ design does not have, to be deleted so no side-by-side table can show it under s
   pinned reference without the oracle's `image inspect` check of platform and digests; L4Re's build is not
   reproducible (two builds of the same pins gave different `bootstrap.elf` hashes); the engine's architecture is
   neither checked nor recorded (`--platform linux/arm64` on an x86-64 engine would emulate). From review:
-  `L4ReBuild.check_container` checks fewer fields than the oracle's `verify_container` (namespaces, devices, log
-  driver, restart, health check, resources, command), so the two checks of `OracleContainer::CONFINEMENT` should
+  `GuestBuild.check_container`, which also guards Genode's uid 0 unpack container, checks fewer fields than
+  the oracle's `verify_container` (log driver, restart, health check, resources, command), so the two checks of `OracleContainer::CONFINEMENT` should
   become one predicate beside it; each docker command applies the `--host` endpoint and
   `Dependencies::DOCKER_ENVIRONMENT` itself while `OracleContainer#prepare_context` keeps a third local-socket
   check, so one connection value should run every docker command; `Dependencies#stale` and `#pinned` name
@@ -559,16 +559,11 @@ design does not have, to be deleted so no side-by-side table can show it under s
   `lib/libc`, `lib/libm`, `lib/vfs` and `lib/posix` for `base-hw` on `virt_qemu_arm_v8a`, the binary archives
   of `base-hw-virt_qemu_arm_v8a`, `init`, `libc`, `vfs` and `posix`, and `erx_peer_bench` against Genode's C
   library. `tools/erx build genode` (`GenodeBuild`) runs the build on the x86-64 host's engine: it writes the
-  run script, checks every archive the engine extracts and hands it a fresh ustar copy (`CheckedTar`), and
-  brings back `image.elf`, the configuration and the build record; which file the run tool names the boot
+  run script, unpacks the pinned tool archives in a first container, offline and as uid 0
+  with no capabilities, then builds offline as the non-root user, and brings back `image.elf`, the configuration and the build record; which file the run tool names the boot
   image, and whether init takes the documented configuration, are settled by its first run. Still to do: run the
   TCG session (`tools/erx bench posix --systems erxos,genode-hw`) once and import its records; the image is
   built for `GenodeBuild::MACHINE`'s four CPUs with its program unpinned.
-* [Medium] Genode's build, `CheckedTar` and the engine (`tools/lib/erx/genode_build.rb`): that no tool archive
-  writes through a link of the image rests on the engine refusing a directory entry over a non-directory, as
-  moby v27.5.1 does for `docker cp` (docs/design-bench.md, "Genode's guest"); nothing checks that the context's
-  engine does. Send a canary archive first (a directory entry `usr/lib/ssl/certs/` over the image's link) and
-  refuse the build unless the engine refuses it.
 * [Low] Board records and thread placement, `BoardRecord`, `L4ReBoard` and `LinuxBoard`
   (`tools/lib/erx/board_record.rb`, `l4re_board.rb`, `linux_board.rb`): a session's records state
   `pinned` in their environment details and `BenchSideBySide.session_tables` refuses a session run that does not,
