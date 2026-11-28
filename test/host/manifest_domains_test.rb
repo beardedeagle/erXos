@@ -1903,11 +1903,11 @@ class ManifestDomainsTest < Minitest::Test
     end
   end
 
-  # The configured login front ends of docs/design-login.md, "Who holds it", and two
-  # domains that are none: the Bluetooth domain and another, each a configured domain of
-  # its name.
+  # Configured domains that hold no login: the SSH and web domains, whose front ends
+  # docs/design-login.md lists with operations the login interface does not declare, the
+  # Bluetooth domain and another, each a configured domain of its name.
   LOGIN_DOMAINS = %w[ssh web bluetooth alpha].freeze
-  # bleuart's principal, whose session template is the third front end. Only the build
+  # bleuart's principal, whose session template is the login front end. Only the build
   # check reads it, so it needs no domain quota.
   BLEUART = "principal bleuart\n  memory 1048576\n  grant @share.users\n  domains 0\n  names 1\n" \
             "  default_limits @limits.native\n  ceiling_limits @limits.native\n"
@@ -1923,70 +1923,57 @@ class ManifestDomainsTest < Minitest::Test
   end
 
   # A login facet row named name to grantee, a manifest token (system, @domain.NAME or
-  # @session.PRINCIPAL), listing operations, minting line and allowing logins.
-  def login_grant(name, grantee:, operations:, line:, logins:, max_request: 131_072, in_flight: 8)
+  # @session.PRINCIPAL), listing operations, minting line and allowing logins, stating
+  # only the quantities given and taking the interface's for the rest.
+  def login_grant(name, grantee:, operations:, line:, logins:, **quantities)
     "facet #{name}\n  grantee #{grantee}\n  service @service.login\n  operations #{operations}\n" \
-      "  max_request #{max_request}\n  in_flight #{in_flight}\n  reductions 100000\n  period_ns 1000000000\n  max_heap_size 65536\n" \
+      "#{quantities.map { |field, value| "  #{field} #{value}\n" }.join}" \
       "  parameter line \"#{line}\"\n  parameter logins #{logins}\n"
   end
 
-  # Each front end's row as the table states it.
-  SSH_LOGIN = { grantee: '@domain.ssh', operations: 'cookie,key_ok,login_key,login_passphrase', line: 'tty_line',
-                logins: 128 }.freeze
-  WEB_LOGIN = { grantee: '@domain.web', operations: 'login_passphrase', line: 'web_line', logins: 16 }.freeze
+  # bleuart's row as the table states it.
   BLEUART_LOGIN = { grantee: '@session.bleuart', operations: 'root_line', line: 'tty_line', logins: 1 }.freeze
 
-  # login_grant (docs/design-login.md, "Who holds it"): each front end's row, as the
-  # table states it, packs, the three together and each alone.
-  def test_a_login_grant_to_each_front_end_packs
-    holders = [SSH_LOGIN, WEB_LOGIN, BLEUART_LOGIN]
-    view = @codec.open('manifest', admit(with_login + holders.each_with_index.map { |row, at| login_grant("lg#{at}", **row) }.join).bytes)
-    assert_equal 3, rows(view, 'facets').count { |row| view.string(row.fetch('name')).start_with?('lg') }
-    holders.each { |row| admit(with_login + login_grant('lg', **row)) }
+  # login_grant (docs/design-login.md, "Who holds it"): the front end's row, as the table
+  # states it, packs, with the interface's quantities left out or restated.
+  def test_a_login_grant_to_the_front_end_packs
+    view = @codec.open('manifest', admit(with_login + login_grant('lg', **BLEUART_LOGIN)).bytes)
+    assert_equal 1, rows(view, 'facets').count { |row| view.string(row.fetch('name')) == 'lg' }
+    admit(with_login + login_grant('lg', **BLEUART_LOGIN, max_request: 1024, in_flight: 4))
   end
 
   # Each seeded violation differs from an accepted row in one thing and is refused: the
   # service served by a configured domain; a row to a domain the table does not list (the
-  # Bluetooth domain, another), to a configured domain that shares bleuart's name, or to
-  # another session template; a row whose line, logins or operations (one more, one
-  # fewer) differ from its holder's; and two rows for one holder. A row to the system
-  # domain is refused by normalize_facets's rule that the system domain takes no facet of
-  # its own service, before the login check.
+  # SSH domain, the Bluetooth domain, another), to a configured domain that shares
+  # bleuart's name, or to another session template; a row whose line, logins or
+  # operations differ from its holder's, or whose max_request or in_flight differ from the
+  # interface's; and two rows for one holder. A row to the system domain is refused by
+  # normalize_facets's rule that the system domain takes no facet of its own service,
+  # before the login check.
   def test_a_login_grant_is_held_to_its_front_end_s_row
-    web = ->(**change) { login_grant('lg', **WEB_LOGIN, **change) }
-    ssh = ->(**change) { login_grant('lg', **SSH_LOGIN, **change) }
     bleuart = ->(**change) { login_grant('lg', **BLEUART_LOGIN, **change) }
     {
-      ['service.server', with_login(server: '@domain.alpha') + web.call] => /service login is served by a configured domain/,
-      ['facet.grantee', with_login + web.call(grantee: '@domain.bluetooth')] =>
-        /login grant lg is granted to domain bluetooth, which docs\/design-login.md lists as no login front end/,
-      ['facet.grantee', with_login + web.call(grantee: '@domain.alpha')] => /login grant lg is granted to domain alpha/,
-      ['facet.grantee', with_login + web.call(grantee: '@session.system')] =>
-        /login grant lg is granted to session template system, which docs\/design-login.md lists as no login front end/,
+      ['service.server', with_login(server: '@domain.alpha') + bleuart.call] => /service login is served by a configured domain/,
+      ['facet.grantee', with_login + bleuart.call(grantee: '@domain.ssh')] =>
+        /login grant lg is granted to domain ssh, which is no login front end the interface serves/,
+      ['facet.grantee', with_login + bleuart.call(grantee: '@domain.bluetooth')] => /login grant lg is granted to domain bluetooth/,
+      ['facet.grantee', with_login + bleuart.call(grantee: '@domain.alpha')] => /login grant lg is granted to domain alpha/,
+      ['facet.grantee', with_login + bleuart.call(grantee: '@session.system')] =>
+        /login grant lg is granted to session template system, which is no login front end/,
       ['facet.grantee', with_login(bleuart_domain: true) + bleuart.call(grantee: '@domain.bleuart')] =>
-        /login grant lg is granted to domain bleuart, which docs\/design-login.md lists as no login front end/,
+        /login grant lg is granted to domain bleuart, which is no login front end/,
       ['facet.parameter', with_login + bleuart.call(logins: 2)] =>
         /login grant lg to session template bleuart allows 2 logins, where bleuart's login row allows 1/,
-      ['facet.operations', with_login + web.call(operations: 'login_passphrase,root_line')] =>
-        /login grant lg to domain web lists root_line, which web's login row does not/,
-      ['facet.operations', with_login + bleuart.call(operations: 'login_passphrase')] =>
-        /login grant lg to session template bleuart lists login_passphrase, which bleuart's login row does not/,
-      ['facet.grantee', with_login + web.call(grantee: 'system')] => /the system domain takes no facet of its own service/,
-      ['facet.parameter', with_login + web.call(line: 'tty_line')] =>
-        /login grant lg to domain web mints tty_line, where web's login row mints web_line/,
-      ['facet.parameter', with_login + web.call(logins: 17)] => /login grant lg to domain web allows 17 logins, where web's login row allows 16/,
-      ['facet.parameter', with_login + ssh.call(logins: 64)] => /allows 64 logins, where ssh's login row allows 128/,
-      ['facet.operations', with_login + web.call(operations: 'cookie,login_passphrase')] =>
-        /login grant lg to domain web lists cookie, which web's login row does not/,
-      ['facet.operations', with_login + ssh.call(operations: 'key_ok,login_key,login_passphrase')] =>
-        /login grant lg to domain ssh omits cookie, which ssh's login row lists/,
-      ['facet.max_request', with_login + web.call(max_request: 131_073)] =>
-        /login grant lg to domain web has max_request 131073, where the login interface's is 131072/,
-      ['facet.max_request', with_login + ssh.call(max_request: 65_536)] => /has max_request 65536, where the login interface's is 131072/,
-      ['facet.in_flight', with_login + web.call(in_flight: 9)] => /has in_flight 9, where the login interface's is 8/,
-      ['facet.in_flight', with_login + ssh.call(in_flight: 1)] => /has in_flight 1, where the login interface's is 8/,
-      ['facet.grantee', with_login + login_grant('lga', **WEB_LOGIN) + login_grant('lgb', **WEB_LOGIN)] =>
-        /domain web holds more than one login grant/
+      ['facet.parameter', with_login + bleuart.call(line: 'web_line')] =>
+        /login grant lg to session template bleuart mints web_line, where bleuart's login row mints tty_line/,
+      ['facet.operations', with_login + bleuart.call(operations: 'none')] =>
+        /login grant lg to session template bleuart omits root_line, which bleuart's login row lists/,
+      ['facet.grantee', with_login + bleuart.call(grantee: 'system')] => /the system domain takes no facet of its own service/,
+      ['facet.max_request', with_login + bleuart.call(max_request: 2048)] =>
+        /login grant lg to session template bleuart has max_request 2048, where the login interface's is 1024/,
+      ['facet.in_flight', with_login + bleuart.call(in_flight: 8)] => /has in_flight 8, where the login interface's is 4/,
+      ['facet.grantee', with_login + login_grant('lga', **BLEUART_LOGIN) + login_grant('lgb', **BLEUART_LOGIN)] =>
+        /session template bleuart holds more than one login grant/
     }.each do |(field, source), message|
       refused(Erx::Manifest::Invalid, field, source, message: message)
     end

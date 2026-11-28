@@ -72,11 +72,12 @@ the principal service directly ([design-live.md](design-live.md#the-console)).
 * **What is built.** The facet, its service and its core
   (`erlang/apps/erx_domain/src/erx_login_facet.erl`, `erx_login.erl`,
   `erx_login_core.erl`) and the manifest check's table of holders
-  (`tools/lib/erx/manifest.rb`, `LOGIN_HOLDERS`), with the five
-  operations below; the development manifest
-  declares the service and no row grants it
-  (`config/manifest/development.txt`). No passphrase checker is built,
-  so `login_passphrase` answers `unavailable`. SSH runs stage 1 of
+  (`tools/lib/erx/manifest.rb`, `LOGIN_HOLDERS`), with `root_line`
+  alone: the credential operations below are declared with the
+  vault's checker and the key login's verifier that answer them. The
+  development manifest declares the service and no row grants it
+  (`config/manifest/development.txt`); the Raspberry Pi 4's grants
+  `root_line` to `bleuart`. SSH runs stage 1 of
   [design-ssh.md](design-ssh.md#stages), `erx_ssh_dev` in root's own
   session with root's authority, and the web front end's login is
   designed but not built.
@@ -346,7 +347,7 @@ checker is the vault ([design-system.md](design-system.md#the-vault)),
 with its limits: 5 failures in 60 s per name in the network class, 5 per
 terminal, one derivation at a time for the network class, each answer
 after the login envelope. Until a
-checker exists, `login_passphrase` answers `unavailable` and no front
+checker exists, the interface declares no `login_passphrase` and no front
 end logs anyone in by passphrase; no checker is built before the vault
 ([Risks and open decisions](#risks-and-open-decisions), 1).
 
@@ -495,7 +496,6 @@ ran the code it names.
 | grant's methods (QEMU) | the web domain's grant calling `cookie` is refused `eperm` | the web row listing every operation |
 | grant's line (QEMU) | a web grant's login mints `web_line`, the SSH domain's `tty_line` | the line taken from the request |
 | passphrase (QEMU, with a checker) | the right passphrase opens a session; a wrong one and an unknown name answer `no_match`; the sixth failure in 60 s answers `limited` | the checker's answer ignored, so a wrong passphrase opens a session |
-| no checker (host) | `login_passphrase` answers `unavailable` | a missing checker read as a match |
 | bounds and fuzz (host) | `admit/3` refuses each argument one past its bound and returns on every input of the fuzz target | one bound removed |
 | manifest check (host) | a `login` row on another domain, the Bluetooth domain included, with another `line`, another operation list, or another `max_request` or `in_flight` is refused | the allow-list rule removed; the quantities' rule removed |
 | `root_line` (host) | with a console root session it answers that session's `tty_line` minted for the grantee with the login facet as the opening; with none it answers `unavailable` and keeps no row, so the owner's next call is answered; a second call after a success answers `badarg`; a mint that fails answers `unavailable`, frees the row and leaves the console's session running; in a release manifest a row listing `root_line` is refused, and so is a `login` row granted to a configured domain named `bleuart` | the caller named as the opening, so the line outlives the grant; the failed mint taken as a login's, which stops the console's session; the release rule removed; the holder table keyed by name alone, so the domain named `bleuart` packs |
@@ -586,7 +586,7 @@ the facet with the web's network front end.
 1. **Decided: no passphrase checker before the vault.** The web login
    and SSH's keyboard-interactive take passphrases, and the vault that
    checks them is M11's. Until the vault exists the principal service
-   has no checker, `login_passphrase` answers `unavailable`, and no
+   has no checker, the interface declares no `login_passphrase`, and no
    front end logs anyone in by passphrase, so the web login and SSH's
    keyboard-interactive log in only once the vault's checker does.
 2. **Display logins.** Decision 14 of

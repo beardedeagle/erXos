@@ -2925,25 +2925,22 @@ module Erx
       LoginHolder = Data.define(:line, :operations, :logins)
 
       # The login facet's holders, by the grantee's kind and name (grantee_identity): the
-      # table of docs/design-login.md, "Who holds it", the allow-list check_login_grants
-      # holds every login row to. The SSH and web front ends are configured domains;
+      # rows of docs/design-login.md's table, "Who holds it", whose operations the login
+      # interface declares, the allow-list check_login_grants holds every login row to.
       # bleuart is the session template of the principal of its name
       # (docs/design-bluetooth.md, "The console"), so a configured domain named bleuart is
       # no holder.
       LOGIN_HOLDERS = {
-        %w[domain ssh] => LoginHolder.new(line: 'tty_line', operations: %w[cookie key_ok login_key login_passphrase].freeze,
-                                          logins: 128),
-        %w[domain web] => LoginHolder.new(line: 'web_line', operations: %w[login_passphrase].freeze, logins: 16),
         %w[session bleuart] => LoginHolder.new(line: 'tty_line', operations: %w[root_line].freeze, logins: 1)
       }.freeze
 
       # login_grant (docs/design-login.md, "Who holds it"). Every service whose checker is
       # login_grant is served by the system domain, whose login service checks what a front
-      # end forwards, so no configured domain serves the login interface and receives a
-      # person's passphrase or key as a login. Each grant of one goes to a grantee LOGIN_HOLDERS names, at most one
-      # row a holder, with exactly its entry's line, operations and logins and the
-      # interface's max_request and in_flight: no row on the
-      # system domain, another session template, the Bluetooth domain or any other domain. The
+      # end forwards, so no configured domain serves the login interface and answers a
+      # front end with a line of its own. Each grant of one goes to a grantee LOGIN_HOLDERS
+      # names, at most one row a holder, with exactly its entry's line, operations and
+      # logins and the interface's max_request and in_flight: no row on the system domain,
+      # another session template, the Bluetooth domain or any other domain. The
       # entries' lines are served_by session interfaces, so no rule checks line against
       # ?ERX_LINES. facets, values and operations are parallel arrays: each facet row, its
       # resolved parameters by key and its operation numbers (facet_operations).
@@ -2973,7 +2970,7 @@ module Erx
         invalid("#{named} is granted to the apps row's template, which is no login front end", 'facet.grantee') if
           app_template?(row, tables)
         holder = grantee_identity(row, tables)
-        invalid("#{named} is granted to #{login_holder_named(holder)}, which docs/design-login.md lists as no login front end",
+        invalid("#{named} is granted to #{login_holder_named(holder)}, which is no login front end the interface serves",
                 'facet.grantee') unless LOGIN_HOLDERS.key?(holder)
         holder
       end
@@ -3003,7 +3000,7 @@ module Erx
       end
 
       # A login row's max_request and in_flight against the login interface's quantities
-      # (abi/services/login.txt): the largest request, a login_key, fits one request, and a
+      # (abi/services/login.txt): the largest request, a root_line, fits one request, and a
       # front end has no more requests outstanding than the interface sizes the service's
       # queue for.
       def check_login_quantities(named, row, service)

@@ -1274,11 +1274,10 @@ facet_interface(Name, #{interfaces := Interfaces}) -> map_get({system, Name}, In
 system_facet(inspect, {message, Behind, Limits}, #{principal := Principal},
              #{inspect_policy := #{roots := Roots, development := Development}}) ->
     {facet, erx_inspect_facet, Behind, Limits#{scope => erx_domain_core:inspect_scope(Principal, Roots, Development)}};
-system_facet(login, {message, Behind, Limits}, #{name := Name}, _State) ->
+system_facet(login, {message, Behind, Limits}, _Domain, _State) ->
     %% docs/design-login.md, "Who holds it": the row's line and logins, which the
-    %% manifest check holds to the holder's entry, and the holder's manifest name, which
-    %% names its terminals to the checker (G5); erx_login_facet:init/1 reads the line.
-    {facet, erx_login_facet, Behind, Limits#{behind => Behind, holder => erx_ident:to_binary(Name)}};
+    %% manifest check holds to the holder's entry; erx_login_facet:init/1 reads the line.
+    {facet, erx_login_facet, Behind, Limits#{behind => Behind}};
 system_facet(log, {message, Behind, Limits}, _Domain, _State) ->
     %% docs/design-log.md, "The log facet": Behind is erx_syslog_sup, and the callback
     %% finds erx_syslog at each request.

@@ -7,7 +7,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 * [Medium] login, a message grant's parameters (`erx_domain_srv:served_grant/3`): the row's
   parameters are merged into the grant map beside the keys the facet and its callback read
-  (`behind`, `holder`, `scope`, `worker`), which stay intact only because the domain service
+  (`behind`, `scope`, `worker`), which stay intact only because the domain service
   writes them later and no interface the system domain serves declares a parameter of those
   names. Carry parameters under one key, or have the ABI generator refuse reserved names.
 * [Low] erx_facet, the crash log line (`serve/1`): that a crash is logged by its callback's
@@ -15,22 +15,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   sentinel, as `erx_login_tests` has for the service.
 * [Medium] login, a login service crash spends the front ends' intensities (docs/design-login.md,
   "Failure handling"): each crash ends every front end's domain, and each end counts against its
-  start row's intensity (5 in 600 s by default), so six crashes in ten minutes leave SSH and the web
+  start row's intensity (5 in 600 s by default), so six crashes in ten minutes leave the front ends
   down for the boot. Fails safe, with a stop. Have the domain service not
   count an end a served facet's end caused, and reconcile with docs/todo-domains.md's re-grant item.
-* [Medium] login, the user-name rule at the front ends (`erx_ident`, `erx_login.hrl`,
-  docs/design-login.md): `erx_ident` ships in the system domain alone, so a
-  front end's prompt cannot check a name as the facet does, and `erx_login.hrl` no longer carries
-  a name bound. Move `erx_ident` into the `erx` application, its bound from `identifier_max`,
-  before a front end checks a name itself.
-* [Low] login, long principal names (`erx_domain_core`, session names): a principal named in 62
-  or 63 bytes can be named at a login, but its session name `NAME_N` is no identifier, so its
-  login answers `unavailable` after the check. Bound the names of principals with a session
-  template in the manifest check.
 * [Medium] login, the connection-binding test (docs/design-login.md, "Verification"): a
   `login_key` from a process other than the cookie's answering `no_match`, with the table keyed
-  by the facet's forward as its seeded fault, lands with the key login, since `login_key`
-  answers `unavailable` until the service verifies a key.
+  by the facet's forward as its seeded fault, lands with the key login, since the interface
+  declares no `login_key` until the service verifies a key.
 * [Medium] session domain, programs: a program's anchor is a sub-space of the session,
   but nothing yet ends a session's programs with the session domain. Until something does, no test ends a
   session while one of its programs runs.
@@ -473,8 +464,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 ## Planned features
 
 * [Low] login, the parked facet ([design-login.md](design-login.md#risks-and-open-decisions), 1): when the
-  login design resumes, give erx_login the vault's checker as its `checker` and grant the facet to its
-  front ends; until then no manifest grants it and login by passphrase answers `unavailable`.
+  login design resumes, add the credential operations (`cookie`, `key_ok`, `login_key`,
+  `login_passphrase`) to `abi/services/login.txt`, `erx_login_facet` and `erx_login_core`, with the
+  vault's checker and the key login's verifier behind them, and grant the facet to their front ends;
+  until then the interface declares `root_line` alone. The same change moves `erx_ident` into the `erx`
+  application, its bound from `identifier_max`, so a front end's prompt checks a user name as the facet
+  does, and bounds the names of principals with a session template in the manifest check, since a
+  principal named in 62 or 63 bytes has a session name `NAME_N` that is no identifier.
 * [Medium] SSH, stage 2's source of root's keys ([design-ssh.md](design-ssh.md#roots-login-keys-on-the-medium)):
   stage 1 reads root's home copy, `/root/.ssh/authorized_keys`, imported from `login_keys`, while the design's
   stage 2 facet reads `login_keys` from the record volume. The direction is that 0.2's storage domain serves

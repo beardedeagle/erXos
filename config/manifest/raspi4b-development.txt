@@ -318,11 +318,6 @@ facet bleuart_login
   grantee @session.bleuart
   service @service.login
   operations root_line
-  max_request 131072
-  in_flight 8
-  reductions 100000
-  period_ns 1000000000
-  max_heap_size 65536
   parameter line "tty_line"
   parameter logins 1
 start bleuart

@@ -8,32 +8,19 @@ abi/services/login.txt): the one reader of what a front end sends the login
 service, and the facet of each front end's `login` grant, which the domain
 service mints in front of erx_login.
 
-decode/1 holds each request to its operation's shape and to erx_login.hrl's
-bounds, before the service sees it:
-
-* `cookie`;
-* `{key_ok, User, KeyBlob}`;
-* `{login_key, User, Exchange, Alg, KeyBlob, Sig, Peer}`;
-* `{login_passphrase, User, Passphrase, Peer}`;
-* `root_line`.
-
-User is a principal's name, a system identifier, which erx_ident:new/1 alone
-checks (docs/design-system.md, "Identifiers"); Passphrase 1 to
-login_passphrase_max bytes; Peer at most login_peer_max bytes; Alg, KeyBlob
-and Sig 1 to login_blob_max bytes and Exchange 1 to login_exchange_max, whose
-layouts erx_ssh_wire checks (docs/design-ssh.md, S3). Anything else is
-`{error, badarg}`. decode/1 creates no atom and never raises, and operation/1
-reads a request through it, so the facet's check of the grant's operations and
-admit/3 cannot read one request two ways.
+decode/1 holds each request to the interface's one operation, `root_line`, a
+bare atom with no argument; anything else is `{error, badarg}`. decode/1
+creates no atom and never raises, and operation/1 reads a request through it,
+so the facet's check of the grant's operations and admit/3 cannot read one
+request two ways.
 
 admit/3 is total (docs/design-login.md, "Secrets"): every request it does not
 take answers `badarg`, so no request ends the facet for the front end's other
 connections.
 It forwards `{login, Request, Caller, Grant}` to the erx_login it was minted
-in front of, Grant holding the row's line, logins and holder and the facet's
-own pid and grantee, none of which the front end supplies (G4, G5), and
-Caller the process the facet checked is the grantee's, which keys the row
-(G1).
+in front of, Grant holding the row's line and logins and the facet's own pid
+and grantee, none of which the front end supplies (G4), and Caller the process
+the facet checked is the grantee's, which keys the row (G1).
 
 init/1 marks the facet's process sensitive before the behaviour exports the
 facet toward its grantee, so no request reaches it before its heap, stack and
@@ -44,54 +31,32 @@ queue are kept out of a crash dump.
 -export([decode/1]).
 -export([init/1, admit/3, operation/1]).
 
--include("erx_login.hrl").
+-include("generated/erx_abi.hrl").
 
--type request() :: cookie
-                 | {key_ok, binary(), binary()}
-                 | {login_key, binary(), binary(), binary(), binary(), binary(), binary()}
-                 | {login_passphrase, binary(), binary(), binary()}
-                 | root_line.
+-type request() :: root_line.
 -export_type([request/0]).
 
 -doc "Request when the interface takes it, or `{error, badarg}`.".
 -spec decode(term()) -> {ok, request()} | {error, badarg}.
-decode(cookie) ->
-    {ok, cookie};
 decode(root_line) ->
     {ok, root_line};
-decode({key_ok, User, KeyBlob} = Request) when ?IS_LOGIN_BLOB(KeyBlob) ->
-    user(User, Request);
-decode({login_key, User, Exchange, Alg, KeyBlob, Sig, Peer} = Request)
-  when ?IS_LOGIN_EXCHANGE(Exchange), ?IS_LOGIN_BLOB(Alg), ?IS_LOGIN_BLOB(KeyBlob), ?IS_LOGIN_BLOB(Sig),
-       ?IS_LOGIN_PEER(Peer) ->
-    user(User, Request);
-decode({login_passphrase, User, Passphrase, Peer} = Request)
-  when ?IS_LOGIN_PASSPHRASE(Passphrase), ?IS_LOGIN_PEER(Peer) ->
-    user(User, Request);
 decode(_Request) ->
     {error, badarg}.
 
-user(User, Request) ->
-    case erx_ident:new(User) of
-        {error, bad_identifier} -> {error, badarg};
-        _Ident -> {ok, Request}
-    end.
-
 -doc "The operation of a request decode/1 admits; error for any other term.".
--spec operation(term()) -> {ok, cookie | key_ok | login_key | login_passphrase | root_line} | error.
+-spec operation(term()) -> {ok, root_line} | error.
 operation(Request) ->
     case decode(Request) of
-        {ok, Bare} when is_atom(Bare) -> {ok, Bare};
-        {ok, Decoded} -> {ok, element(1, Decoded)};
+        {ok, Operation} -> {ok, Operation};
         {error, badarg} -> error
     end.
 
 -spec init(erx_facet:grant()) -> {ok, map()}.
-init(#{grantee := Grantee, behind := Service, line := Text, logins := Logins, holder := Holder}) ->
+init(#{grantee := Grantee, behind := Service, line := Text, logins := Logins}) ->
     process_flag(sensitive, true),
     Line = line(Text),
     {ok, #{service => Service,
-           grant => #{facet => self(), grantee => Grantee, line => Line, logins => Logins, holder => Holder}}}.
+           grant => #{facet => self(), grantee => Grantee, line => Line, logins => Logins}}}.
 
 %% The session line a grant's row names, as the manifest gives it, its text
 %% (erx_domain_lib:configured/0): the name of ?ERX_LINES whose text it is, read with no

@@ -12,19 +12,18 @@ require_relative '../lib/erx/fuzz_warm'
 # The fuzz target of the login facet's request decoding, erx_login_facet:admit/3 over
 # decode/1, and of operation/1, which reads a request through it
 # (test/erlang/erx_login_facet_fuzz.erl), compiled from source with the generated ABI
-# header it takes its bounds from (build/gen) and run alone on stock's emulator (ERX_ERL
-# and ERX_ERLC, the oracle's), so it needs no hosted build. It runs the sources as they
-# are, then a copy of erx_login_facet with each seeded fault planted in turn, each of
-# which must fail with the property it breaks: a passphrase bound removed, the
-# design's seed, would hand the service a request outside the interface; a decode that
-# raises on a short request would end the facet with the request in its reason.
+# header the facet reads ?ERX_LINES from (build/gen) and run alone on stock's emulator
+# (ERX_ERL and ERX_ERLC, the oracle's), so it needs no hosted build. It runs the
+# sources as they are, then a copy of erx_login_facet with each seeded fault planted in
+# turn, each of which must fail with the property it breaks: a decode that admits
+# root_line with an argument would hand the service a request outside the interface; a
+# decode that raises on a short request would end the facet with the request in its
+# reason.
 module ErxLoginFacetFuzz
   ROOT = File.expand_path('../..', __dir__)
   # The generated header named here is in build/gen.
   Erx::Generated.ensure(root: ROOT)
   FACET = 'erlang/apps/erx_domain/src/erx_login_facet.erl'
-  IDENT = 'erlang/apps/erx_domain/src/erx_ident.erl'
-  HEADER = 'erlang/apps/erx/include'
   INCLUDE = Erx::Generated.path('erlang/apps/erx/include', root: ROOT)
   TARGET = 'test/erlang/erx_login_facet_fuzz.erl'
   # Each seeded fault: the decoder's text, which occurs in it once, its replacement, and
@@ -33,9 +32,10 @@ module ErxLoginFacetFuzz
   # target unable to run.
   Seed = Data.define(:name, :from, :to, :failure)
   SEEDS = [
-    Seed.new(name: 'a passphrase bound removed',
-             from: 'when ?IS_LOGIN_PASSPHRASE(Passphrase), ?IS_LOGIN_PEER(Peer) ->',
-             to: 'when is_binary(Passphrase), ?IS_LOGIN_PEER(Peer) ->',
+    Seed.new(name: 'a decode that admits root_line with an argument',
+             from: "decode(_Request) ->\n    {error, badarg}.",
+             to: "decode({root_line, _} = Request) ->\n    {ok, Request};\n" \
+                 "decode(_Request) ->\n    {error, badarg}.",
              failure: 'accepted_out_of_bounds'),
     Seed.new(name: 'a decode that raises on a short request',
              from: "decode(_Request) ->\n    {error, badarg}.",
@@ -66,8 +66,7 @@ module ErxLoginFacetFuzz
       decoder_path = File.join(work, 'erx_login_facet.erl')
       File.binwrite(decoder_path, decoder_text)
       Erx::FuzzWarm.compile(work: work,
-                            sources: [decoder_path, File.join(ROOT, IDENT), File.join(ROOT, TARGET)],
-                            include: [INCLUDE, File.join(ROOT, HEADER)])
+                            sources: [decoder_path, File.join(ROOT, TARGET)], include: [INCLUDE])
 
       Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
                       '-run', 'erx_login_facet_fuzz', 'run', seed.to_s, '-s', 'init', 'stop',
