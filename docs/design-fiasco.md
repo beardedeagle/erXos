@@ -3143,7 +3143,7 @@ own. In the build measured below, whose kernel writes the `ipc_receive` and `swi
 task to the root writes four: the root's receive of the call, the switch to the root, the task's receive of the reply
 and the switch back (`Thread::transfer_msg` and `Context::_switch_exec_common`, once each way); `ipc_send` and
 `ipc_reply` add two more. On QEMU `virt` under HVF (an Apple M3 Max, Mac15,9, macOS 27; QEMU 11.1.3; Homebrew clang 23.1.3; the fork's
-development build, the bench root at the flags its run records; `tools/erx bench nullcall --systems erxos --profile landing`, the native bench image at one CPU and
+development build, the bench root at the flags its run records; `tools/erx bench nullcall --systems erxos`, the native bench image at one CPU and
 512 MiB, three interleaved rounds in one session), the mean of `nullcall.root-cross-space` is 230.1 ns before the kernel
 writes the rings (the baseline, the tree whose kernel has the rings and no writer), 227.1 ns with them off
 (`erx.trace=0`) and 275.9 ns with them on: the rings add 46 ns to the round trip, 20 %, about 12 ns a record, and move its

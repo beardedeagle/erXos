@@ -242,12 +242,10 @@ design does not have, to be deleted so no side-by-side table can show it under s
   for `--env pi4-4gb-l4re`, so an abbreviated `--en` takes erXos's path and is refused there.
 * [Low] benchmarks, the comparison session's gaps (`tools/lib/erx/bench_session.rb`,
   [design-bench.md](design-bench.md#a-comparison-session)): the full form is not built: every guest is built
-  with the landing profiles only and a session boots one round, so `--profile full` (three rounds at the full
+  with the landing profiles only and a session boots one round, so the full form (three rounds at the full
   profiles' sizes) waits for guests built with those sizes; and a boot whose guest raises (a QEMU or transcript timeout) is a note and no record, where the design's
   `timed_out` status would record its unreported cells, which needs `BenchMeasurement.boot` to mark them
-  `timed_out` from a partial serial log. A session checks every guest's refusal of a listed system, not only
-  the guests its plan boots, so `bench xdomain --systems erxos,linux` is refused when Linux's C pins are not
-  fetched though only the Erlang guest would boot.
+  `timed_out` from a partial serial log.
 * [Medium] benchmarks, Linux's guest under HVF ([design-bench.md](design-bench.md#linuxs-guest)),
   `tools/lib/erx/linux_guest.rb`, `bench/peer/erx_peer_bench.c`: the guest boots in a session; what remains is
   that no seeded hang shows `/init`'s deadline killing the program and powering off, and nothing in `make check`
