@@ -58,7 +58,8 @@ class SystemDomainTest < Minitest::Test
     lines = [Suite.service_kill_setup(domain, grant: GRANT), *Suite::SERVICE_KILL_STEPS.values]
     assert_equal %w[image-identity release-shell erlang-shell echo-facet foreign-atom group-leader service-kill-1 domain-running service-kill-2
                     control-table service-kill-3 introduced service-kill-4 hostile service-kill-5 connection-down service-kill-6
-                    ignored-down service-kill-7 later-domain service-kill-8 domain-ends system-domain-ended],
+                    connection-churn service-kill-7 ignored-down service-kill-8 later-domain service-kill-9 domain-ends
+                    system-domain-ended],
                  points.map { |point| point.fetch(:name) }
     assert_equal Erx::ProductionImage::Run::ERL_LINE, points[1].fetch(:type)
     # Each line is typed once the shell has printed the atom the line before ends with,
@@ -146,6 +147,14 @@ class SystemDomainTest < Minitest::Test
                                        'gone,{error,system_limit},\1}'),
      Suite::CONNECTION_DOWN_ANSWER.sub('{ok,pong,false,timeout,ok,pong}', '{ok,pong,true,pong,ok,pong}')].each do |line|
       assert_raises(Erx::Error) { down.fetch(:verify).call("#{line}\r\n") }
+    end
+    # The churn: an introduction refused once a party's handle table is full (a port
+    # that leaves its capabilities in their slots), or fewer cycles, each fails.
+    churn = points.find { |point| point.fetch(:name) == 'connection-churn' }
+    churn.fetch(:verify).call("#{Suite::CONNECTION_CHURN_ANSWER}\r\n")
+    [Suite::CONNECTION_CHURN_ANSWER.sub('[]', '[{21,{true,none,{error,limit}}}]'),
+     Suite::CONNECTION_CHURN_ANSWER.sub(Suite::CHURN_CYCLES.to_s, '2')].each do |line|
+      assert_raises(Erx::Error) { churn.fetch(:verify).call("#{line}\r\n") }
     end
     # The ignored connection_down: a core that lets the connection go, or frees erts's
     # quota, while erts never answered, or an agent that answered anyway, each fails.

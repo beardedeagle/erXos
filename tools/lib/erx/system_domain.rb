@@ -392,6 +392,19 @@ module Erx
     CONNECTION_DOWN_ANSWER = "{connection_down,ok,{ok,noconnection},{#{DOWN_BURST},true,noconnection},none,ok," \
                              'ok,{ok,true,noconnection},noconnection,none,ok,{ok,pong,false,timeout,ok,pong}}'
     CONNECTION_DOWN_START = /\A#{PROMPT}\{connection_down,/n
+    # The pair's connection ended and introduced again CHURN_CYCLES times: peer disconnects
+    # erts, the service lets the connection go, and the pair is introduced again. Each
+    # introduction passes three capabilities into each party's handle table, of
+    # BOOT_CAP_LIMIT (64) entries, so a party that does not close them when its port ends
+    # (docs/design-domains.md, "Introduction and connection down", step 1) fills its table
+    # within the cycles, and an introduction is refused. SdChurn lists each cycle that did
+    # not answer {true,none,ok}, with its number.
+    CHURN_CYCLES = 24
+    SERVICE_KILL_CHURN = "SdChurn=[{SdCi,SdCv}||SdCi<-lists:seq(1,#{CHURN_CYCLES})," \
+                         'SdCv<-[{erpc:call(peer@erxos,erlang,disconnect_node,[erts@erxos],10000),SdNone(600),SdIntroAgain()}],' \
+                         'SdCv=/={true,none,ok}]'
+    CONNECTION_CHURN_ANSWER = "{connection_churn,#{CHURN_CYCLES},[]}"
+    CONNECTION_CHURN_START = /\A#{PROMPT}\{connection_churn,/n
     # A survivor that ignores connection_down (docs/design-domains.md, "Verification and
     # testing", the hostile domain): SdYs runs in erts and suspends erts's agent, which
     # therefore never reads the record, until the shell tells it to resume the agent, or two minutes
@@ -556,6 +569,7 @@ module Erx
       'hostile' => "#{SERVICE_KILL_HOSTILE},io:format(\"~0kp~n\",[{hostile,SdZr,SdZw,SdZad,SdZdd,SdZx,SdZvs,SdZpong,SdZph}])",
       'connection-down' => "#{SERVICE_KILL_DOWN},io:format(\"~0kp~n\"," \
                            '[{connection_down,SdKh,SdKbv,SdKcv,SdN1,SdR1,SdMh,SdMfv,SdMwv,SdN2,SdR2,SdStale}])',
+      'connection-churn' => "#{SERVICE_KILL_CHURN},io:format(\"~0kp~n\",[{connection_churn,#{CHURN_CYCLES},SdChurn}])",
       'ignored-down' => "#{SERVICE_KILL_IGNORED},io:format(\"~0kp~n\",[{ignored_down,SdYh,SdYc,SdYp,SdYv,SdYr,SdYn,SdYi}])",
       'later-domain' => "#{SERVICE_KILL_ENDS},#{SERVICE_KILL_LATER}," \
                         'io:format("~0kp~n",[{later_domain,SdNh,SdLi,SdLv,SdLqr,SdLqv,SdLn,SdLsv}])',
@@ -728,6 +742,7 @@ module Erx
       introduced = /\A#{PROMPT}#{Regexp.escape(INTRODUCED_ANSWER)}\r*\n\z/n
       hostile = /\A#{PROMPT}#{Regexp.escape(HOSTILE_ANSWER)}\r*\n\z/n
       down = /\A#{PROMPT}#{Regexp.escape(CONNECTION_DOWN_ANSWER)}\r*\n\z/n
+      churn = /\A#{PROMPT}#{Regexp.escape(CONNECTION_CHURN_ANSWER)}\r*\n\z/n
       ignored = /\A#{PROMPT}#{Regexp.escape(IGNORED_DOWN_ANSWER)}\r*\n\z/n
       later = /\A#{PROMPT}#{Regexp.escape(LATER_DOMAIN_ANSWER)}\r*\n\z/n
       echo_facet, foreign_atom, group_leader, *step_answers, ended = [
@@ -747,6 +762,8 @@ module Erx
           verify: ->(text) { raise Error, "the forged records gave #{text.inspect}" unless hostile.match?(text) } }.freeze,
         { name: 'connection-down', pattern: CONNECTION_DOWN_START, seconds: 180,
           verify: ->(text) { raise Error, "the connection went down as #{text.inspect}" unless down.match?(text) } }.freeze,
+        { name: 'connection-churn', pattern: CONNECTION_CHURN_START, seconds: 300,
+          verify: ->(text) { raise Error, "the pair's connection churned as #{text.inspect}" unless churn.match?(text) } }.freeze,
         { name: 'ignored-down', pattern: IGNORED_DOWN_START, seconds: 180,
           verify: ->(text) { raise Error, "the ignored connection_down gave #{text.inspect}" unless ignored.match?(text) } }.freeze,
         { name: 'later-domain', pattern: LATER_DOMAIN_START, seconds: 600,
