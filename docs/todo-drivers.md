@@ -986,7 +986,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Medium] erx_blk_window, erx_blk_service: beyond the window's binding to one device process
   (`test/erlang/erx_blk_window_tests.erl`), tested only by the QEMU suite's admitted medium. Host EUnit cases over a
   stub `erx_blk` should cover the window's error mapping and argument checks, and the service's refused, no-device and
-  failed-read paths and its restart; a QEMU medium with one corrupted entry should show "blk: no windows".
+  failed-read paths and its restart; a QEMU medium with one corrupted entry should show "blk: no windows". Among them,
+  a device that never answers, which the window answers `eio` at `blk_call_timeout_ms`: that is the one deadline the
+  file systems over a window wait under (`erx_f2fs_volume` and the FAT window proxy wait without a timer of their own),
+  and no test injects it (docs/design-recovery.md, "Every rung is tested by injecting its fault").
 * [Low] erx_blk_window: a request that waits in a window's mailbox behind another client's stuck request can time
   out at its caller and still be posted later, a second way into the timed-out-write item above.
 * [Low] erx_blk_table: a data partition whose extended partition, from system A's record at sector 548,864, would
