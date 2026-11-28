@@ -47,7 +47,7 @@ names(Fat, Names) ->
 whole(Fat, Names) ->
     {ok, File} = path(Fat, Names),
     #{size := Size} = erx_fat:attr(File),
-    erx_fat:read(File, 0, Size + 100, Fat).
+    read_bytes(File, 0, Size + 100, Fat).
 
 %% The 16-bit word at Offset of Image set to Value.
 put16(Image, Offset, Value) ->
@@ -201,10 +201,10 @@ a_read_from_an_offset_answers_that_range_test() ->
     each_type(fun(Fat) ->
                       {ok, File} = path(Fat, [<<"sub">>, ?LONG]),
                       Bytes = expected(["sub", "Long File Name.dat"]),
-                      ?assertEqual({ok, binary:part(Bytes, 1000, 2100)}, erx_fat:read(File, 1000, 2100, Fat)),
-                      ?assertEqual({ok, binary:part(Bytes, 4990, 10)}, erx_fat:read(File, 4990, 4096, Fat)),
-                      ?assertEqual({ok, <<>>}, erx_fat:read(File, 5000, 10, Fat)),
-                      ?assertEqual({error, is_dir}, erx_fat:read(erx_fat:root(Fat), 0, 10, Fat))
+                      ?assertEqual({ok, binary:part(Bytes, 1000, 2100)}, read_bytes(File, 1000, 2100, Fat)),
+                      ?assertEqual({ok, binary:part(Bytes, 4990, 10)}, read_bytes(File, 4990, 4096, Fat)),
+                      ?assertEqual({ok, <<>>}, read_bytes(File, 5000, 10, Fat)),
+                      ?assertEqual({error, is_dir}, read_bytes(erx_fat:root(Fat), 0, 10, Fat))
               end).
 
 a_chain_that_loops_is_refused_test() ->
@@ -224,7 +224,7 @@ a_loop_a_read_reaches_is_refused_test() ->
     Read = fun(Looped, Offset, Count) ->
                    Fat = mounted(Looped),
                    {ok, File} = path(Fat, [<<"sub">>, ?LONG]),
-                   erx_fat:read(File, Offset, Count, Fat)
+                   read_bytes(File, Offset, Count, Fat)
            end,
     ?assertEqual({error, does_not_read}, Read(long_relinked(Image, 1, 1), 2048, 100)),
     Middle = long_relinked(Image, 3, 1),
@@ -234,6 +234,36 @@ a_loop_a_read_reaches_is_refused_test() ->
     ?assertEqual({error, does_not_read}, Read(long_relinked(Image, 3, 0), 4096, 100)),
     Freed = put16(Image, fat16_start(Image) + lists:nth(4, long_chain(Image)) * 2, 0),
     ?assertEqual({ok, binary:part(expected(["sub", "Long File Name.dat"]), 2048, 100)}, Read(Freed, 2048, 100)).
+
+%% A read through the node an earlier read answered resumes from the position that
+%% read reached and answers exactly what a read through the node the walk found
+%% answers, a refusal included: the long file intact and with each of its links aimed
+%% at itself or at an earlier cluster, read in pieces of three lengths in order, each
+%% length from the file's start again, and then backward, whole and past its end. The
+%% positioned read owes the loop check every link from the first cluster, so a loop
+%% the earlier reads walked past without closing is still refused.
+a_read_from_a_chain_position_answers_as_a_fresh_read_test() ->
+    Image = image("fat16.img"),
+    Size = byte_size(expected(["sub", "Long File Name.dat"])),
+    Links = length(long_chain(Image)),
+    Looped = [long_relinked(Image, From, To) || From <- lists:seq(0, Links - 1), To <- lists:seq(0, From)],
+    Reads = [{Offset, Piece} || Piece <- [100, 1024, 1500], Offset <- lists:seq(0, Size, Piece)]
+        ++ [{4000, 10}, {1000, 100}, {0, Size}, {Size - 1, 100}, {Size, 10}],
+    [begin
+         Fat = mounted(Volume),
+         {ok, File} = path(Fat, [<<"sub">>, ?LONG]),
+         lists:foldl(fun({Offset, Count}, Node) ->
+                             Fresh = read_bytes(File, Offset, Count, Fat),
+                             case erx_fat:read(Node, Offset, Count, Fat) of
+                                 {ok, Bytes, Reading} ->
+                                     ?assertEqual({Offset, Count, Fresh}, {Offset, Count, {ok, Bytes}}),
+                                     Reading;
+                                 Refused ->
+                                     ?assertEqual({Offset, Count, Fresh}, {Offset, Count, Refused}),
+                                     Node
+                             end
+                     end, File, Reads)
+     end || Volume <- [Image | Looped]].
 
 %% FAT16 Image with the link of the From-th cluster of the long file's chain, counted
 %% from 0, aimed at its To-th.
@@ -262,7 +292,7 @@ a_link_out_of_the_data_area_or_free_is_refused_test() ->
          Fat = mounted(relinked(image("fat16.img"), fun(_, _) -> Value end)),
          {ok, File} = path(Fat, [<<"sub">>, ?LONG]),
          ?assertEqual({error, does_not_read}, whole(Fat, [<<"sub">>, ?LONG])),
-         ?assertEqual({error, does_not_read}, erx_fat:read(File, 0, 1025, Fat))
+         ?assertEqual({error, does_not_read}, read_bytes(File, 0, 1025, Fat))
      end || Value <- [0, 1, 16#fff0, 16#fff7, 60000]].
 
 %% A read-only mount's recovery read of a chain broken after its first cluster, by a
@@ -273,14 +303,14 @@ a_link_out_of_the_data_area_or_free_is_refused_test() ->
 a_broken_chain_answers_only_the_clusters_it_reaches_test() ->
     Intact = mounted(image("fat16.img")),
     {ok, Original} = path(Intact, [<<"sub">>, ?LONG]),
-    {ok, First} = erx_fat:read(Original, 0, 1024, Intact),
+    {ok, First} = read_bytes(Original, 0, 1024, Intact),
     [begin
          Fat = mounted(relinked(image("fat16.img"), fun(_, _) -> Value end)),
          {ok, File} = path(Fat, [<<"sub">>, ?LONG]),
          ?assertEqual({read_only, tree}, erx_fat:check(Fat)),
-         ?assertEqual({ok, First}, erx_fat:read(File, 0, 1024, Fat)),
-         ?assertEqual({ok, binary:part(First, 1000, 24)}, erx_fat:read(File, 1000, 24, Fat)),
-         ?assertEqual({error, does_not_read}, erx_fat:read(File, 1000, 25, Fat))
+         ?assertEqual({ok, First}, read_bytes(File, 0, 1024, Fat)),
+         ?assertEqual({ok, binary:part(First, 1000, 24)}, read_bytes(File, 1000, 24, Fat)),
+         ?assertEqual({error, does_not_read}, read_bytes(File, 1000, 25, Fat))
      end || Value <- [0, 1, 16#fff0, 16#fff7, 60000]].
 
 a_chain_that_ends_early_is_refused_test() ->
@@ -308,7 +338,7 @@ a_sector_the_medium_does_not_read_is_read_failed_test() ->
     {ok, Broken} = erx_fat:mount(fun(Sector) when Sector < 64 -> (reader(Image))(Sector);
                                     (_) -> {error, eio}
                                  end, byte_size(Image) div ?SECTOR),
-    ?assertEqual({error, read_failed}, erx_fat:read(File, 0, 10, Broken)).
+    ?assertEqual({error, read_failed}, read_bytes(File, 0, 10, Broken)).
 
 %% ---------------------------------------------------------------------------
 %% The ownership check
@@ -477,3 +507,10 @@ a_sector_that_does_not_read_fails_the_check_test() ->
     {ok, Fat} = erx_fat:mount(fun(Sector) when Sector < Root -> (reader(Image))(Sector); (_) -> {error, eio} end,
                               byte_size(Image) div ?SECTOR),
     ?assertEqual({error, read_failed}, erx_fat:check(Fat)).
+
+%% What erx_fat:read/4 answers, without the node it answers beside the bytes.
+read_bytes(Node, Offset, Count, Fat) ->
+    case erx_fat:read(Node, Offset, Count, Fat) of
+        {ok, Bytes, _Reading} -> {ok, Bytes};
+        {error, Finding} -> {error, Finding}
+    end.

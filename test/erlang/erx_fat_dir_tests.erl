@@ -442,6 +442,40 @@ a_placed_name_answers_the_walked_node_from_its_one_scan_test() ->
 %% A file's contents: writes, appends, holes, cuts and growth
 %% ---------------------------------------------------------------------------
 
+%% A change of a file answers its node without the chain position a read left in it
+%% (erx_fat's module documentation, "Chain positions"): a file read in order to its
+%% last byte, then cut and grown again, whose growth takes other clusters than the
+%% cut gave up, since those wait for the batch's release, reads its last byte from
+%% its new chain, not from the cluster the read reached; a named file through
+%% truncate/4 and write/5, and a removed one through truncate_removed/3 and
+%% write_removed/4.
+a_change_drops_a_reads_chain_position_test_() ->
+    [{Name, fun() -> position_dropped(Name) end} || Name <- ["fat16.img", "fat32.img"]].
+
+position_dropped(Image) ->
+    Fat = mounted(Image),
+    Root = erx_fat:root(Fat),
+    Old = << <<(I rem 251)>> || I <- lists:seq(1, 6000) >>,
+    New = << <<(I rem 241 + 3)>> || I <- lists:seq(1, 6000) >>,
+    {B0, F} = node_of(erx_fat_dir:create(dirty(Fat), Root, <<"cut and grown">>, ?TIME)),
+    {ok, F1, B1} = erx_fat_dir:write(B0, F, 0, Old, ?TIME),
+    Positioned = lists:foldl(fun(Offset, Node) ->
+                                     {ok, _, Reading} = erx_fat:read(Node, Offset, 1000, erx_fat_dir:view(B1)),
+                                     Reading
+                             end, F1, lists:seq(0, 5000, 1000)),
+    {ok, _, Removed} = erx_fat_dir:remove(B1, Root, <<"cut and grown">>),
+    Changes = [{B1, fun(B, N) -> erx_fat_dir:truncate(B, N, 100, ?TIME) end,
+                fun(B, N) -> erx_fat_dir:write(B, N, 100, binary:part(New, 100, 5900), ?TIME) end},
+               {Removed, fun(B, N) -> erx_fat_dir:truncate_removed(B, N, 100) end,
+                fun(B, N) -> erx_fat_dir:write_removed(B, N, 100, binary:part(New, 100, 5900)) end}],
+    [begin
+         {ok, Cut, Bc} = Truncate(B, Positioned),
+         {ok, Grown, Bg} = Write(Bc, Cut),
+         ?assertEqual({ok, binary:part(New, 5999, 1)}, read_bytes(Grown, 5999, 1, erx_fat_dir:view(Bg))),
+         ?assertEqual({ok, <<(binary:part(Old, 0, 100))/binary, (binary:part(New, 100, 5900))/binary>>},
+                      read_bytes(Grown, 0, 6000, erx_fat_dir:view(Bg)))
+     end || {B, Truncate, Write} <- Changes].
+
 contents_test_() ->
     [{Name, {timeout, 600, fun() -> contents_ops(Name) end}} || Name <- ["fat16.img", "fat32.img"]].
 
@@ -455,7 +489,7 @@ contents_ops(Image) ->
                    {ok, F1, Bb} = erx_fat_dir:write(Ba, F, 0, binary:part(A, 0, 5000), ?TIME),
                    {ok, F2, Bc} = erx_fat_dir:write(Bb, F1, 5000, binary:part(A, 5000, 4000), ?TIME),
                    ?assertMatch(#{size := 9000}, erx_fat:attr(F2)),
-                   ?assertEqual({ok, A}, erx_fat:read(F2, 0, 9000, erx_fat_dir:view(Bc))),
+                   ?assertEqual({ok, A}, read_bytes(F2, 0, 9000, erx_fat_dir:view(Bc))),
                    ?assertEqual({error, efbig}, erx_fat_dir:write(Bc, F2, 16#ffffffff, <<"x">>, ?TIME)),
                    Bd = Bc, H = walked(Bd, Root, <<"hello.txt">>),
                    ?assertEqual({error, eisdir}, erx_fat_dir:write(Bd, Root, 0, <<"x">>, ?TIME)),
@@ -470,7 +504,7 @@ contents_ops(Image) ->
                    {ok, F2, Bb} = erx_fat_dir:truncate(Ba, F1, 1000, ?TIME),
                    {ok, F3, Bc} = erx_fat_dir:truncate(Bb, F2, 3000, ?TIME),
                    ?assertEqual({ok, <<(binary:part(A, 0, 1000))/binary, 0:(2000 * 8)>>},
-                                erx_fat:read(F3, 0, 5000, erx_fat_dir:view(Bc))),
+                                read_bytes(F3, 0, 5000, erx_fat_dir:view(Bc))),
                    {ok, _, Bd} = erx_fat_dir:setattr(Bc, F3, #{mtime => ?TIME + 60, read_only => true}),
                    G = walked(Bd, Root, <<"hello.txt">>),
                    {ok, G1, Be} = erx_fat_dir:truncate(Bd, G, 0, ?TIME),
@@ -519,4 +553,11 @@ run_across(Image) ->
     Across = erx_fat:first(walked(B3, Root, <<"across">>)),
     ?assertEqual(PerSector - 2, Across rem PerSector),
     ?assertEqual({ok, <<0:(4 * ClusterBytes * 8)>>},
-                 erx_fat:read(walked(B3, Root, <<"across">>), 0, 4 * ClusterBytes, erx_fat_dir:view(B3))).
+                 read_bytes(walked(B3, Root, <<"across">>), 0, 4 * ClusterBytes, erx_fat_dir:view(B3))).
+
+%% What erx_fat:read/4 answers, without the node it answers beside the bytes.
+read_bytes(Node, Offset, Count, Fat) ->
+    case erx_fat:read(Node, Offset, Count, Fat) of
+        {ok, Bytes, _Reading} -> {ok, Bytes};
+        {error, Finding} -> {error, Finding}
+    end.

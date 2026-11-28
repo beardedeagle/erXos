@@ -184,6 +184,32 @@ runs_at(Mib) ->
     ?assert(Reads2 - Reads1 =< Chain + 16 * 5, {write, Mib, Reads2 - Reads1, Chain + 16 * 5}),
     finish(Pid).
 
+%% The last MiB of a 64 MiB file of 4 KiB clusters, read in order in 64 KiB pieces
+%% from a fresh walk, follows the chain from its first cluster once: each piece after
+%% the first resumes from the cluster the one before it reached and reads only the
+%% FAT sectors of its own sixteen links, one or two, and no piece follows the chain
+%% to its end again once one has. So the FAT sectors the MiB reads are one pass over
+%% the chain's 128 and two a piece, not 128 a piece; the data's sectors are exactly
+%% the MiB's 2,048, in runs of max_sectors.
+a_sequential_read_resumes_where_the_last_one_reached_test() ->
+    Medium = long_file(8, 16_384),
+    Proxy = ram(Medium, infinity),
+    Pid = volume(Proxy, Medium),
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    {ok, file, F} = erx_media_volume:walk(Pid, Root, <<"LONG.DAT">>),
+    Data = (1 bsl 20) div ?SECTOR,
+    ChainFat = 16_384 * 4 div ?SECTOR,
+    {Requests0, _} = counts(Proxy),
+    Tally0 = erx_ram_window:reads(Proxy),
+    [?assertEqual({ok, <<0:(65536 * 8)>>}, read(Pid, F, (63 bsl 20) + N * 65536, 65536)) || N <- lists:seq(0, 15)],
+    {Requests1, _} = counts(Proxy),
+    Sectors = lists:sum([Count * (N - maps:get(Count, Tally0, 0)) || Count := N <- erx_ram_window:reads(Proxy)]),
+    Fat = Sectors - Data,
+    ?assert(Fat =< ChainFat + 16 * 2 + 2, {fat_sectors, Fat, ChainFat + 16 * 2 + 2}),
+    Runs = Data div erx_ram_window:max_sectors(),
+    ?assert(Requests1 - Requests0 =< Runs + 2 + 16 * 2, {requests, Requests1 - Requests0, Runs + 2 + 16 * 2}),
+    finish(Pid).
+
 %% A run that the batch holds in part reads its held sectors from the batch and the
 %% rest from the medium: after each 64 KiB write, a read from 16 KiB before it, whose
 %% first run of 32 KiB holds sectors of it and of the write before it, answers both

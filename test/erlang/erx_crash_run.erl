@@ -233,8 +233,8 @@ walked_dir(Fat, Path, Node, Acc) ->
 
 file_bytes(Fat, Path, Node, Size) ->
     case erx_fat:read(Node, 0, Size, Fat) of
-        {ok, Bytes} when byte_size(Bytes) =:= Size -> Bytes;
-        {ok, Short} -> throw({unreadable, Path, {short_read, byte_size(Short), Size}});
+        {ok, Bytes, _} when byte_size(Bytes) =:= Size -> Bytes;
+        {ok, Short, _} -> throw({unreadable, Path, {short_read, byte_size(Short), Size}});
         {error, Why} -> throw({unreadable, Path, Why})
     end.
 

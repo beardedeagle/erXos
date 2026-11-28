@@ -7,7 +7,10 @@
 %% sector, FATs, directories and data (bytes flipped, 16-bit words set to random or
 %% telling values: free, bad, end of chain, the edges of a cluster number), mounts
 %% it, walks every directory it reaches to a depth of 8 and reads every file's first
-%% 64 KiB. Whatever the volume holds, the server never raises and makes no atom,
+%% 64 KiB, and 64 KiB from a few offsets, each through the node the read before left,
+%% so the later reads resume from chain positions and answer exactly what a read
+%% through the walk's node answers. Whatever the volume holds, the server never
+%% raises and makes no atom,
 %% reads no sector outside the volume, serves no name holding a slash or a NUL, and
 %% answers only its closed set of findings; an unmutated seed reads hello.txt as the
 %% tree holds it. A mounted volume also runs the ownership check, and one it finds
@@ -242,9 +245,16 @@ tree(Fat, Dir, Depth) ->
                               case erx_fat:attr(Node) of
                                   #{kind := dir} -> tree(Fat, Node, Depth - 1);
                                   #{kind := file} ->
-                                      answer(erx_fat:read(Node, erlang:phash2(Name, 4096) + 1, ?READ, Fat)),
-                                      [{Name, answer(erx_fat:read(Node, 0, ?READ, Fat))},
-                                       {{at, Name}, answer(erx_fat:read(Node, erlang:phash2(Name, 4096) + 1, ?READ, Fat))}]
+                                      %% A read at an offset, the one after it, which
+                                      %% resumes from the first's position, one from
+                                      %% the start and the first again, each through
+                                      %% the node the read before left.
+                                      At = erlang:phash2(Name, 4096) + 1,
+                                      {_, Reading} = both(Node, Node, At, Fat),
+                                      {_, Resumed} = both(Reading, Node, At + ?READ, Fat),
+                                      {Start, Restarted} = both(Resumed, Node, 0, Fat),
+                                      {Again, _} = both(Restarted, Node, At, Fat),
+                                      [{Name, Start}, {{at, Name}, Again}]
                               end
                           end || {Name, Node} <- Entries]);
         {error, Finding} ->
@@ -259,7 +269,18 @@ served(Name) ->
         andalso not lists:any(fun(C) -> C =:= $/ orelse C < 16#20 end, Chars)
         andalso hd(Chars) =/= $\s andalso not lists:member(lists:last(Chars), " .").
 
-answer({ok, Bytes}) when byte_size(Bytes) =< ?READ -> {ok, Bytes};
+%% A read at Offset through Through, the node an earlier read left, and through Fresh,
+%% the node the walk found: the two answer alike, as a read from a chain position
+%% must, and the node the read through Through leaves goes on to the next read.
+both(Through, Fresh, Offset, Fat) ->
+    Answer = answer(erx_fat:read(Fresh, Offset, ?READ, Fat)),
+    case erx_fat:read(Through, Offset, ?READ, Fat) of
+        {ok, Bytes, Reading} when {ok, Bytes} =:= Answer -> {Answer, Reading};
+        {error, _} = Refused when Refused =:= Answer -> {Answer, Through};
+        Other -> error({positioned_read_differs, Offset, Other, Answer})
+    end.
+
+answer({ok, Bytes, _Reading}) when byte_size(Bytes) =< ?READ -> {ok, Bytes};
 answer({error, Finding}) -> finding(Finding);
 answer(Other) -> error({unknown_answer, Other}).
 

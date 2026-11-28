@@ -124,7 +124,9 @@ number answers `enfile`.
 %% The most nodes the table holds (docs/design-storage.md, "File identity and version"):
 %% an eighth of the volume's memory bound over the words one node costs at most, its
 %% entry, FAT node and key and its slots in both maps, measured flat (shares counted
-%% twice) for a file under a directory and a path past 2^59, 38 words. An eighth,
+%% twice) for a file under a directory and a path past 2^59, 38 words, and five
+%% more, 43, with the chain position a read leaves in a file's node (fat_read/4):
+%% its field and a tuple of three small integers. An eighth,
 %% since a collection counts the heap's old and new blocks at once, measured at about
 %% four times the live words, beside the batch's quarter.
 %% (erx_media_volume_write_tests checks the table full against its eighth.)
@@ -400,10 +402,10 @@ handle_info(?ERX_FS_WAIT({_Grant, Alias}, _Request), #{finished := true} = State
     Alias ! ?ERX_FS_ANSWER(Alias, {error, eio}),
     {noreply, State};
 handle_info(?ERX_FS_WAIT({_Grant, Alias}, {read, Path, Offset, Count}), State) ->
-    Answer = try {ok, Bytes} = fat_read(node(Path, State), Offset, Count, State), {ok, Bytes}
-             catch throw:{?MODULE, refused, Errno} -> {error, Errno} end,
+    {Answer, Next} = try fat_read(Path, Offset, Count, State)
+                     catch throw:{?MODULE, refused, Errno} -> {{error, Errno}, State} end,
     Alias ! ?ERX_FS_ANSWER(Alias, Answer),
-    {noreply, State};
+    {noreply, Next};
 handle_info({timeout, Timer, commit}, #{timer := Timer, finished := false} = State) ->
     effect(fun() -> committed(State#{timer := none}) end, State);
 handle_info({'DOWN', _Ref, process, Holder, _Why}, #{holders := Holders, finished := false} = State)
@@ -759,8 +761,15 @@ entry(Path, #{nodes := Nodes}) ->
 %% The node at Path: a named one or a removed file's.
 node(Path, State) -> element(2, entry(Path, State)).
 
-fat_read(Node, Offset, Count, State) ->
-    {ok, fat(erx_fat:read(Node, Offset, Count, view(State)))}.
+%% A read of the file at Path, and the table with the file's node as the read left it,
+%% holding the chain position it reached (erx_fat's module documentation, "Chain
+%% positions"); a change of the file replaces the node with one holding none.
+fat_read(Path, Offset, Count, #{nodes := Nodes} = State) ->
+    {Held, Node, Holders} = entry(Path, State),
+    case erx_fat:read(Node, Offset, Count, view(State)) of
+        {ok, Bytes, Reading} -> {{ok, Bytes}, State#{nodes := Nodes#{Path := {Held, Reading, Holders}}}};
+        {error, Why} -> refuse(errno(Why))
+    end.
 
 %% Node, as a walk or a create found it, held by Holder: under the path its place
 %% leads to, kept as the volume now reads it, or else added to the table under the

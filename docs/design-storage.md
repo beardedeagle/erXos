@@ -2488,22 +2488,57 @@ sectors that hold the bytes it answers, each stretch of them that lies in
 a row on the medium, up to the most one request carries (the window's
 `max_sectors`, at most 64 KiB), as one request, and a write reads no
 sector it covers whole. A walk along a chain reads the FAT the same way,
-a run from the sector of the first entry it needs, so the links a run
-holds cost no request. A run lives only as long as the request that reads
-it: nothing read is kept from one request to the next, so no write, the
-volume's own or one through the raw tree, leaves a later read with sectors
-the medium no longer holds, and a request holds at most one run of the FAT
-beside the bytes it answers. So a sequential read costs one request for
-each `max_sectors` of its data and a few for its chain's FAT, at any
-offset; a walk still starts at the file's first cluster, so what a
-request reads of the FAT grows with its offset, a run for each
-`max_sectors` of entries.
+from the sector of the first entry it needs as many sectors as the links
+it still follows fill when they lie in a row, at most a run, so the links
+a run holds cost no request. A run lives only as long as the request that
+reads it: no sector read is kept from one request to the next, so no
+write, the volume's own or one through the raw tree, leaves a later read
+with sectors the medium no longer holds, and a request holds at most one
+run of the FAT beside the bytes it answers.
+
+**A read resumes from its file's chain position.** What a read keeps is
+where it reached: the volume's table of nodes holds, with each file's
+node, the index and number of the last cluster a read of the file
+reached, and a read that starts at or after that cluster walks on from
+it instead of from the file's first cluster, as FreeBSD's `msdosfs`
+keeps the last cluster `pcbmap` mapped in each denode's cluster cache
+(`fc_lookup`, `fc_setcache(dep, FC_LASTMAP, ...)`,
+`sys/fs/msdosfs/msdosfs_fat.c:184-255` at `release/14.3.0`, SHA-256
+`46c4293893d2c793ebcbe9f5ff083f722244c0e0735004ac64394c44c3409e4c`). So
+a file read in order follows its chain once, and each request reads the
+FAT sector or two of its own links. The position is per file, not per
+fid: two readers of one file at different offsets each walk from the
+first cluster when the other's read moved the position past them. One
+owner keeps it right: only erx_fat's `read/4` answers a node holding a
+position, and the position holds only while the FAT links of the file's
+chain from its first cluster to that cluster are the ones the read
+followed. A change of the file's chain, a write, a cut or a growth, named
+or removed, answers the file's node through `with_contents/3` or
+`refreshed/2`, which answer it without a position, and the volume
+replaces the table's node with that one; no other change touches the
+chain, since a writable mount's ownership check found every chain
+disjoint and loop-free and a batch links only free clusters, a removed
+file's chain is released only once its node has left the table, and a
+read-only mount changes nothing. No write reaches a mounted volume from
+outside it: a writing open of the raw tree finishes the volumes it
+covers first ([design-drives.md](design-drives.md#raw-sectors)), and the
+table goes with the volume's process. The node also keeps what the loop
+check found, so that it need not run again: a check that meets the
+chain's end proves the chain holds no loop, and from then on no read
+through the node checks; until then each check follows twice as many
+links as the one before, at least the read's own bound, so it refuses
+exactly what that bound refuses, and at most one more than the file's
+clusters. A file read in order is so proved loop-free within about the
+logarithm of its clusters' reads, its checks following at most about
+twice its chain in all, and a read through a positioned node answers
+exactly what a read through a fresh node answers.
 
 A FAT image is untrusted input like any other: the boot sector, the FATs,
 the directories and the long-name chains are decoded with checked bounds,
 a cluster chain is followed at most as many steps as the volume has
-clusters, a read refuses a chain that meets a cluster twice by its last
-cluster (erx_fat's module documentation, "Reads"), so a loop ends with
+clusters, counted from its first cluster even when a read resumes from a
+chain position, a read refuses a chain that meets a cluster twice by its
+last cluster (erx_fat's module documentation, "Reads"), so a loop ends with
 `{error, eio}` and never answers a loop's clusters, and the decoders have a fuzz
 target on the host's stock OTP. fsimg, the FAT server's oracle, creates
 FAT images for the server to read and checks every image the server

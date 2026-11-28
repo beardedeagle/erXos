@@ -39,16 +39,31 @@ byte of the volume is untrusted input.
   needs, at most as many as the volume has clusters, each link a cluster of the
   data area, and only the clusters the read answers are kept, so what a read holds
   does not grow with its file. The FAT is read in runs from the sector of the
-  first entry a walk needs, so the links a run holds cost no read, and the data as
-  runs of the sectors that hold the bytes asked for, each stretch of them that lies
-  in a row one read. Nothing read is kept past the call that read it. A
-  link out of the data area, an end of chain before the clusters needed and a read
-  past more links than the volume has clusters are `does_not_read`, and so is a
-  walk that meets a cluster twice by the read's last cluster: the walk goes on
-  from that cluster as many links as it took to reach it, or to the chain's end,
-  and meeting it again refuses the read, since any loop the read reached holds
-  that cluster and is no longer than that. A read answers at most the bytes the
-  directory entry's size gives.
+  first entry a walk needs, as many sectors as the links it still follows fill
+  when they lie in a row, at most a run, so the links a run holds cost no read, and
+  the data as runs of the sectors that hold the bytes asked for, each stretch of
+  them that lies in a row one read. Nothing read is kept past the call that read
+  it. A link out of the data area, an end of chain before the clusters needed and
+  a read past more links than the volume has clusters are `does_not_read`, and so
+  is a walk that meets a cluster twice by the read's last cluster: the walk goes on
+  from that cluster as many links as it took to reach it from the first cluster,
+  or to the chain's end, and meeting it again refuses the read, since any loop the
+  read reached holds that cluster and is no longer than that. A read answers at
+  most the bytes the directory entry's size gives.
+* **Chain positions.** read/4 answers the file's node with the position the read
+  reached, its last cluster's index and number, and a later read through that node
+  whose first cluster is not before it walks on from there, so a file read in
+  order follows its chain once. The node also carries what the loop check found:
+  once a check meets the chain's end, the chain holds no loop and no read through
+  the node checks again; until then each check looks twice as far as the one
+  before, at least as far as its own read needs and so refusing exactly what it
+  refuses. A read through a positioned node answers exactly what one through the
+  node a walk finds answers. Only read/4 answers a node holding a position, and the
+  position holds while the FAT links of the file's chain do: a change of a file's
+  chain answers its node through with_contents/3 or refreshed/2, which drop it; a
+  writable mount's check found every chain disjoint and a batch links only free
+  clusters, so no other file's change touches it; and a read-only mount changes
+  nothing.
 * **The ownership check.** check/3 runs before a writable mount writes anything:
   two passes over the FAT the server reads, each in runs of as many sectors as the
   function it is handed reads at once, and a walk of every directory, which
@@ -153,14 +168,22 @@ function raises propagates.
 %% A file or directory: which it is, its key (root; a directory by its first
 %% cluster, so two entries naming one directory name one key; a file by where its
 %% entry lies, {file, ParentKey, Index}); its first cluster (0 for an empty file),
-%% its size and its modification time.
+%% its size and its modification time; and for a file, where along its chain the
+%% last read through the node reached, or none ("Reads").
 -type key() :: root | {dir, pos_integer()} | {file, root | {dir, pos_integer()}, non_neg_integer()}.
 -record(fat_node, {key :: key(),
                    kind :: dir | file,
                    first :: non_neg_integer() | root,
                    size :: non_neg_integer(),
                    mtime :: non_neg_integer(),
-                   read_only :: boolean()}).
+                   read_only :: boolean(),
+                   chain = none :: none | position()}).
+
+%% A file's chain position, {Index, Cluster, Looked}: the chain's Index-th cluster,
+%% counted from 0, is Cluster, the last cluster a read reached; Looked is `ends` once
+%% a loop check met the chain's end, so the chain holds no loop, and otherwise how
+%% many links past its mark the last check followed, which the next one doubles.
+-type position() :: {non_neg_integer(), pos_integer(), ends | non_neg_integer()}.
 
 -opaque fat() :: #fat{}.
 -opaque fat_node() :: #fat_node{}.
@@ -302,27 +325,38 @@ list(#fat_node{kind = dir} = Dir, Fat) ->
 list(#fat_node{kind = file}, _Fat) ->
     {error, not_dir}.
 
--doc "At most Count bytes of file File from Offset, none past its size.".
+-doc """
+At most Count bytes of file File from Offset, none past its size, and File holding
+the chain position the read reached, from which a later read of the file through it
+resumes ("Reads"). Only read/4 answers a node holding a position: every other
+function that answers a node answers it with none, so no change of a file's chain
+leaves its node one.
+""".
 -spec read(fat_node(), non_neg_integer(), non_neg_integer(), fat()) ->
-          {ok, binary()} | {error, is_dir | finding()}.
+          {ok, binary(), fat_node()} | {error, is_dir | finding()}.
 read(#fat_node{kind = dir}, _Offset, _Count, _Fat) ->
     {error, is_dir};
-read(#fat_node{size = Size}, Offset, Count, _Fat) when Offset >= Size; Count =:= 0 ->
-    {ok, <<>>};
-read(#fat_node{first = First, size = Size}, Offset, Count, Fat = #fat{per_cluster = PerCluster}) ->
-    guarded(fun() ->
-                    Bytes = PerCluster * ?SECTOR,
-                    End = min(Size, Offset + Count),
-                    Skip = Offset div Bytes,
-                    Chain = clusters(Fat, First, Skip, (End - 1) div Bytes + 1 - Skip),
-                    %% Only the sectors that hold the bytes asked for, from the chain's
-                    %% From-th sector to its To-th.
-                    From = (Offset - Skip * Bytes) div ?SECTOR,
-                    To = (End - Skip * Bytes - 1) div ?SECTOR,
-                    Data = iolist_to_binary([run(Fat#fat.read, Start, Sectors)
-                                             || {Start, Sectors} <- data_runs(Fat, Chain, From, To)]),
-                    binary:copy(binary:part(Data, (Offset - Skip * Bytes) rem ?SECTOR, End - Offset))
-            end).
+read(#fat_node{size = Size} = File, Offset, Count, _Fat) when Offset >= Size; Count =:= 0 ->
+    {ok, <<>>, File};
+read(#fat_node{first = First, size = Size, chain = At} = File, Offset, Count, Fat = #fat{per_cluster = PerCluster}) ->
+    Read = fun() ->
+                   Bytes = PerCluster * ?SECTOR,
+                   End = min(Size, Offset + Count),
+                   Skip = Offset div Bytes,
+                   {Chain, Reached} = clusters(Fat, First, At, {Skip, (End - 1) div Bytes}, (Size - 1) div Bytes),
+                   %% Only the sectors that hold the bytes asked for, from the chain's
+                   %% From-th sector to its To-th.
+                   From = (Offset - Skip * Bytes) div ?SECTOR,
+                   To = (End - Skip * Bytes - 1) div ?SECTOR,
+                   Data = iolist_to_binary([run(Fat#fat.read, Start, Sectors)
+                                            || {Start, Sectors} <- data_runs(Fat, Chain, From, To)]),
+                   {binary:copy(binary:part(Data, (Offset - Skip * Bytes) rem ?SECTOR, End - Offset)),
+                    File#fat_node{chain = Reached}}
+           end,
+    case guarded(Read) of
+        {ok, {Answer, Reading}} -> {ok, Answer, Reading};
+        {error, Finding} -> {error, Finding}
+    end.
 
 %% The From-th to the To-th sectors of the clusters of Chain, counted from the first
 %% cluster's first sector, as runs {Start, Count} of contiguous sectors of at most
@@ -353,7 +387,7 @@ first(#fat_node{first = First}) -> First.
 
 -doc "File File with first cluster First and size Size, as a removed file is kept by its server.".
 -spec with_contents(fat_node(), non_neg_integer(), non_neg_integer()) -> fat_node().
-with_contents(#fat_node{kind = file} = File, First, Size) -> File#fat_node{first = First, size = Size}.
+with_contents(#fat_node{kind = file} = File, First, Size) -> File#fat_node{first = First, size = Size, chain = none}.
 
 -doc """
 File File modified at Mtime (UNIX seconds, as an entry holds it) and read-only
@@ -361,7 +395,7 @@ exactly when ReadOnly, as a removed file is kept by its server.
 """.
 -spec with_attributes(fat_node(), non_neg_integer(), boolean()) -> fat_node().
 with_attributes(#fat_node{kind = file} = File, Mtime, ReadOnly) ->
-    File#fat_node{mtime = Mtime, read_only = ReadOnly}.
+    File#fat_node{mtime = Mtime, read_only = ReadOnly, chain = none}.
 
 -doc """
 The node a file's or directory's short entry Short names as entry Index of directory
@@ -395,7 +429,7 @@ refreshed(#fat_node{key = {file, Parent, Index}} = File, Fat) ->
                             erx_fat_entry:kind(Short) =:= file orelse fail(does_not_read),
                             File#fat_node{first = erx_fat_entry:first(Short, Fat#fat.type),
                                           size = maps:get(size, Short), mtime = erx_fat_entry:mtime(Short),
-                                          read_only = erx_fat_entry:read_only(Short)};
+                                          read_only = erx_fat_entry:read_only(Short), chain = none};
                         _ -> fail(does_not_read)
                     end
             end).
@@ -555,58 +589,114 @@ link_of(#fat{type = Type, clusters = Clusters}, Entry) ->
 mask(16) -> 16#ffff;
 mask(32) -> 16#0fffffff.
 
-%% The Count clusters of the chain from First that follow its first Skip, first to
-%% last. A chain that ends before them, that they would take past as many links as
-%% the volume has clusters, or that meets a cluster twice by the last of them
-%% (unlooped/5), is does_not_read. The skipped clusters are followed, not kept, and
-%% the FAT is read a run at a time (cached_entry/3).
-clusters(#fat{clusters = Clusters}, _First, Skip, Count) when Skip + Count > Clusters ->
+%% The clusters of the chain from First from its Skip-th to its Last-th, counted from
+%% 0, first to last, and the position the walk reached, the Last-th; FileLast is the
+%% last cluster the file's size takes. The walk resumes from At, the position an
+%% earlier read through the same chain reached, when Skip is not before it, since
+%% that read followed every link up to it; otherwise it starts at First. Last at or
+%% past as many clusters as the volume has, a chain that ends before Last, and one
+%% the loop check refuses (unlooped/4) are does_not_read. The skipped clusters are
+%% followed, not kept, and the FAT is read a run at a time (cached_entry/4), each
+%% run for the links the walk and its check still follow.
+clusters(#fat{clusters = Clusters}, _First, _At, {_Skip, Last}, _FileLast) when Last >= Clusters ->
     fail(does_not_read);
-clusters(Fat, First, Skip, Count) ->
-    kept(Fat, data_cluster(Fat#fat.clusters, First), 0, Skip, Skip + Count - 1, none, []).
+clusters(Fat, First, At, {Skip, Last}, FileLast) ->
+    {Index, Cluster, Looked} = case At of
+                                   {Reached, _, _} when Reached =< Skip -> At;
+                                   {_, _, Checked} -> {0, data_cluster(Fat#fat.clusters, First), Checked};
+                                   none -> {0, data_cluster(Fat#fat.clusters, First), 0}
+                               end,
+    Check = check(Fat, Last, Looked, FileLast),
+    {Kept, Mark, Cache} = kept(Fat, Cluster, Index, Skip, {Last, checked_entries(Check)}, none, []),
+    {Kept, {Last, Mark, unlooped(Fat, Mark, Check, Cache)}}.
 
 %% Cluster, the Index-th of the chain counted from 0, and the clusters after it to the
-%% Last-th, each kept from the Skip-th on; Got holds those kept before Cluster, last
-%% first, and Cache the run of the FAT read last (cached_link/3).
-kept(Fat, Cluster, Last, _Skip, Last, Cache, Got) ->
-    unlooped(Fat, Cluster, Cluster, Last, Cache),
-    lists:reverse([Cluster | Got]);
-kept(Fat, Cluster, Index, Skip, Last, Cache, Got) ->
-    case cached_link(Fat, Cluster, Cache) of
+%% Last-th, each kept from the Skip-th on: the clusters kept, the Last-th, Mark, and
+%% the run of the FAT read last. Got holds those kept before Cluster, last first, and
+%% Cache the run read last (cached_link/4), read for the links still to follow and
+%% the Extra entries the check reads next.
+kept(_Fat, Cluster, Last, _Skip, {Last, _Extra}, Cache, Got) ->
+    {lists:reverse([Cluster | Got]), Cluster, Cache};
+kept(Fat, Cluster, Index, Skip, {Last, Extra} = Bounds, Cache, Got) ->
+    case cached_link(Fat, Cluster, Last - Index + Extra, Cache) of
         {end_of_chain, _} -> fail(does_not_read);
-        {Next, Cache1} when Index >= Skip -> kept(Fat, Next, Index + 1, Skip, Last, Cache1, [Cluster | Got]);
-        {Next, Cache1} -> kept(Fat, Next, Index + 1, Skip, Last, Cache1, Got)
+        {Next, Cache1} when Index >= Skip -> kept(Fat, Next, Index + 1, Skip, Bounds, Cache1, [Cluster | Got]);
+        {Next, Cache1} -> kept(Fat, Next, Index + 1, Skip, Bounds, Cache1, Got)
     end.
 
-%% Refuses a walk to the Last-th cluster of a chain, Mark, that met a cluster twice.
-%% When the i-th and the j-th clusters are one, i < j =< Last, the chain from the i-th
-%% on repeats every j - i links, at most Last, and Mark lies in that loop, so it comes
-%% round again within Last links: the walk follows Left = Last links on from Mark, and
-%% stops early, accepted, at a link out of the data area, an end of chain among them,
-%% since every link of a loop is a data cluster. Holding one cluster, it refuses every
-%% loop the read reaches for at most as many links again as the read followed.
-unlooped(_Fat, _Mark, _Cluster, 0, _Cache) ->
-    ok;
-unlooped(Fat = #fat{type = Type, clusters = Clusters}, Mark, Cluster, Left, Cache) ->
-    {Entry, Cache1} = cached_entry(Fat, Cluster, Cache),
+%% The loop check of a walk to the Last-th cluster of a chain, Mark, which refuses
+%% the walk when the chain met a cluster twice by Mark. When the i-th and the j-th
+%% clusters are one, i < j =< Last, the chain from the i-th on repeats every j - i
+%% links, at most Last, and Mark lies in that loop, so it comes round again within
+%% Last links: the check follows Last links on from Mark, and stops early, accepted,
+%% at a link out of the data area, an end of chain among them, since every link of a
+%% loop is a data cluster. Holding one cluster, it refuses every loop the read
+%% reaches. A walk that resumed from a position owes the same check, since the bound
+%% counts the links from the chain's first cluster to Mark, Last, not those the walk
+%% followed.
+%%
+%% Looked is what the check of the read before found on the same chain. `ends`: it
+%% met a link out of the data area, so the chain ends and holds no loop, and nothing
+%% is followed. Otherwise the links it followed, which this check doubles, at least
+%% to Last, so it refuses exactly what a check of Last links refuses, and at most to
+%% one more than the file has clusters, FileLast + 1, past the end of a chain its size
+%% takes from any Mark, or than the volume has; the links past the Last-th only look
+%% for the chain's end. So a file read in order is found loop-free within about the
+%% logarithm of its clusters' reads, and the checks follow at most about twice its
+%% chain in all. check/4 answers `ends` or {Last, Budget, Ahead}: the links to follow,
+%% and Ahead, the links from Mark to the end of a chain the file's size takes.
+check(_Fat, _Last, ends, _FileLast) ->
+    ends;
+check(#fat{clusters = Clusters}, Last, Looked, FileLast) ->
+    {Last, min(min(Clusters, FileLast + 1), max(Last, 2 * Looked)), FileLast - Last + 1}.
+
+%% The entries the check reads first, from Mark's on: those to the end of a chain the
+%% file's size takes, within its budget.
+checked_entries(ends) -> 0;
+checked_entries({_Last, Budget, Ahead}) -> min(Budget, Ahead).
+
+%% The check: `ends`, or the links it followed.
+unlooped(_Fat, _Mark, ends, _Cache) ->
+    ends;
+unlooped(Fat, Mark, Bounds, Cache) ->
+    looked(Fat, Mark, Mark, 1, Bounds, Cache).
+
+%% Cluster, Step links on from Mark, followed on to Budget links. Its FAT is read for
+%% the links to the end of a chain the file's size takes, Ahead links on from Mark,
+%% and past it for the rest of the budget, so the check of a read near a file's end
+%% reads no run past the chain's last entry.
+looked(_Fat, _Mark, _Cluster, Step, {_Last, Budget, _Ahead}, _Cache) when Step > Budget ->
+    Budget;
+looked(Fat = #fat{type = Type, clusters = Clusters}, Mark, Cluster, Step, {Last, Budget, Ahead} = Bounds, Cache) ->
+    Need = case Step =< Ahead of
+               true -> min(Budget, Ahead) - Step + 1;
+               false -> Budget - Step + 1
+           end,
+    {Entry, Cache1} = cached_entry(Fat, Cluster, Need, Cache),
     Next = Entry band mask(Type),
     case data_area(Clusters, Next) of
-        false -> ok;
-        true when Next =:= Mark -> fail(does_not_read);
-        true -> unlooped(Fat, Mark, Next, Left - 1, Cache1)
+        false -> ends;
+        true when Next =:= Mark, Step =< Last -> fail(does_not_read);
+        true when Next =:= Mark -> Budget;
+        true -> looked(Fat, Mark, Next, Step + 1, Bounds, Cache1)
     end.
 
 %% Cluster's link, end of chain or the next cluster of the data area (link_of/2), and the
-%% run of the FAT it lies in (cached_entry/3).
-cached_link(Fat, Cluster, Cache) ->
-    {Entry, Cache1} = cached_entry(Fat, Cluster, Cache),
+%% run of the FAT it lies in (cached_entry/4), read for the Need links still to follow.
+cached_link(Fat, Cluster, Need, Cache) ->
+    {Entry, Cache1} = cached_entry(Fat, Cluster, Need, Cache),
     {link_of(Fat, Entry), Cache1}.
 
 %% Cluster's entry, and the run of FAT sectors it lies in, kept for the next entry
-%% (erx_fat_alloc:run_entry/4); the run lives only as long as the walk.
+%% (erx_fat_alloc:run_entry/4); the run lives only as long as the walk. A miss reads
+%% the sectors the Need entries from Cluster's on fill when they lie in a row, as a
+%% file's chain mostly does, at most a run: a walk that follows sixteen links reads
+%% one sector or two, not a run.
 cached_entry(#fat{read = Read, type = Type, fat_start = FatStart, fat_sectors = FatSectors, run_max = Max},
-             Cluster, Cache) ->
-    case erx_fat_alloc:run_entry(Read, {Type, FatStart, FatSectors, Max}, Cluster, Cache) of
+             Cluster, Need, Cache) ->
+    {_Index, Offset} = erx_fat_alloc:entry_place(Type, Cluster),
+    Sectors = (Offset + Need * (Type div 8) + ?SECTOR - 1) div ?SECTOR,
+    case erx_fat_alloc:run_entry(Read, {Type, FatStart, FatSectors, min(Max, Sectors)}, Cluster, Cache) of
         {ok, Entry, Cache1} -> {Entry, Cache1};
         {error, read_failed} -> fail(read_failed)
     end.
@@ -829,11 +919,11 @@ chain_fold(Fat = #fat{per_cluster = PerCluster, clusters = Clusters}, First, Fun
     links_fold(Fat, data_cluster(Clusters, First), 1, Max, Fun, Acc, none).
 
 %% Cluster, the Taken-th of a chain of at most Max, folded, then the rest of the chain,
-%% its FAT read a run at a time through Cache (cached_entry/3).
+%% its FAT read a run at a time through Cache (cached_entry/4).
 links_fold(Fat = #fat{per_cluster = PerCluster}, Cluster, Taken, Max, Fun, Acc, Cache) ->
     Entries = PerCluster * ?ENTRIES_PER_SECTOR,
     Folded = region_fold(cluster_start(Fat, Cluster), Entries, Fun, Acc),
-    case cached_link(Fat, Cluster, Cache) of
+    case cached_link(Fat, Cluster, Max - Taken + 1, Cache) of
         {end_of_chain, _} -> {Folded, Taken * Entries};
         {_Next, _} when Taken =:= Max -> fail(does_not_read);
         {Next, Cache1} -> links_fold(Fat, Next, Taken + 1, Max, Fun, Folded, Cache1)

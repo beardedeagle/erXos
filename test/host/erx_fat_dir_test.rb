@@ -29,6 +29,14 @@ class ErxFatDirTest < Minitest::Test
 
   # Each fault replaces one passage of a module; the case named in caught_by must fail.
   FAULTS = [
+    Fault.new(name: "a removed file's cut or growth keeps a read's chain position", file: FAT,
+              from: 'File#fat_node{first = First, size = Size, chain = none}',
+              to: 'File#fat_node{first = First, size = Size}',
+              caught_by: 'a_change_drops_a_reads_chain_position_test_'),
+    Fault.new(name: "a named file's refreshed node keeps a read's chain position", file: FAT,
+              from: 'read_only = erx_fat_entry:read_only(Short), chain = none};',
+              to: 'read_only = erx_fat_entry:read_only(Short)};',
+              caught_by: 'a_change_drops_a_reads_chain_position_test_'),
     Fault.new(name: "a name's entries written in linking", file: DIR,
               from: 'set_entry(Acc, publication, slot(Sectors, Index), Bytes)',
               to: 'set_entry(Acc, linking, slot(Sectors, Index), Bytes)', caught_by: 'volumes_test_'),

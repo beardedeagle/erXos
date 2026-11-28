@@ -131,7 +131,7 @@ named(Fat, Path, Node, Seen) ->
                                   end];
         #{kind := file, size := Size} ->
             Hash = case erx_fat:read(Node, 0, Size, Fat) of
-                       {ok, Bytes} -> erlang:md5(Bytes);
+                       {ok, Bytes, _} -> erlang:md5(Bytes);
                        {error, Why} -> Why
                    end,
             [{Path, erx_fat:first(Node), Hash}]

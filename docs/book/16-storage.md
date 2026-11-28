@@ -584,7 +584,10 @@ The design adds the **FAT server**, `erx_fat`, which serves one FAT
 volume of a drive as files ([design-storage.md, Removable media:
 FAT](../design-storage.md#removable-media-fat)). It reads and writes
 FAT16 and FAT32 with long names, refuses FAT12 by name, matches names without regard to case as Windows does, and
-reports files as mode `0644`, since FAT has no owners. FAT keeps no
+reports files as mode `0644`, since FAT has no owners. A read resumes
+from where the file's last read reached along its cluster chain, so a
+file read in order follows its chain once, while the loop check still
+counts every link from the chain's first cluster. FAT keeps no
 journal, so the server commits changes in batches whose steps it orders
 with flushes, each step sent as runs of contiguous sectors as long as
 one request carries, as its reads are, each reference written after what it refers to, and a
