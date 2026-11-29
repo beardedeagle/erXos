@@ -194,9 +194,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   and no littlefs: every `fsync` a checkpoint, and a volume another writer left with a
   roll-forward chain refused at mount; erXos's `fsync` records and the replay of chains follow
   0.2 ([plan.md](plan.md#m13-erxoss-f2fs)). The switch itself is designed in
-  [design-f2fs.md](design-f2fs.md#replacing-littlefs): `erx_storage_data` in `erx_lfs_sup`'s place, owning the
-  partition's trees, subtree rule and mount step; `erx_f2fs` taking a root path and subtree rules in its grant's
-  arguments; the deletions and the tests listed there.
+  [design-f2fs.md](design-f2fs.md#replacing-littlefs); `erx_storage_data` already owns the partition's trees
+  and subtree rules, and `erx_f2fs` takes a root path and subtree rules in its grant's arguments, so what remains
+  is `erx_storage_data` starting `erx_f2fs_volume` in `erx_lfs`'s place with the first boot's mount step, the
+  deletions and the tests listed there.
 * [Medium] production image, `tools/lib/erx/production_image.rb`: OTP's and musl's archives are attributed whole, though `libz`, `libzstd`, `libepcre` and `libryu` carry their own licenses. `libbeam.a`'s littlefs objects (and, in the BeamAsm flavour, asmjit's) are the one exception, by a hand-written case in `emulator_license` (`EMULATOR_ARCHIVE`) that nothing checks against the build: moving `lfs.o` out of `OS_OBJS` drops or misplaces littlefs's notice and its stopgap status silently. Replace the case with one table of the imports each archive holds, take each import's grant and notice from `config/provenance/import-notices.json`, and check the archive's members at pack time, as `CoreArchive::Built.objects` does for the boot cores.
 * [Low] production image, `ProductionImage#catalog`: the build record lists Fiasco's QEMU virt
   bootstrap even when the image's first stage is the board's (`Fiasco#first_stage_path`), and a build
@@ -225,6 +226,19 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Medium] F2FS grants, one state shape (`erlang/apps/erx_f2fs/src/erx_f2fs.erl`, `volume/1`):
+  a grant of `erx_f2fs` holds `{Volume, Root}`, but a bare volume pid is still taken as the
+  volume's root, only because `test/erlang/erx_f2fs_volume_tests.erl` and
+  `erx_f2fs_model_tests.erl` pass the pid at about 320 call sites. Once the open F2FS test
+  branches land, make the tests build `{Pid, <<"/">>}` through one helper and drop the
+  pid form.
+* [Medium] Data partition, where a home is made (`erlang/apps/erx_storage/src/erx_storage_data.erl`,
+  `home/3`): the home rule makes the home's directories when `erx_fs_grants` asks it for the
+  path, in the grants supervisor's process, before the grant starts, and its forgets rely on
+  that process holding no node of the volume. design-files.md ("Creation") has the grant's own
+  start make the home. Move the making into the grant's start (a mark in the rooted
+  arguments that `root/1` makes the root when absent), so the grant's process owns the holds
+  and a failure is the start's own diagnostic.
 * [High] storage, a FAT volume can pass its memory bound (`erx_media_volume`, `erx_fat_dir`, `erx_fat_alloc`, `erx_media_medium:spawn_options/0`): under `fullsweep_after 0` ERTS counts up to 4(1+phi), about 10.5, times a process's live heap words against `max_heap_size` (`otp/erts/emulator/beam/erl_gc.c` 1875-1905 and 2078-2093), not the factor of four the table's and the batch's shares assume, and a write past a gap, a release of a long chain and a change on a fragmented volume each hold more sectors than the batch bound counts. With the table full, a full batch and a 64 KiB read, the derived peak is about 2.48 MB against the 2 MiB bound, so the volume is killed and acknowledged but unsynced changes are lost; nothing on the medium is corrupted. A derivation of the shares from ERTS's rules is on branch `fat-read-runs` (batch 76 sectors, table 142 nodes at 2 MiB, about 27 commits a MiB), but no a-priori count of one change fits the batch's share on a fragmented volume; the next step is a design that bounds what a plan holds by construction (a change split by the sectors it holds, zeroed clusters as zero runs), and the choice of `media_volume_bytes`, which needs the media domain's own memory measured. One reproduction: `the_table_holds_what_its_memory_share_holds_test_` with each round of `fill/3` reading its file back through the waiting-request path before the remove reaches `max_heap_size` ("maximum heap size reached" in the log), with chain positions in the nodes or without, and every call after answers `eio`.
 * [Medium] storage, the crash-states runs never free or allocate a FAT chain across a FAT sector (`test/fixtures/fat_volumes.rb`, `test/erlang/erx_crash_workloads.erl`): [design-crash-states.md](design-crash-states.md) names a second file set whose file's chain crosses a FAT sector of each image and ends at a sector's last entry, removed, truncated to one cluster and extended under `seq-1`, with its two seeded faults; it is not built, and the file set's chains are ten clusters at most. The release rounds and the crossing links of [design-storage.md](design-storage.md#removable-media-fat) ("Each FAT sector stands alone within its step") are checked meanwhile by `erx_fat_alloc_tests:a_release_cut_anywhere_passes_the_ownership_check_test_`, which lays every subset of each release step's FAT sector writes over fsimg's images and runs `erx_fat:check/1`, and by `batches_keep_every_chain_whole_at_every_cut_test_`, which runs the same check of every subset of each release step over the first FAT of its random batches.
 * [Low] storage, `erx_media_tree_tests:a_removed_stick_answers_eio_test` is flaky: once in three runs of `test/host/erx_media_volume_test.rb` on the host, the last `getattr` on the volume root after the proxy is killed answered `ok` instead of `eio` (line 313), likely a race with the volume ending; make the case wait for the volume's end or have the tree answer from the volume's state.
@@ -459,7 +473,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   is a temporary child of the grants supervisor, so one that ends alone, at its heap bound for
   instance, leaves the system shell's `/svc/machine` or `/svc/start` answering `eio` until the grants
   supervisor itself restarts, where docs/design-system.md ("A session's request", Failure)
-  has it started again and remounted, as `erx_devfs` and `erx_lfs_sup` keep theirs. Each
+  has it started again and remounted, as `erx_devfs` and `erx_storage_data` keep theirs. Each
   service also repeats the four serving steps (start the grants, `erx_facet:serve/2`, the own
   grant, `erx_ns:mount_own/2`). One function that serves a system domain's files service under
   a supervisor of its own, the grants beside a permanent own-grant child that mounts itself,
@@ -705,7 +719,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   keys are read only until the first boot imports them.
 
 * [Medium] Storage domain, littlefs's and the block driver's failures end the whole domain
-  (`erx_lfs.erl`, `erx_lfs_sup.erl`, `erx_storage_sup.erl`, `erx_blk_sup.erl`): any end of
+  (`erx_lfs.erl`, `erx_storage_data.erl`, `erx_storage_sup.erl`, `erx_blk_sup.erl`): any end of
   littlefs's owner, worker or `/data` grant, and any end of the block driver's device or
   partition process, a malformed completion (a broken queue) included, ends the storage
   domain, the block driver and every window it serves with it, and after `restarts 5`

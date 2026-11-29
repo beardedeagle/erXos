@@ -44,11 +44,11 @@ malformed_words_fail_the_start_test() ->
 littlefs_mints_only_the_declared_trees_test() ->
     Files = ?ERX_SERVICE_FILES,
     ?assertEqual([data, packages, home],
-                 erx_lfs_sup:minted([{<<"data">>, Files}, {<<"home">>, Files}, {<<"packages">>, Files},
+                 erx_storage_data:minted([{<<"data">>, Files}, {<<"home">>, Files}, {<<"packages">>, Files},
                                      {<<"storage_ctl">>, ?ERX_SERVICE_DRIVER_CONTROL}])),
-    ?assertEqual([data, packages], erx_lfs_sup:minted([{<<"data">>, Files}, {<<"packages">>, Files}])),
-    ?assertEqual([data], erx_lfs_sup:minted([{<<"data">>, Files}, {<<"home">>, ?ERX_SERVICE_DRIVER_CONTROL}])),
-    ?assertEqual([], erx_lfs_sup:minted([])).
+    ?assertEqual([data, packages], erx_storage_data:minted([{<<"data">>, Files}, {<<"packages">>, Files}])),
+    ?assertEqual([data], erx_storage_data:minted([{<<"data">>, Files}, {<<"home">>, ?ERX_SERVICE_DRIVER_CONTROL}])),
+    ?assertEqual([], erx_storage_data:minted([])).
 
 %% A storage row that declares data and packages but not home: the ready report of the
 %% mints littlefs starts for that declaration is accepted whole, where one that also
@@ -56,7 +56,7 @@ littlefs_mints_only_the_declared_trees_test() ->
 %% whole as oversized, its data and packages mints with it.
 a_storage_row_lacking_home_keeps_its_other_providers_test() ->
     Declaration = [{<<"data">>, ?ERX_SERVICE_FILES}, {<<"packages">>, ?ERX_SERVICE_FILES}],
-    Mints = maps:from_list([{Tree, mint(5)} || Tree <- erx_lfs_sup:minted(Declaration)]),
+    Mints = maps:from_list([{Tree, mint(5)} || Tree <- erx_storage_data:minted(Declaration)]),
     ?assertEqual([], refusals([data, packages], Mints)),
     ?assertMatch([{refused, oversized, _}], refusals([data, packages], Mints#{home => mint(5)})).
 
@@ -68,13 +68,13 @@ a_storage_row_lacking_home_keeps_its_other_providers_test() ->
 a_state_tree_is_minted_only_where_declared_test() ->
     Files = ?ERX_SERVICE_FILES,
     Base = [{<<"data">>, Files}, {<<"packages">>, Files}],
-    ?assertEqual([data, packages, bt_state], erx_lfs_sup:minted(Base ++ [{<<"bt_state">>, Files}])),
-    ?assertEqual([data, packages, ssh_state], erx_lfs_sup:minted([{<<"ssh_state">>, Files} | Base])),
-    ?assertEqual([data, packages], erx_lfs_sup:minted(Base)),
-    ?assertEqual([data], erx_lfs_sup:minted([{<<"data">>, Files}, {<<"bt_state">>, ?ERX_SERVICE_DRIVER_CONTROL}])),
-    Declared = maps:from_list([{Tree, mint(5)} || Tree <- erx_lfs_sup:minted(Base ++ [{<<"bt_state">>, Files}])]),
+    ?assertEqual([data, packages, bt_state], erx_storage_data:minted(Base ++ [{<<"bt_state">>, Files}])),
+    ?assertEqual([data, packages, ssh_state], erx_storage_data:minted([{<<"ssh_state">>, Files} | Base])),
+    ?assertEqual([data, packages], erx_storage_data:minted(Base)),
+    ?assertEqual([data], erx_storage_data:minted([{<<"data">>, Files}, {<<"bt_state">>, ?ERX_SERVICE_DRIVER_CONTROL}])),
+    Declared = maps:from_list([{Tree, mint(5)} || Tree <- erx_storage_data:minted(Base ++ [{<<"bt_state">>, Files}])]),
     ?assertEqual([], refusals([data, packages, bt_state], Declared)),
-    Undeclared = maps:from_list([{Tree, mint(5)} || Tree <- erx_lfs_sup:minted(Base)]),
+    Undeclared = maps:from_list([{Tree, mint(5)} || Tree <- erx_storage_data:minted(Base)]),
     ?assertEqual([], refusals([data, packages], Undeclared)),
     ?assertMatch([{refused, oversized, _}], refusals([data, packages], Undeclared#{bt_state => mint(5)})).
 

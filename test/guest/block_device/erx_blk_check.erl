@@ -535,7 +535,7 @@ lfs_write_here() ->
         _Failed -> line("lfs write failed", [])
     end.
 
-%% Kills the volume's worker, the one process erx_lfs links to besides its parent, erx_lfs_sup,
+%% Kills the volume's worker, the one process erx_lfs links to besides its parent, erx_storage_data,
 %% KILL_DELAY_MS after its line. The worker is sensitive, so its initial call does not show.
 -spec lfs_kill_here() -> ok.
 lfs_kill_here() ->

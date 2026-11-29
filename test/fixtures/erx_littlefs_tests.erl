@@ -13,8 +13,7 @@
          worker_end_ends_the_owner/0, window_end_ends_the_owner/0,
          mount_failure_ends_the_owner/0, corrupt_volume_never_formats/0, blank_blocks_do_not_mount/0,
          deadline_ends_a_request/0, refuses_bad_arguments/0, fsync_flushes_the_window/0,
-         failed_flush_fails_the_fsync/0, a_tree_reaches_only_its_own/0,
-         a_home_reaches_only_its_own/0, a_state_tree_reaches_only_its_own/0, a_grant_without_its_root_is_not_started/0]).
+         failed_flush_fails_the_fsync/0]).
 
 -include("generated/erx_abi.hrl").
 
@@ -31,13 +30,14 @@ main() ->
              worker_end_ends_the_owner, window_end_ends_the_owner,
              mount_failure_ends_the_owner, corrupt_volume_never_formats, blank_blocks_do_not_mount,
              deadline_ends_a_request, refuses_bad_arguments, fsync_flushes_the_window,
-             failed_flush_fails_the_fsync, a_tree_reaches_only_its_own, a_home_reaches_only_its_own, a_state_tree_reaches_only_its_own,
-             a_grant_without_its_root_is_not_started],
-    Results = [run(Case) || Case <- Cases],
+             failed_flush_fails_the_fsync],
+    Results = [run(Case, fun() -> ?MODULE:Case() end) || Case <- Cases] ++
+              [run(Case, fun() -> erx_storage_data_tests:run(Case, fun() -> layout_volume(Case) end) end)
+               || Case <- erx_storage_data_tests:cases()],
     erlang:halt(case lists:all(fun(R) -> R end, Results) of true -> 0; false -> 1 end).
 
-run(Case) ->
-    try ?MODULE:Case() of
+run(Case, Run) ->
+    try Run() of
         ok -> io:format("ok ~s~n", [Case]), true
     catch
         Class:Reason:Stack ->
@@ -107,13 +107,20 @@ start_volume(Disk, Name) ->
     Window = start_window(Disk),
     {ok, Owner} = erx_lfs:start_link({window, Window}, Name),
     unlink(Owner),
-    {ok, Fs} = erx_lfs:init({Name, data}),
+    {ok, Fs} = erx_lfs:init({Name, <<"/">>, #{}}),
     {Window, Owner, Fs}.
 
 stop_volume({Window, Owner, _}) ->
     exit(Owner, kill),
     exit(Window, kill),
     ok.
+
+%% A fresh volume for a case of the partition's layout (erx_storage_data_tests), under a
+%% name of the case's own, so no case's owner meets the name of one that is ending.
+layout_volume(Case) ->
+    Name = list_to_atom("lfs_" ++ atom_to_list(Case)),
+    Volume = start_volume(fresh_disk(), Name),
+    {erx_lfs, Name, fun() -> stop_volume(Volume) end}.
 
 %% ---------------------------------------------------------------------------
 %% Cases
@@ -215,140 +222,6 @@ tree_operations() ->
     ok = erx_lfs:unlink(Root, <<"\xfe">>, directory, Fs),
     {ok, #{bsize := 4096, blocks := 256}} = erx_lfs:statfs(Fs),
     true = DirId =/= FileId,
-    stop_volume(Volume).
-
-%% A grant of the packages tree reaches the volume's packages/ directory and
-%% nothing above it: the mount made the directory, a file of the data tree's
-%% root is no entry of the packages root, and no name walks, makes, removes
-%% or renames out of it. The data tree, the whole volume, sees what the
-%% packages grant wrote under packages/. A grant rooted at installed/, as the
-%% app template's row roots its packages grant, reaches what lies there and
-%% neither new/ beside it, where an upload in progress lies, nor anything above.
-a_tree_reaches_only_its_own() ->
-    Volume = {_, _, Data} = start_volume(fresh_disk(), lfs_trees),
-    {ok, Packages} = erx_lfs:init({lfs_trees, packages}),
-    {ok, <<"data">>, Top, _} = erx_lfs:root(Data),
-    {ok, <<"data">>, Root, {?ERX_P9_QTDIR, _, _}} = erx_lfs:root(Packages),
-    {ok, Root, {?ERX_P9_QTDIR, _, _}} = erx_lfs:walk(Top, <<"packages">>, Data),
-    {ok, _, _, Secret} = erx_lfs:make(Top, <<"secret">>, {file, 8#644, ?ERX_P9_O_RDWR}, Data),
-    ok = erx_lfs:clunk(Secret, Data),
-    {error, enoent} = erx_lfs:walk(Root, <<"secret">>, Packages),
-    Escapes = [erx_lfs:walk(Root, <<"..">>, Packages),
-               erx_lfs:make(Root, <<"..">>, {directory, 8#755, self()}, Packages),
-               erx_lfs:make(Root, <<"..">>, {file, 8#644, ?ERX_P9_O_RDWR}, Packages),
-               erx_lfs:unlink(Root, <<"..">>, directory, Packages),
-               erx_lfs:rename(Root, <<"..">>, Root, <<"moved">>, Packages),
-               erx_lfs:rename(Root, <<"x">>, Root, <<"..">>, Packages),
-               erx_lfs:unlink(Root, <<".">>, directory, Packages)],
-    [{error, einval}] = lists:usort(Escapes),
-    {ok, _, _, App} = erx_lfs:make(Root, <<"a.app">>, {file, 8#644, ?ERX_P9_O_RDWR}, Packages),
-    ok = erx_lfs:clunk(App, Packages),
-    {ok, RootH} = erx_lfs:open(Root, 0, Packages),
-    {ok, Listed} = erx_lfs:readdir(RootH, 0, 16, Packages),
-    [<<"a.app">>, <<"installed">>] = lists:sort([Name || {_, _, _, Name} <- Listed]),
-    ok = erx_lfs:clunk(RootH, Packages),
-    {ok, _, _} = erx_lfs:walk(Top, <<"secret">>, Data),
-    {ok, _, {0, _, _}} = erx_lfs:walk(Root, <<"a.app">>, Data),
-    {ok, InstalledArgs} = erx_lfs:subtree({lfs_trees, packages}, installed, #{client => 5, principal => <<"clock">>}),
-    {ok, Installed} = erx_lfs:init(InstalledArgs),
-    {ok, <<"data">>, Under, {?ERX_P9_QTDIR, _, _}} = erx_lfs:root(Installed),
-    {ok, Under, {?ERX_P9_QTDIR, _, _}} = erx_lfs:walk(Root, <<"installed">>, Packages),
-    {ok, New, _} = erx_lfs:make(Root, <<"new">>, {directory, 8#755, self()}, Packages),
-    {ok, _, _, Upload} = erx_lfs:make(New, <<"tmp.1">>, {file, 8#644, ?ERX_P9_O_RDWR}, Packages),
-    ok = erx_lfs:clunk(Upload, Packages),
-    {ok, _, _, Accepted} = erx_lfs:make(Under, <<"b.app">>, {file, 8#644, ?ERX_P9_O_RDWR}, Packages),
-    ok = erx_lfs:clunk(Accepted, Packages),
-    {ok, _, {0, _, _}} = erx_lfs:walk(Under, <<"b.app">>, Installed),
-    [{error, enoent}] = lists:usort([erx_lfs:walk(Under, Name, Installed) || Name <- [<<"new">>, <<"a.app">>]]),
-    {error, einval} = erx_lfs:walk(Under, <<"..">>, Installed),
-    [{error, einval}] = lists:usort([erx_lfs:subtree({lfs_trees, data}, installed, #{client => 5, principal => <<"clock">>}),
-                                     erx_lfs:subtree({lfs_trees, packages}, apps, #{client => 5, principal => <<"clock">>}),
-                                     erx_lfs:subtree({lfs_trees, packages}, packages, #{client => 5, principal => <<"clock">>})]),
-    stop_volume(Volume).
-
-%% A grant of a development state tree, bt_state or ssh_state, reaches the volume's bt/
-%% or ssh/ directory, which the mount made, and nothing beside or above it: neither the
-%% other state tree's files nor the data tree's, and no name walks, makes, removes or
-%% renames out of it. The data tree, as root's session holds it at /data, sees what the
-%% grant wrote. No row's tree roots a state grant anywhere else.
-a_state_tree_reaches_only_its_own() ->
-    Volume = {_, _, Data} = start_volume(fresh_disk(), lfs_state),
-    {ok, <<"data">>, Top, _} = erx_lfs:root(Data),
-    {ok, _, _, Secret} = erx_lfs:make(Top, <<"secret">>, {file, 8#644, ?ERX_P9_O_RDWR}, Data),
-    ok = erx_lfs:clunk(Secret, Data),
-    Trees = [{bt_state, <<"bt">>, <<"bonds.1">>}, {ssh_state, <<"ssh">>, <<"ssh_host_ed25519_key">>}],
-    Grants = [begin
-                  {ok, Grant} = erx_lfs:init({lfs_state, Tree}),
-                  {ok, <<"data">>, Root, {?ERX_P9_QTDIR, _, _}} = erx_lfs:root(Grant),
-                  {ok, Root, {?ERX_P9_QTDIR, _, _}} = erx_lfs:walk(Top, Dir, Data),
-                  {ok, RootH} = erx_lfs:open(Root, 0, Grant),
-                  {ok, []} = erx_lfs:readdir(RootH, 0, 16, Grant),
-                  ok = erx_lfs:clunk(RootH, Grant),
-                  {ok, _, _, Made} = erx_lfs:make(Root, Name, {file, 8#600, ?ERX_P9_O_RDWR}, Grant),
-                  ok = erx_lfs:clunk(Made, Grant),
-                  {ok, _, {0, _, _}} = erx_lfs:walk(Root, Name, Data),
-                  Escapes = [erx_lfs:walk(Root, <<"..">>, Grant),
-                             erx_lfs:make(Root, <<"..">>, {directory, 8#755, self()}, Grant),
-                             erx_lfs:unlink(Root, <<"..">>, directory, Grant),
-                             erx_lfs:rename(Root, Name, Root, <<"..">>, Grant)],
-                  [{error, einval}] = lists:usort(Escapes),
-                  [{error, einval}] = lists:usort([erx_lfs:subtree({lfs_state, Tree}, Sub, #{client => 5, principal => <<"root">>})
-                                                   || Sub <- [installed, home, bt_state, ssh_state]]),
-                  {Grant, Root, Name}
-              end || {Tree, Dir, Name} <- Trees],
-    [{BtGrant, BtRoot, BtName}, {SshGrant, SshRoot, SshName}] = Grants,
-    [{error, enoent}] = lists:usort([erx_lfs:walk(BtRoot, Other, BtGrant) || Other <- [SshName, <<"secret">>, <<"ssh">>]] ++
-                                    [erx_lfs:walk(SshRoot, Other, SshGrant) || Other <- [BtName, <<"secret">>, <<"bt">>]]),
-    stop_volume(Volume).
-
-%% A home grant (docs/design-files.md, "A user's home") is rooted at its user's home
-%% alone: root's at /root and any other user's at /home/NAME, each made by the grant's
-%% start, so the grant sees neither the volume's other files nor another user's home,
-%% and a name that is not one path name, a tree other than home, or a home grant with no
-%% tree roots nothing.
-a_home_reaches_only_its_own() ->
-    Volume = {_, _, Data} = start_volume(fresh_disk(), lfs_homes),
-    {ok, <<"data">>, Top, _} = erx_lfs:root(Data),
-    {ok, _, _, Secret} = erx_lfs:make(Top, <<"secret">>, {file, 8#644, ?ERX_P9_O_RDWR}, Data),
-    ok = erx_lfs:clunk(Secret, Data),
-    Grant = fun(User) ->
-                    {ok, Args} = erx_lfs:subtree({lfs_homes, home}, home, #{client => 5, principal => User}),
-                    {ok, Server} = erx_lfs:init(Args),
-                    {ok, <<"data">>, Root, {?ERX_P9_QTDIR, _, _}} = erx_lfs:root(Server),
-                    {Root, Server}
-            end,
-    {<<"/root">>, RootHome} = Grant(<<"root">>),
-    {<<"/home/alice">>, Alice} = Grant(<<"alice">>),
-    {ok, <<"/root">>, _} = erx_lfs:walk(Top, <<"root">>, Data),
-    {ok, Homes, _} = erx_lfs:walk(Top, <<"home">>, Data),
-    {ok, <<"/home/alice">>, _} = erx_lfs:walk(Homes, <<"alice">>, Data),
-    {ok, _, _, Note} = erx_lfs:make(<<"/home/alice">>, <<"note">>, {file, 8#644, ?ERX_P9_O_RDWR}, Alice),
-    ok = erx_lfs:clunk(Note, Alice),
-    %% The data grant and root's home grant overlap: both answer the tree data, and
-    %% /root/notes through the data grant and notes through the home grant are one
-    %% file, one qid path of that tree's numbering.
-    {ok, _, {_, _, NotesPath}, Notes} = erx_lfs:make(<<"/root">>, <<"notes">>, {file, 8#644, ?ERX_P9_O_RDWR}, RootHome),
-    ok = erx_lfs:clunk(Notes, RootHome),
-    {ok, _, {0, _, NotesPath}} = erx_lfs:walk(<<"/root">>, <<"notes">>, Data),
-    ok = erx_lfs:unlink(<<"/root">>, <<"notes">>, file, RootHome),
-    {ok, Listed} = erx_lfs:readdir(element(2, erx_lfs:open(<<"/root">>, 0, RootHome)), 0, 16, RootHome),
-    [] = [Name || {_, _, _, Name} <- Listed, Name =/= <<".">>, Name =/= <<"..">>],
-    [{error, enoent}] = lists:usort([erx_lfs:walk(<<"/root">>, Name, RootHome)
-                                     || Name <- [<<"secret">>, <<"note">>, <<"home">>, <<"alice">>]]),
-    Escapes = [erx_lfs:walk(<<"/root">>, <<"..">>, RootHome),
-               erx_lfs:walk(<<"/home/alice">>, <<"..">>, Alice),
-               erx_lfs:make(<<"/root">>, <<"..">>, {directory, 8#755, self()}, RootHome),
-               erx_lfs:rename(<<"/root">>, <<"x">>, <<"/root">>, <<"..">>, RootHome)],
-    [{error, einval}] = lists:usort(Escapes),
-    {_, Again} = Grant(<<"alice">>),
-    {ok, _, {0, _, _}} = erx_lfs:walk(<<"/home/alice">>, <<"note">>, Again),
-    Refused = [erx_lfs:subtree({lfs_homes, home}, home, #{client => 5, principal => Bad})
-               || Bad <- [<<>>, <<".">>, <<"..">>, <<"a/b">>, <<"../root">>, <<"a", 0, "b">>]] ++
-              [erx_lfs:subtree({lfs_homes, data}, home, #{client => 5, principal => <<"root">>}),
-               erx_lfs:subtree({lfs_homes, packages}, home, #{client => 5, principal => <<"root">>}),
-               erx_lfs:subtree({lfs_homes, home}, installed, #{client => 5, principal => <<"root">>})],
-    [{error, einval}] = lists:usort(Refused),
-    {'EXIT', _} = catch erx_lfs:init({lfs_homes, home}),
     stop_volume(Volume).
 
 %% A block request the window refuses fails its operation with eio, and the
@@ -478,20 +351,3 @@ refuses_bad_arguments() ->
     {error, enodev} = erx_littlefs:read(Vol, 99, 0, 1),
     ok.
 
-%% A grant's root identity is fixed for its life, so a root the owner cannot answer
-%% fails the grant's start instead of fixing a made-up one: a root directory the volume
-%% lacks answers enoent, and every root of an owner that has ended answers eio
-%% (erx_lfs:root/1); erx_fs_tests checks that a root's error fails the start.
-a_grant_without_its_root_is_not_started() ->
-    Volume = {_, Owner, Data} = start_volume(fresh_disk(), lfs_roots),
-    {ok, <<"data">>, Top, _} = erx_lfs:root(Data),
-    {ok, Packages, _} = erx_lfs:walk(Top, <<"packages">>, Data),
-    ok = erx_lfs:unlink(Packages, <<"installed">>, directory, Data),
-    {ok, Args} = erx_lfs:subtree({lfs_roots, packages}, installed, #{client => 5, principal => <<"clock">>}),
-    {ok, Installed} = erx_lfs:init(Args),
-    {error, enoent} = erx_lfs:root(Installed),
-    Ref = erlang:monitor(process, Owner),
-    exit(Owner, kill),
-    receive {'DOWN', Ref, process, Owner, _} -> ok end,
-    {error, eio} = erx_lfs:root(Data),
-    stop_volume(Volume).

@@ -21,7 +21,7 @@ runs at each request size of Sizes sectors, one request outstanding at a time:
   rand-write  a sample is one write the same way
 
 Every write puts back the bytes an untimed read of the same sectors took just before
-it, and the data partition's file system, erx_lfs_sup under erx_storage_sup, is
+it, and the data partition's file system, erx_storage_data under erx_storage_sup, is
 stopped for the run and started again after it, so no other writer reaches those
 sectors between the two and the benchmark leaves the partition as it found it; /data
 answers errors meanwhile. A write cell ends with an untimed flush. A
@@ -57,7 +57,7 @@ each operation in order, each at each size.
               scratch := pos_integer(), sizes := [pos_integer()]}, map()) -> [map()].
 cells(#{sizes := Sizes} = Arguments, Clock) ->
     Region = region(Arguments),
-    Stopped = try supervisor:terminate_child(erx_storage_sup, erx_lfs_sup) catch exit:Gone -> {error, Gone} end,
+    Stopped = try supervisor:terminate_child(erx_storage_sup, erx_storage_data) catch exit:Gone -> {error, Gone} end,
     try
         Ready = case Stopped of
                     ok -> Region;
@@ -65,7 +65,7 @@ cells(#{sizes := Sizes} = Arguments, Clock) ->
                 end,
         [cell(Operation, Size, Ready, Arguments, Clock) || Operation <- ?OPERATIONS, Size <- Sizes]
     after
-        _ = Stopped =:= ok andalso supervisor:restart_child(erx_storage_sup, erx_lfs_sup)
+        _ = Stopped =:= ok andalso supervisor:restart_child(erx_storage_sup, erx_storage_data)
     end.
 
 %% The data window, its scratch region's first sector and length, and the transport's

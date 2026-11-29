@@ -1421,7 +1421,7 @@ The places never restart. `erx_usb_places_sup` and `erx_usb` both have
 intensity 0 and every child of theirs is permanent, the bus groups included,
 so the end of a stream, of the mint or of the places ends the top
 supervisor, the permanent application and the domain, whose restart is
-the fresh try, as `erx_lfs_sup`'s end is the
+the fresh try, as `erx_storage_data`'s end is the
 storage domain's ([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain)).
 The domain service mints a service's grants only for a new incarnation
 of its domain ([design-system.md](design-system.md#facets-a-configured-domain-serves)),

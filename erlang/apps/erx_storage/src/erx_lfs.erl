@@ -34,32 +34,15 @@ that is gone does. Nothing is retried or remounted within the domain. The
 domain service's restart gives the domain the device again and mounts the
 volume afresh, so no write of the failed volume can race a later one.
 
-**Trees.** The volume holds the trees the storage domain serves
-(docs/design-storage.md, "Interfaces"), each a files service of its name:
-`data`, the whole volume, `home`, the users' homes, `root/` and `home/NAME/`
-(docs/design-files.md, "A user's home"), and `packages`, the volume's `packages/` directory
-of installed app packages (docs/design-packaging.md, "Where a package
-lies"), which holds `installed/`, the packages whose checks passed, apart
-from any upload in progress; and the development state trees, `bt_state`, the
-volume's `bt/`, the Bluetooth domain's store (docs/design-bluetooth.md, "Bonds and the
-store"), and `ssh_state`, its `ssh/`, the SSH domain's host key (docs/design-ssh.md,
-"Host keys"), each a root of its own that the mount makes, so the one domain the build
-grants it reaches that directory and no principal's files.
-
-A grant of a tree roots at the tree's root, or, when its facet row states the files
-interface's `tree` (erx_fs_grants, subtree/3), at the root that `tree` names within it: `installed`, the
-packages tree's `installed/`, where the app template's grant roots, and `home`,
-the grantee's user's home, made by the grant's start when the volume lacks it;
-the home tree has no root of its own, so a home grant whose row states no tree
-is not started.
-root_path/1 is the one table of the roots. A grant names its root in init/1
-and roots there, and nothing it sends names a node above that root:
-no walk names `..`, which the grammar refuses (erx_fs_grant), and every
-path the owner makes extends a node the grant already holds by one name that
-is neither `.` nor `..` (child/2). The mount makes each root's directory the
-volume lacks, each after the one it lies within; one it cannot make is
-logged and costs only the grants rooted there, whose
-starts then fail (root/1), never the volume or the `data` tree.
+**Trees.** The partition's layout, its trees and where each lies, is the storage
+domain's (erx_storage_data), not littlefs's. A grant's arguments are the owner's
+registered name, the path of the grant's root and the subtree rules the storage
+domain hands it (erx_storage_data:args/3); subtree/3 applies the rules, and the
+rooted grant carries none. A grant roots at its root, and nothing it sends names
+a node above that root: no walk names `..`, which the grammar refuses
+(erx_fs_grant), and every path the owner makes extends a node the grant already
+holds by one name that is neither `.` nor `..` (child/2). A root the volume
+lacks fails the grant's start (root/1).
 
 Every grant of the volume answers `root` with one tree name, `data`, whatever its
 service or root: a tree is the numbering its files' qid paths come from, and the
@@ -84,7 +67,7 @@ only on a request that carries the reference.
 
 -include("generated/erx_abi.hrl").
 
--export([start_link/2, owner/1, worker/2, trees/0, subtree/3]).
+-export([start_link/2, owner/1, worker/2, subtree/3]).
 -export([init/1, root/1, largest_node/0, walk/3, getattr/2, open/3, read/4, readdir/4, statfs/1,
          clunk/2, write/4, make/4, setattr/3, unlink/4, rename/5,
          fsync/2]).
@@ -265,26 +248,9 @@ done(Result, #owner{busy = {Alias, Then}} = State) ->
 reply(mount, _Reply) -> ok;
 reply(Alias, Reply) -> erlang:send(Alias, {?MODULE, Alias, Reply}).
 
-%% The worker's mount: the volume, then each root's directory it lacks, in
-%% roots/0's order, so a root's parent is made first. Only the volume's own
-%% mount decides the answer: a directory that cannot be made, on a full volume
-%% say, is logged and leaves the grants rooted there failing their requests.
-mount(Vol) ->
-    case erx_littlefs:mount(Vol) of
-        ok -> make_roots(Vol, [Root || Root <- [root_path(At) || At <- roots()], Root =/= ?ROOT]);
-        Error -> Error
-    end.
-
-make_roots(_Vol, []) ->
-    ok;
-make_roots(Vol, [Root | Rest]) ->
-    case erx_littlefs:mkdir(Vol, Root) of
-        ok -> make_roots(Vol, Rest);
-        {error, eexist} -> make_roots(Vol, Rest);
-        {error, Reason} ->
-            log("cannot make ~s: ~p; its tree fails its requests", [Root, Reason]),
-            make_roots(Vol, Rest)
-    end.
+%% The worker's mount: the volume alone. The directories its trees lie in are the
+%% storage domain's mount step (erx_storage_data:make_layout/2).
+mount(Vol) -> erx_littlefs:mount(Vol).
 
 mounted(ok, Parent, State) ->
     log("volume mounted", []),
@@ -640,68 +606,26 @@ call({Pid, Secret, _Tree}, Request) ->
         {'DOWN', Alias, process, _, _} -> {error, eio}
     end.
 
--doc "The trees of the volume, each served as the files service of its name.".
--spec trees() -> [atom()].
-trees() -> [data, packages, home, bt_state, ssh_state].
-
 -doc """
-The arguments of a grant of the tree that Args name, rooted at the root that
-Tree, a facet row's `tree` (abi/services/files.txt), names within it, which
-erx_fs_grants asks before it starts the grant: `installed` within `packages`,
-the same root for every grantee, and `home` within `home`, the home of the
-grantee's user (erx_ns:home_place/1), refused for a name that is not one path
-name; `{error, einval}` for any other, so a row's
-tree never roots a grant elsewhere.
+The arguments of a grant rooted at the path that Tree, a facet row's `tree`
+(abi/services/files.txt), names for Grantee under the rules of the tree Args name
+(erx_storage_data:args/3), which erx_fs_grants asks before it starts the grant;
+`{error, einval}` for a tree the rules do not name, so a row's tree never roots a
+grant elsewhere. The rooted grant carries no rules.
 """.
--spec subtree({atom(), atom()}, atom(), erx_fs_grants:grantee()) ->
-          {ok, {atom(), atom() | {home, binary()}}} | {error, einval}.
-subtree({Name, packages}, installed, _Grantee) -> {ok, {Name, installed}};
-subtree({Name, home}, home, #{principal := User}) ->
-    case erx_ns:home_place(User) of
-        {ok, {Home, _Options}} -> {ok, {Name, {home, Home}}};
-        {error, einval} = Refused -> Refused
-    end;
-subtree({_Name, _Tree}, _Subtree, _Grantee) -> {error, einval}.
+-spec subtree({atom(), binary() | none, erx_fs_grants:rules()}, atom(), erx_fs_grants:grantee()) ->
+          {ok, {atom(), binary(), #{}}} | {error, einval}.
+subtree(Args, Tree, Grantee) -> erx_fs_grants:ruled(Args, Tree, Grantee).
 
-%% Every root the mount makes, each after the one it lies within: a home is made by its
-%% grant's start (init/1), and the home tree has no root of its own.
-roots() -> [data, packages, installed, bt_state, ssh_state].
-
-%% Where each root of roots/0, and a home, lies in the volume.
-root_path(data) -> ?ROOT;
-root_path(packages) -> <<"/packages">>;
-root_path(installed) -> <<"/packages/installed">>;
-root_path(bt_state) -> <<"/bt">>;
-root_path(ssh_state) -> <<"/ssh">>;
-root_path({home, Home}) -> Home.
-
+%% A grant of a tree with no root of its own (root none) is refused by the guard.
 -doc false.
-init({Name, Tree}) when is_atom(Name) ->
-    Root = root_path(Tree),
+init({Name, Root, _Rules}) when is_atom(Name), is_binary(Root) ->
     {Pid, Secret} = persistent_term:get({?MODULE, Name}),
     true = Pid =:= whereis(Name),
-    Server = {Pid, Secret, Tree},
-    ok = make_home(Tree, Root, Server),
-    {ok, Server}.
-
-%% A home grant's start makes the home's directories the volume lacks, /home before
-%% /home/NAME, each through the owner's own make, so a user's first login creates
-%% the home (docs/design-files.md, "A user's home"). Each answer is ignored: a
-%% directory that exists answers eexist, and one that cannot be made fails the
-%% grant's start at root/1, as a root the mount cannot make does.
-make_home({home, _}, Home, Server) ->
-    Make = fun(Name, Dir) ->
-                   _ = call(Server, {make, Dir, Name, {directory, 8#755}}),
-                   join(Dir, Name)
-           end,
-    _ = lists:foldl(Make, ?ROOT, binary:split(Home, <<"/">>, [global, trim_all])),
-    ok;
-make_home(_Tree, _Root, _Server) ->
-    ok.
+    {ok, {Pid, Secret, Root}}.
 
 -doc false.
-root({_Pid, _Secret, Tree} = Server) ->
-    Root = root_path(Tree),
+root({_Pid, _Secret, Root} = Server) ->
     %% A grant's root identity is fixed for its life (erx_fs_grant:new/1), so a
     %% root the owner cannot answer, an owner that has ended or a root directory
     %% the volume lacks, fails the grant's start rather than fixing a made-up one.

@@ -11,7 +11,7 @@ sections of that backend named below are there.
 
 **The NIF form.** Until F2FS replaces it, littlefs runs as a NIF behind the `erx_fs` callback module, the seam the design names, in the
 domain that holds the data window: the storage domain, which the development manifest configures as an interpreter service
-domain with the `block` unit and runs `erx_blk` and `erx_storage` (`erx_blk_sup` and `erx_lfs_sup` under `erx_storage_sup`). The system
+domain with the `block` unit and runs `erx_blk` and `erx_storage` (`erx_blk_sup` and `erx_storage_data` under `erx_storage_sup`). The system
 release ships neither application, so a manifest that leaves the `block` unit with the system domain runs no block
 driver and serves no `/data`. The Erlang side is the
 port's, and only the glue below differs. The storage domain serves the tree as the `data` service, of the `files`
@@ -45,7 +45,7 @@ operation, and no `logger` handler writes to `/data`; `complete` and `payload` a
 **Failure has one answer: the storage domain ends.** Any block failure (an error answer, a request the owner refuses, or a deadline: the callback
 moves the state from *pending* to *ended*, and a lost swap means the request is done) breaks the NIF's volume, so the operation and every later one
 answer `{error, eio}`. The NIF's flag is the one record of it: the worker reads it (`broken/1`) after each operation and ends when it is set. The
-worker's end, the window's, or a mount that fails ends the owner. `erx_lfs_sup` and `erx_storage_sup` restart nothing (their children are permanent
+worker's end, the window's, or a mount that fails ends the owner. `erx_storage_data` and `erx_storage_sup` restart nothing (their children are permanent
 and their restart intensity is 0), so the end escalates to `erx_storage`, a permanent application, and ends the node and the domain. Every queued
 request answers `{error, eio}`, and nothing in the domain replays or remounts. The block driver recovers under the mounted volume as [design-recovery.md](design-recovery.md#storage) gives every block device: its core
 resets the device in place, and its supervisor, with the service ahead of the device process, restarts that process after its hold, so a
@@ -66,7 +66,7 @@ design handles the cut. A late `complete` loses its swap and does nothing; the t
 once every outstanding request is answered, belongs to the port.
 
 **`/data` for other domains.** The volume is also the files service `data`, which the manifest grants to the system domain and to root's session
-([design-files.md](design-files.md)). Its mint, an `erx_fs_mint`, the module of every files service mint of the storage domain, is the third child of `erx_lfs_sup`, after the owner and the local grant, and names
+([design-files.md](design-files.md)). Its mint, an `erx_fs_mint`, the module of every files service mint of the storage domain, is the third child of `erx_storage_data`, after the volume and the local grant, and names
 itself the service's mint before the domain reports ready. It takes only a mint request in the system domain's envelope and drops anything else. For
 each one it starts an `erx_fs` grant of the volume's tree, read-write, whose client is the grantee's domain id, so the grant takes frames only in that
 domain's envelope and with that domain's names. The grant exports itself to the grantee, with `send` alone, before its start returns, so no answer
@@ -81,7 +81,7 @@ its process's heap bound in words, shared binaries included. `reductions` and `p
 namespace reads its `data` grant at each lookup, so the mint keeps no record of what it handed out. The volume's `packages/` directory is
 the files service `packages` ([design-packaging.md](design-packaging.md#where-a-package-lies)), with a mint of its own beside `data`'s that
 works the same way: each of its grants roots at `packages/`, or at `packages/installed/` when its row states `tree installed`, as the
-app template's does (`erx_lfs:subtree/3`), and takes no `.` or `..` as a name, which the grammar refuses in every walk, so it reaches nothing else
+app template's does (`erx_storage_data`'s rule, which `erx_lfs:subtree/3` applies), and takes no `.` or `..` as a name, which the grammar refuses in every walk, so it reaches nothing else
 of the volume, and the mount makes both directories when the volume lacks them. Only a domain the manifest grants `data`
 mounts its `data` facet at `/data`, read-write and on the tree `data`, with `erx_ns:mount_facets/1` ([design-files.md](design-files.md), "A
 facet's mount"): the system domain's domain service once it has read the manifest, and a session domain as `erx_session` starts

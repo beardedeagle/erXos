@@ -49,10 +49,10 @@ that proves the code under test ran.
   upload's `tmp.K` written in the `packages` tree's `new/` and renamed
   into `installed/`, and the recovery removing `new/tmp.K` by name and
   listing `installed/`. The app template's `packages` grant is `rx` and
-  rooted at `installed/` (`erx_lfs:subtree/3`), so it never reaches
+  rooted at `installed/` (`erx_storage_data`'s rule, which `erx_lfs:subtree/3` applies), so it never reaches
   `new/`. Test: the package mounts' row, a walk of `new` and of
   `../new/tmp.K` through the app's grant during an upload answering
-  `enoent`, as `erx_littlefs_tests`'s `a_tree_reaches_only_its_own`
+  `enoent`, as `erx_storage_data_tests`'s `a_tree_reaches_only_its_own`
   checks of a file in `new/` without the upload process.
 * [High] build, the boot image rule (`tools/lib/erx/production_image.rb`):
   a packer check that every file of the boot image is an artifact a

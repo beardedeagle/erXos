@@ -37,7 +37,7 @@ Of a facet row's limits and parameters a grant applies five (grant_options/1):
 
 -behaviour(supervisor).
 
--export([start_link/1, start_link/2, grant/3, grant/4, own/1, own/2, grant_options/1, facet/3]).
+-export([start_link/1, start_link/2, grant/3, grant/4, own/1, own/2, grant_options/1, facet/3, ruled/3]).
 %% The supervisor's callback and its child's start.
 -export([init/1, start_grant/3]).
 
@@ -52,7 +52,10 @@ Of a facet row's limits and parameters a grant applies five (grant_options/1):
 %% The grantee a tree's subtree/3 roots a grant for: the domain the grant is for, and
 %% the name of its principal where the grant's mint named one (erx_fs_mint).
 -type grantee() :: #{client := erx_fs_grant:client(), principal => binary()}.
--export_type([grantee/0]).
+%% A tree's subtree rules (erx_storage_data): for a facet row's `tree`, the path a
+%% grant for the grantee roots at, or einval.
+-type rules() :: #{atom() => fun((grantee()) -> {ok, binary()} | {error, einval})}.
+-export_type([grantee/0, rules/0]).
 
 -doc """
 Starts the supervisor of the grants of the tree Module serves from Args, linked to
@@ -215,4 +218,23 @@ subtree(Module, Args, Tree, Grantee) ->
     case erlang:function_exported(Module, subtree, 3) of
         true -> Module:subtree(Args, Tree, Grantee);
         false -> {error, einval}
+    end.
+
+-doc """
+subtree/3 of a tree whose grant arguments are its volume, the path of its root and its
+subtree rules ({Volume, Root, Rules}): the arguments of a grant rooted at the path the
+rule for Tree answers for Grantee, which carry no rules, so nothing roots within that
+grant; `{error, einval}` for a tree the rules do not name.
+""".
+-spec ruled({term(), binary() | none, rules()}, atom(), grantee()) ->
+          {ok, {term(), binary(), #{}}} | {error, einval}.
+ruled({Volume, _Root, Rules}, Tree, Grantee) ->
+    case Rules of
+        #{Tree := Rule} ->
+            case Rule(Grantee) of
+                {ok, Root} -> {ok, {Volume, Root, #{}}};
+                {error, einval} = Refused -> Refused
+            end;
+        #{} ->
+            {error, einval}
     end.

@@ -15,7 +15,7 @@ the node and the storage domain:
 * the mint of storage_ctl, the driver-control facet through which the system
   domain stops, starts or restarts the block driver under that supervisor
   (erx_driver_ctl). The domain service holds the mint until the domain ends;
-* `/data`, littlefs on the block driver's data window (erx_lfs_sup). The
+* `/data`, littlefs on the block driver's data window (erx_storage_data). The
   domain service's restart mounts `/data` afresh;
 * the `system` tree, the booted slot's system partition, served as
   `system_service` by its mint, which mounts it once on the block service's
@@ -56,12 +56,12 @@ init([]) ->
                 shutdown => brutal_kill,
                 type => worker,
                 modules => [erx_driver_ctl]},
-    Data = #{id => erx_lfs_sup,
-             start => {erx_lfs_sup, start_link, []},
+    Data = #{id => erx_storage_data,
+             start => {erx_storage_data, start_link, []},
              restart => permanent,
              shutdown => infinity,
              type => supervisor,
-             modules => [erx_lfs_sup]},
+             modules => [erx_storage_data]},
     System = #{id => system,
                start => {erx_storage_system, start_mint, []},
                restart => permanent,

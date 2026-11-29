@@ -2090,13 +2090,14 @@ erXos's F2FS at parity with littlefs over the file-semantics corpus
 
 ### What littlefs does today
 
-* **The storage domain.** `erx_storage_sup` starts `erx_lfs_sup` as its
-  data child (`erlang/apps/erx_storage/src/erx_storage_sup.erl`
+* **The storage domain.** `erx_storage_sup` starts `erx_storage_data` as
+  its data child (`erlang/apps/erx_storage/src/erx_storage_sup.erl`
   l.59-64). That supervisor, `one_for_all` at intensity 0, starts the
   owner `erx_lfs` on the block service's data window, the grant that
   mounts the `data` tree at `/data`, and a mint for each tree the
-  domain's declaration names (`erx_lfs_sup.erl` l.44-56). Its end ends
-  the storage domain, whose restart mounts afresh.
+  domain's declaration names (`erx_storage_data.erl`, its module
+  documentation). Its end ends the storage domain, whose restart mounts
+  afresh.
 * **The NIF.** `erx_lfs` is the `erx_fs` callback module and the owner;
   a worker calls `erx_littlefs`, the NIF of
   `otp/erts/emulator/nifs/erxos/erx_littlefs_nif.c`, each operation on a
@@ -2107,11 +2108,12 @@ erXos's F2FS at parity with littlefs over the file-semantics corpus
   import list lets that NIF alone wait inside a callback
   (`otp/erts/emulator/sys/erxos/imports.txt` l.156-159).
 * **The partition's layout**, which is not littlefs's at all, lives in
-  `erx_lfs` too: the trees `data`, `packages`, `home`, `bt_state` and
-  `ssh_state` (`trees/0`, l.645), the rule that roots a facet row's tree
-  within them, `installed` within `packages` and the grantee's home
-  within `home` (`subtree/3`, l.658-664), and the directories each mount
-  makes (`roots/0`, l.668), a home being made by its grant's start.
+  `erx_storage_data`: the trees `data`, `packages`, `home`, `bt_state`
+  and `ssh_state` (`trees/0`) and where each lies (`place/1`), the rules
+  that root a facet row's tree within them, `installed` within
+  `packages` and the grantee's home within `home`, which a grant's
+  arguments carry and `erx_lfs:subtree/3` applies, and the directories
+  each mount makes (`made/0`), a home being made by its grant's start.
 * **The format** is the host's: `Erx::DataVolume.format` builds
   `tools/host/lfs_format.c`, and every medium writer places its blocks
   (`tools/lib/erx/block_device.rb`, `boot_partition.rb`, `pi_medium.rb`,
@@ -2129,15 +2131,15 @@ tree, `data`, at the volume's root; and `erx_f2fs_format:plan/2`, which
 
 The construction is one move: **the data partition's layout belongs to
 the storage domain, and the file system is one callback module and one
-volume process.** One module of `erx_storage`, `erx_storage_data`, takes
-`erx_lfs_sup`'s place as `erx_storage_sup`'s data child and owns
-everything the storage domain decides about the partition: the trees and
+volume process.** One module of `erx_storage`, `erx_storage_data`,
+`erx_storage_sup`'s data child, owns everything the storage domain decides about the partition: the trees and
 where each lies, the subtree rule, the directories a mount makes, and
 the mount step of [the first boot](design-storage.md#the-first-boot)
 (format a fresh window, mount, clear the flag; otherwise mount, and on
 failure `eintegrity`, or the recovery option's format). It starts one
 `erx_f2fs_volume` on the data window, read-write but on a trial boot,
-and then the grant and the mints exactly as `erx_lfs_sup` does, under the
+in `erx_lfs`'s place, and then the grant and the mints as it does for
+littlefs, under the
 same `one_for_all` at intensity 0, each over `erx_f2fs`.
 
 `erx_f2fs` stays a file system and learns nothing of homes or packages.
@@ -2225,7 +2227,7 @@ failed read fails only its request.
 
 ### What the switch deletes
 
-* `littlefs/`, `erx_lfs`, `erx_lfs_sup`, `erx_littlefs`, the NIF and its
+* `littlefs/`, `erx_lfs`, `erx_littlefs`, the NIF and its
   header, their rules in `otp/erts/emulator/Makefile.in` and the
   `[only_erx_littlefs_nif]` entry of the import list;
 * `tools/host/lfs_format.c`, its `PackTools` recipe, `Erx::DataVolume`'s
@@ -2235,8 +2237,7 @@ failed read fails only its request.
   two partitions' stamps instead
   ([design-storage.md](design-storage.md#the-first-boot));
 * the tests' and harnesses' littlefs names, each moved to what replaces
-  it: the declaration-filter cases of `test/host/erx_serves_test.rb`,
-  which read `erx_lfs_sup.erl`, to `erx_storage_data.erl`; the session
+  it: the session
   harness's `/data` lines (`tools/lib/erx/session_domain.rb`,
   `MOUNT_DATA_LINE` and `KERNEL_LOG_LINE`), which expect `(littlefs)`
   and `erx_lfs`'s mount line, to `(f2fs)` and the volume's; and the

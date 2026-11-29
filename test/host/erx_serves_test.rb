@@ -16,17 +16,17 @@ require_relative '../fixtures/erlang_build'
 class ErxServesTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   READER = 'erlang/apps/erx/src/erx_serves.erl'
-  STORAGE = 'erlang/apps/erx_storage/src/erx_lfs_sup.erl'
+  STORAGE = 'erlang/apps/erx_storage/src/erx_storage_data.erl'
   APPLICATIONS = %w[erx erx_files erx_blk erx_storage erx_domain].freeze
   TESTS = %w[test/erlang/erx_serves_tests.erl].freeze
 
   Fault = Data.define(:name, :source, :from, :to, :caught_by)
 
   FAULTS = [
-    Fault.new(name: 'littlefs mints every tree again', source: STORAGE,
+    Fault.new(name: 'the data partition mints every tree again', source: STORAGE,
               from: 'lists:member({atom_to_binary(Tree), ?ERX_SERVICE_FILES}, Declaration)', to: 'is_list(Declaration)',
               caught_by: 'a_storage_row_lacking_home_keeps_its_other_providers_test'),
-    Fault.new(name: 'littlefs mints a state tree undeclared', source: STORAGE,
+    Fault.new(name: 'the data partition mints a state tree undeclared', source: STORAGE,
               from: 'lists:member({atom_to_binary(Tree), ?ERX_SERVICE_FILES}, Declaration)',
               to: 'lists:member({atom_to_binary(Tree), ?ERX_SERVICE_FILES}, Declaration) orelse Tree =:= bt_state',
               caught_by: 'a_state_tree_is_minted_only_where_declared_test'),
