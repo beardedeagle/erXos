@@ -9,10 +9,14 @@ started as `{erx_xhci, start_link, [Spec]}` on the controller's device record.
 Its pure core, erx_xhci_core, decides everything; this process only feeds it
 events and performs its actions, so the core's moduledoc is the contract.
 
-**Events.** Four kinds of message reach the core: the bus process's requests
+**Events.** Five kinds of message reach the core: the bus process's requests
 (erx_usb_bus_link), a function's requests on its pipes (erx_usb_pipe), the
-controller's interrupt, `{erx_irq, Dev, Line}`, and the one timer, armed at the
-core's next_deadline/1 after every message and fed as `expired`. A message of
+controller's interrupt, `{erx_irq, Dev, Line}`, the one timer, armed at the
+core's next_deadline/1 after every message and fed as `expired`, and the
+continue message, `{erx_xhci, continue}`, which the process sends itself when
+the core holds a pass at its bound and which is fed as `continue`, so the
+messages queued before it are taken before the pass reads on
+(docs/design-usb.md, "Events"). A message of
 any other shape, a timer already superseded among them, is not an event and is
 dropped. Every sender is a process of the USB domain itself (its bus process,
 its functions, the line's owner), so no message crosses a domain and none
@@ -119,6 +123,8 @@ event({erx_irq, Dev, ?IRQ_LINE}, C = #controller{dev = Dev}) ->
     {interrupt, C};
 event({timeout, Ref, expired}, C = #controller{timer = {Ref, _At}}) ->
     {expired, C#controller{timer = none}};
+event({?MODULE, continue}, C) ->
+    {continue, C};
 event(Message, C) ->
     case {erx_usb_bus_link:from_bus(Message), erx_usb_pipe:from_function(Message)} of
         {{ok, Bus, attach}, none} -> {{bus, attach}, C#controller{bus = Bus}};
@@ -147,6 +153,7 @@ perform({write, Register, Word}, C) -> ok = write(C, Register, Word), [];
 perform(negotiate, C) -> [{negotiated, negotiate(C, 0)}];
 perform({negotiate, continue}, C) -> [{negotiated, negotiate(C, continue)}];
 perform(complete, C) -> [{completed, complete(C)}];
+perform(continue, _C) -> self() ! {?MODULE, continue}, [];
 perform(ack, #controller{irq = Irq}) -> ok = erx_irq_line:ack(Irq), [];
 perform({bus, Answer}, #controller{bus = Bus}) -> ok = erx_usb_bus_link:answer(Bus, Answer), [];
 perform({send, To, Message}, _C) -> To ! Message, [];

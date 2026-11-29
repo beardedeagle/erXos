@@ -2264,18 +2264,36 @@ resets it.
 interrupt and `IMAN`'s interrupt pending, both write-one-to-clear, then
 calls `erx_device:complete/2` until it answers `{ok, []}`, then
 acknowledges the line, so a level-triggered INTx line is not left
-asserted. A pass stops once it has read `xhci_events_per_interrupt`
-events, two wraps of the event ring, where FreeBSD's `xhci_interrupt_poll`
-stops (`xhci.c:1138`, `:1167-1176`), and acknowledges the line too.
-What it leaves is read by the next pass: each `complete/2` writes `ERDP`
-with its event handler busy bit (EHB), which clears it (xHCI 5.5.2.3.3,
-p. 428), and a controller sets `IMAN`'s interrupt pending again while its
-moderation counter is 0, EHB is clear and its event ring is not empty, as
-4.17.2 reads (p. 290, Figure 4-22 p. 291) and FreeBSD relies on, so the
-acknowledged line is asserted again. 4.17.5's list (p. 296) names only
-the edges that set it, the ring turning non-empty and the counter
-reaching 0; a controller that keeps only those would leave the events
-until the next one arrives. An
+asserted. Each `complete/2` writes `ERDP` with its event handler busy
+bit (EHB), which clears it (xHCI 5.5.2.3.3, p. 428), so the write that
+empties the ring leaves EHB clear, and the next event turns the ring
+non-empty, an edge that sets `IMAN`'s interrupt pending once the
+moderation counter allows (4.17.5, p. 296). A pass reads at most
+`xhci_events_per_interrupt` events, two wraps of the event ring,
+between two messages the process takes, so a device that floods the
+ring cannot hold back the requests and deadline messages in its
+mailbox. At that bound the pass is **held**: the line stays
+unacknowledged, and the process sends itself one **continue message**,
+`{erx_xhci, continue}`, and returns to its mailbox, so every message
+queued before it is taken first; the continue then resumes the pass,
+with a bound of its own, as the specification's own handler
+reschedules itself to process the remaining events (4.17.2, Figure
+4-24, pp. 292-293). A held pass has sent its one continue and reaches
+no bound until it is resumed, so at most one is ever queued. The line
+is acknowledged only when a batch comes back empty, so what a pass
+reaches its bound with is read whether or not the controller would set
+interrupt pending again for it: 4.17.2 reads as though it would, once
+EHB is clear and the ring not empty (p. 290, Figure 4-22 p. 291), and
+4.17.5's list (p. 296) names only the edges that set it, the ring
+turning non-empty and the moderation counter reaching 0
+([the survey of other drivers](research-xhci-event-ring.md)). An
+interrupt that reaches the process while a pass is held **joins** it:
+it starts no second pass, and the held pass's one acknowledgement
+answers it, so passes never overlap. FreeBSD's `xhci_interrupt_poll`
+writes `ERDP` once, at the end of a pass, so the controller cannot
+refill the ring behind it and its two-wrap guard (`xhci.c:1138`,
+`:1167-1176`) never stops a pass on a conforming controller; erXos
+writes it after every batch, so its bound is reached under a floodof events. An
 interrupt before the controller runs is held, not
 acknowledged: a line the firmware left asserted, as the VL805's INTx
 may be, stays masked until the install has reset the controller, and
@@ -2647,9 +2665,10 @@ back is not the core's reading but the ledger's releases
 writes `ERDP`, at the ledger's consumer position, with the busy bit
 after the events a decision consumed, as FreeBSD does
 (`xhci.c:1192-1196`) and the event ring's rules ask (4.9.4, p. 181).
-Writing the busy bit 1 clears it (5.5.2.3.3, p. 428), which lets the
-controller interrupt again for events still on the ring (4.17.2, p. 290);
-a write that left it set would leave every later event unsignalled.
+Writing the busy bit 1 clears it (5.5.2.3.3, p. 428), so the write that
+empties the ring leaves the next event to set interrupt pending (4.17.5,
+p. 296); a write that left it set would leave every later event
+unsignalled.
 
 **The event ring cannot fill.** A full event ring stops the controller's
 rings until software advances `ERDP` and costs an entry for the error

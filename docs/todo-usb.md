@@ -186,13 +186,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   so `{disabled, reset_disabled}` and `unsupported_speed` are reached by no case, and it checks no route or
   translator parameter of Address Device. With one external hub it cannot reach a hub given up while a port below it holds the
   turn and another hub could reset; `a_hub_given_up_keeps_its_childs_turn_test` covers that case alone.
-* [Medium] USB, a bounded pass's leftovers rest on one reading of the xHCI text (`erx_xhci_core`, drained/2;
-  design-usb.md, "Events"): they are read only because the controller signals again once ERDP's write clears
-  EHB while the ring is not empty (4.17.2, p. 290). 4.17.5 (p. 296) lists only the edges of IPE and of the
-  moderation counter; with IMODI 125 us the counter has long reached 0 when a 1024-event pass ends, so a controller
-  keeping only those edges leaves the events, and every later one, until the 5 s command deadline restarts it. Settle
-  it on the Pi 4's VL805 and QEMU (a pass held at its bound, its leftovers signalled again or not), or make it hold
-  either way: the status tick (`expired`) runs one `complete` while the line is idle.
 * [Low] USB, the core's and the NIF's device context indexes (`erx_xhci_core` dci/1, `erx_device_nif.c`
   decode_endpoint): both follow 4.5.1 (p. 96) for every pipe a claim admits, but decode_endpoint also takes a
   `control` endpoint, indexed 2n + 1, which the core would key 2n + direction. No claim makes one; dropping the

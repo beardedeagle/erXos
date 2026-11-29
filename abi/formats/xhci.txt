@@ -72,9 +72,11 @@ limit xhci_install_deadline_ms u32 3000
 # about a second; an erXos choice. Events are never polled.
 limit xhci_status_interval_ms u32 1000
 
-# An interrupt pass stops and acknowledges the line once it has read this many events: two
-# wraps of the event ring's 512 entries (design-usb.md, "The TRB ring form"), where
-# FreeBSD's xhci_interrupt_poll stops (xhci.c:1138, :1167-1176).
+# An interrupt pass reads at most this many events between two messages the controller
+# process takes, then is held and continued through its mailbox (design-usb.md, "Events"):
+# two wraps of the event ring's 512 entries (design-usb.md, "The TRB ring form"), an erXos
+# choice; FreeBSD's two-wrap guard (xhci.c:1138, :1167-1176) never stops a pass, since it
+# writes ERDP only at the pass's end (docs/research-xhci-event-ring.md).
 limit xhci_events_per_interrupt u32 1024
 
 # The buffer of an interrupt and of a bulk queue block: an interrupt block's four of

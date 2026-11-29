@@ -27,7 +27,9 @@ require_relative '../fixtures/erlang_build'
 # an interrupt before the controller runs acknowledged at once; a held interrupt
 # acknowledged with a failure; a host system error ignored; a host controller error ignored;
 # a halt ignored; a running controller's status never read between interrupts; an interrupt
-# pass not bounded; the interrupter's pending bit left set when the line is acknowledged;
+# pass not bounded; a pass held at its bound sending no continue; the line acknowledged at
+# the bound; an interrupt during a held pass starting a second pass; the interrupter's
+# pending bit left set when the line is acknowledged;
 # that bit cleared only after the event ring is read; a lost command never failing the
 # controller; a reported change bit left set by its clear; a change bit cleared that no
 # status read reported; one port's reported changes taken as another's; and every add of a
@@ -168,8 +170,20 @@ class ErxXhciCoreSeedsTest < Minitest::Test
              replacement: "event(interrupt, _Now, Acc) ->\n    emit(ack, Acc);",
              catching_case: START_EXPLORED),
     Seed.new(fault: 'an interrupt pass not bounded',
-             anchor: 'Count =:= 0; Events >= ?ERX_XHCI_EVENTS_PER_INTERRUPT ->',
-             replacement: 'Count =:= 0 ->',
+             anchor: "        Events >= ?ERX_XHCI_EVENTS_PER_INTERRUPT -> emit(continue, set_line(continuing, Acc));\n",
+             replacement: '',
+             catching_case: 'an_interrupt_pass_is_bounded_test'),
+    Seed.new(fault: 'a pass held at its bound sending no continue',
+             anchor: '-> emit(continue, set_line(continuing, Acc));',
+             replacement: '-> set_line(continuing, Acc);',
+             catching_case: LEVEL_LINE),
+    Seed.new(fault: 'the line acknowledged at the bound',
+             anchor: '-> emit(continue, set_line(continuing, Acc));',
+             replacement: '-> emit(continue, emit(ack, set_line(continuing, Acc)));',
+             catching_case: LEVEL_LINE),
+    Seed.new(fault: 'an interrupt during a held pass starting a second pass',
+             anchor: "event(interrupt, _Now, Acc = {\#{line := continuing}, _}) ->\n    Acc;\n",
+             replacement: '',
              catching_case: 'an_interrupt_pass_is_bounded_test'),
     Seed.new(fault: "the interrupter's pending bit left set when the line is acknowledged",
              anchor: 'Cleared = emit({write, iman, modify(Iman, ?ERX_HW_XHCI_IMAN_PRESERVE, Ip, Ip)},',

@@ -133,6 +133,28 @@ a_pass_ends_before_the_next_message_is_taken_test() ->
     ?assertMatch({port_done, root, 1, {ok, _Words, _Speed}}, bus_answer()),
     stop(Controller).
 
+%% A pass held at its bound goes on through the mailbox: the bus's request, which came
+%% during the pass, is taken after the 32nd full batch and before the pass reads on, and
+%% the line is acknowledged once, after the empty batch.
+a_pass_held_at_its_bound_lets_a_waiting_message_run_first_test() ->
+    Controller = running(),
+    Controller ! {erx_irq, device(), ?IRQ_LINE},
+    {read, usbsts} = play(?EINT),
+    {read, iman} = play(?IMAN),
+    {write, usbsts, _} = play(ok),
+    {write, iman, _} = play(ok),
+    {Caller, {complete, Ring}} = next_call(),
+    ok = erx_usb_bus_link:request(Controller, {port, root, 1, get_status}),
+    Batch = {ok, lists:duplicate(32, {port, 1})},
+    Caller ! {erx_device, Batch},
+    [{complete, Ring} = play(Batch) || _ <- lists:seq(2, 32)],
+    ?assertEqual({read, {portsc, 0}}, play(16#20201)),
+    ?assertEqual({complete, Ring}, play({ok, []})),
+    ?assertEqual({ack, ?IRQ_LINE}, play(ok)),
+    [{port_event, 1} = bus_answer() || _ <- lists:seq(1, 32 * 32)],
+    ?assertMatch({port_done, root, 1, {ok, _Words, _Speed}}, bus_answer()),
+    stop(Controller).
+
 %% A device is enabled and addressed, a function's control transfer on its EP0 is posted
 %% and answered with its bytes, a reset of its idle EP0 asks the NIF for the queue's state
 %% and needs no step, and its detach disables the slot, after which its pipe is
