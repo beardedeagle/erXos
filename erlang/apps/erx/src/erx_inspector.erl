@@ -189,8 +189,9 @@ route(false, Facet, Query, Wait) ->
 
 -doc """
 The other domains a query worker may ask, from the domain service on
-erXos; a host runtime stands for the system domain alone and knows no
-other. A service that does not answer leaves the worker without a view,
+erXos, with the names of the rows its boot manifest configures; a host
+runtime stands for the system domain alone and knows no other, and
+configures none. A service that does not answer leaves the worker without a view,
 which it reports as partial, never as an empty machine. The worker's
 default view, the system domain's own and its facets'.
 """.
@@ -202,7 +203,7 @@ view(Scope) ->
             catch exit:_ -> unavailable
             end;
         _ ->
-            {ok, []}
+            {ok, #{domains => [], configured => []}}
     end.
 
 -doc """

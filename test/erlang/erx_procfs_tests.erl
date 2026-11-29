@@ -95,6 +95,23 @@ root_lists_what_the_scope_reaches_test() ->
                  names(erx_procfs_core:listing([], none, fun every/1))),
     ?assertEqual([<<"status">>, <<"processes">>], names(erx_procfs_core:listing([], none, fun processes_only/1))).
 
+%% A path a configured domain serves is in the tree only where the machine may
+%% configure its domain, as the query worker answers: on a machine whose boot
+%% manifest configures no domain bt, `bt` is neither listed nor walked, and
+%% nothing below it is reached; where it is configured, or the view is
+%% unknown, it is both. A failed literals answer lists every declared child,
+%% bt among them, since it says nothing of the machine (fun every/1 above).
+a_served_path_is_in_the_tree_where_configured_test() ->
+    Tree = fun(View) ->
+                   Lookup = fun({_Question, Path}) -> erx_inspect_worker:call({literals, Path}, all, #{view => View}) end,
+                   {lists:member(<<"bt">>, names(erx_procfs_core:listing([], none, Lookup))),
+                    erx_procfs_core:walk([], <<"bt">>, Lookup), erx_procfs_core:listing([bt], none, Lookup)}
+           end,
+    Machine = fun(Configured) -> fun(_Scope) -> {ok, #{domains => [], configured => Configured}} end end,
+    ?assertMatch({false, {error, enoent}, [{<<"status">>, _}]}, Tree(Machine([<<"web">>]))),
+    ?assertMatch({true, {ok, {dir, [bt]}}, _}, Tree(Machine([<<"bt">>]))),
+    ?assertMatch({true, {ok, {dir, [bt]}}, _}, Tree(fun(_Scope) -> unavailable end)).
+
 a_listing_lists_its_ids_and_markers_test() ->
     ?assertEqual([<<"status">>, <<"0">>, <<"1">>],
                  names(erx_procfs_core:listing([cpus], listing([cpus], [0, 1]), fun every/1))),
@@ -115,7 +132,8 @@ a_listing_lists_its_ids_and_markers_test() ->
 %% answers its facet: the system domain's and other principals' are not there,
 %% and its own domain's directory is reached.
 a_scoped_tree_lists_its_own_domains_test() ->
-    View = fun(_Scope) -> {ok, [{10, none, #{name => <<"web">>, principal => 7, state => running}}]} end,
+    View = fun(_Scope) -> {ok, #{domains => [{10, none, #{name => <<"web">>, principal => 7, state => running}}],
+                                  configured => []}} end,
     Lookup = fun({_Question, Path}) -> erx_inspect_worker:call({inspect, Path, #{}}, {principal, 7}, #{view => View}) end,
     ?assertEqual([<<"status">>, <<"10">>], names(erx_procfs_core:listing([domains], Lookup({listing, [domains]}), Lookup))),
     ?assertMatch({ok, {dir, [domains, 10]}}, erx_procfs_core:walk([domains], <<"10">>, Lookup)),
@@ -312,7 +330,8 @@ the_tree_asks_paths_alone_test() ->
 
 %% Listing the root over the real inspector, at scope `all` as the system
 %% domain's tree asks, gathers no record: no listing is enumerated and the
-%% query worker never collects the processes.
+%% query worker never collects the processes. A host runtime configures no
+%% domain, so `bt` is not there.
 the_root_listing_gathers_no_record_test() ->
     {ok, Fs} = erx_procfs:init(fun erx_procfs:inspector/1),
     Gatherers = [{erx_inspector, enumerate, 2}, {erx_inspect_worker, processes, 1}],
@@ -330,7 +349,7 @@ the_root_listing_gathers_no_record_test() ->
     ?assertMatch({ok, {dir, [processes]}, _}, Walked),
     {ok, Entries} = erx_procfs:readdir(Handle, 0, 256, Fs),
     ?assertEqual([<<"status">>, <<"cpus">>, <<"groups">>, <<"budgets">>, <<"domains">>, <<"processes">>,
-                  <<"apps">>, <<"time">>, <<"bt">>, <<"kernel">>],
+                  <<"apps">>, <<"time">>, <<"kernel">>],
                  [Name || {_, _, _, Name} <- Entries]),
     ?assertEqual([], [Call || {trace, _Pid, call, _} = Call <- flush()]).
 
@@ -342,8 +361,9 @@ the_root_listing_gathers_no_record_test() ->
 %% exists, not on the schema alone: a living domain's group and budget,
 %% and the threads, modules and processes of the system domain alone.
 literals_name_what_each_child_s_query_names_test() ->
-    View = fun(_Scope) -> {ok, [{10, none, #{name => <<"web">>, principal => 7, state => running}},
-                                {11, ended, #{name => <<"old">>, principal => 7, state => ended}}]} end,
+    View = fun(_Scope) -> {ok, #{domains => [{10, none, #{name => <<"web">>, principal => 7, state => running}},
+                                             {11, ended, #{name => <<"old">>, principal => 7, state => ended}}],
+                                  configured => []}} end,
     Kernel = fun(Object, Domain) -> kernel_record(Object, Domain) end,
     Options = #{view => View, kernel => Kernel},
     Ask = fun(Query, Scope) -> erx_inspect_worker:call(Query, Scope, Options) end,

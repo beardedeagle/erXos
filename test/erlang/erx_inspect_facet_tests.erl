@@ -82,7 +82,7 @@ facet(Scope, View, Wait) ->
 
 %% The view as the domain service gives it, each {D, Agent} a living domain.
 view(unavailable) -> unavailable;
-view(Domains) -> {ok, [living(D, Agent) || {D, Agent} <- Domains]}.
+view(Domains) -> {ok, #{domains => [living(D, Agent) || {D, Agent} <- Domains], configured => []}}.
 
 living(D, Agent) -> {D, Agent, #{name => <<"web">>, principal => ?PRINCIPAL, state => running}}.
 

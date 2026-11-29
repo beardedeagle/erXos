@@ -2490,7 +2490,11 @@ memory and work, charged to it.
   its parent, so neither costs a listing's records; any other answer
   than `{ok, Literals}` or one that names nothing (`{error, scope}`,
   `{error, no_facet}`) shows every declared child, whose `status` then
-  says why the query failed. A
+  says why the query failed. A path a configured domain serves is
+  declared everywhere but exists only where the boot manifest
+  configures its domain (below), so only an answer says it is absent:
+  `{ok, Literals}` without it, or one that names nothing; a failed
+  query says nothing of the machine and shows it with the rest. A
   directory lists at most 1,000 entries, the inspector's page; a longer
   listing ends with an entry named `.partial`, whose file says how many
   entries were left out, and a directory whose listing the inspector
@@ -2536,11 +2540,25 @@ memory and work, charged to it.
     inspector believes): the path asked; the kind and id the schema
     gives it; only `runtime`'s attributes; and every `proc_id()` of
     another domain than the one asked dropped.
+  * **Only where configured.** A served path exists only on a machine
+    whose boot manifest configures its domain. The inspect view carries
+    the names of the rows the domain service created from that
+    manifest, the same at every scope, and on a machine with no `domain
+    NAME` row the path and every path below it name nothing: `ls /proc`
+    leaves it out and a read is `enoent`, as for a path outside the
+    scope. Visibility is decided first, so a reader the path's own
+    visibility refuses learns nothing of what the machine configures.
+    With the view unknown the path stays and reads `unknown`; absence
+    is never guessed. A build check refuses a mark whose NAME no
+    manifest in the tree configures, a typo no machine would show; one
+    board's manifest that configures it is enough, as only the Raspberry
+    Pi 4's configures `bt`.
   * **Never a stand-in's guess.** With no living incarnation of the
-    domain, each attribute of the path reads `{error, unavailable}`;
-    with one that has no agent, booting or refused, or with the view
-    unknown, `unknown`; with an agent that misses its wait, `{timeout,
-    500}`. A stand-in's children are the literals the schema declares
+    configured domain, each attribute of the path reads `{error,
+    unavailable}`: the row is configured and not running now, as while
+    it restarts. With one that has no agent, booting or refused, or with
+    the view unknown, `unknown`; with an agent that misses its wait,
+    `{timeout, 500}`. A stand-in's children are the literals the schema declares
     below the path, and a variable child's values `{partial, []}`, so
     a listing below a served path that no agent answered is `partial`.
   * **Which incarnation answered.** A domain restarted is another

@@ -501,9 +501,10 @@ handle_call({line, Name, Session, Peer, Opening}, From, State) ->
 handle_call(system_report, _From, #{principals := #{system := System}} = State) ->
     {Init, _Progress} = init:get_status(),
     {reply, erx_domain_core:system_report(System, node(), Init), State};
-handle_call({inspect_view, Scope}, _From, #{core := Core} = State)
+handle_call({inspect_view, Scope}, _From, #{core := Core, configured := Configured} = State)
   when Scope =:= all; is_tuple(Scope), tuple_size(Scope) =:= 2, element(1, Scope) =:= principal ->
-    {reply, erx_domain_core:inspect_view(Scope, Core), State};
+    {reply, #{domains => erx_domain_core:inspect_view(Scope, Core),
+              configured => lists:usort([Name || #{name := Name} <- maps:values(Configured)])}, State};
 %% The machine's end has begun (erx_domain:end_begin/0): no domain is created or restarted
 %% from now on (erx_domain_core:end_begin/1).
 handle_call(end_begin, _From, #{core := Core} = State) ->

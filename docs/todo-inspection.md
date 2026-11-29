@@ -28,13 +28,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
-* [Medium] inspection, served paths (`erlang/apps/erx/src/erx_inspect_worker.erl` served/4,
-  [design-live.md](design-live.md#the-proc-tree), "A path a configured domain serves"): a served path is
-  listed and reads `{error, unavailable}` on a board whose manifest configures no domain of its name, as
-  `/proc/bt` on QEMU virt, the same as while the domain restarts; the view lists living domains only, so the
-  worker cannot tell the two apart. The design should say what such a path reads (`unsupported`, or absent),
-  and the build should check that every `served_by NAME` names a configured domain of the boards whose image
-  carries the serving application, or derive the mark from the manifest.
+* [Low] inspection, a served path on a machine whose manifest the domain service could not read
+  (`erlang/apps/erx_domain/src/erx_domain_srv.erl` booted/1 and handle_call inspect_view): the service keeps no
+  configured row then, and the view says `configured => []`, so `/proc/bt` reads absent rather than unknown; no
+  configured domain runs in that state, so the answer is not false, but the view should carry `unknown`.
 * [Medium] inspection schema, AT1's reach (`tools/lib/erx/abi_inspection.rb` check_served,
   [design-app-trees.md](design-app-trees.md) AT1, design-live.md "What a runtime reports"): the generator
   refuses a kind `runtime` reports only at a top-level path without `served_by`, while AT1 and design-live.md

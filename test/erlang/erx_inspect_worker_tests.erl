@@ -44,15 +44,23 @@ stalling(D) ->
 %% Worker options over View, whose entries are {D, Agent} or the domain
 %% service's own {D, Agent, Service}; {D, Agent} stands for a living domain
 %% of principal 7 (living/2), and {D, ended} for one that ended.
-%% The kernel collector answers as the domain library on Fiasco does for
-%% another domain's group and budget, ERX_ENOTSUP.
+%% The machine configures the domain bt unless Configured names the configured
+%% rows otherwise. The kernel collector answers as the domain library on Fiasco
+%% does for another domain's group and budget, ERX_ENOTSUP.
 options(View) ->
-    #{view => fun(_Scope) -> {ok, [entry(Entry) || Entry <- View]} end,
+    options(View, [<<"bt">>]).
+
+options(View, Configured) ->
+    #{view => fun(_Scope) -> {ok, view([entry(Entry) || Entry <- View], Configured)} end,
       kernel => fun(Kind, D) ->
                         {ok, Record} = erx_kernel_records:record(Kind, [domains, D, Kind], 0,
                                                                  {error, ?ERX_ENOTSUP}, 0),
                         Record
                 end}.
+
+%% The domain service's view of Domains, on a machine whose manifest configures
+%% the rows Configured.
+view(Domains, Configured) -> #{domains => Domains, configured => Configured}.
 
 entry({D, ended}) -> {D, ended, none};
 entry({D, Agent}) -> living(D, Agent);
@@ -295,12 +303,12 @@ every_living_domain_is_listed_at_scope_all_test() ->
 %% and with the view unknown the service's are too.
 each_domain_attribute_has_its_status_test() ->
     Ask = fun(View, Path) -> erx_inspect_worker:call({inspect, Path, #{}}, all, #{view => View}) end,
-    {ok, #{attrs := Attrs}} = Ask(fun(_) -> {ok, [living(?D, counting(?D))]} end, [domains, ?D]),
+    {ok, #{attrs := Attrs}} = Ask(fun(_) -> {ok, view([living(?D, counting(?D))], [])} end, [domains, ?D]),
     ?assertEqual(#{name => {service, {ok, <<"web">>}}, principal => {service, {ok, 7}},
                    state => {service, {ok, running}}, threads => {kernel, unsupported},
                    atoms => {runtime, {ok, 1}}, ets_tables => {runtime, {ok, 2}}, modules => {runtime, {ok, 3}},
                    processes => {runtime, {ok, 4}}, run_queue => {runtime, {ok, 5}}}, Attrs),
-    {ok, #{attrs := Agentless}} = Ask(fun(_) -> {ok, [living(?D, none)]} end, [domains, ?D]),
+    {ok, #{attrs := Agentless}} = Ask(fun(_) -> {ok, view([living(?D, none)], [])} end, [domains, ?D]),
     ?assertEqual({runtime, unknown}, maps:get(run_queue, Agentless)),
     ?assertEqual({service, {ok, running}}, maps:get(state, Agentless)),
     {ok, #{attrs := Unseen}} = Ask(fun(_) -> unavailable end, [domains, ?D]),
@@ -388,6 +396,34 @@ bt_record(Keeper) ->
 
 served(Path, View) ->
     erx_inspect_worker:call({inspect, Path, #{}}, all, options(View)).
+
+%% On a machine whose manifest configures no domain bt the path and every path
+%% below it are absent, as a path outside the scope is, and the root's literals
+%% leave bt out; a domain of that name started otherwise changes nothing.
+a_served_path_the_manifest_does_not_configure_is_absent_test() ->
+    Namesake = agent(?D, fun(_Query) -> {ok, bt_record({pid, ?D, 1, 0})} end),
+    [begin
+         Options = options(View, [<<"web">>]),
+         Call = fun(Query) -> erx_inspect_worker:call(Query, all, Options) end,
+         [?assertEqual({error, scope}, Call(Query))
+          || Query <- [{inspect, [bt], #{}}, {inspect, [bt, connections], #{}}, {entries, [bt, connections]},
+                       {literals, [bt]}]],
+         {ok, Literals} = Call({literals, []}),
+         ?assertNot(lists:member(bt, Literals)),
+         ?assert(lists:member(domains, Literals))
+     end || View <- [[], [bt(?D, Namesake, false)]]].
+
+%% Where the manifest configures bt, the root's literals hold it whether or not
+%% an incarnation lives, and with the view unknown too, which never reads as
+%% absence.
+a_served_path_is_listed_where_configured_or_unknown_test() ->
+    Listed = fun(Options) ->
+                     {ok, Literals} = erx_inspect_worker:call({literals, []}, all, Options),
+                     lists:member(bt, Literals)
+             end,
+    ?assert(Listed(options([]))),
+    ?assert(Listed(options([bt(?D, none, true)]))),
+    ?assert(Listed((options([]))#{view => fun(_Scope) -> unavailable end})).
 
 %% With no living incarnation of the configured domain, each attribute reads
 %% unavailable and a listing below the path is partial; a domain of the same name

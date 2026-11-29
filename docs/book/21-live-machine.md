@@ -187,6 +187,10 @@ top-level path the schema marks as served by a configured domain, as
 (`erlang/apps/erx/src/erx_inspect_worker.erl`), though the Bluetooth
 domain's collector for it is designed and not built, and the generator refuses a
 runtime-reported path at the top of the tree without such a mark.
+The path exists only on a machine whose boot manifest configures that
+domain: on QEMU's `virt` board, whose manifest has no `domain bt`,
+`ls /proc` shows no `bt`, and a build check refuses a mark that names
+a domain no manifest configures.
 While the serving domain restarts, the path reads `unavailable`; an
 answer of the incarnation before never answers a question asked after
 the restart, and a record that counts names the incarnation that

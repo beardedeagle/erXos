@@ -178,7 +178,10 @@ below(Path, ListingAnswer, Lookup) ->
 %% which gathers no record (docs/design-live.md, "The inspect service"). Only
 %% a declared literal is ever a child, whatever the answer holds; an answer
 %% that failed shows every declared one, as each child's own query would
-%% have failed, and one that names nothing (named/1) shows none.
+%% have failed, and one that names nothing (named/1) shows none. A path a
+%% configured domain serves is absent from a machine only by an answer that
+%% says so, one that leaves it out or names nothing; a failed answer says
+%% nothing of the machine, so it shows that path too, never guessing absence.
 literal_children(Dir, Lookup) ->
     case declaration_children(Dir) of
         {literals, []} -> [];

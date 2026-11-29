@@ -19,6 +19,7 @@ require_relative 'generated'
 require_relative 'net_checks'
 require_relative 'command_needs'
 require_relative 'facet_names'
+require_relative 'served_names'
 require_relative 'ns_writers'
 require_relative 'origin_unwraps'
 require_relative 'attach_fields'
@@ -229,6 +230,7 @@ module Erx
       check_net(listed)
       check_command_needs(listed)
       check_facet_names(listed)
+      check_served_names(listed)
       check_web_sinks(listed)
       check_ns_writers(listed)
       check_origin_unwraps(listed)
@@ -529,6 +531,18 @@ module Erx
       docs = listed.select { |relative| FacetNames.design_doc?(relative) && File.file?(File.join(@root, relative)) }
                    .to_h { |relative| [relative, text_of(relative)] }
       violations = FacetNames.violations(files, docs: docs, unrowed: FacetNames.unrowed_names(@root))
+      raise Error, violations.join("\n") unless violations.empty?
+    end
+
+    # Every served_by mark of the inspection schema names a domain some system
+    # manifest configures (ServedNames). A listing without the schema, as the tests
+    # of the other checks make, has nothing to hold.
+    def check_served_names(listed)
+      return unless listed.include?(ServedNames::SCHEMA)
+
+      manifests = listed.select { |relative| ServedNames.manifest?(relative) }
+                        .to_h { |relative| [relative, File.binread(File.join(@root, relative))] }
+      violations = ServedNames.violations(served: ServedNames.served(root: @root), manifests: manifests)
       raise Error, violations.join("\n") unless violations.empty?
     end
 

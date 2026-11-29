@@ -753,7 +753,10 @@ A path's marks, at four spaces:
   attribute that another reporter than `runtime` reports, and a kind
   with an attribute `runtime` reports at a top-level path that has no
   such mark, and generates `erx_schema:served_by/1`, which gives a
-  path's NAME as `{ok, Binary}`, or `none`;
+  path's NAME as `{ok, Binary}`, or `none`. The path exists only on a
+  machine whose boot manifest configures `domain NAME`; the source
+  check (`make check`, `Erx::ServedNames`) refuses a NAME that no
+  manifest under `config/manifest/` configures;
 * `present NAME`: the path is the presentation type NAME
   ([Presentations](design-display.md#presentations)). Its value is the
   path's variable segments, one segment's value or the tuple of several
