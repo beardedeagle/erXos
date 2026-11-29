@@ -996,8 +996,8 @@ design does not have, to be deleted so no side-by-side table can show it under s
   largest size, or many links to it, ends only at the test's deadline.
 * [Medium] test, F2FS workloads (`test/erlang/erx_f2fs_workload.erl`, `erx_f2fs_interp.erl`,
   [design-f2fs.md](design-f2fs.md#testing-on-the-host)): the host slice runs small geometries and five
-  of the six profiles. The near-full profile and the `enospc` margin rule wait for the cleaner; until
-  then an `enospc` fails a run. The host runs of `make check-oracle` (the large sparse geometries, the
+  of the six profiles. The near-full profile and the `enospc` margin rule are not built (the cleaner is
+  in the volume); until then an `enospc` fails a run. The host runs of `make check-oracle` (the large sparse geometries, the
   Linux-made feature sets, many seeds) have no cells yet; concurrent clients are not built; the trace
   does not place the checkpoint timer's commits as `sync`s, since every test volume runs with a
   day-long period; the slice's time is printed by `test/host/erx_f2fs_workload_test.rb` but not
@@ -1006,8 +1006,8 @@ design does not have, to be deleted so no side-by-side table can show it under s
   every inode it read until the volume or the test's process stops; the volume backend
   (`erx_f2fs_backend_volume.erl`) reads its listings in a process of its own, whose end releases them.
   The backend folds the writes of a short answer into one reply and does not check that a short answer
-  ends at the 64-block cap. The littlefs and `file` backends are further backends of the same
-  interpreter.
+  ends at the 64-block cap. The `file` backend is a further backend of the same interpreter (the
+  littlefs backend, `test/erlang/erx_f2fs_backend_littlefs.erl`, is built).
 * [Medium] test, F2FS power-cut harness (`test/erlang/erx_f2fs_harness.erl`,
   [design-f2fs.md](design-f2fs.md#the-power-cut-harness)): the host slice runs the stale-block,
   namespace (C15-C17), freed-section and unlinked-room workloads and the format's cut, the host runs add the churn, and the table holds

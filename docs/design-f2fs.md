@@ -2136,7 +2136,8 @@ erXos's F2FS at parity with littlefs over the file-semantics corpus
   that root a facet row's tree within them, `installed` within
   `packages` and the grantee's home within `home`, which a grant's
   arguments carry and `erx_lfs:subtree/3` applies, and the directories
-  each mount makes (`made/0`), a home being made by its grant's start.
+  each mount makes (`made/0`), a home being made by
+  `erx_storage_data:home/3` inside the subtree rule.
 * **The format** is the host's: `Erx::DataVolume.format` builds
   `tools/host/lfs_format.c`, and every medium writer places its blocks
   (`tools/lib/erx/block_device.rb`, `boot_partition.rb`, `pi_medium.rb`,
@@ -2147,16 +2148,20 @@ erXos's F2FS at parity with littlefs over the file-semantics corpus
 erXos's F2FS already has what the switch needs of a file system: its
 callback module `erx_f2fs`, each callback one call to the volume process
 (`erx_f2fs_volume:start_link(Window, #{allowance, mode})`), with one
-tree, `data`, at the volume's root; and `erx_f2fs_format:plan/2`, which
-`Erx::DataVolume.f2fs` runs on the host's stock OTP for the tests.
+tree, `data`, at the volume's root; its grant's arguments, `{Volume, Root, Rules}`,
+where `subtree/3` applies the rules a facet row's tree is looked up in (a drive's
+volume carries none, so every row's tree is refused, as `erx_fs_grants`' default
+does for a module without `subtree/3`, [design-drives.md](design-drives.md)); and
+`erx_f2fs_format:plan/2`, which `Erx::DataVolume.f2fs` runs on the host's stock OTP
+for the tests.
 
 ### The switch
 
 The construction is one move: **the data partition's layout belongs to
 the storage domain, and the file system is one callback module and one
 volume process.** One module of `erx_storage`, `erx_storage_data`,
-`erx_storage_sup`'s data child, owns everything the storage domain decides about the partition: the trees and
-where each lies, the subtree rule, the directories a mount makes, and
+`erx_storage_sup`'s data child, owns everything the storage domain decides about
+the partition: the trees and where each lies, the subtree rule, the directories a mount makes, and
 the mount step of [the first boot](design-storage.md#the-first-boot)
 (format a fresh window, mount, clear the flag; otherwise mount, and on
 failure `eintegrity`, or the recovery option's format). It starts one
@@ -2166,17 +2171,15 @@ littlefs, under the
 same `one_for_all` at intensity 0, each over `erx_f2fs`.
 
 `erx_f2fs` stays a file system and learns nothing of homes or packages.
-A grant's arguments become the volume, the path of the grant's root
-within it and the subtree rules the storage domain hands it: a map from
-a facet row's tree to a function of the grantee that answers the path
-the grant roots at, or `einval`. `erx_f2fs:subtree/3` applies the map,
-and a drive's F2FS volume, whose arguments carry no rules, refuses every
-row's tree, as `erx_fs_grants`' default does for a module without
-`subtree/3` ([design-drives.md](design-drives.md)). After each
+A grant's arguments are the volume, the path of the grant's root within it
+and the subtree rules the storage domain hands it: a map from a facet row's
+tree to a function of the grantee that answers the path the grant roots at,
+or `einval`. The switch changes only the child (the volume process in
+`erx_lfs`'s place), the mount step and the deletions below. After each
 read-write mount the mount step makes every tree's directory that is
 absent before the grant starts, as `erx_lfs` does, so the format makes
-the root alone and stays the plan it is; a home's grant makes its home
-at its start. A read-only mount makes nothing.
+the root alone and stays the plan it is; a home is made as the layout
+list above says. A read-only mount makes nothing.
 
 Everything littlefs needed C for then disappears rather than moving: no
 NIF, no worker beside the owner, no dirty scheduler, no deadline on a
@@ -2270,6 +2273,11 @@ failed read fails only its request.
   replace, dropped for the vault as it is for the data window;
 * `tools/fuzz/lfs_image_fuzz.c` and `lfs_image_target.rb`, and the
   `lfs_image` entry of the gate baseline;
+* the littlefs test files: the corpus backend
+  `test/erlang/erx_f2fs_backend_littlefs.erl` and its tests
+  `erx_f2fs_littlefs_tests.erl`, `test/host/erx_f2fs_littlefs_test.rb`,
+  the NIF's host build `test/fixtures/littlefs_nif.rb`,
+  `test/fixtures/erx_littlefs_tests.erl` and `test/host/erx_littlefs_test.rb`;
 * littlefs's rows: its dependency row in [design.md](design.md), its
   entry in `config/provenance/import-notices.json`, its source tree in
   `tools/lib/erx/runtime.rb` and the checks' lists, and the attribution
@@ -2386,11 +2394,11 @@ the same three parts:
   and a cell runs it at a geometry; a failure reruns from its seed. A
   profile that fills a volume reads the geometry's size; every other
   workload is the same at every geometry.
-* An **interpreter** runs a workload against one of three backends: the
-  reference model; erXos's F2FS over the test window; and OTP's `file`
+* An **interpreter** runs a workload against one of four backends: the
+  reference model; erXos's F2FS over the test window; OTP's `file`
   module over a mounted directory, which reaches Linux's F2FS and `tmpfs`
-  in the oracle guest; and, for the file-semantics corpus alone, against
-  littlefs (below). Each client is a process of its own that
+  in the oracle guest; and littlefs, for the file-semantics corpus alone
+  (below). Each client is a process of its own that
   reports every request and reply to the run's recorder. A client writes
   as a POSIX client does: a write the backend answers short is followed
   by a write of the rest.
@@ -2443,9 +2451,10 @@ and symlinks ([The interface](#the-interface)), modes and directories'
 link counts, which `erx_lfs` shows as fixed values, and its commit
 model, which makes a file's bytes durable and visible to other handles
 at that file's own sync, so littlefs's workloads fsync after every
-write. Every other difference from the model is a bug fixed in
-that backend, an improvement documented with a test, or a littlefs bug
-recorded as such. The comparison
+write. Every other difference from the model is handled in that
+backend (the model is right and the backend adapts), an improvement
+documented with a test, or a bug of `erx_lfs` or littlefs recorded as
+such. The comparison
 runs before the switch deletes littlefs, and its littlefs backend goes
 with it.
 

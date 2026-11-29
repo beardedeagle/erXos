@@ -405,11 +405,10 @@ the switch of milestone M13 and `littlefs/` and its NIF are deleted then.
 The switch is small because littlefs never owned the partition's
 layout, only its bytes. Which trees the partition holds, where each
 lies, how a facet row roots a grant within them and how a mount is
-made are the storage domain's, and at the switch they move out of
-littlefs's callback module into one storage module, `erx_storage_data`,
-which starts erXos's F2FS volume process where the owner and the
-worker ran. The F2FS callback module stays a plain file system: the
-storage domain hands it each grant's root and its rules for homes and
+made are the storage domain's, and they already live in one storage
+module, `erx_storage_data`; the switch only has it start erXos's F2FS
+volume process where littlefs's owner and worker ran. The F2FS
+callback module stays a plain file system: the storage domain hands it each grant's root and its rules for homes and
 packages. Everything littlefs needed C for, the NIF, the dirty
 scheduler and the host formatter, goes. Failures end the domain as
 littlefs's do, a crash, a failed write or flush, or the window's end,

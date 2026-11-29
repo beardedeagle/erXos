@@ -240,8 +240,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Medium] F2FS grants, one state shape (`erlang/apps/erx_f2fs/src/erx_f2fs.erl`, `volume/1`):
   a grant of `erx_f2fs` holds `{Volume, Root}`, but a bare volume pid is still taken as the
   volume's root, only because `test/erlang/erx_f2fs_volume_tests.erl` and
-  `erx_f2fs_model_tests.erl` pass the pid at about 320 call sites. Once the open F2FS test
-  branches land, make the tests build `{Pid, <<"/">>}` through one helper and drop the
+  `erx_f2fs_model_tests.erl` pass the pid at about 320 call sites. Make the tests build `{Pid, <<"/">>}` through one helper and drop the
   pid form.
 * [Medium] Data partition, where a home is made (`erlang/apps/erx_storage/src/erx_storage_data.erl`,
   `home/3`): the home rule makes the home's directories when `erx_fs_grants` asks it for the
