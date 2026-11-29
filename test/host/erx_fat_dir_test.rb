@@ -37,6 +37,9 @@ class ErxFatDirTest < Minitest::Test
               from: 'read_only = erx_fat_entry:read_only(Short), chain = none};',
               to: 'read_only = erx_fat_entry:read_only(Short)};',
               caught_by: 'a_change_drops_a_reads_chain_position_test_'),
+    Fault.new(name: "preparation's flush skipped when its step has no FAT or directory sector", file: DIR,
+              from: "Writes =/= [] orelse (Step =:= preparation andalso Took)]", to: "Writes =/= [], Took orelse true]",
+              caught_by: 'a_batch_that_sent_bytes_flushes_them_in_preparation_test'),
     Fault.new(name: "a name's entries written in linking", file: DIR,
               from: 'set_entry(Acc, publication, slot(Sectors, Index), Bytes)',
               to: 'set_entry(Acc, linking, slot(Sectors, Index), Bytes)', caught_by: 'volumes_test_'),
@@ -70,7 +73,13 @@ class ErxFatDirTest < Minitest::Test
     Fault.new(name: "a new run's link into another FAT sector written in preparation", file: ALLOC,
               from: "    not end_of_chain(Alloc, Value)\n        andalso entry_sector",
               to: "    Value =:= Cluster andalso not end_of_chain(Alloc, Value)\n        andalso entry_sector",
-              caught_by: 'a_run_across_fat_sectors_survives_every_cut_test_')
+              caught_by: 'a_run_across_fat_sectors_survives_every_cut_test_'),
+    Fault.new(name: "a change's directory images not admitted", file: DIR,
+              from: 'false -> admitted(B0, 1) end,', to: 'false -> B0 end,',
+              caught_by: 'a_change_the_room_cannot_hold_answers_full_test'),
+    Fault.new(name: "an allocator call's entries not admitted", file: DIR,
+              from: 'admitted_call(B) -> admitted(B, 0).', to: 'admitted_call(B) -> B.',
+              caught_by: 'a_scattered_growth_stays_within_the_room_test')
   ].freeze
 
   def self.images

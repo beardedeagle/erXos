@@ -387,7 +387,7 @@ long_chain(Clusters, Last) ->
       fsinfo => 1}.
 
 %% A chain of 140,000 clusters cut to its first: the cut's sector, counted for linking
-%% and cutting, and one waiting chain are what the batch holds; its release's first
+%% and cutting, the entry it sets and one waiting chain are what the batch holds; its release's first
 %% round writes a batch's worth of FAT sectors (erx_fat_alloc:batch_sectors/0) from
 %% cluster 3 on, freeing their clusters but the first of each sector after the first,
 %% which it enters from the sector before and writes as a chain of its own, an
@@ -401,7 +401,7 @@ a_long_chain_is_released_over_several_batches_each_within_the_bound_test_() ->
              L = long_chain(Clusters, 16#0fffffff),
              Bound = erx_fat_alloc:batch_sectors(),
              {ok, A} = erx_fat_alloc:shrink(erx_fat_alloc:new(L), 2, 1),
-             ?assertEqual(3, erx_fat_alloc:held(A)),
+             ?assertEqual(4, erx_fat_alloc:held(A)),
              {ok, Plan, A1} = erx_fat_alloc:commit(A),
              ?assertEqual([cutting, release], [Step || {Step, _} <- Plan]),
              Released = proplists:get_value(release, Plan),

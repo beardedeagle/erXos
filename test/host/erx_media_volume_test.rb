@@ -40,9 +40,6 @@ class ErxMediaVolumeTest < Minitest::Test
   # Each fault replaces one passage of a module; the case named in caught_by must fail.
   BOARD_CASE = 'board_workload'
   FAULTS = [
-    Fault.new(name: "a run the batch holds in part read from the medium alone", path: FAT_DIR,
-              from: '[false, true] -> overlaid(Under(First, Count), Held)', to: '[false, true] -> Under(First, Count)',
-              caught_by: 'a_run_reads_the_batch_and_the_medium_test'),
     Fault.new(name: 'max_heap_size given media_volume_bytes as words unconverted', path: MEDIUM,
               from: '?ERX_MEDIA_VOLUME_BYTES div erlang:system_info(wordsize)', to: '?ERX_MEDIA_VOLUME_BYTES',
               caught_by: 'each_volume_runs_under_its_memory_bound_and_ends_alone_test'),
@@ -108,7 +105,7 @@ class ErxMediaVolumeTest < Minitest::Test
               to: "            case erlang:phash2(Flush) >= 0 andalso ok of\n",
               caught_by: 'round_trip_test_/0-fun-1- (fat16.img)'),
     Fault.new(name: "a batch written a sector a window request", path: VOLUME,
-              from: 'answered(erx_fat_plan:apply(Plan, RunMax,', to: 'answered(erx_fat_plan:apply(Plan, 1 + 0 * RunMax,',
+              from: 'answered(erx_fat_plan:sent(Writes, RunMax,', to: 'answered(erx_fat_plan:sent(Writes, 1 + 0 * RunMax,',
               caught_by: 'a_sequential_mib_reaches_the_window_in_runs_test_/0-fun-1- (fat16.img)'),
     Fault.new(name: 'the ownership check skipped at a writable mount', path: VOLUME,
               from: 'ok -> checked(Fat)',
@@ -152,7 +149,7 @@ class ErxMediaVolumeTest < Minitest::Test
     Fault.new(name: "a removed file's key kept", path: VOLUME,
               from: 'State#{places := Rest, nodes := Nodes#{Path := {removed, Node, Holders}}};',
               to: 'State#{places := Places, nodes := Nodes#{Path := {removed, Node, Holders}}};',
-              caught_by: 'a_removed_file_lives_by_its_fids_test'),
+              caught_by: 'a_removed_files_place_leads_to_no_path_test'),
     Fault.new(name: "a removed file's chain released while fids name it", path: VOLUME,
               from: 'State#{places := Rest, nodes := Nodes#{Path := {removed, Node, Holders}}};',
               to: 'released(Node, State#{places := Rest, nodes := Nodes#{Path := {removed, Node, Holders}}});',

@@ -41,11 +41,15 @@ every write in a volume to the volume's changes below, each of which answers
 **Writing.** A volume mounted `rw` holds a batch of the FAT server's changes
 (erx_fat_dir) and writes it through the window proxy alone, in the batch's steps
 with a flush after each (docs/design-storage.md, "Durability"): before the first
-batch after the mount the dirty flag's plan, and then each batch at `fsync`, 5 s
-after a change while changes wait, as soon as the batch holds more than its bound
-(erx_fat_dir:full/1, a quarter of `media_volume_bytes` at what a held sector costs it),
-and at the volume's finish, its last batches and the clean bit: at finish/1, or
-when its process ends without one. A change answers once the batch holds it. A write or flush that fails ends
+change after the mount the dirty flag's plan, and then each batch at `fsync`, 5 s
+after a change while changes wait, whenever a change answers `full` because the
+batch's room (erx_fat_dir:new/2, a quarter of `media_volume_bytes` at what a held
+sector costs it) does not hold it, after which the change runs again on the empty
+batch, and at the volume's finish, its last batches and the clean bit: at
+finish/1, or when its process ends without one. Every change reaches the batch
+through batched/2, which writes the bytes the change put in clusters
+(erx_fat_dir:sent/1) before the change answers; the batch holds the rest of it.
+A write or flush that fails ends
 the volume, `{shutdown, {failed, Why}}`, so every request after answers `eio` and
 the medium mounts read-only as dirty when it next mounts. The changes are calls,
 each naming its file or directory by its qid path: create/3 and create/4, mkdir/3, write/4,
@@ -114,7 +118,7 @@ number answers `enfile`.
 -export([root/1, root_path/1, walk/3, attr/2, list/2, readlink/2, finish/1]).
 -export([create/3, create/4, mkdir/3, write/4, append/3, truncate/3, setattr/3, remove/3, rmdir/3, unlink_node/4, rename/5, fsync/1,
          forget/2]).
--export([format_status/1]).
+-export([format_status/1, table_max/0]).
 -export([init/1, handle_continue/2, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 -export_type([outcome/0, mount/0, path/0, reads/0]).
 
@@ -145,8 +149,8 @@ number answers `enfile`.
 %% The formats the media domain writes on a drive: FAT alone, the format table's one
 %% row that writes and is served here (docs/design-drives.md, "The writable rule").
 -define(WRITTEN, [fat]).
-%% A batch commits once it is full (erx_fat_dir:full/1, docs/design-storage.md,
-%% "Durability"), and 5 s after a change while changes wait.
+%% A batch commits when a change answers `full` (docs/design-storage.md, "A batch's
+%% room"), and 5 s after a change while changes wait.
 -define(BATCH_DELAY_MS, 5000).
 %% The largest file FAT holds: 4 GiB less one byte.
 -define(FILE_MAX, 16#ffffffff).
@@ -428,6 +432,10 @@ handle_call(Request, _From, State) ->
         throw:{?MODULE, failed, Why} -> {stop, {shutdown, {failed, Why}}, {error, eio}, State}
     end.
 
+-doc "The most nodes the table holds, for tests that fill it.".
+-spec table_max() -> pos_integer().
+table_max() -> ?TABLE_MAX.
+
 -doc false.
 %% A finished volume changes nothing more, whatever the cast.
 handle_cast(_Cast, #{finished := true} = State) ->
@@ -463,7 +471,10 @@ handle_info(_Other, State) ->
 %% the volume. A finished volume makes none.
 effect(Change, State) ->
     try {noreply, Change()}
-    catch throw:{?MODULE, failed, Why} -> {stop, {shutdown, {failed, Why}}, State}
+    catch
+        throw:{?MODULE, failed, Why} -> {stop, {shutdown, {failed, Why}}, State};
+        %% A release refused after a commit (batched/2): the state the commit left.
+        throw:{?MODULE, refused_after, _Errno, Partial} -> {noreply, Partial}
     end.
 
 %% A volume that ends without finish/1 finishes here (last_batch/1); a volume whose
@@ -473,7 +484,7 @@ effect(Change, State) ->
 terminate({shutdown, {failed, Why}}, #{volume := #{number := Number}}) ->
     logger:notice("erx_media: volume s~b ended: its commit failed: ~s", [Number, erx_report:reason_name(Why)]);
 terminate(_Why, #{finished := false, batch := Batch} = State) when Batch =/= read_only ->
-    try last_batch(State) catch throw:{?MODULE, _, _} -> ok end;
+    try last_batch(State) catch throw:{?MODULE, _, _} -> ok; throw:{?MODULE, refused_after, _, _} -> ok end;
 terminate(_Why, _State) ->
     ok.
 
@@ -505,15 +516,17 @@ request(_Change, #{batch := read_only} = State) ->
 request(fsync, State) ->
     {ok, committed(State)};
 request({create, Dir, Name, Existing, Holder}, State) ->
-    case {erx_fat:walk(node(Dir, State), Name, view(State)), Existing} of
+    Parent = node(Dir, State),
+    case {erx_fat:walk(Parent, Name, view(State)), Existing} of
         {{error, not_found}, _} ->
-            made(fun(B) -> erx_fat_dir:create(B, node(Dir, State), Name, now_s()) end, Holder, State);
+            made(fun(B) -> erx_fat_dir:create(B, Parent, Name, now_s()) end, Holder, State);
         {{ok, _Node}, refuse} -> refuse(eexist);
         {{ok, Node}, _} -> opened_existing(Node, Existing, Holder, State);
         {{error, Why}, _} -> refuse(errno(Why))
     end;
 request({mkdir, Dir, Name, Holder}, State) ->
-    made(fun(B) -> erx_fat_dir:mkdir(B, node(Dir, State), Name, now_s()) end, Holder, State);
+    Parent = node(Dir, State),
+    made(fun(B) -> erx_fat_dir:mkdir(B, Parent, Name, now_s()) end, Holder, State);
 request({write, Path, Offset, Bytes}, State) ->
     Offset + byte_size(Bytes) =< ?FILE_MAX orelse refuse(efbig),
     #{size := Size} = erx_fat:attr(node(Path, State)),
@@ -531,11 +544,13 @@ request({truncate, Path, Size}, State) ->
 request({setattr, Path, Changes}, State) ->
     {ok, changed(Path, {setattr, Changes}, State)};
 request({remove, Dir, Name}, State) ->
-    {Node, B} = dir_changed(erx_fat_dir:remove(batch(State), node(Dir, State), Name)),
-    {ok, held(unnamed(Node, State#{batch := B}))};
+    Parent = node(Dir, State),
+    {Node, Next} = batched(fun(B) -> erx_fat_dir:remove(B, Parent, Name) end, State),
+    {ok, held(unnamed(Node, Next))};
 request({rmdir, Dir, Name}, State) ->
-    {Node, B} = dir_changed(erx_fat_dir:rmdir(batch(State), node(Dir, State), Name)),
-    {ok, held(unnamed(Node, State#{batch := B}))};
+    Parent = node(Dir, State),
+    {Node, Next} = batched(fun(B) -> erx_fat_dir:rmdir(B, Parent, Name) end, State),
+    {ok, held(unnamed(Node, Next))};
 request({unlink_node, Dir, Name, Path}, #{places := Places} = State) ->
     Found = fat(erx_fat:walk(node(Dir, State), Name, view(State))),
     maps:get(erx_fat:key(Found), Places, none) =:= Path orelse refuse(enoent),
@@ -544,22 +559,23 @@ request({unlink_node, Dir, Name, Path}, #{places := Places} = State) ->
         dir -> request({rmdir, Dir, Name}, State)
     end;
 request({rename, FromDir, From, ToDir, To}, State) ->
-    Moving = erx_fat:key(fat(erx_fat:walk(node(FromDir, State), From, view(State)))),
-    {{Node, Replaced}, B} = dir_changed(erx_fat_dir:rename(batch(State), node(FromDir, State), From,
-                                                            node(ToDir, State), To)),
-    State1 = case Replaced of none -> State#{batch := B}; _ -> unnamed(Replaced, State#{batch := B}) end,
+    {Source, Target} = {node(FromDir, State), node(ToDir, State)},
+    Moving = erx_fat:key(fat(erx_fat:walk(Source, From, view(State)))),
+    {{Node, Replaced}, Next} = batched(fun(B) -> erx_fat_dir:rename(B, Source, From, Target, To) end, State),
+    State1 = case Replaced of none -> Next; _ -> unnamed(Replaced, Next) end,
     {ok, held(moved(Moving, Node, State1))};
 request(_Other, State) ->
     {{error, einval}, State}.
 
-%% A growth to Target past a file's size Size, zeroed a part at a time, each part a
-%% change of its own, so that no change holds more than half a batch.
-grown(Path, Target, Size, State) ->
-    Part = Size + erx_fat_alloc:batch_sectors() * 512 div 2,
-    case Target > Part of
-        true -> grown(Path, Target, Part, after_growth(Path, {truncate, Part}, State));
-        false -> State
-    end.
+%% A growth to Target past a file's size Size, zeroed a part at a time all the way to
+%% Target, each part a change of its own of at most p9_io_max bytes, so that no change
+%% sends more zeroes than one request's bytes, and the write or truncate that follows
+%% adds no zeroes of its own: no change's clusters pass one request's bytes.
+grown(Path, Target, Size, State) when Target > Size ->
+    Part = min(Target, Size + ?ERX_P9_IO_MAX),
+    grown(Path, Target, Part, after_growth(Path, {truncate, Part}, State));
+grown(_Path, _Target, _Size, State) ->
+    State.
 
 %% The change Change of the file at Path after a growth's parts, each of which may
 %% have committed: a refusal keeps the state the parts left.
@@ -577,7 +593,12 @@ finished(#{outcome := #{mount := rw}, proxy := Proxy} = State) ->
     try last_batch(State) of
         _Written -> flush_answer(erx_media_medium:window(Proxy, flush))
     catch
-        throw:{?MODULE, failed, Why} -> flush_answer({error, Why})
+        throw:{?MODULE, failed, Why} -> flush_answer({error, Why});
+        %% A release refused after a commit: what the commits wrote is flushed, and the
+        %% clean bit is not, so the volume stays dirty.
+        throw:{?MODULE, refused_after, Errno, _Partial} ->
+            _ = flush_answer(erx_media_medium:window(Proxy, flush)),
+            {error, Errno}
     end;
 finished(#{}) ->
     ok.
@@ -600,10 +621,10 @@ flush_answer(_Malformed) -> {error, eio}.
 %% The file at Path changed by Change, through its name while one leads to it, else
 %% as a removed file, whose changes publish no entry; the table keeps the file as
 %% the batch then leaves it.
-changed(Path, Change, #{nodes := Nodes} = State) ->
+changed(Path, Change, State) ->
     {Held, File, Holders} = entry(Path, State),
-    {Changed, B} = dir_changed(file_changed(Held, Change, batch(State), File)),
-    held(State#{batch := B, nodes := Nodes#{Path := {Held, Changed, Holders}}}).
+    {Changed, #{nodes := Nodes} = Next} = batched(fun(B) -> file_changed(Held, Change, B, File) end, State),
+    held(Next#{nodes := Nodes#{Path := {Held, Changed, Holders}}}).
 
 file_changed(named, {write, Offset, Bytes}, B, File) -> erx_fat_dir:write(B, File, Offset, Bytes, now_s());
 file_changed(named, {truncate, Size}, B, File) -> erx_fat_dir:truncate(B, File, Size, now_s());
@@ -612,11 +633,12 @@ file_changed(removed, {write, Offset, Bytes}, B, File) -> erx_fat_dir:write_remo
 file_changed(removed, {truncate, Size}, B, File) -> erx_fat_dir:truncate_removed(B, File, Size);
 file_changed(removed, {setattr, Changes}, B, File) -> erx_fat_dir:setattr_removed(B, File, Changes).
 
-%% A new name made by Make(Batch): its node, held by Holder.
+%% A new name made by Make(Batch): its node, held by Holder under a path drawn before
+%% the change, so a table with no room refuses while nothing is written.
 made(Make, Holder, State) ->
-    {Node, B} = dir_changed(Make(batch(State))),
-    {Reply, Next} = named_node(Node, Holder, State#{batch := B}),
-    {Reply, held(Next)}.
+    {Path, Drawn} = fresh(State),
+    {Node, Made} = batched(Make, Drawn),
+    {{ok, kind(Node), Path}, held(placed(Node, Path, Holder, Made))}.
 
 %% The file lcreate found at its name, held for Holder, and emptied for truncate; a
 %% truncate refused drops the hold again from the state it leaves, so no refusal
@@ -637,9 +659,37 @@ emptied(Path, Holder, Held) ->
             throw({?MODULE, refused_after, Errno, forgotten(Path, Holder, Partial)})
     end.
 
-dir_changed({ok, Result, B}) -> {Result, B};
-dir_changed({ok, B}) -> {ok, B};
-dir_changed({error, Errno}) when is_atom(Errno) -> refuse(errno(Errno)).
+%% Change(Batch) on the volume's batch, the one way a change reaches it: a change
+%% that answers `full` runs again on the empty batch its commit leaves, and one even
+%% that cannot hold is `eio`. Answers the change's result and the volume holding the
+%% batch it answered, once the bytes the change put in clusters are written, with no
+%% flush, after the dirty flag (sent/3), so no byte a change writes reaches the medium
+%% before the flag, and a change refused before it writes leaves the medium as it was.
+%%
+%% Every refusal from here on, the change's own included, keeps the state the commit
+%% left, which the medium now holds; so whatever a request must look up or check, it
+%% does before it gets here, and whatever it does after cannot refuse.
+batched(Change, State) ->
+    batched(Change, State, first).
+
+batched(Change, State, Try) ->
+    Answer = try Change(batch(State))
+             catch throw:{?MODULE, refused, Refused} -> throw({?MODULE, refused_after, Refused, State})
+             end,
+    case {Answer, Try} of
+        {{error, full}, first} -> batched(Change, committed(State), again);
+        {{error, full}, again} -> throw({?MODULE, refused_after, eio, State});
+        {{error, Errno}, _} when is_atom(Errno) -> throw({?MODULE, refused_after, errno(Errno), State});
+        {{ok, Result, B}, _} -> sent(Result, B, State);
+        {{ok, B}, _} -> sent(ok, B, State)
+    end.
+
+sent(Result, B, State) ->
+    #{proxy := Proxy, volume := Volume, run_max := RunMax} = Marked = marked(State),
+    {Writes, Unsent} = erx_fat_dir:sent(B),
+    answered(erx_fat_plan:sent(Writes, RunMax,
+                               fun(Sector, Count, Bytes) -> placed_write(Proxy, Volume, Sector, Count, Bytes) end)),
+    {Result, Marked#{batch := Unsent}}.
 
 %% Node's name taken away, so its place leads to no path. A file a holder names stays
 %% in the table as removed; a directory leaves it, and a file no holder names, or a
@@ -656,10 +706,12 @@ unnamed(Node, #{places := Places, nodes := Nodes} = State) ->
     end.
 
 %% The chain of Node, which no name and no fid reaches any more, to a coming release.
-released(Node, #{batch := B} = State) ->
+released(Node, State) ->
     case erx_fat:first(Node) of
         0 -> State;
-        First -> {ok, B1} = dir_changed(erx_fat_dir:free(B, First)), State#{batch := B1}
+        First ->
+            {ok, Freed} = batched(fun(B) -> erx_fat_dir:free(B, First) end, State),
+            Freed
     end.
 
 %% Holder added to the holders of the node at Path, once however often it is named;
@@ -709,14 +761,11 @@ moved(Old, Node, #{places := Places, nodes := Nodes} = State) ->
             State
     end.
 
-%% The batch, once it holds a change: committed when it holds more than its bound,
-%% else committed 5 s on.
-held(#{batch := B, timer := Timer} = State) ->
-    case {erx_fat_dir:full(B), Timer} of
-        {true, _} -> committed(State);
-        {false, none} -> State#{timer := erlang:start_timer(?BATCH_DELAY_MS, self(), commit)};
-        {false, _} -> State
-    end.
+%% The batch, once it holds a change: committed 5 s on.
+held(#{timer := none} = State) ->
+    State#{timer := erlang:start_timer(?BATCH_DELAY_MS, self(), commit)};
+held(State) ->
+    State.
 
 %% Every change the batch holds written, batch after batch until no chain waits for
 %% its release; before the first after the mount, the dirty flag's plan.
@@ -801,7 +850,10 @@ serving({erofs, Fs}, #{mount := Mount, outcome := Outcome} = State) ->
         {error, Posix} -> State#{fat => none, outcome := Outcome#{mount := {none, {failed, Posix}}}}
     end;
 serving(Fat, #{outcome := Outcome} = State) ->
-    Batch = case Outcome of #{mount := rw} -> erx_fat_dir:new(Fat); #{} -> read_only end,
+    Batch = case Outcome of
+                #{mount := rw} -> erx_fat_dir:new(Fat, erx_fat_alloc:batch_sectors());
+                #{} -> read_only
+            end,
     named_root(State#{fat => Fat, batch => Batch}).
 
 %% The root named first, so its number is 0, held by the mount.
@@ -844,13 +896,20 @@ named_node(Node, Holder, #{places := Places, nodes := Nodes} = State) ->
             {named, _, Holders} = maps:get(Path, Nodes),
             {{ok, kind(Node), Path},
              monitored(Holder, State#{nodes := Nodes#{Path := {named, Node, Holders#{Holder => []}}}})};
-        #{} when map_size(Nodes) < ?TABLE_MAX ->
-            {Path, Drawn} = drawn(State),
-            {{ok, kind(Node), Path},
-             monitored(Holder, Drawn#{places := Places#{Key => Path}, nodes := Nodes#{Path => {named, Node, #{Holder => []}}}})};
         #{} ->
-            refuse(enfile)
+            {Path, Drawn} = fresh(State),
+            {{ok, kind(Node), Path}, placed(Node, Path, Holder, Drawn)}
     end.
+
+%% The path for a node the table does not hold, drawn while the table has room for it;
+%% `enfile` once it has none.
+fresh(#{nodes := Nodes} = State) when map_size(Nodes) < ?TABLE_MAX -> drawn(State);
+fresh(_State) -> refuse(enfile).
+
+%% Node in the table under Path, which fresh/1 drew, held by Holder.
+placed(Node, Path, Holder, #{places := Places, nodes := Nodes} = State) ->
+    monitored(Holder, State#{places := Places#{erx_fat:key(Node) => Path},
+                             nodes := Nodes#{Path => {named, Node, #{Holder => []}}}}).
 
 %% A directory's entries, each under the path its place leads to, or one drawn for
 %% the listing alone, since no fid names it.

@@ -561,3 +561,107 @@ read_bytes(Node, Offset, Count, Fat) ->
         {ok, Bytes, _Reading} -> {ok, Bytes};
         {error, Finding} -> {error, Finding}
     end.
+
+%% ---------------------------------------------------------------------------
+%% Cluster bytes and the batch's room
+%% ---------------------------------------------------------------------------
+
+%% A change sends the bytes it puts in clusters (docs/design-storage.md, "Durability"):
+%% a 64 KiB write leaves the batch holding its FAT entries, one per cluster, the FAT
+%% sectors they span and its file's entry alone, and sent/1 answers the sectors the
+%% bytes fill, which once written read back as the file through a batch that no
+%% longer holds them.
+a_change_sends_its_cluster_bytes_test() ->
+    Fat = mounted("fat16.img"),
+    Root = erx_fat:root(Fat),
+    {B1, File} = node_of(erx_fat_dir:create(dirty(Fat), Root, <<"sent">>, ?TIME)),
+    {[], B2} = erx_fat_dir:sent(B1),
+    Bytes = << <<((I * 7) rem 251)>> || I <- lists:seq(1, 65536) >>,
+    {ok, Written, B3} = erx_fat_dir:write(B2, File, 0, Bytes, ?TIME),
+    {Sent, B4} = erx_fat_dir:sent(B3),
+    ?assertEqual(65536 div ?SECTOR, length(Sent)),
+    ?assertEqual({[], erx_fat_dir:held(B3)}, {element(1, erx_fat_dir:sent(B4)), erx_fat_dir:held(B4)}),
+    {ok, ClusterSectors} = erx_fat:cluster_sectors(Fat, erx_fat:first(Written)),
+    Clusters = 65536 div (length(ClusterSectors) * ?SECTOR),
+    ?assert(erx_fat_dir:held(B4) =< Clusters + 4, {held, erx_fat_dir:held(B4), Clusters}),
+    erx_fat_alloc_tests:apply_plan([{preparation, Sent}]),
+    ?assertEqual({ok, Bytes}, read_bytes(Written, 0, 65536, erx_fat_dir:view(B4))).
+
+%% A batch whose changes sent bytes has a preparation step even when it holds no FAT
+%% or directory sector there ("Durability"): an append inside a file's last cluster
+%% sets no FAT entry, so without it the append's bytes and its new size would share
+%% one flush, and a cut could leave the size over the cluster's old bytes.
+a_batch_that_sent_bytes_flushes_them_in_preparation_test() ->
+    Fat = mounted("fat16.img"),
+    Root = erx_fat:root(Fat),
+    {B1, File} = node_of(erx_fat_dir:create(dirty(Fat), Root, <<"append">>, ?TIME)),
+    {ok, Hello, B2} = erx_fat_dir:write(B1, File, 0, <<"hello\n">>, ?TIME),
+    {First, B3} = erx_fat_dir:sent(B2),
+    erx_fat_alloc_tests:apply_plan([{preparation, First}]),
+    {ok, Plan, B4} = erx_fat_dir:commit(B3),
+    erx_fat_alloc_tests:apply_plan(Plan),
+    {ok, _, B5} = erx_fat_dir:write(B4, Hello, 6, <<"again\n">>, ?TIME),
+    {[_], B6} = erx_fat_dir:sent(B5),
+    {ok, Appended, _} = erx_fat_dir:commit(B6),
+    ?assertMatch([{preparation, []}, {publication, [_]}], Appended).
+
+%% Every item enters a batch through its admission ("A batch's room"): creates in a
+%% batch of a small room each answer a batch within it until one answers `full`,
+%% which leaves the batch it was given as it was; committed, the refused create fits
+%% the empty batch.
+a_change_the_room_cannot_hold_answers_full_test() ->
+    Fat = mounted("fat16.img"),
+    Root = erx_fat:root(Fat),
+    _ = dirty(Fat),
+    Room = 6,
+    Name = fun(N) -> <<"a long name for the room ", (integer_to_binary(N))/binary>> end,
+    Fill = fun Fill(B, N) ->
+                   case erx_fat_dir:create(B, Root, Name(N), ?TIME) of
+                       {ok, _, B1} -> ?assert(erx_fat_dir:held(B1) =< Room, {held, erx_fat_dir:held(B1)}), Fill(B1, N + 1);
+                       {error, full} -> {B, N}
+                   end
+           end,
+    {Full, N} = Fill(erx_fat_dir:new(Fat, Room), 1),
+    ?assert(N > 1, {first_create_refused, N}),
+    Apply = fun(_, Plan) -> erx_fat_alloc_tests:apply_plan(Plan) end,
+    Empty = committed(Fat, Apply, Full),
+    ?assertMatch({ok, _, _}, erx_fat_dir:create(Empty, Root, Name(N), ?TIME)).
+
+%% A batch holds no more than its room however a hostile image scatters its free
+%% clusters ("A batch's room"): on fat32.img with every free cluster but one in 128
+%% marked bad, each new cluster of a write takes a FAT sector of its own, for
+%% preparation and for linking, which an estimate of the growth from its cluster
+%% count alone misses. 16 KiB writes into one file each answer a batch within the
+%% room until one answers `full`, which leaves the batch it was given as it was.
+a_scattered_growth_stays_within_the_room_test() ->
+    {ok, Base} = file:read_file(filename:join(os:getenv("ERX_FAT_IMAGES"), "fat32.img")),
+    erx_fat_alloc_tests:use(scattered(Base)),
+    {ok, Fat} = erx_fat:mount(erx_fat_alloc_tests:reader(), byte_size(Base) div ?SECTOR),
+    Room = erx_fat_alloc:batch_sectors(),
+    {B, File} = node_of(erx_fat_dir:create(dirty(Fat), erx_fat:root(Fat), <<"scattered">>, ?TIME)),
+    Bytes = binary:copy(<<"scatter!">>, 2048),
+    Fill = fun Fill(Batch, Node, N) ->
+                   case erx_fat_dir:write(Batch, Node, N * 16384, Bytes, ?TIME) of
+                       {ok, Next, Batch1} ->
+                           ?assert(erx_fat_dir:held(Batch1) =< Room, {held, erx_fat_dir:held(Batch1), N}),
+                           Fill(Batch1, Next, N + 1);
+                       {error, full} ->
+                           N
+                   end
+           end,
+    ?assert(Fill(B, File, 0) > 0).
+
+%% Image, a FAT32 volume, with every free cluster whose number is not a multiple of
+%% 128 marked bad in each FAT.
+scattered(Image) ->
+    <<_:11/binary, 512:16/little, _:8, Reserved:16/little, Fats:8, _:19/binary, FatSectors:32/little,
+      _/binary>> = Image,
+    FatBytes = FatSectors * ?SECTOR,
+    <<Head:(Reserved * ?SECTOR)/binary, Fat:FatBytes/binary, _:((Fats - 1) * FatBytes)/binary, Tail/binary>> = Image,
+    Marked = << <<(case {Entry band 16#0fffffff, N rem 128} of
+                       {0, R} when N >= 2, R =/= 0 -> 16#0ffffff7;
+                       _ -> Entry
+                   end):32/little>>
+                || {N, Entry} <- lists:enumerate(0, [E || <<E:32/little>> <= Fat])>>,
+    iolist_to_binary([Head, binary:copy(Marked, Fats), Tail]).
+

@@ -27,7 +27,7 @@ starts a run of its own, after the one that wrote it first, so its last image is
 sent last. One run's bytes are built at a time.
 """.
 
--export([apply/4, copies/3, first/1]).
+-export([apply/4, sent/3, copies/3, first/1]).
 -export_type([plan/0, place/0]).
 
 -type plan() :: [{atom(), [{place(), binary()}]}].
@@ -54,6 +54,16 @@ apply([{_Step, Images} | Rest], RunMax, Write, Flush) ->
         Failed ->
             Failed
     end.
+
+-doc """
+Images, the bytes a change put in clusters (erx_fat_dir:sent/1), written as runs of
+at most RunMax sectors through Write, with no flush: they are the preparation of
+the batch that holds the change, whose commit's first flush covers them. `ok`, or
+the first answer of Write that is not `ok`, after which nothing more is written.
+""".
+-spec sent([{non_neg_integer(), binary()}], pos_integer(), write_run()) -> ok | term().
+sent(Images, RunMax, Write) ->
+    written(Images, 0, RunMax, Write).
 
 -doc """
 The place of a FAT sector and its copies: First, the sector in the first FAT, and

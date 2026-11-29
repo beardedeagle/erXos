@@ -58,7 +58,7 @@ round_trip(Name) ->
     Expected = changes(Pid),
     finish(Pid),
     {Medium, _, Log} = ram_final(Proxy),
-    flushed_between_steps(Log),
+    flushed_between_steps(Base, Log),
     ?assertMatch({0, _}, erx_fat_alloc_tests:verify(Medium)),
     ?assertEqual(Expected(extracted(Base)), extracted(Medium)),
     %% The volume mounts writable again: clean, and its tree passes the check.
@@ -106,15 +106,27 @@ changes(Pid) ->
                         | proplists:delete(<<"hello.txt">>, Tree)])
     end.
 
-%% No sector is written twice between two flushes: a sector two steps write, as a
-%% directory sector that loses a name and gains one, is flushed between, as every step is.
-flushed_between_steps(Log) ->
+%% No sector before Medium's data region, a FAT sector or one of FAT16's fixed root
+%% directory, is written twice between two flushes: only a commit's steps write those,
+%% so a sector two steps write, as a FAT sector a chain is marked in at preparation and
+%% linked in at linking, is flushed between, as every step is. A data sector may be
+%% written twice: two changes that put bytes in one sector each send it before the
+%% commit (docs/design-storage.md, "Durability").
+flushed_between_steps(Medium, Log) ->
+    Data = first_data(Medium),
     lists:foldl(fun(flush, _Seen) -> #{};
                    ({write, Lba, Count}, Seen) ->
-                        Sectors = lists:seq(Lba, Lba + Count - 1),
+                        Sectors = [S || S <- lists:seq(Lba, Lba + Count - 1), S < Data],
                         ?assertEqual([], [S || S <- Sectors, is_map_key(S, Seen)]),
                         maps:merge(Seen, maps:from_keys(Sectors, true))
                 end, #{}, Log).
+
+%% The first sector of a FAT16 or FAT32 volume's data region, from its boot sector:
+%% after its reserved sectors, its FATs and FAT16's fixed root directory.
+first_data(<<_:14/binary, Reserved:16/little, Fats, RootEntries:16/little, _:3/binary,
+             Size16:16/little, _:12/binary, Size32:32/little, _/binary>>) ->
+    FatSectors = case Size16 of 0 -> Size32; _ -> Size16 end,
+    Reserved + Fats * FatSectors + (RootEntries * 32 + ?SECTOR - 1) div ?SECTOR.
 
 %% A 1 MiB file written in order reaches the window in runs: each batch's data,
 %% FAT sectors and directory sector as runs of contiguous sectors of at most the
@@ -139,15 +151,17 @@ sequential_mib(Name) ->
     ok = erx_media_volume:fsync(Pid),
     {_, After} = counts(Proxy),
     Sectors = (1 bsl 20) div ?SECTOR,
-    %% A run of data for each max_sectors of it, and for each of the batches of 256
-    %% held sectors the file takes, about 9, a data run cut at the batch's end, a FAT
-    %% run to each FAT in its preparation and linking steps, and its directory
-    %% sector: 70 writes on fat16.img, 72 on fat32.img.
-    Bound = Sectors div erx_ram_window:max_sectors() + 9 * 6,
+    %% A run of data for each max_sectors of it, and for each batch, at most one for
+    %% each of the 16 writes, a data run cut where the batch's clusters break, a FAT run
+    %% to each FAT in its preparation and linking steps, and its directory sector. On
+    %% fat32.img's 512-byte clusters a write's 128 FAT entries, with the FAT sectors
+    %% they span, take more than half the batch's room, so the next write commits it:
+    %% 16 batches of 5 writes and 32 data runs, 112. fat16.img's 1 KiB clusters take 60.
+    Bound = Sectors div erx_ram_window:max_sectors() + 16 * 6,
     ?assert(After - Before =< Bound, {Name, After - Before, Bound}),
     finish(Pid),
     {Medium, _, Log} = ram_final(Proxy),
-    flushed_between_steps(Log),
+    flushed_between_steps(Base, Log),
     ?assertMatch({0, _}, erx_fat_alloc_tests:verify(Medium)),
     ?assertEqual({<<"mib.bin">>, Mib}, lists:keyfind(<<"mib.bin">>, 1, extracted(Medium))).
 
@@ -216,11 +230,11 @@ a_sequential_read_resumes_where_the_last_one_reached_test() ->
     ?assert(Requests1 - Requests0 =< Runs + 2 + 16 * 2, {requests, Requests1 - Requests0, Runs + 2 + 16 * 2}),
     finish(Pid).
 
-%% A run that the batch holds in part reads its held sectors from the batch and the
-%% rest from the medium: after each 64 KiB write, a read from 16 KiB before it, whose
-%% first run of 32 KiB holds sectors of it and of the write before it, answers both
-%% writes' bytes, wherever the batch's commits fall.
-a_run_reads_the_batch_and_the_medium_test() ->
+%% A read answers every write answered before it, whose bytes the change sent to the
+%% medium before it answered: after each 64 KiB write, a read from 16 KiB before it,
+%% whose first run of 32 KiB holds sectors of it and of the write before it, answers
+%% both writes' bytes, wherever the batch's commits fall.
+a_read_answers_the_writes_before_it_test() ->
     Medium = long_file(8, 512),
     Proxy = ram(Medium, infinity),
     Pid = volume(Proxy, Medium),
@@ -489,6 +503,31 @@ a_removed_file_lives_by_its_fids_test() ->
     ?assertMatch({0, _}, erx_fat_alloc_tests:verify(Medium)),
     ?assertEqual(New, proplists:get_value(<<"slot">>, extracted(Medium))).
 
+%% A removed file's place leads to no path, even while a fid names the file: a name
+%% the volume never walked, renamed into the removed file's entry, walks to a path of
+%% its own and reads its own bytes, before the removed file's fid is clunked and after.
+a_removed_files_place_leads_to_no_path_test() ->
+    Base = image("fat16.img"),
+    Pid = volume(ram(Base, infinity), Base),
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    {ok, dir, Dir} = erx_media_volume:mkdir(Pid, Root, <<"PLACES">>),
+    {ok, file, Removed} = erx_media_volume:create(Pid, Dir, <<"AAA">>),
+    {ok, file, Unwalked} = erx_media_volume:create(Pid, Dir, <<"BBB">>),
+    {ok, 3} = erx_media_volume:write(Pid, Unwalked, 0, <<"bbb">>),
+    ok = erx_media_volume:forget(Pid, Unwalked),
+    ok = erx_media_volume:remove(Pid, Dir, <<"AAA">>),
+    ok = erx_media_volume:fsync(Pid),
+    %% CCC takes the first free entry, the one AAA had.
+    ok = erx_media_volume:rename(Pid, Dir, <<"BBB">>, Dir, <<"CCC">>),
+    {ok, file, Renamed} = erx_media_volume:walk(Pid, Dir, <<"CCC">>),
+    ?assertNotEqual(Removed, Renamed),
+    ?assertEqual({ok, <<"bbb">>}, read(Pid, Renamed, 0, 10)),
+    ok = erx_media_volume:forget(Pid, Removed),
+    ok = erx_media_volume:forget(Pid, Renamed),
+    {ok, file, Again} = erx_media_volume:walk(Pid, Dir, <<"CCC">>),
+    ?assertEqual({ok, <<"bbb">>}, read(Pid, Again, 0, 10)),
+    finish(Pid).
+
 %% The table holds as many nodes as fit its share of the volume's memory bound, a
 %% removed file's among them: past it a create answers enfile and changes nothing,
 %% and the volume lives on (a table bound past what its memory holds would end it,
@@ -518,6 +557,104 @@ fill(Pid, Root, Acc) ->
         {ok, file, Path} -> ok = erx_media_volume:remove(Pid, Root, <<"x">>), fill(Pid, Root, [Path | Acc]);
         {error, enfile} -> Acc
     end.
+
+%% A mkdir the full table refuses writes nothing, even when the batch it would join
+%% is full: the table's bound is checked before the change reaches the batch, so the
+%% batch's commit, which would write the release of the chain it holds waiting, never
+%% runs for a refused change, and the state the refusal keeps is the medium's. The
+%% chain is released once, by the commit the volume goes on to make, and the file
+%% created then reads back whole from a medium with no cross-link or lost cluster.
+%% The batch's room is what the same changes on a first volume left held, so the
+%% mkdir, whose cluster's entry the batch must take, is the first change it cannot
+%% hold.
+a_refused_create_writes_nothing_test_() ->
+    {timeout, 300, fun refused_create/0}.
+
+refused_create() ->
+    Base = image("fat16.img"),
+    Measured = volume(ram(Base, infinity), Base),
+    Room = erx_fat_dir:held(waiting_release(Measured)),
+    finish(Measured),
+    Proxy = ram(Base, infinity),
+    Pid = volume(Proxy, Base),
+    sys:replace_state(Pid, fun(#{fat := Fat} = S) -> S#{batch := erx_fat_dir:new(Fat, Room)} end),
+    ?assertEqual(Room, erx_fat_dir:held(waiting_release(Pid))),
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    #{nodes := Nodes} = Before = sys:get_state(Pid),
+    Full = maps:merge(Nodes, maps:from_keys([-I || I <- lists:seq(1, erx_media_volume:table_max() - map_size(Nodes))],
+                                            maps:get(Root, Nodes))),
+    sys:replace_state(Pid, fun(S) -> S#{nodes := Full} end),
+    {_, Written} = erx_ram_window:counts(Proxy),
+    ?assertEqual({error, enfile}, erx_media_volume:mkdir(Pid, Root, <<"new">>)),
+    ?assertEqual({error, enfile}, erx_media_volume:create(Pid, Root, <<"new">>)),
+    ?assertEqual(Written, element(2, erx_ram_window:counts(Proxy))),
+    sys:replace_state(Pid, fun(S) -> S#{nodes := Nodes} end),
+    ?assertEqual(Before, sys:get_state(Pid)),
+    {ok, file, New} = erx_media_volume:create(Pid, Root, <<"new">>),
+    {ok, 16384} = erx_media_volume:write(Pid, New, 0, pattern(16384, 5)),
+    ok = erx_media_volume:fsync(Pid),
+    finish(Pid),
+    {Medium, _, _} = ram_final(Proxy),
+    ?assertMatch({0, _}, erx_fat_alloc_tests:verify(Medium)),
+    ?assertEqual(pattern(16384, 5), proplists:get_value(<<"new">>, extracted(Medium))).
+
+%% Pid's batch once a file of 16 KiB is removed with no fid naming it, so its chain
+%% waits in the batch for its release.
+waiting_release(Pid) ->
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    {ok, file, Big} = erx_media_volume:create(Pid, Root, <<"big">>),
+    {ok, 16384} = erx_media_volume:write(Pid, Big, 0, pattern(16384, 3)),
+    ok = erx_media_volume:forget(Pid, Big),
+    ok = erx_media_volume:remove(Pid, Root, <<"big">>),
+    #{batch := B} = sys:get_state(Pid),
+    B.
+
+%% A change refused for a directory no fid names writes nothing: the lookup comes
+%% before the dirty flag, so a clean volume stays clean on the medium as in the
+%% volume's state, and its finish leaves the medium as it was.
+a_refused_change_leaves_a_clean_volume_clean_test() ->
+    Base = image("fat16.img"),
+    Proxy = ram(Base, infinity),
+    Pid = volume(Proxy, Base),
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    ?assertEqual({error, enoent}, erx_media_volume:mkdir(Pid, Root + 1, <<"d">>)),
+    ?assertEqual({error, enoent}, erx_media_volume:remove(Pid, Root + 1, <<"d">>)),
+    {ok, [{Name, _, _} | _]} = erx_media_volume:list(Pid, Root),
+    ?assertEqual({error, enoent}, erx_media_volume:rename(Pid, Root, Name, Root + 1, <<"e">>)),
+    ?assertEqual({error, eexist}, erx_media_volume:mkdir(Pid, Root, Name)),
+    ?assertMatch(#{dirty := false}, sys:get_state(Pid)),
+    finish(Pid),
+    {Medium, _, _} = ram_final(Proxy),
+    ?assert(Medium =:= Base).
+
+%% A write far past a file's end grows the file in parts all the way to the write's
+%% offset, so the write's own change holds only its own clusters: on a volume of
+%% 512-byte clusters, a 64 KiB write 64 KiB past the end takes 128 FAT entries for
+%% its growth and 128 for its data, each of which fits the batch's room of 256 while
+%% both together do not. The file reads back as zeroes up to the write and the
+%% write's bytes after, from a medium with no cross-link or lost cluster.
+a_write_far_past_the_end_grows_in_parts_test_() ->
+    {timeout, 300, fun far_write/0}.
+
+far_write() ->
+    Base = small_clusters(81920),
+    Proxy = ram(Base, infinity),
+    Pid = volume(Proxy, Base),
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    {ok, file, Far} = erx_media_volume:create(Pid, Root, <<"far.bin">>),
+    ?assertEqual({ok, 65536}, erx_media_volume:write(Pid, Far, 65536, pattern(65536, 7))),
+    ok = erx_media_volume:fsync(Pid),
+    finish(Pid),
+    {Medium, _, _} = ram_final(Proxy),
+    ?assertMatch({0, _}, erx_fat_alloc_tests:verify(Medium)),
+    ?assertEqual(<<0:(65536 * 8), (pattern(65536, 7))/binary>>, proplists:get_value(<<"far.bin">>, extracted(Medium))).
+
+%% A FAT32 medium of Sectors sectors in 512-byte clusters, freshly formatted.
+small_clusters(Sectors) ->
+    {ok, Layout} = erx_fat_format:layout(#{time => {0, 0}, fat_type => 32, cluster => {b, 512}}, Sectors),
+    Formatted = erx_fat_format:extent(Layout),
+    iolist_to_binary([[erx_fat_format:sector(Layout, N) || N <- lists:seq(0, Formatted - 1)],
+                      binary:copy(<<0>>, (Sectors - Formatted) * ?SECTOR)]).
 
 %% A read through the volume's waiting request, as the media tree sends it.
 read(Pid, Path, Offset, Count) ->
@@ -725,27 +862,38 @@ finished_ignores_forget() ->
     ?assertEqual(Before, sys:get_state(Pid)),
     finish(Pid).
 
-%% A batch held just under its bound costs no more heap than its sectors' share of
+%% A batch held past half its room costs no more heap than its items' share of
 %% erx_fat_alloc's HELD_SECTOR_BYTES says, held_sector_words/0 words each beyond
-%% the batch the writes start from: a share past it would let a batch end its volume
+%% the batch the creates start from. Creates fill it, since a write's bytes leave the
+%% batch when it answers (docs/design-storage.md, "A batch's room"): a share past it would let a batch end its volume
 %% before it commits
 %% (docs/design-drives.md, "Time and memory").
 a_held_sector_costs_its_share_of_heap_test() ->
     Base = image("fat16.img"),
     Pid = volume(ram(Base, infinity), Base),
     {ok, dir, Root} = erx_media_volume:root(Pid),
-    {ok, file, File} = erx_media_volume:create(Pid, Root, <<"held">>),
+    {ok, dir, Dir} = erx_media_volume:mkdir(Pid, Root, <<"held">>),
     #{batch := Before} = sys:get_state(Pid),
     Bound = erx_fat_alloc:batch_sectors(),
-    Piece = 8192,
-    lists:foreach(fun(I) -> {ok, Piece} = erx_media_volume:write(Pid, File, I * Piece, binary:copy(<<I>>, Piece)) end,
-                  lists:seq(0, (Bound - 32) * 512 div Piece - 1)),
-    #{batch := Batch} = sys:get_state(Pid),
+    Batch = filled(Pid, Dir, 1, erx_fat_dir:held(Before), Bound div 2),
     Held = erx_fat_dir:held(Batch),
     ?assert(Held > Bound div 2, {held, Held}),
     Words = erts_debug:flat_size(Batch) - erts_debug:flat_size(Before),
     ?assert(Words =< erx_fat_alloc:held_sector_words() * (Held - erx_fat_dir:held(Before)), {words, Words, Held}),
     finish(Pid).
+
+%% The volume's batch once creates in Dir from the Nth make it hold more than Past,
+%% each create adding to the batch the last one left, which held Last.
+filled(Pid, Dir, N, Last, Past) ->
+    {ok, file, Path} = erx_media_volume:create(Pid, Dir, <<"a long name for a held sector ", (integer_to_binary(N))/binary>>),
+    ok = erx_media_volume:forget(Pid, Path),
+    #{batch := Batch} = sys:get_state(Pid),
+    Held = erx_fat_dir:held(Batch),
+    ?assert(Held >= Last, {committed_before, N, Held, Last}),
+    case Held > Past of
+        true -> Batch;
+        false -> filled(Pid, Dir, N + 1, Held, Past)
+    end.
 
 %% ---------------------------------------------------------------------------
 %% Releases without a finish
@@ -935,3 +1083,49 @@ random_writes(Pid, F, Ops, Fsync, Rand) ->
 
 %% 64 KiB of Seed's pattern.
 piece(Seed) -> binary:copy(<<Seed:32>>, 16384).
+
+%% ---------------------------------------------------------------------------
+%% An ordinary batch within the memory bound
+%% ---------------------------------------------------------------------------
+
+%% The FAT interop test's batch (docs/design-drives.md, "Time and memory"): on a
+%% 40 MiB FAT32 volume of 512-byte clusters, over 400 changes with no fsync between
+%% them, appends, writes into and past a 1.5 MiB file, a shrink, a rename, 100
+%% creates and removes and 150 creates in a new directory, all answered by one volume
+%% under its own memory bound, and the files read back after its finish.
+an_ordinary_batch_stays_within_the_memory_bound_test_() ->
+    {timeout, 600, fun ordinary_batch/0}.
+
+ordinary_batch() ->
+    Base = small_clusters(81920),
+    Proxy = ram(Base, infinity),
+    Pid = volume(Proxy, Base),
+    {ok, dir, Root} = erx_media_volume:root(Pid),
+    {ok, file, Big} = erx_media_volume:create(Pid, Root, <<"big.bin">>),
+    [{ok, 65536} = erx_media_volume:write(Pid, Big, I * 65536, pattern(65536, I)) || I <- lists:seq(0, 23)],
+    ok = erx_media_volume:fsync(Pid),
+    {ok, file, Log} = erx_media_volume:create(Pid, Root, <<"log.txt">>),
+    [{ok, 1000, _} = erx_media_volume:append(Pid, Log, pattern(1000, I)) || I <- lists:seq(1, 72)],
+    {ok, 4096} = erx_media_volume:write(Pid, Big, 100000, pattern(4096, 3)),
+    {ok, 65536} = erx_media_volume:write(Pid, Big, 1700000, pattern(65536, 4)),
+    ok = erx_media_volume:truncate(Pid, Log, 30000),
+    ok = erx_media_volume:rename(Pid, Root, <<"log.txt">>, Root, <<"renamed log.txt">>),
+    Name = fun(N) -> <<"a file of the batch number ", (integer_to_binary(N))/binary, ".txt">> end,
+    Made = fun(Dir, N) -> {ok, file, Path} = erx_media_volume:create(Pid, Dir, Name(N)),
+                          ok = erx_media_volume:forget(Pid, Path) end,
+    [Made(Root, N) || N <- lists:seq(1, 100)],
+    [ok = erx_media_volume:remove(Pid, Root, Name(N)) || N <- lists:seq(1, 100)],
+    {ok, dir, Many} = erx_media_volume:mkdir(Pid, Root, <<"many">>),
+    [Made(Many, N) || N <- lists:seq(1, 150)],
+    ?assert(is_process_alive(Pid)),
+    ok = erx_media_volume:fsync(Pid),
+    finish(Pid),
+    {Final, _, _} = ram_final(Proxy),
+    Again = volume(ram(Final, infinity), Final),
+    {ok, dir, Root2} = erx_media_volume:root(Again),
+    {ok, file, Renamed} = erx_media_volume:walk(Again, Root2, <<"renamed log.txt">>),
+    Logged = binary:part(iolist_to_binary([pattern(1000, I) || I <- lists:seq(1, 72)]), 0, 30000),
+    ?assertEqual({ok, Logged}, read(Again, Renamed, 0, 30000)),
+    {ok, file, Big2} = erx_media_volume:walk(Again, Root2, <<"big.bin">>),
+    ?assertEqual({ok, pattern(65536, 4)}, read(Again, Big2, 1700000, 65536)),
+    finish(Again).

@@ -16,9 +16,8 @@ whose ownership check (erx_fat:check/3) passed.
   it, and the batch's last change to an entry wins from its step on: a name
   created and removed in one batch leaves its entries deleted. `preparation`
   removes names (a removed name's entries, a renamed name's old ones, the name a
-  rename replaces), zeroes every cluster that grows a directory, writes a new
-  directory's first cluster with its `.` and `..` entries, and writes an end marker
-  after a name placed past the old one; `linking` rewrites the `..` of a directory
+  rename replaces) and writes an end marker after a name placed past the old one;
+  `linking` rewrites the `..` of a directory
   moved to another parent; `publication` writes every new name's entries. The
   allocator writes its FAT entries in its own steps, so a new directory's cluster
   and a directory's new run are allocated in preparation and the run linked in
@@ -44,7 +43,20 @@ whose ownership check (erx_fat:check/3) passed.
   with long-name entries too, whose last part ends any such run. FAT16's root does
   not grow, and a name that finds no run in it is `enospc`. A directory is never
   compacted.
-* **A file's contents.** write/5 writes a file's bytes in preparation, in the
+* **Bytes in clusters.** A change does not hold the bytes it puts in clusters: a
+  file's data, the zeroes before it, a new directory's first cluster with its `.`
+  and `..` entries, and the zeroes of every cluster that grows a directory. It
+  answers them, through sent/1, for its holder to write before the change answers,
+  so a read, which reads a file's clusters from the medium, sees every write
+  answered before it; they are preparation's bytes, sent early, and the batch's
+  room holds none of them.
+* **The room.** A batch holds at most the room new/2 gives it, in held/1's
+  measure. A directory image is admitted before it is made, and what an
+  allocator call added is admitted before the batch takes it, by the allocator's
+  own measure, however its clusters are scattered: a change the room left
+  does not hold answers `full` and leaves the batch as it was, for its holder to
+  commit and run the change again on the empty batch.
+* **A file's contents.** write/5 writes a file's bytes, sent, in the
   clusters it keeps and in a run the allocator grows its chain by, zeroes first
   from its old size when the write starts past it, so every byte within a size is
   one written to the file; truncate/4 cuts its chain through the allocator, the
@@ -72,7 +84,7 @@ throw, `{erx_fat_dir, Error}`, caught at each exported entry, and leaves the bat
 as it was.
 """.
 
--export([new/1, view/1, create/4, mkdir/4, remove/3, rmdir/3, rename/5, free/2, held/1, full/1, commit/1, finish/1]).
+-export([new/1, new/2, view/1, sent/1, create/4, mkdir/4, remove/3, rmdir/3, rename/5, free/2, held/1, commit/1, finish/1]).
 -export([write/5, write_removed/4, truncate/4, truncate_removed/3, setattr/3, setattr_removed/3,
          refreshed/2]).
 -export_type([batch/0, error/0]).
@@ -92,16 +104,23 @@ as it was.
 -define(TAILS_RECORDED, (?DIR_ENTRIES_MAX + 1)).
 
 -type step() :: preparation | linking | publication.
--type error() :: einval | enametoolong | eexist | enoent | enospc | enotempty | enotdir | eisdir | efbig
+-type error() :: einval | enametoolong | eexist | enoent | enospc | enotempty | enotdir | eisdir | efbig | full
                | erx_fat:finding() | erx_fat_alloc:finding().
 %% An entry's place on the medium: its sector and its byte offset in it.
 -type slot() :: {non_neg_integer(), non_neg_integer()}.
 
-%% fat is the volume as mounted and alloc its allocator; images maps each directory
-%% or data sector the batch changes to its image at each step that changes it.
+%% fat is the volume as mounted and alloc its allocator; room is what the batch may
+%% hold, in held/1's measure; images maps each directory sector the batch changes to
+%% its image at each step that changes it; sent holds the bytes the last change put
+%% in clusters, each sector's image, until the holder takes them (sent/1).
 -record(batch, {fat :: erx_fat:fat(),
                 alloc :: erx_fat_alloc:alloc(),
-                images = #{} :: #{non_neg_integer() => #{step() => binary()}}}).
+                room :: pos_integer(),
+                images = #{} :: #{non_neg_integer() => #{step() => binary()}},
+                sent = #{} :: #{non_neg_integer() => binary()},
+                %% Whether the holder took bytes (sent/1) since the batch was last
+                %% committed: its preparation then ends with a flush that covers them.
+                took = false :: boolean()}).
 
 -opaque batch() :: #batch{}.
 
@@ -128,58 +147,79 @@ as it was.
 -doc "An empty batch over mounted volume Fat, whose allocator it makes.".
 -spec new(erx_fat:fat()) -> batch().
 new(Fat) ->
-    #batch{fat = Fat, alloc = erx_fat_alloc:new(erx_fat:layout(Fat))}.
+    new(Fat, erx_fat_alloc:batch_sectors()).
+
+-doc """
+An empty batch on Fat that holds at most Room of held/1's measure: a change that
+would make it hold more answers `full` and leaves it as it was.
+""".
+-spec new(erx_fat:fat(), pos_integer()) -> batch().
+new(Fat, Room) when is_integer(Room), Room > 0 ->
+    #batch{fat = Fat, alloc = erx_fat_alloc:new(erx_fat:layout(Fat)), room = Room}.
+
+-doc """
+The bytes the batch's changes put in clusters since the last call, `[{Sector,
+Bytes}]` in ascending order, for the holder to write before the change answers, and
+the batch without them. They are preparation's, sent early (docs/design-storage.md,
+"Durability"): a commit puts any the holder has not taken first in its preparation.
+""".
+-spec sent(batch()) -> {[{non_neg_integer(), binary()}], batch()}.
+sent(B = #batch{sent = Sent, took = Took}) ->
+    {lists:sort(maps:to_list(Sent)), B#batch{sent = #{}, took = Took orelse map_size(Sent) > 0}}.
 
 -doc "The volume as the batch leaves it, for erx_fat's reads.".
 -spec view(batch()) -> erx_fat:fat().
-view(#batch{fat = Fat, alloc = Alloc, images = Images}) ->
+view(B = #batch{fat = Fat, alloc = Alloc}) ->
     Under = erx_fat_alloc:view(Alloc),
-    erx_fat:with_read(Fat, fun(First, Count) -> imaged(Under, Images, First, Count) end).
+    erx_fat:with_read(Fat, fun(First, Count) -> imaged(Under, B, First, Count) end).
 
 %% Count sectors from First as the batch leaves them: each it holds an image of as its
-%% latest image, the rest as Under, the allocator's view, reads them. A run whose
-%% every sector the batch holds reads nothing.
-imaged(Under, Images, First, Count) when map_size(Images) =:= 0 ->
+%% latest image, each a change put bytes in and the holder has not taken as those,
+%% or else all as Under, the allocator's view, reads them. A run is held whole or not
+%% at all: the images are directory sectors, which reads take one at a time, and a
+%% file's run meets one only through a crossed chain, which mounts read-only; a
+%% change's bytes in clusters are taken by its holder before any read reaches them.
+%% A run held in part breaks that, and fails as a read that cannot be made.
+imaged(Under, #batch{images = Images, sent = Sent}, First, Count)
+  when map_size(Images) =:= 0, map_size(Sent) =:= 0 ->
     Under(First, Count);
-imaged(Under, Images, First, Count) ->
-    Held = [maps:get(Sector, Images, none) || Sector <- lists:seq(First, First + Count - 1)],
-    case lists:usort([Steps =:= none || Steps <- Held]) of
-        [false] -> {ok, iolist_to_binary([latest(Steps) || Steps <- Held])};
+imaged(Under, B, First, Count) ->
+    Held = [held_image(B, Sector) || Sector <- lists:seq(First, First + Count - 1)],
+    case lists:usort([Image =:= none || Image <- Held]) of
+        [false] -> {ok, iolist_to_binary(Held)};
         [true] -> Under(First, Count);
-        [false, true] -> overlaid(Under(First, Count), Held)
+        [false, true] -> {error, part_held}
     end.
 
-overlaid({ok, Bytes}, Held) when byte_size(Bytes) =:= length(Held) * ?SECTOR ->
-    {ok, iolist_to_binary([case Steps of none -> Sector; _ -> latest(Steps) end
-                           || {Sector, Steps} <- lists:zip([S || <<S:?SECTOR/binary>> <= Bytes], Held)])};
-overlaid(_Unread, _Held) ->
-    {error, read_failed}.
+%% Sector's image as the batch holds it, or none.
+held_image(#batch{images = Images, sent = Sent}, Sector) ->
+    case Images of
+        #{Sector := Steps} -> latest(Steps);
+        #{} -> maps:get(Sector, Sent, none)
+    end.
+
 
 -doc """
 The batch's share of what the volume holds: each directory sector once for every
-step that writes it, with the allocator's measure (erx_fat_alloc:held/1).
+step that writes it, with the allocator's measure (erx_fat_alloc:held/1). The bytes
+a change puts in clusters are not the batch's: its holder takes them with sent/1.
 """.
 -spec held(batch()) -> non_neg_integer().
 held(#batch{alloc = Alloc, images = Images}) ->
     lists:sum([map_size(Steps) || _Sector := Steps <- Images]) + erx_fat_alloc:held(Alloc).
 
--doc """
-Whether the batch holds more sectors than its bound (erx_fat_alloc:batch_sectors/0),
-so that its holder commits it before taking another change.
-""".
--spec full(batch()) -> boolean().
-full(B) -> held(B) > erx_fat_alloc:batch_sectors().
 
 -doc """
 The batch's plan, directory sectors and FAT sectors in the steps of the module's
-doc, steps without a write left out; and the batch emptied, holding the chains the
-allocator's release did not finish.
+doc, steps without a write left out but for a preparation whose bytes the holder
+took (sent/1), which stays for its flush; and the batch emptied, holding the chains
+the allocator's release did not finish.
 """.
 -spec commit(batch()) -> {ok, erx_fat_alloc:plan(), batch()} | {error, error()}.
 commit(B = #batch{alloc = Alloc}) ->
     guarded(fun() ->
                     {Plan, Alloc1} = ok(erx_fat_alloc:commit(Alloc)),
-                    {merged(B, Plan), B#batch{alloc = Alloc1, images = #{}}}
+                    {merged(B, Plan), B#batch{alloc = Alloc1, images = #{}, sent = #{}, took = false}}
             end).
 
 -doc """
@@ -192,23 +232,27 @@ finish(B = #batch{alloc = Alloc}) ->
     guarded(fun() ->
                     case ok(erx_fat_alloc:finish(Alloc)) of
                         {Plan, finished} -> {merged(B, Plan), finished};
-                        {Plan, Alloc1} -> {merged(B, Plan), B#batch{alloc = Alloc1, images = #{}}}
+                        {Plan, Alloc1} -> {merged(B, Plan), B#batch{alloc = Alloc1, images = #{}, sent = #{}, took = false}}
                     end
             end).
 
 %% The allocator's Plan with the batch's directory sectors in their steps, the
-%% allocator's own steps past the batch's, the clean bit's, after them in its order.
-merged(#batch{images = Images}, Plan) ->
-    Dir = [{Step, lists:sort([{Sector, Bytes} || Sector := #{Step := Bytes} <- Images])} || Step <- ?STEPS],
+%% allocator's own steps past the batch's, the clean bit's, after them in its order;
+%% bytes put in clusters that the holder has not taken lead preparation, and a
+%% preparation the holder took bytes for stays, written or not, for its flush.
+merged(B = #batch{images = Images, took = Took}, Plan) ->
+    {Unsent, _} = sent(B),
+    Dir = [{Step, [Write || Step =:= preparation, Write <- Unsent]
+                  ++ lists:sort([{Sector, Bytes} || Sector := #{Step := Bytes} <- Images])} || Step <- ?STEPS],
     Flags = [Step || {Step, _} <- Plan, not lists:member(Step, ?PLAN_STEPS)],
     [{Step, Writes} || Step <- ?PLAN_STEPS ++ Flags,
                        Writes <- [proplists:get_value(Step, Dir, []) ++ proplists:get_value(Step, Plan, [])],
-                       Writes =/= []].
+                       Writes =/= [] orelse (Step =:= preparation andalso Took)].
 
 -doc "Chain First, of a removed name no fid names any more, freed in a coming release.".
 -spec free(batch(), pos_integer()) -> {ok, batch()} | {error, error()}.
-free(B = #batch{alloc = Alloc}, First) ->
-    guarded(fun() -> B#batch{alloc = ok(erx_fat_alloc:free(Alloc, First))} end).
+free(B, First) ->
+    guarded(fun() -> admitted_call(B#batch{alloc = ok(erx_fat_alloc:free(B#batch.alloc, First))}) end).
 
 %% ---------------------------------------------------------------------------
 %% Changes
@@ -235,11 +279,11 @@ mkdir(B, Dir, Name, Time) ->
 %% place/5's Entry for a new directory of Dir modified at Time: its cluster
 %% allocated and written with its `.` and `..` entries, and its short entry.
 new_dir(Dir, Time) ->
-    fun(Short, Flags, B = #batch{alloc = Alloc}) ->
-            {[Cluster], Alloc1} = ok(erx_fat_alloc:grow(Alloc, none, 1)),
+    fun(Short, Flags, B) ->
+            {[Cluster], Alloc1} = ok(erx_fat_alloc:grow(B#batch.alloc, none, 1)),
             Dots = <<(erx_fat_entry:encode(erx_fat_entry:new(?DOT, 0, dir, Cluster, Time)))/binary,
                      (erx_fat_entry:encode(erx_fat_entry:new(?DOTDOT, 0, dir, number(Dir), Time)))/binary>>,
-            {erx_fat_entry:new(Short, Flags, dir, Cluster, Time), zeroed(B#batch{alloc = Alloc1}, Cluster, Dots)}
+            {erx_fat_entry:new(Short, Flags, dir, Cluster, Time), zeroed(admitted_call(B#batch{alloc = Alloc1}), Cluster, Dots)}
     end.
 
 -doc "File Name of directory Dir taken away: its node, whose chain the caller frees.".
@@ -332,7 +376,7 @@ written(B, File, Offset, Bytes, Publish) ->
     contents(B, File, Start, <<0:((Offset - Start) * 8), Bytes/binary>>, max(Size, End), Publish).
 
 %% File cut or grown to Size, its new first cluster and size given to Publish.
-resized(B = #batch{alloc = Alloc}, File, Size, Publish) ->
+resized(B, File, Size, Publish) ->
     #{size := Old} = erx_fat:attr(File),
     Size =< ?FILE_MAX orelse fail(efbig),
     case {Size >= Old, erx_fat:first(File)} of
@@ -342,8 +386,8 @@ resized(B = #batch{alloc = Alloc}, File, Size, Publish) ->
             Publish(B, File, 0, Size);
         {false, First} ->
             Keep = (Size + cluster_bytes(B) - 1) div cluster_bytes(B),
-            Alloc1 = ok(erx_fat_alloc:shrink(Alloc, First, Keep)),
-            Publish(B#batch{alloc = Alloc1}, File, case Keep of 0 -> 0; _ -> First end, Size)
+            Alloc1 = ok(erx_fat_alloc:shrink(B#batch.alloc, First, Keep)),
+            Publish(admitted_call(B#batch{alloc = Alloc1}), File, case Keep of 0 -> 0; _ -> First end, Size)
     end.
 
 %% A named file's new first cluster and size published in its entry, with Time.
@@ -421,16 +465,17 @@ contents(B = #batch{alloc = Alloc}, File, Start, Data, Size, Publish) ->
                     More when More > 0 ->
                         %% A chain shorter than its size has no clusters of its own past its end.
                         Have * PerCluster >= Old orelse fail(does_not_read),
-                        {Grown, Alloc1} = ok(erx_fat_alloc:grow(Alloc, Last, More)),
-                        {Grown, B#batch{alloc = Alloc1}};
+                        {Grown, Alloc1} = ok(erx_fat_alloc:grow(B#batch.alloc, Last, More)),
+                        {Grown, admitted_call(B#batch{alloc = Alloc1})};
                     _ ->
                         {[], B}
                 end,
     B2 = data_written(B1, Span ++ Run, Start rem PerCluster, Data),
     Publish(B2, File, case Have of 0 -> hd(Run); _ -> erx_fat:first(File) end, Size).
 
-%% Data written from byte Offset of the first of Clusters on, a sector at a time:
-%% a whole sector as it is, a part patched into the sector as the batch leaves it.
+%% Data written from byte Offset of the first of Clusters on, a sector at a time,
+%% each sent (sent/1): a whole sector as it is, a part patched into the sector as the
+%% batch leaves it.
 data_written(B, _Clusters, _Offset, <<>>) ->
     B;
 data_written(B, [Cluster | Rest], Offset, Data) ->
@@ -446,7 +491,7 @@ sectors_written(B, _Sectors, _Offset, <<>>) ->
 sectors_written(B, [Sector | Rest], Offset, Data) ->
     Here = min(?SECTOR - Offset, byte_size(Data)),
     <<Mine:Here/binary, Later/binary>> = Data,
-    sectors_written(set_entry(B, preparation, {Sector, Offset}, Mine), Rest, 0, Later).
+    sectors_written(put_sent(B, Sector, Offset, Mine), Rest, 0, Later).
 
 %% File's entry published with first cluster First, size Size and time Time.
 published(B, File, First, Size, Time) ->
@@ -644,13 +689,13 @@ cleared(B, Sectors, From, To) ->
 
 %% The directory grown by the zeroed clusters a run of Count entries from Start
 %% needs past its entries.
-grown(B = #batch{fat = Fat, alloc = Alloc}, #{sectors := Sectors, total := Total, cluster := First}, Start, Count) ->
+grown(B = #batch{fat = Fat}, #{sectors := Sectors, total := Total, cluster := First}, Start, Count) ->
     #{cluster_bytes := ClusterBytes} = erx_fat:info(Fat),
     PerCluster = ClusterBytes div ?ENTRY,
     Clusters = (Start + Count - Total + PerCluster - 1) div PerCluster,
     Total + Clusters * PerCluster =< ?DIR_ENTRIES_MAX orelse fail(enospc),
-    {Run, Alloc1} = ok(erx_fat_alloc:grow(Alloc, First, Clusters)),
-    B1 = lists:foldl(fun(Cluster, Acc) -> zeroed(Acc, Cluster, <<>>) end, B#batch{alloc = Alloc1}, Run),
+    {Run, Alloc1} = ok(erx_fat_alloc:grow(B#batch.alloc, First, Clusters)),
+    B1 = lists:foldl(fun(Cluster, Acc) -> zeroed(Acc, Cluster, <<>>) end, admitted_call(B#batch{alloc = Alloc1}), Run),
     New = lists:append([ok(erx_fat:cluster_sectors(view(B1), Cluster)) || Cluster <- Run]),
     {Start, list_to_tuple(tuple_to_list(Sectors) ++ New), B1}.
 
@@ -670,31 +715,69 @@ entry_at(B, {Sector, Offset}) -> binary:part(sector(B, Sector), Offset, ?ENTRY).
 %% Sector images
 %% ---------------------------------------------------------------------------
 
-%% Bytes, an entry or a file's data, at Slot from Step on: Step's image takes them, made from the latest image
-%% of Step or a step before it, else from the medium unless they cover the sector
-%% whole, and so does every later image the sector has.
-set_entry(B = #batch{images = Images}, Step, {Sector, Offset}, Bytes) ->
+%% Bytes, a directory entry, at Slot from Step on: Step's image takes them, made from
+%% the latest image of Step or a step before it, else from the sector as the change
+%% sent it or the medium holds it, and so does every later image the sector has. A
+%% new image is admitted first.
+set_entry(B0 = #batch{images = Images}, Step, {Sector, Offset}, Bytes) ->
     Steps = maps:get(Sector, Images, #{}),
+    B = case is_map_key(Step, Steps) of true -> B0; false -> admitted(B0, 1) end,
     {Before, [Step | After]} = lists:splitwith(fun(Other) -> Other =/= Step end, ?STEPS),
     Base = case [maps:get(Other, Steps) || Other <- [Step | lists:reverse(Before)], is_map_key(Other, Steps)] of
                [Latest | _] -> Latest;
-               [] when Offset =:= 0, byte_size(Bytes) =:= ?SECTOR -> Bytes;
-               [] -> medium(B, Sector)
+               [] -> unimaged(B, Sector)
            end,
     Later = #{Other => patched(Image, Offset, Bytes) || Other := Image <- Steps, lists:member(Other, After)},
     B#batch{images = Images#{Sector => maps:merge(Steps, Later#{Step => patched(Base, Offset, Bytes)})}}.
+
+%% Bytes put in a cluster at Offset of Sector, sent: patched into the sector as the
+%% change sent it before, or as the medium holds it unless they cover it whole.
+put_sent(B = #batch{sent = Sent}, Sector, Offset, Bytes) ->
+    Base = case Sent of
+               #{Sector := Earlier} -> Earlier;
+               #{} when Offset =:= 0, byte_size(Bytes) =:= ?SECTOR -> Bytes;
+               #{} -> medium(B, Sector)
+           end,
+    B#batch{sent = Sent#{Sector => patched(Base, Offset, Bytes)}}.
+
+%% Sector beneath the batch's images: as a change sent it, else as the medium holds it.
+unimaged(B = #batch{sent = Sent}, Sector) ->
+    case Sent of
+        #{Sector := Bytes} -> Bytes;
+        #{} -> medium(B, Sector)
+    end.
 
 patched(Image, Offset, Bytes) ->
     Length = byte_size(Bytes),
     <<Head:Offset/binary, _:Length/binary, Tail/binary>> = Image,
     <<Head/binary, Bytes/binary, Tail/binary>>.
 
-%% Cluster, which the batch allocated, zeroed in preparation, its first bytes Head.
-zeroed(B = #batch{images = Images}, Cluster, Head) ->
+%% Cluster, which the batch allocated, zeroed and sent, its first bytes Head.
+zeroed(B = #batch{sent = Sent}, Cluster, Head) ->
     [First | Rest] = ok(erx_fat:cluster_sectors(view(B), Cluster)),
     Zero = <<0:(?SECTOR * 8)>>,
     Written = [{First, <<Head/binary, 0:((?SECTOR - byte_size(Head)) * 8)>>} | [{Sector, Zero} || Sector <- Rest]],
-    B#batch{images = maps:merge(Images, maps:from_list([{S, #{preparation => Bytes}} || {S, Bytes} <- Written]))}.
+    B#batch{sent = maps:merge(Sent, maps:from_list(Written))}.
+
+%% ---------------------------------------------------------------------------
+%% The room
+%% ---------------------------------------------------------------------------
+
+%% B, once Items more of held/1's measure fit its room; else the change answers
+%% `full`, leaving the batch it was given as it was. Every directory image a change
+%% adds to a batch is admitted here before it is made (docs/design-storage.md, "A
+%% batch's room").
+admitted(B = #batch{room = Room}, Items) ->
+    held(B) + Items =< Room orelse fail(full),
+    B.
+
+%% B, whose allocator a call has just changed, once it holds no more than its room:
+%% the call's FAT entries and chains are admitted on what erx_fat_alloc:held/1 counts
+%% of them, since a growth's entries span as many FAT sectors as the free clusters
+%% it took are scattered over, which no count of its clusters bounds below its own.
+%% Until the batch takes it, the call's allocator is the change's alone, at most the
+%% entries of one request's clusters.
+admitted_call(B) -> admitted(B, 0).
 
 latest(Steps) -> maps:get(lists:last([Step || Step <- ?STEPS, is_map_key(Step, Steps)]), Steps).
 

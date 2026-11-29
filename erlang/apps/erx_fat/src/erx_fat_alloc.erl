@@ -54,10 +54,10 @@ and no chain reaches a free cluster.
   and not in the batch long enough for the request, or failing that the first
   such clusters met.
 * **The measure.** held/1 is the batch's share of what the volume holds: each FAT
-  sector once for every step that writes it, and one sector for each waiting
-  chain. A grow of N clusters adds at most one sector per ?SECTOR bytes of their
-  entries, so a caller that grows a cluster at a time with the data it holds
-  keeps the overlay within the batch's bound.
+  sector once for every step that writes it, one item for each entry the batch
+  sets, and one for each waiting chain. A grow of N clusters adds N entries and
+  the FAT sectors they span, as many as the free clusters it took are scattered
+  over, so its caller admits it on what it added, not on its clusters.
 * **The volume's flags and FSInfo.** dirty/1 clears the clean bit of the FAT's
   second entry and writes FAT32's FSInfo hints unknown; finish/1 commits batches
   until no chain waits, writes in the last one's release step a next-free hint
@@ -121,7 +121,7 @@ allocator as it was.
 %% ?HELD_SECTOR_WORDS.)
 -define(HELD_SECTOR_WORDS, 30).
 -define(HELD_SECTOR_BYTES, ((2 * ?SECTOR + 4 * ?HELD_SECTOR_WORDS * 8 + 1023) div 1024 * 1024)).
-%% The sectors a batch holds before it commits (erx_fat_dir:full/1) and the FAT
+%% The room a batch holds before it commits (erx_fat_dir:new/2) and the FAT
 %% sectors one release step names at most: a quarter of the volume's memory bound,
 %% media_volume_bytes, at what each costs.
 -define(BATCH_SECTORS, (?ERX_MEDIA_VOLUME_BYTES div 4 div ?HELD_SECTOR_BYTES)).
@@ -459,10 +459,13 @@ after_cluster(_Alloc, Cluster) -> Cluster + 1.
 %% ---------------------------------------------------------------------------
 
 -doc """
-The batch's share of what the volume holds, in sectors, at most: each FAT sector
-once for preparation when it holds a fresh entry, once more for linking when
-one of those links into another FAT sector, once each for linking and cutting
-when it holds a live one, and one for each waiting chain. It reads
+The batch's share of what the volume holds, in held sectors, at most: each FAT
+sector once for preparation when it holds a fresh entry, once more for linking
+when one of those links into another FAT sector, once each for linking and
+cutting when it holds a live one, which bound the images a commit builds; one for
+each entry the batch sets, which bounds what the batch keeps of them between
+commits, a growth of 64 KiB in 512-byte clusters setting 128 in one or two FAT
+sectors; and one for each waiting chain. It reads
 nothing. It is non-zero after a commit exactly when a chain still waits, and the
 caller commits again at once.
 """.
@@ -470,7 +473,7 @@ caller commits again at once.
 held(Alloc = #alloc{batch = Batch, waiting = Waiting}) ->
     Writes = lists:usort([{Step, entry_sector(Alloc, Cluster)} || Cluster := Entry <- Batch,
                                                                  Step <- held_steps(Alloc, Cluster, Entry)]),
-    length(Writes) + length(Waiting).
+    length(Writes) + map_size(Batch) + length(Waiting).
 
 held_steps(Alloc, Cluster, {fresh, Value}) ->
     case crosses(Alloc, Cluster, Value) of true -> [preparation, linking]; false -> [preparation] end;
