@@ -153,14 +153,15 @@ handle_call({write, Sector, Bytes}, _From, State = #state{window = Window = {Rol
 handle_call(flush, _From, State) ->
     on_bound_device(fun erx_blk:flush/1, fun flush_answer/1, State);
 handle_call(info, _From, State = #state{window = {Role, _Start, Sectors}, max_sectors = Max}) ->
-    case partition(State, {fresh, Role}, false) of
+    case partition(State, fresh, false) of
         Fresh when is_boolean(Fresh) ->
             {reply, {ok, #{role => Role, sectors => Sectors, max_sectors => Max, fresh => Fresh}}, State};
         _Failed ->
             {reply, {error, eio}, State}
     end;
-handle_call(clear_fresh, _From, State = #state{window = {Role, _Start, _Sectors}}) ->
-    {reply, partition(State, {clear_fresh, Role}, {error, einval}), State};
+%% The partition process knows the window by its pid, so the request names no role.
+handle_call(clear_fresh, _From, State) ->
+    {reply, partition(State, clear_fresh, {error, einval}), State};
 handle_call(_Other, _From, State) ->
     {reply, {error, einval}, State}.
 

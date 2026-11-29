@@ -41,20 +41,28 @@
 %%
 %% read_only/1 is which roles take no write.
 %%
-%% fresh/1 decodes the first boot's fresh sector, at fresh_place/0 (docs/design-storage.md,
-%% "The first boot"), into the partitions it names, and fresh_sector/1 encodes a set of
-%% them. The sector names a set by exactly one of three encodings, medium_fresh_both,
+%% flags/1 decodes the first boot's fresh sector, at fresh_place/0 (docs/design-storage.md,
+%% "The first boot"), into the partitions whose flags it sets, and fresh_sector/1 encodes
+%% a set of them. The sector names a set by exactly one of three encodings, medium_fresh_both,
 %% medium_fresh_vault and medium_fresh_data of abi/medium.txt, each a fixed line and
 %% zeros to the sector's end, and is compared whole: every other content, zeros, a torn
 %% write or anything else, names no partition, since a set flag authorizes formatting its
 %% partition and only bytes a packer wrote on purpose may do that. The empty set encodes
 %% as zeros.
+%%
+%% fresh/2 is the one place a flag becomes a partition to format: a partition is fresh
+%% only while its flag is set and its block 0, at block_zero/1, still holds the partition
+%% stamp whole, as the packer wrote it. A block 0 that differs anywhere, or that did not
+%% read, makes its partition not fresh whatever the flag says, so a flag never names a
+%% partition whose first block a volume, a format or anything else has written: neither a
+%% format that ended but whose clear was lost, nor a flag set off the machine over a
+%% partition holding files, formats it.
 
 -module(erx_blk_table).
 
 -export([records/0, minimum_sectors/0, check_capacity/1, admit/2, place/3]).
 -export([booted/1, system_partition/1, read_only/1]).
--export([fresh_place/0, fresh/1, fresh_sector/1, place_write/3]).
+-export([fresh_place/0, flags/1, block_zero/1, fresh/2, fresh_sector/1, place_write/3]).
 -export_type([role/0, window/0, slot/0, record_name/0, reason/0, fresh/0]).
 
 -include("generated/erx_abi.hrl").
@@ -104,14 +112,29 @@ place_write(Window, Sector, Count) ->
         Placed -> Placed
     end.
 
-%% The partitions Sector names: those of the one encoding it equals byte for byte, or
-%% none.
--spec fresh(term()) -> fresh().
-fresh(Sector) ->
+%% The partitions whose flags Sector sets: those of the one encoding it equals byte for
+%% byte, or none.
+-spec flags(term()) -> fresh().
+flags(Sector) ->
     case [Fresh || Fresh <- [[vault, data], [vault], [data]], fresh_sector(Fresh) =:= Sector] of
         [Fresh] -> Fresh;
         [] -> []
     end.
+
+%% Where a partition's block 0 lies: its first sector and its length in sectors, one F2FS
+%% block (abi/formats/f2fs.txt), the first half of the stamp the packer wrote.
+-spec block_zero(vault | data) -> {non_neg_integer(), pos_integer()}.
+block_zero(vault) -> {?ERX_MEDIUM_VAULT_START, block_bytes() div ?ERX_MBR_SECTOR_SIZE};
+block_zero(data) -> {?ERX_MEDIUM_DATA_START, block_bytes() div ?ERX_MBR_SECTOR_SIZE}.
+
+%% The partitions of Flags that are fresh: those whose block 0, as Blocks holds it by role,
+%% is the stamp's whole block; a role Blocks lacks is a block 0 that did not read.
+-spec fresh(fresh(), #{vault | data => binary()}) -> fresh().
+fresh(Flags, Blocks) ->
+    Stamp = binary:copy(?ERX_MEDIUM_PARTITION_STAMP_BYTES, block_bytes() div ?ERX_MEDIUM_PARTITION_STAMP_SIZE),
+    [Role || Role <- Flags, maps:get(Role, Blocks, none) =:= Stamp].
+
+block_bytes() -> 1 bsl ?ERX_F2FS_LOG_BLOCK_SIZE.
 
 %% The fresh sector that names Fresh: its encoding's line, then zeros to the sector's end.
 -spec fresh_sector(fresh()) -> binary().

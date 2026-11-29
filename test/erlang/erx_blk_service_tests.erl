@@ -2,7 +2,7 @@
 %% SPDX-License-Identifier: BSD-2-Clause
 
 %% EUnit cases of the first boot's fresh sector (docs/design-storage.md, "The first
-%% boot"): its decoder, erx_blk_table:fresh/1, and the partition process, erx_blk_service,
+%% boot"): its decoder, erx_blk_table:flags/1, and the partition process, erx_blk_service,
 %% which reads it before it admits the table, names each window's flag in the window's
 %% info and clears a flag at the window's clear_fresh/1. The encodings are written out
 %% here, not taken from erx_abi.hrl, so a wrong row of abi/medium.txt fails these cases.
@@ -17,28 +17,33 @@
 -define(SECTOR, 512).
 -define(DATA, ?ERX_MEDIUM_DATA_SECTORS_MIN).
 -define(CAPACITY, (?ERX_MEDIUM_DATA_START + ?DATA)).
--define(FRESH, (?ERX_MEDIUM_RECORD_START + 2049)).
+-define(FRESH, (?ERX_MEDIUM_RECORD_START + 1)).
 
--define(BOTH, <<"erxos fresh partitions: vault data\n">>).
+%% Block 0 of a partition, 4 KiB, which the stamp fills with 64 lines, eight a sector.
+-define(STAMP_SECTORS, 8).
+-define(STAMP, <<"erxos partition stamp: no volume yet; the first boot makes one.\n">>).
+
+-define(BOTH,<<"erxos fresh partitions: vault data\n">>).
 -define(VAULT, <<"erxos fresh partitions: vault\n">>).
 -define(DATA_ONLY, <<"erxos fresh partitions: data\n">>).
 
 sector(Text) -> <<Text/binary, 0:((?SECTOR - byte_size(Text)) * 8)>>.
 zeros() -> <<0:(?SECTOR * 8)>>.
+stamp_sector() -> binary:copy(?STAMP, ?SECTOR div byte_size(?STAMP)).
 
 %% The decoder: each encoding names its partitions; zeros, any one byte changed at the
 %% first or the last offset, and a sector whose first half is an encoding and whose
 %% second half is not, name none.
 encodings_test_() ->
     Named = [{?BOTH, [vault, data]}, {?VAULT, [vault]}, {?DATA_ONLY, [data]}],
-    [?_assertEqual(Roles, erx_blk_table:fresh(sector(Text))) || {Text, Roles} <- Named] ++
-        [?_assertEqual([], erx_blk_table:fresh(zeros())),
-         ?_assertEqual([], erx_blk_table:fresh(<<>>)),
-         ?_assertEqual([], erx_blk_table:fresh(<<(sector(?BOTH))/binary, 0>>)),
-         ?_assertEqual([], erx_blk_table:fresh(binary:part(sector(?BOTH), 0, ?SECTOR - 1)))] ++
-        [?_assertEqual([], erx_blk_table:fresh(flip(sector(Text), Offset)))
+    [?_assertEqual(Roles, erx_blk_table:flags(sector(Text))) || {Text, Roles} <- Named] ++
+        [?_assertEqual([], erx_blk_table:flags(zeros())),
+         ?_assertEqual([], erx_blk_table:flags(<<>>)),
+         ?_assertEqual([], erx_blk_table:flags(<<(sector(?BOTH))/binary, 0>>)),
+         ?_assertEqual([], erx_blk_table:flags(binary:part(sector(?BOTH), 0, ?SECTOR - 1)))] ++
+        [?_assertEqual([], erx_blk_table:flags(flip(sector(Text), Offset)))
          || {Text, _} <- Named, Offset <- [0, ?SECTOR - 1]] ++
-        [?_assertEqual([], erx_blk_table:fresh(<<(binary:part(sector(Text), 0, ?SECTOR div 2))/binary,
+        [?_assertEqual([], erx_blk_table:flags(<<(binary:part(sector(Text), 0, ?SECTOR div 2))/binary,
                                                  (binary:copy(<<16#e5>>, ?SECTOR div 2))/binary>>))
          || {Text, _} <- Named].
 
@@ -46,7 +51,7 @@ encodings_test_() ->
 %% compared whole, not its text alone.
 a_sector_differing_in_its_last_byte_names_none_test() ->
     ?assertEqual([], [Text || Text <- [?BOTH, ?VAULT, ?DATA_ONLY],
-                              erx_blk_table:fresh(flip(sector(Text), ?SECTOR - 1)) =/= []]).
+                              erx_blk_table:flags(flip(sector(Text), ?SECTOR - 1)) =/= []]).
 
 %% The encoding of each set of flags is the one the decoder names, and no flags is zeros.
 encode_test_() ->
@@ -70,7 +75,10 @@ service_test_() ->
       fun a_clear_whose_write_or_flush_fails_leaves_the_window_fresh/0,
       fun a_failed_read_of_the_fresh_sector_names_every_window_and_none_fresh/0,
       fun a_malformed_fresh_sector_names_none_fresh/0,
-      fun no_window_writes_the_fresh_sector/0]}.
+      fun no_window_writes_the_fresh_sector/0,
+      fun a_flag_over_a_partition_whose_block_0_is_not_the_stamp_names_no_format/0,
+      fun a_flag_over_an_unreadable_block_0_names_no_format/0,
+      fun a_clear_from_a_process_that_is_not_the_window_is_refused/0]}.
 
 a_packed_medium_names_both_windows_fresh() ->
     start(sector(?BOTH), #{}),
@@ -151,13 +159,55 @@ no_window_writes_the_fresh_sector() ->
     ?assertEqual(zeros(), medium_sector(?FRESH)),
     ?assertEqual([], [Role || Role := Window <- windows(), fresh(Window)]).
 
-%% The partition process over a medium holding the good table and Fresh at the fresh
-%% sector, the stand-in failing what Faults names.
-start(Fresh, Faults) ->
+%% A set flag counts only while its partition's block 0 is the stamp as the packer wrote
+%% it: here the last byte of the data partition's block 0 differs, so the data window is
+%% not fresh and nothing is written, while the vault's is. The vault's clear keeps the
+%% data partition's flag in the sector, which names nothing while the stamp is gone, and
+%% the data window's own clear is refused.
+a_flag_over_a_partition_whose_block_0_is_not_the_stamp_names_no_format() ->
+    Last = ?ERX_MEDIUM_DATA_START + ?STAMP_SECTORS - 1,
+    start(sector(?BOTH), #{}, #{Last => flip(stamp_sector(), ?SECTOR - 1)}),
+    #{vault := Vault, data := Data} = windows(),
+    ?assertEqual({true, false}, {fresh(Vault), fresh(Data)}),
+    ?assertEqual([], writes()),
+    ?assertEqual({error, einval}, erx_blk_window:clear_fresh(Data)),
+    ?assertEqual(ok, erx_blk_window:clear_fresh(Vault)),
+    ?assertEqual([{write, ?FRESH, sector(?DATA_ONLY)}], writes()),
+    ?assertEqual({false, false}, {fresh(Vault), fresh(Data)}).
+
+%% A block 0 that does not read is no stamp: the vault's read fails at its fourth sector,
+%% so the vault window is not fresh, the data window is, and nothing is written.
+a_flag_over_an_unreadable_block_0_names_no_format() ->
+    start(sector(?BOTH), #{{read, ?ERX_MEDIUM_VAULT_START + 3} => {error, io}}),
+    #{vault := Vault, data := Data} = windows(),
+    ?assertEqual({false, true}, {fresh(Vault), fresh(Data)}),
+    ?assertEqual({error, einval}, erx_blk_window:clear_fresh(Vault)),
+    ?assertEqual([], writes()).
+
+%% The flag a clear drops is that of the window that asks, known by its pid: a process
+%% that is not a window, here the case's own, clears nothing whatever its message names.
+a_clear_from_a_process_that_is_not_the_window_is_refused() ->
+    start(sector(?BOTH), #{}),
+    #{data := Data} = windows(),
+    ?assertNotEqual(ok, gen_server:call(erx_blk_service, {clear_fresh, data})),
+    ?assertNotEqual(ok, gen_server:call(erx_blk_service, clear_fresh)),
+    ?assert(fresh(Data)),
+    ?assertEqual([], writes()).
+
+%% The partition process over a medium holding the good table, Fresh at the fresh sector
+%% and the stamp over block 0 of the vault's and the data partition, with Sectors replacing
+%% the sectors they name, the stand-in failing what Faults names.
+start(Fresh, Faults) -> start(Fresh, Faults, #{}).
+
+start(Fresh, Faults, Sectors) ->
     Records = maps:from_list([{Sector, Bytes} || {{Name, Sector}, {Name, Bytes}}
                                                      <- lists:zip(erx_blk_table:records(),
                                                                   erx_blk_table_tests:records(?DATA))]),
-    Device = spawn(fun() -> device(#{medium => Records#{?FRESH => Fresh}, faults => Faults, ops => []}) end),
+    Stamps = maps:from_list([{Start + Offset, stamp_sector()}
+                             || Start <- [?ERX_MEDIUM_VAULT_START, ?ERX_MEDIUM_DATA_START],
+                                Offset <- lists:seq(0, ?STAMP_SECTORS - 1)]),
+    Medium = maps:merge(maps:merge(Records, Stamps), Sectors#{?FRESH => Fresh}),
+    Device = spawn(fun() -> device(#{medium => Medium, faults => Faults, ops => []}) end),
     true = register(erx_blk, Device),
     {ok, Service} = erx_blk_service:start_link(),
     unlink(Service),

@@ -52,7 +52,7 @@ class MediumImageTest < Minitest::Test
 
   # The first boot's marks (docs/design-storage.md, "The first boot"), written out here
   # rather than taken from abi/medium.txt, so a wrong row fails the case: the fresh sector,
-  # the sector after the reset count's in the record partition, names both partitions,
+  # the sector after the boot sector of the record partition, names both partitions,
   # and the vault's and the data partition's first 8 KiB hold the partition stamp, whose
   # every sector is the same eight lines and none is zero, so a writer that skips zero
   # runs still writes it. A piece over the whole record partition, as the record volume
@@ -71,7 +71,7 @@ class MediumImageTest < Minitest::Test
       stamp_sector = STAMP_LINE.b * 8
       [blank, covered].each do |path|
         File.open(path, 'rb') do |file|
-          assert_equal fresh, file.pread(512, (record.start + 2049) * 512), path
+          assert_equal fresh, file.pread(512, (record.start + 1) * 512), path
           %i[vault data].each do |role|
             start = Medium.windows.find { |window| window.role == role }.start
             sectors = (0...16).map { |index| file.pread(512, (start + index) * 512) }

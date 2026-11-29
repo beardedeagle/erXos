@@ -2035,31 +2035,43 @@ clean room's facts too.
   pack 2's header zeros, which fails its CRC. The version is an
   odd 31-bit number the caller passes, random at a first boot and
   fixed for a test; the UUID and the times likewise.
-* **Order.** Phase 1 writes zeros over blocks 0 and 1, so no superblock
-  an earlier volume left on the medium survives it; phase 2 writes every
-  other block above; phase 3 writes the superblock's second copy and then
-  its first. Each phase ends in a flush, so a superblock reaches the
-  medium only after everything it describes, and a phase starts only
-  when the flush before it is answered. A cut in phase 1 finds nothing
-  written but blocks 0 and 1, so an earlier volume mounts as it was if
-  the cut left one of its superblock copies whole, and otherwise nothing
-  mounts. A cut in phase 2 finds blocks 0 and 1 zeros, so nothing
-  mounts. A cut in phase 3 finds the volume complete, and each new copy
-  the cut kept whole valid, while a torn or lost copy fails its checksum
-  ([F 13]), so nothing mounts or the new volume mounts behind one or two
-  copies. A format on a fresh partition runs again after a cut while its
-  flag is set, which it stays until the new volume mounts and its clear
-  is flushed; a cut inside the clear may leave the fresh sector old, new
-  or malformed ("Retrying" in
-  [design-storage.md](design-storage.md#the-first-boot)), and a
-  partition still holding its stamp then fails its mount. On a fresh
-  partition, then, phase 1 only writes over the packer's stamp, which no
-  mount takes for a volume. It is the recovery option's format that needs
-  it: that format runs over a volume whose mount failed, and the next boot
-  mounts what a cut left, so phase 1 makes every state before phase 3
-  hold either that earlier volume, which fails its mount again and is
-  formatted again, or no volume, never an earlier superblock over new
-  metadata. Stale
+* **Order.** Phase 1 writes the partition stamp, `medium_partition_stamp`
+  of [abi/medium.txt](../abi/medium.txt) repeated over 8 KiB, over
+  blocks 0 and 1, so no superblock an earlier volume left on the medium
+  survives it; phase 2 writes every other block above; phase 3 writes the
+  superblock's second copy, in block 1, flushes, and then writes its
+  first, in block 0, the format's last write and the only one that
+  removes the stamp from block 0. Each phase ends in a flush, so a
+  superblock reaches the medium only after everything it describes, and
+  a phase starts only when the flush before it is answered. A partition
+  is fresh only while its flag is set and its block 0 is the stamp whole
+  ("The fresh flags" in
+  [design-storage.md](design-storage.md#the-first-boot)), so what a cut
+  leaves is one of these, and each either formats again, mounts the
+  complete new volume, or fails its mount with `eintegrity` and a log
+  line:
+  * a cut in phase 1: on a fresh partition block 0 already held the
+    stamp, which phase 1 writes again, so the partition is still fresh
+    and the next boot formats again, or, if the cut damaged block 0, it
+    is not fresh and fails its mount; under the recovery option, an
+    earlier volume mounts as it was if the cut left one of its
+    superblock copies whole, and otherwise nothing mounts and the option
+    formats again;
+  * a cut in phase 2, or in phase 3 before the first copy's write: block
+    0 is the stamp, so a fresh partition formats again, and under the
+    recovery option nothing mounts but the new volume behind its second
+    copy once that copy is flushed, a volume no client has written;
+  * a cut during the first copy's write: block 0 is no longer the stamp
+    whole, so the partition is not fresh, and the mount finds the second
+    copy valid and the first valid if the cut kept it whole, a torn copy
+    failing its checksum ([F 13]), so the complete new volume mounts;
+  * a cut after it: the new volume mounts, and a flag whose clear the cut
+    stopped names nothing, its stamp gone.
+
+  No state a cut leaves formats a volume a client has written: a format
+  starts only on a fresh partition or under the recovery option over a
+  volume whose mount failed, and a client writes only after the last
+  write has removed the stamp. Stale
   blocks of an earlier volume elsewhere on the medium are reached by
   nothing: the second NAT and SIT copies are unselected, both packs are
   written, and the walk ends at the zeroed warm node block.

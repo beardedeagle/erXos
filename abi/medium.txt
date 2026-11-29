@@ -33,7 +33,8 @@
 # record") is one FAT16 volume laid out in MiB regions, so that the reset count and the
 # boot-selection record each have an erase unit of their own. Counted from the
 # partition's first sector: MiB 0 holds the boot sector and the start of the reserved
-# area; the reset count is the sector medium_record_count_start, the first of MiB 1,
+# area, the first boot's fresh sector among it; the reset count is the sector
+# medium_record_count_start, the first of MiB 1,
 # inside the reserved area, which no FAT reader reads; MiB 2 holds the end of the
 # reserved area, both FATs and the root directory; and the record is the sector
 # medium_record_select_start, the first of MiB 3, where the data area starts, the one
@@ -55,9 +56,12 @@
 # holds the record's sector (docs/design-storage.md, "System updates"), and every consumer
 # derives its clusters from these values.
 #
-# The fresh sector, medium_record_fresh_start, the sector after the reset count's and
-# in the reserved area too, names the partitions whose volumes the first boot makes
-# (docs/design-storage.md, "The first boot"). It has exactly three encodings, each a
+# The fresh sector, medium_record_fresh_start, the sector after the FAT's boot sector,
+# in MiB 0 and the reserved area, which a FAT16 leaves unused (it has no FSInfo or
+# backup boot sector, which are FAT32's), names the partitions whose volumes the first
+# boot makes (docs/design-storage.md, "The first boot"). It shares its erase unit with
+# the boot sector alone, which nothing on the machine writes, and not with the reset
+# count's or the record's. It has exactly three encodings, each a
 # fixed line followed by zeros to the end of the sector: medium_fresh_both, the text
 # "erxos fresh partitions: vault data", medium_fresh_vault, "erxos fresh partitions:
 # vault", and medium_fresh_data, "erxos fresh partitions: data", each ended by a line
@@ -72,7 +76,7 @@ limit medium_record_sectors u32 16384
 limit medium_record_type u8 0x0e
 limit medium_record_select_start u32 6144
 limit medium_record_count_start u32 2048
-limit medium_record_fresh_start u32 2049
+limit medium_record_fresh_start u32 1
 limit medium_erase_sectors u32 2048
 limit medium_slot_a_partition u32 2
 limit medium_slot_b_partition u32 3

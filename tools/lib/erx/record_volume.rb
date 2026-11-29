@@ -18,8 +18,11 @@ module Erx
   # fsimg at the record's sector (medium_record_select_start), the data area's first
   # cluster. The reset count's sector (medium_record_count_start) lies in the reserved
   # area, which fsimg leaves zero, and is not written, since abi/medium.txt defines no
-  # encoding of the count. The volume holds no other file: whoever writes a medium adds
-  # authorized_keys to it afterwards, so a medium as written carries no login key.
+  # encoding of the count. The first boot's fresh sector (medium_record_fresh_start), the
+  # sector after the boot sector, lies in the reserved area too, which a FAT16 leaves
+  # unused, and Erx::MediumImage writes it over the volume. The volume holds no other
+  # file: whoever writes a medium adds authorized_keys to it afterwards, so a medium as
+  # written carries no login key.
   module RecordVolume
     SECTOR_BYTES = MediumImage::SECTOR_BYTES
     MIB = 1 << 20
@@ -61,7 +64,8 @@ module Erx
     # autoboot.txt placed at its record sector, which reads as medium_record_a and zeros
     # to the sector's end, whose root holds no other file, and whose FATs start after the
     # reset count's MiB, so the count's sector, which is zero, is reserved and alone in
-    # its erase unit. FatVolume, which shares no code with fsimg, reads it.
+    # its erase unit, and the fresh sector, in MiB 0 beside the boot sector, is reserved.
+    # FatVolume, which shares no code with fsimg, reads it.
     def check(path)
       FatVolume.open(path) do |volume|
         short = FatShortNames.short_form(FILE).name

@@ -1034,13 +1034,17 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `erx_blk_table`, `erx_blk_service`, `erx_blk_window`, `erx_storage`, the boot information, the medium writers):
   build it with erXos's F2FS, at M13's seam change, in 0.2; littlefs keeps its host format until it is deleted.
   The fresh sector's rows and the stamp are in `abi/medium.txt`, every medium writer writes both, and the
-  partition process reads the sector, names each window's `fresh` and serves `clear_fresh`; what remains:
+  partition process reads the sector and each flagged partition's block 0, names each window's `fresh` (flag
+  and stamp) and serves `clear_fresh` by the calling window's pid; what remains:
   (2) `erx_blk_table`:
   admission takes the data partition's length from its own record, up to the grown end (the medium's end rounded
   down to 1 MiB, capped at 2^32 sectors less 1 MiB), and requires the extended and link entries to equal the
   derivation for that length; a pure function derives the three records for a length, keeping sector 0's bytes
   before its entries. (3) `erx_blk_service`: under the data flag write the records that differ from the grown
-  length's, flush, then admit. (5) The storage domain's mount step: on a fresh
+  length's, flush, then admit, when the data partition is fresh (`erx_blk_table:fresh/2`), never on the flag
+  alone. (4) `erx_f2fs_format`'s order: phase 1 writes the partition stamp over blocks 0 and 1, phase 3
+  copy 2, a flush, then copy 1 as the last write ([design-f2fs.md](design-f2fs.md#formatting-a-volume)).
+  (5) The storage domain's mount step: on a fresh
   window `format/2`, mount, `clear_fresh`, and only then serve; otherwise mount, and on failure `eintegrity`, or
   under `ERX_BOOT_DATA_FORMAT` on the data partition the warning line, `format/2` and a mount. (6) `erx.data=format`:
   the kernel's and the Fiasco root's command-line key and `ERX_BOOT_DATA_FORMAT` in `abi/erx_abi.txt`, passed to
@@ -1053,6 +1057,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   [design-storage.md](design-storage.md#verification-and-testing), "The first boot", each with its seed, but
   those of the fresh sector, of the packer's stamps and of no format in the stamp, which are built, and of the
   partition process, whose cases of the rewrite remain (`test/erlang/erx_blk_service_tests.erl`).
+* [Low] storage, a reset from inside the system (open decision 1 of
+  [design-storage.md](design-storage.md#open-decisions)): the command writes both partitions' stamps before it
+  sets their flags, since a flag names nothing over a block 0 that is not the stamp.
 * [Low] storage, the vault's partition at its first boot: the vault decides what a freshly formatted vault
   partition means on a machine whose vault was provisioned before, its TPM state included
   ([design-storage.md](design-storage.md#the-first-boot)).

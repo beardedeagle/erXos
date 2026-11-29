@@ -34,19 +34,27 @@
 %% starts new windows.
 %%
 %% Before the table it reads the first boot's fresh sector (docs/design-storage.md, "The
-%% first boot"), which erx_blk_table:fresh/1 decodes into the partitions whose volumes
-%% this installation has not made yet. A read of it that fails names no partition, as a
-%% malformed sector does, and the table is admitted as at every boot. The flags it read
-%% are its own state, the one place they are held: a window of the vault's or the data
-%% partition's role answers its info's fresh from here, and its clear_fresh/1 asks this
-%% process to clear its flag. The process is the sector's one writer after the packer, and
-%% only clears: it writes the sector naming the flags it holds less that one, through the
-%% driver's one write path, where the trial rule (U4) applies once built, flushes,
-%% reads the sector back and drops the flag from its state only once the bytes read back
-%% are those written. A clear that fails at any of the three answers an error and keeps
-%% the flag, so the window stays fresh; the sector then holds whatever the failed write
-%% left, which the next boot reads. Clears are served one call at a time, each from the
-%% flags held then, so the vault's and the data partition's cannot undo each other.
+%% first boot"), which erx_blk_table:flags/1 decodes into the partitions whose flags it
+%% sets, and block 0 of each flagged partition, and nothing more when no flag is set;
+%% erx_blk_table:fresh/2
+%% keeps of the flags those whose block 0 is the partition stamp whole, the partitions
+%% whose volumes this installation has not made yet. A read of the sector that fails
+%% names no partition, as a malformed sector does, a block 0 that does not read or differs
+%% from the stamp makes its partition not fresh, and the table is admitted as at every
+%% boot. The flags and the fresh partitions are this process's own state, the one place
+%% they are held: a window answers its info's fresh from here, and its clear_fresh/1 asks
+%% this process to clear its flag. Both are asked of the window by its pid, which the
+%% process looks up among the windows it started, so a process that is not the vault's or
+%% the data partition's window reads no flag of theirs and clears none, whatever its
+%% message says. The process is the sector's one writer after the packer, and only
+%% clears, and only a fresh partition's flag: it writes the sector naming the flags it
+%% holds less that one, a flag whose stamp is gone kept as it names nothing, through the
+%% driver's one write path, where the trial rule (U4) applies once built, flushes, reads
+%% the sector back and drops the flag from its state only once the bytes read back are
+%% those written. A clear that fails at any of the three answers an error and keeps the
+%% flag, so the window stays fresh; the sector then holds whatever the failed write left,
+%% which the next boot reads. Clears are served one call at a time, each from the flags
+%% held then, so the vault's and the data partition's cannot undo each other.
 %%
 %% window/1 is where a window's pid is handed out, to any caller in the driver's domain and
 %% for any role. It is the seam the device service replaces: that service names each
@@ -63,14 +71,15 @@
 -include("generated/erx_abi.hrl").
 
 %% The table is read after init/1 returns, so the boot does not wait on the device; a
-%% call made before then waits for it: at most the capacity and three reads, each bounded
-%% by erx_blk's own call timeout, and a margin.
--define(CALL_TIMEOUT, (4 * ?ERX_BLK_CALL_TIMEOUT_MS + 30000)).
+%% call made before then waits for it (call_timeout/0).
 
-%% served maps each role to its window and holds the flags the fresh sector named;
-%% refused holds why the medium is not served.
+%% The flags the fresh sector set when it was read, less those cleared since, and of them
+%% the fresh partitions, those whose block 0 held the stamp.
+-type first_boot() :: {Flags :: erx_blk_table:fresh(), Fresh :: erx_blk_table:fresh()}.
+%% served maps each role to its window and holds the first boot's flags; refused holds why
+%% the medium is not served.
 -type state() :: admitting
-               | {served, #{erx_blk_table:role() => pid()}, erx_blk_table:fresh()}
+               | {served, #{erx_blk_table:role() => pid()}, first_boot()}
                | {refused, term()}.
 
 -spec start_link() -> {ok, pid()} | {error, term()}.
@@ -82,8 +91,15 @@ start_link() ->
 window(Role) ->
     case whereis(?MODULE) of
         undefined -> {error, no_service};
-        Pid -> try gen_server:call(Pid, {window, Role}, ?CALL_TIMEOUT) catch exit:_ -> {error, no_service} end
+        Pid -> try gen_server:call(Pid, {window, Role}, call_timeout()) catch exit:_ -> {error, no_service} end
     end.
+
+%% How long admission takes at most: the capacity, the fresh sector, the records and each
+%% block 0 a sector a request, every request bounded by erx_blk's own call timeout, and a
+%% margin.
+call_timeout() ->
+    Blocks = lists:sum([Sectors || Role <- [vault, data], {_Start, Sectors} <- [erx_blk_table:block_zero(Role)]]),
+    (2 + length(erx_blk_table:records()) + Blocks) * ?ERX_BLK_CALL_TIMEOUT_MS + 30000.
 
 init([]) ->
     {ok, admitting, {continue, admit}}.
@@ -91,15 +107,16 @@ init([]) ->
 handle_continue(admit, admitting) ->
     {noreply, serve(admit())}.
 
--spec serve({ok, [erx_blk_table:window()], pos_integer(), erx_blk_table:fresh()} | {error, term()}) -> state().
-serve({ok, Windows, MaxSectors, Fresh}) ->
+-spec serve({ok, [erx_blk_table:window()], pos_integer(), first_boot()} | {error, term()}) -> state().
+serve({ok, Windows, MaxSectors, FirstBoot = {Flags, Fresh}}) ->
     {Slot, System} = booted(erx_blk_table:booted(erx_device_record:records())),
     Booted = System ++ image_windows(Slot),
     Served = maps:from_list([{Role, start_window(Window, MaxSectors)}
                              || Window = {Role, _Start, _Sectors} <- Windows ++ Booted]),
     log("partition table admitted; ~b windows", [map_size(Served)]),
     Fresh =/= [] andalso log("fresh partitions: ~w", [Fresh]),
-    {served, Served, Fresh};
+    Flags =/= Fresh andalso log("flags without their stamp, not fresh: ~w", [Flags -- Fresh]),
+    {served, Served, FirstBoot};
 %% no_device is either a machine without a disk, a configuration that has no line, or a disk
 %% erx_blk refused, which erx_blk has already logged: either way, no second line here.
 serve({error, no_device}) ->
@@ -159,27 +176,46 @@ admit() ->
     maybe
         {ok, #{capacity := Capacity, max_sectors := MaxSectors}} ?= device(catch_exit(fun erx_blk:info/0)),
         ok ?= erx_blk_table:check_capacity(Capacity),
-        Fresh = read_fresh(),
+        Flags = read_flags(),
+        Fresh = erx_blk_table:fresh(Flags, read_blocks(Flags, MaxSectors)),
         {ok, Records} ?= read_records(erx_blk_table:records(), []),
         {ok, Windows} ?= erx_blk_table:admit(Capacity, Records),
-        {ok, Windows, MaxSectors, Fresh}
+        {ok, Windows, MaxSectors, {Flags, Fresh}}
     end.
 
-%% The flags the fresh sector names: none when its read fails, which is one line of the log.
-read_fresh() ->
+%% The flags the fresh sector sets: none when its read fails, which is one line of the log.
+read_flags() ->
     case device(catch_exit(fun() -> erx_blk:read(erx_blk_table:fresh_place(), 1) end)) of
         {ok, Sector} ->
-            erx_blk_table:fresh(Sector);
+            erx_blk_table:flags(Sector);
         {error, Reason} ->
             log("the fresh sector does not read (~w); no partition is fresh", [Reason]),
             []
     end.
 
-%% Clears Role's flag of Fresh: writes the sector naming the rest, flushes and reads it
+%% Block 0 of each partition of Flags, by role, read in requests of at most MaxSectors; a
+%% block 0 that does not read is left out, which is one line of the log.
+read_blocks(Flags, MaxSectors) ->
+    maps:from_list([{Role, Block} || Role <- Flags,
+                                     {ok, Block} <- [read_block(Role, erx_blk_table:block_zero(Role), MaxSectors, <<>>)]]).
+
+read_block(_Role, {_Sector, 0}, _MaxSectors, Read) ->
+    {ok, Read};
+read_block(Role, {Sector, Left}, MaxSectors, Read) ->
+    Count = min(Left, MaxSectors),
+    case device(catch_exit(fun() -> erx_blk:read(Sector, Count) end)) of
+        {ok, Bytes} ->
+            read_block(Role, {Sector + Count, Left - Count}, MaxSectors, <<Read/binary, Bytes/binary>>);
+        {error, Reason} = Failed ->
+            log("~w partition's block 0 does not read (~w); it is not fresh", [Role, Reason]),
+            Failed
+    end.
+
+%% Clears Role's flag of Flags: writes the sector naming the rest, flushes and reads it
 %% back, answering the rest only when the bytes read back are those written; erofs is the
 %% write path's refusal, and anything else that fails is eio.
-clear(Role, Fresh) ->
-    Left = Fresh -- [Role],
+clear(Role, Flags) ->
+    Left = Flags -- [Role],
     Place = erx_blk_table:fresh_place(),
     Sector = erx_blk_table:fresh_sector(Left),
     maybe
@@ -207,22 +243,31 @@ device({error, _Reason}) -> {error, device}.
 catch_exit(Fun) ->
     try Fun() catch exit:_ -> {error, no_answer} end.
 
-%% A window's fresh flag, and its clear: only a flag this process holds is cleared, so a
-%% clear on any other window, or one already cleared, is einval.
-handle_call({fresh, Role}, _From, State = {served, _Windows, Fresh}) ->
-    {reply, lists:member(Role, Fresh), State};
-handle_call({clear_fresh, Role}, _From, State = {served, Windows, Fresh}) ->
-    case lists:member(Role, Fresh) andalso clear(Role, Fresh) of
+%% The role of the window whose pid is Caller, or none for a process that is not one.
+caller_role(Caller, Windows) ->
+    case [Role || Role := Pid <- Windows, Pid =:= Caller] of
+        [Role] -> Role;
+        [] -> none
+    end.
+
+%% The calling window's fresh flag, and its clear, the window known by its pid: only a
+%% fresh partition's flag is cleared, so a clear from any other window or process, or of a
+%% flag already cleared, is einval.
+handle_call(fresh, {Caller, _Tag}, State = {served, Windows, {_Flags, Fresh}}) ->
+    {reply, lists:member(caller_role(Caller, Windows), Fresh), State};
+handle_call(clear_fresh, {Caller, _Tag}, State = {served, Windows, {Flags, Fresh}}) ->
+    Role = caller_role(Caller, Windows),
+    case lists:member(Role, Fresh) andalso clear(Role, Flags) of
         false ->
             {reply, {error, einval}, State};
         {ok, Left} ->
             log("~w partition is no longer fresh", [Role]),
-            {reply, ok, {served, Windows, Left}};
+            {reply, ok, {served, Windows, {Left, Fresh -- [Role]}}};
         {error, Reason} ->
             log("~w partition's fresh flag is not cleared: ~w", [Role, Reason]),
             {reply, {error, Reason}, State}
     end;
-handle_call({window, Role}, _From, State = {served, Windows, _Fresh}) ->
+handle_call({window, Role}, _From, State = {served, Windows, _FirstBoot}) ->
     case Windows of
         #{Role := Pid} -> {reply, {ok, Pid}, State};
         #{} -> {reply, {error, no_window}, State}

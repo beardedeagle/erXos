@@ -123,9 +123,14 @@ the driver grows the data partition to the end of whatever card it was
 written to, and the storage domain formats both partitions over
 whatever a reused card left there, then asks the driver to clear the
 flag, and serves the partition only once the clear is on the card. A
-power cut before the clear leaves the flag set, and the next boot
-starts again; since nothing is served under a set flag, a flag never
-wipes anyone's files. A cut that damages the fresh sector itself, or a
+flag counts only while the partition's first block still holds the
+stamp, and a format keeps the stamp there until its very last write,
+the superblock that replaces it. A power cut during the format leaves
+the flag and the stamp, and the next boot starts again; a cut after it
+leaves a flag over a volume, which names nothing, and that volume
+mounts. Since a flag formats only a partition still holding the stamp,
+and files are written only to a volume that replaced it, a flag never
+wipes anyone's files, not even one set by hand. A cut that damages the fresh sector itself, or a
 read of it that fails, makes it name no partition: a partition already formatted mounts, and one
 still holding its stamp is refused, never mistaken for an old volume. Without a flag, a partition that does not mount
 is refused, never formatted, unless the user boots with
