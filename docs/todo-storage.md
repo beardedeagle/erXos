@@ -14,7 +14,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      service and its mount point in `erx_ns`.
   2. The whole-medium window. `erx_blk_drive`, the drive grant, and USB's block service (the transport
      and its one window over the medium, ended through the engine when a grant is asked again) are
-     built. What remains, as three packages in this order:
+     built. What remains, as two packages in this order:
      1. Drive records ([design-fiasco.md](design-fiasco.md#drive-records)): the domain library writes
         `-erx_record drive ROLE N` for each drive window on a device a configured domain holds
         (`dom_boot_view.c` hangs them on their devices, `dom_args.c` writes them beside the device records,
@@ -22,21 +22,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
         them, joining `tools/fuzz/erx_device_record.rb`; the manifest check refuses a drive on any
         device the system domain holds, not only a block device. The host tests and seeds are that
         section's, and the check's clause gets a seeded manifest.
-     2. The medium reference on `erx_blk_virtio`, USB's rule
-        ([design-drives.md](design-drives.md#a-drive-and-its-medium)): the device process takes a fresh
-        reference for each block service it starts over a drive; every request of the drive's window
-        carries it; the process checks it at the head of its queue, and the step that ends it answers
-        every waiting request of the old reference `{error, {device, gone}}` at once, so the held
-        list and anything arriving later are both refused unissued; it ends the old block service only
-        once the requests already issued have completed, and starts the next under a fresh reference,
-        which tells the grant as `erx_blk_usb` does. The decisions go into a pure module with the
-        full, held and broken cases todo-drivers.md asks for, tested by name, and the restart
-        handoff's row of design-drives.md's host tests runs over it. A hung device's end is bounded
-        only by the transport contract's answer bound, 28 s past acceptance, which ends the device
-        process and every window with it ([design-storage.md](design-storage.md#data-model)); virtio-blk
-        keeps the same bound (`erx_blk_virtio`). The same bound bounds the held asks: they
-        are those of holders that restarted during one end, each answered at the window's end.
-     3. `erx_blk` serving a `block` device's medium as a drive: `erx_blk_service` reads its `block`
+     2. `erx_blk` serving a `block` device's medium as a drive, over the medium reference the
+        device process holds (`erx_blk:renew/1`, `erx_blk_virtio_core`): the block service starts
+        its drive window under the reference renew answers, ends the old block service only once
+        renew has answered, and tells the grant as `erx_blk_usb` does; design-drives.md's restart
+        handoff row of its host tests runs over the core. Partition windows carry `current`, so
+        a renew of a device that serves them would hand their later requests to the next medium:
+        only the service of a device with a `block` drive, which reads no table, renews, and its
+        windows carry the reference renew answered. `erx_blk_service` reads its `block`
         drive; with one it starts the grant and one window of role `drive` over the whole medium and
         reads no table; with none it reads the layout; on a refusal it serves no window and logs why.
         The grant is started by the device process, linked to it and occupied by it for its life

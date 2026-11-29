@@ -770,7 +770,11 @@ takes its place or its table is rewritten through its raw sectors; a
 pulled stick ends its volumes, and an open file on it answers `eio`;
 the next stick in the same drive meets nothing the last one left; and
 no stick is mounted twice at once, since asking for its window again
-restarts its block service first.
+restarts its block service first. A second virtio disk ends its medium
+the same way: every request of a drive's window carries the medium's
+reference, and the device process answers a request whose medium it
+has ended `{device, gone}` without issuing it, so a window of an
+earlier mount never reaches the next.
 `eject`, and the machine's orderly shutdown, give each volume a last
 request that closes it to anything later, writes what it holds and
 flushes, so nothing it acknowledged is lost on a stick that flushes. A volume is written only when its
@@ -790,7 +794,7 @@ refuses it, so no C parses a stranger's medium
 ([design-stopgap.md, littlefs on a
 drive](../design-stopgap.md#littlefs-on-a-drive)). Drives are designed
 and not built; the USB stick's transport and its medium's lifetime
-are built.
+are built, and so is the virtio device process's medium reference.
 
 ### 16.5.3 The SD host controller
 

@@ -282,6 +282,23 @@ calls, so nothing above it depends on the controller:
   inspector (virtio's version and features; the card's type, bus width
   and clock).
 
+Every read, write, flush and discard names the **medium** it is for,
+`erx_blk:medium()`: a reference the device process made for one
+medium, or `current`, the medium it holds when the request arrives. A
+window hands every request to its device carrying the medium it was
+started with. A drive's window on a block device carries its medium's
+reference ([design-drives.md](design-drives.md#a-drive-and-its-medium));
+a partition's window carries `current`, since the boot medium never ends
+under its device process, and so does a USB medium's, whose transport
+serves that one medium for its whole life. `erx_blk:renew(Device)` ends
+the medium the device process holds and answers the reference of the
+next once the requests it already issued have finished; from that step
+every request of the ended medium, held or arriving later, is answered
+`{error, {device, gone}}` and never issued, so a window of an ended
+medium never reaches the next one. Only `erx_blk_virtio` makes
+references, deciding through its pure core, `erx_blk_virtio_core`; the
+other transports take `current` alone.
+
 Each answers with one closed set of errors: `{error, bad_count}` for
 bytes that are not whole sectors, a read or write count above
 `max_sectors` or a discard count above `discard`, and

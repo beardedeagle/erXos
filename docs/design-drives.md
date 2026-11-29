@@ -544,7 +544,13 @@ the engine's next poll of the unit, so a held ask on USB is answered
 back as another free drive, as a stick put back may. On a block device the
 issuing process is `erx_blk`'s device process, and the medium reference
 is the one thing a drive adds to it: USB's rule, so that both transports
-share one handoff.
+share one handoff. The drive's window is started with the reference,
+and every request it hands the device process carries it
+([design-storage.md](design-storage.md#data-model), the transport
+contract's medium); `erx_blk:renew/1` is step 1, answered at step 2,
+and its answer is the next reference. The device process's queue
+decisions are a pure core, `erx_blk_virtio_core`, whose one route to a
+post checks the head's reference.
 
 So an earlier mount's requests are answered, or refused unissued, before
 a new mount sends its first, and no medium is mounted twice at once, by
