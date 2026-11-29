@@ -82,6 +82,7 @@ line_tree_crash_loop() ->
                      _ = spawn(fun() -> exit(maps:get(line, persistent_term:get({erx, serves})), kill) end),
                      {ok, spawn_link(fun() -> receive after infinity -> L end end)}
              end,
+    Began = erlang:monotonic_time(millisecond),
     {ok, Sup} = services([Hostlink, Line], #{hostlink => {?MODULE, start_hostlink, []},
                                               line => {erx_line, start_link, [Ending, none]}}),
     Before = child(Sup, hostlink),
@@ -90,9 +91,12 @@ line_tree_crash_loop() ->
     ?assertEqual(Before, child(Sup, hostlink)),
     Starts = starts([]),
     ?assert(length(Starts) >= 4),
-    %% A start is called a little after the line's hold begins, so its gaps may fall short
-    %% of the hold by that much.
-    ?assert(lists:all(fun({A, B}) -> B - A >= ?HOLD - 5 end, lists:zip(lists:droplast(Starts), tl(Starts)))),
+    %% A line's hold begins when its init does, after Began, and the next line's init
+    %% follows the hold's end, so the K-th start (from 0) is K holds after Began at the
+    %% least. A start is reported later than its hold begins, by however long a loaded
+    %% host takes to reach it, which only adds to that bound and so cannot break it. The
+    %% starts are taken in time order, not in the order their messages arrived.
+    ?assert(lists:all(fun({K, At}) -> At - Began >= K * ?HOLD end, lists:enumerate(0, lists:sort(Starts)))),
     stop(Sup),
     persistent_term:erase({erx, serves}).
 
