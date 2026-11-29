@@ -24,9 +24,16 @@ class ErxBlkTest < Minitest::Test
   APPLICATIONS = %w[erx erx_blk erx_usb].freeze
   TESTS = %w[test/erlang/erx_blk_tests.erl test/erlang/erx_blk_window_tests.erl
               test/erlang/erx_blk_drive_tests.erl test/erlang/erx_blk_usb_tests.erl
-              test/erlang/erx_blk_drive_facet_tests.erl].freeze
+              test/erlang/erx_blk_drive_facet_tests.erl test/erlang/erx_blk_service_tests.erl
+              test/erlang/erx_blk_table_tests.erl].freeze
   MODULES = TESTS.map { |test| File.basename(test, '.erl') }.freeze
   PROXY = 'erlang/apps/erx_blk/src/erx_blk_drive_proxy.erl'
+  SERVICE = 'erlang/apps/erx_blk/src/erx_blk_service.erl'
+  TABLE = 'erlang/apps/erx_blk/src/erx_blk_table.erl'
+  # erx_log's NIF does not load on stock's emulator, and the partition process logs; its
+  # stand-in keeps nothing.
+  LOG = 'erlang/apps/erx/src/erx_log.erl'
+  LOG_STAND_IN = File.read(File.join(ROOT, 'test/fixtures/erx_log_standin.erl')).freeze
 
   Fault = Data.define(:name, :path, :from, :to, :caught_by)
 
@@ -36,7 +43,30 @@ class ErxBlkTest < Minitest::Test
               caught_by: 'the_proxy_s_info_names_no_more_sectors_than_max_request_admits_test'),
     Fault.new(name: "the proxy's clamp leaving no room for a call's envelope", path: PROXY,
               from: 'MaxRequest div 2 div', to: '(MaxRequest - 512) div',
-              caught_by: 'the_proxy_s_info_names_no_more_sectors_than_max_request_admits_test')
+              caught_by: 'the_proxy_s_info_names_no_more_sectors_than_max_request_admits_test'),
+    # The first boot's fresh sector (docs/design-storage.md, "Verification and testing",
+    # "The fresh sector" and "The partition process").
+    Fault.new(name: 'the fresh sector compared by its text before the zeros only', path: TABLE,
+              from: 'fresh_sector(Fresh) =:= Sector]',
+              to: 'binary:longest_common_prefix([fresh_line(Fresh), Sector]) =:= byte_size(fresh_line(Fresh))]',
+              caught_by: 'a_sector_differing_in_its_last_byte_names_none_test'),
+    Fault.new(name: 'a clear written from the flags read at the start, not its current state', path: SERVICE,
+              from: 'Left = Fresh -- [Role],', to: 'Left = [vault, data] -- [Role],',
+              caught_by: 'clears_answer_after_the_read_back_and_keep_the_other_flag'),
+    Fault.new(name: 'a clear that drops the flag before its read-back', path: SERVICE,
+              from: "            {reply, {error, Reason}, State}\n    end;\nhandle_call({window",
+              to: "            {reply, {error, Reason}, {served, Windows, Fresh -- [Role]}}\n    end;\nhandle_call({window",
+              caught_by: 'a_clear_whose_read_back_differs_leaves_the_window_fresh'),
+    Fault.new(name: 'a clear answered before its flush', path: SERVICE,
+              from: 'ok ?= catch_exit(fun erx_blk:flush/0),', to: 'ok ?= ok,',
+              caught_by: 'clears_answer_after_the_read_back_and_keep_the_other_flag'),
+    Fault.new(name: "a clear that takes any read-back for the sector's", path: SERVICE,
+              from: '{ok, Sector} ?= catch_exit(fun() -> erx_blk:read(Place, 1) end),',
+              to: '{ok, _} ?= catch_exit(fun() -> erx_blk:read(Place, 1) end),',
+              caught_by: 'a_clear_whose_read_back_differs_leaves_the_window_fresh'),
+    Fault.new(name: 'a failed read of the fresh sector answered as a refused medium', path: SERVICE,
+              from: 'Fresh = read_fresh(),', to: '{ok, Fresh} ?= {error, fresh},',
+              caught_by: 'a_failed_read_of_the_fresh_sector_names_every_window_and_none_fresh')
   ].freeze
 
   def test_transport_choice_and_window_cases_pass_under_eunit
@@ -60,7 +90,7 @@ class ErxBlkTest < Minitest::Test
   # Compiles the applications with the replaced module texts, and the cases, and runs them.
   def eunit(replaced)
     Dir.mktmpdir('erx-blk-test') do |work|
-      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
+      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: { LOG => LOG_STAND_IN }.merge(replaced))
       ErlangBuild.capture_eunit('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
                                 ErlangBuild.eunit_eval("[#{MODULES.join(', ')}]"),
                                 chdir: work, stdin_data: '')

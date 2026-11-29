@@ -110,3 +110,23 @@ an_erange_inside_the_volume_fails_the_probe_test() ->
 a_boot_sector_without_a_cluster_count_has_no_type_test() ->
     <<Head:11/binary, _:16, Rest/binary>> = maps:get(0, fsimg("fat16.img")),
     ?assertMatch(#{format := fat, fat := none}, probe((fsimg("fat16.img"))#{0 => <<Head/binary, 0:16, Rest/binary>>})).
+
+%% The partition stamp the packer writes over the first 8 KiB of the vault's and the data
+%% partition (docs/design-storage.md, "The stamps"), read as a volume of its 16 sectors,
+%% names no format and nothing else: its line, medium_partition_stamp, holds none of the
+%% probe's signatures. The second volume is the design's seed, the stamp with littlefs's
+%% name at byte 8, which the probe names littlefs, so the case would see a stamp that
+%% carried a signature.
+no_format_in_the_stamp_test() ->
+    Line = ?ERX_MEDIUM_PARTITION_STAMP_BYTES,
+    ?assertEqual(64, byte_size(Line)),
+    Stamp = binary:copy(Line, 128),
+    ?assertEqual(8192, byte_size(Stamp)),
+    ?assertEqual(#{format => unknown, also => []}, probe(stamp_volume(Stamp), ?DEVELOPMENT)),
+    <<Head:8/binary, _:8/binary, Tail/binary>> = Stamp,
+    Seeded = <<Head/binary, "littlefs", Tail/binary>>,
+    ?assertMatch(#{format := littlefs}, probe(stamp_volume(Seeded), ?DEVELOPMENT)).
+
+stamp_volume(Stamp) ->
+    Sectors = [Sector || <<Sector:?SECTOR/binary>> <= Stamp],
+    maps:from_list([{length, length(Sectors)} | lists:zip(lists:seq(0, length(Sectors) - 1), Sectors)]).

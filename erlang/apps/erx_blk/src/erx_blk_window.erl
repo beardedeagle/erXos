@@ -39,26 +39,39 @@
 %% window of a role abi/manifest.txt does not mark writable (erx_blk_table:read_only/1), the
 %% system window or one of role {image, Name} on an EROFS image (erx_blk_image) among them,
 %% is read-only and sends no write to the device.
+%%
+%% A window the partition process starts (start_on_partition/2) is that process's: its
+%% info's fresh is the first boot's flag of its partition as the partition process holds
+%% it (docs/design-storage.md, "The first boot"), asked of that process at each info, so
+%% the window keeps no copy of it, and clear_fresh/1 asks that process to clear the flag,
+%% answering ok only once the cleared sector has been flushed and read back. Every other
+%% window's fresh is false and its clear_fresh/1 is einval.
 
 -module(erx_blk_window).
 -behaviour(gen_server).
 
--export([start_link/2, start_link/3, read/3, write/3, flush/1, info/1]).
+-export([start_link/2, start_link/3, start_on_partition/2, read/3, write/3, flush/1, info/1,
+         clear_fresh/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -include("generated/erx_abi.hrl").
 
 %% Longer than erx_blk's own call timeout, so the window answers a device that did not.
 -define(CALL_TIMEOUT, (?ERX_BLK_CALL_TIMEOUT_MS + 5000)).
+%% A clear is a write, a flush and a read, each bounded by erx_blk's own call timeout: the
+%% partition process answers within CLEAR_TIMEOUT, and the window within a margin more.
+-define(CLEAR_TIMEOUT, (3 * ?ERX_BLK_CALL_TIMEOUT_MS + 5000)).
 
 %% The window's sectors, and the device process it is bound to: unbound until a request
 %% first reaches the device, {bound, Pid, Monitor} after, and ended once Pid has ended, for
 %% good. Calling by pid alone already fails once Pid has ended; the monitor makes the end
 %% final, so a later process that reused the pid is never reached. max_sectors is the
-%% most sectors one request to the device carries, which info answers.
+%% most sectors one request to the device carries, which info answers. partition is the
+%% partition process that started the window, which holds its fresh flag, or none.
 -record(state, {window :: erx_blk_table:window(),
                 max_sectors :: pos_integer(),
-                device = unbound :: unbound | {bound, pid(), reference()} | ended}).
+                device = unbound :: unbound | {bound, pid(), reference()} | ended,
+                partition = none :: none | pid()}).
 
 -spec start_link(erx_blk_table:window(), pos_integer()) -> {ok, pid()}.
 start_link(Window, MaxSectors) ->
@@ -72,6 +85,12 @@ start_link(Window, MaxSectors) ->
 start_link(Window, Device, MaxSectors) ->
     gen_server:start_link(?MODULE, {bound, Window, Device, MaxSectors}, []).
 
+%% A window of the partition process, the caller, which answers its fresh flag and its
+%% clear; otherwise as start_link/2.
+-spec start_on_partition(erx_blk_table:window(), pos_integer()) -> {ok, pid()}.
+start_on_partition(Window, MaxSectors) ->
+    gen_server:start_link(?MODULE, {partition, self(), Window, MaxSectors}, []).
+
 %% Count sectors from Sector of the window.
 -spec read(pid(), non_neg_integer(), pos_integer()) -> {ok, binary()} | {error, einval | erange | erofs | eio}.
 read(Window, Sector, Count) -> call(Window, {read, Sector, Count}).
@@ -84,11 +103,19 @@ write(Window, Sector, Bytes) -> call(Window, {write, Sector, Bytes}).
 -spec flush(pid()) -> ok | {error, enotsup | eio}.
 flush(Window) -> call(Window, flush).
 
-%% The window's role, its length in sectors and the most sectors one request carries;
-%% where it lies on the medium is not the client's to know.
--spec info(pid()) -> {ok, #{role := erx_blk_table:role(), sectors := pos_integer(), max_sectors := pos_integer()}}
+%% The window's role, its length in sectors, the most sectors one request carries and its
+%% partition's fresh flag; where it lies on the medium is not the client's to know.
+-spec info(pid()) -> {ok, #{role := erx_blk_table:role(), sectors := pos_integer(), max_sectors := pos_integer(),
+                            fresh := boolean()}}
                      | {error, eio}.
 info(Window) -> call(Window, info).
+
+%% ok once the partition's fresh flag is cleared on the medium, flushed and read back;
+%% einval on a window whose partition has no flag, erofs where the write path refuses the
+%% write, eio for anything else, and the flag kept on any error.
+-spec clear_fresh(pid()) -> ok | {error, einval | erofs | eio}.
+clear_fresh(Window) ->
+    try gen_server:call(Window, clear_fresh, ?CLEAR_TIMEOUT + 5000) catch exit:_ -> {error, eio} end.
 
 %% A window that is gone or did not answer is the client's eio.
 call(Window, Request) ->
@@ -96,6 +123,8 @@ call(Window, Request) ->
 
 init({bound, Window, Device, MaxSectors}) ->
     {ok, #state{window = Window, max_sectors = MaxSectors, device = {bound, Device, monitor(process, Device)}}};
+init({partition, Partition, Window, MaxSectors}) ->
+    {ok, #state{window = Window, max_sectors = MaxSectors, partition = Partition}};
 init({Window, MaxSectors}) ->
     {ok, #state{window = Window, max_sectors = MaxSectors}}.
 
@@ -124,7 +153,14 @@ handle_call({write, Sector, Bytes}, _From, State = #state{window = Window = {Rol
 handle_call(flush, _From, State) ->
     on_bound_device(fun erx_blk:flush/1, fun flush_answer/1, State);
 handle_call(info, _From, State = #state{window = {Role, _Start, Sectors}, max_sectors = Max}) ->
-    {reply, {ok, #{role => Role, sectors => Sectors, max_sectors => Max}}, State};
+    case partition(State, {fresh, Role}, false) of
+        Fresh when is_boolean(Fresh) ->
+            {reply, {ok, #{role => Role, sectors => Sectors, max_sectors => Max, fresh => Fresh}}, State};
+        _Failed ->
+            {reply, {error, eio}, State}
+    end;
+handle_call(clear_fresh, _From, State = #state{window = {Role, _Start, _Sectors}}) ->
+    {reply, partition(State, {clear_fresh, Role}, {error, einval}), State};
 handle_call(_Other, _From, State) ->
     {reply, {error, einval}, State}.
 
@@ -138,6 +174,13 @@ handle_info({'DOWN', Monitor, process, Device, _Reason},
 %% A stray message is dropped unlogged, so no sender fills the log with terms it chose.
 handle_info(_Other, State) ->
     {noreply, State}.
+
+%% The partition process's answer to Request, None for a window no partition process
+%% started, and eio when that process did not answer.
+partition(#state{partition = none}, _Request, None) ->
+    None;
+partition(#state{partition = Partition}, Request, _None) ->
+    try gen_server:call(Partition, Request, ?CLEAR_TIMEOUT) catch exit:_ -> {error, eio} end.
 
 %% The sectors a write's bytes fill: einval when they are not one or more whole sectors.
 sectors(Bytes) when is_binary(Bytes), byte_size(Bytes) > 0, byte_size(Bytes) rem ?ERX_VIRTIO_BLK_SECTOR_SIZE =:= 0 ->

@@ -52,7 +52,7 @@ manifest(Name) ->
 image_window_is_read_only_test() ->
     {ok, Window} = erx_blk_window:start_link({{image, <<"release">>}, 0, 8}, 8),
     ?assertEqual({error, erofs}, erx_blk_window:write(Window, 0, <<0:4096>>)),
-    ?assertEqual({ok, #{role => {image, <<"release">>}, sectors => 8, max_sectors => 8}}, erx_blk_window:info(Window)),
+    ?assertEqual({ok, #{role => {image, <<"release">>}, sectors => 8, max_sectors => 8, fresh => false}}, erx_blk_window:info(Window)),
     unlink(Window),
     exit(Window, kill).
 

@@ -50,6 +50,39 @@ class MediumImageTest < Minitest::Test
     end
   end
 
+  # The first boot's marks (docs/design-storage.md, "The first boot"), written out here
+  # rather than taken from abi/medium.txt, so a wrong row fails the case: the fresh sector,
+  # the sector after the reset count's in the record partition, names both partitions,
+  # and the vault's and the data partition's first 8 KiB hold the partition stamp, whose
+  # every sector is the same eight lines and none is zero, so a writer that skips zero
+  # runs still writes it. A piece over the whole record partition, as the record volume
+  # is, keeps the fresh sector; a medium without the stamps would leave an earlier
+  # volume's superblock where the old card had it.
+  FRESH_BOTH = "erxos fresh partitions: vault data\n"
+  STAMP_LINE = "erxos partition stamp: no volume yet; the first boot makes one.\n"
+
+  def test_the_packer_writes_the_fresh_sector_and_both_stamps
+    Dir.mktmpdir('erx-medium-') do |directory|
+      record = Medium.windows.find { |window| window.role == :record }
+      blank = Medium.create(directory: directory, name: 'blank.img', pieces: {})
+      covered = Medium.create(directory: directory, name: 'covered.img',
+                              pieces: { record.start => "\0".b * (record.sectors * 512) })
+      fresh = FRESH_BOTH.b + ("\0".b * (512 - FRESH_BOTH.bytesize))
+      stamp_sector = STAMP_LINE.b * 8
+      [blank, covered].each do |path|
+        File.open(path, 'rb') do |file|
+          assert_equal fresh, file.pread(512, (record.start + 2049) * 512), path
+          %i[vault data].each do |role|
+            start = Medium.windows.find { |window| window.role == role }.start
+            sectors = (0...16).map { |index| file.pread(512, (start + index) * 512) }
+            assert_equal [stamp_sector] * 16, sectors, "#{path}: the #{role} partition's stamp"
+            refute_includes sectors, "\0".b * 512
+          end
+        end
+      end
+    end
+  end
+
   def test_a_medium_is_never_written_over_a_file_or_through_a_link
     Dir.mktmpdir('erx-medium-') do |directory|
       Medium.create(directory: directory, name: 'medium.img', pieces: Medium.probes(Medium::SUITE_DATA_SECTORS))

@@ -67,7 +67,7 @@ a_window_whose_device_ended_answers_eio() ->
     ?assertEqual({error, eio}, erx_blk_window:flush(Window)),
     ?assertEqual({error, eio}, erx_blk_window:write(Window, 0, <<1:(?SECTOR)/unit:8>>)),
     ?assertEqual({error, eio}, erx_blk_window:read(Window, 0, 1)),
-    ?assertEqual({ok, #{role => data, sectors => 16, max_sectors => 8}}, erx_blk_window:info(Window)),
+    ?assertEqual({ok, #{role => data, sectors => 16, max_sectors => 8, fresh => false}}, erx_blk_window:info(Window)),
     unlink(Window),
     exit(Window, kill),
     stop_device(Second).

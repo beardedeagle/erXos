@@ -170,7 +170,15 @@ class ReleaseMediumTest < Minitest::Test
         volume = File.binread(first.volume.path)
         assert_equal volume, medium.pread(volume.bytesize, CODEC.constant('medium_data_start') * SECTOR), 'the data volume'
         assert_equal Erx::BootRecord.sector(:a), medium.pread(SECTOR, Erx::BootRecord::RECORD_OFFSET), 'the record commits slot A'
+        # The first boot's marks: the fresh sector in the record volume's reserved area, and
+        # the vault's stamp (the data partition's lies under its volume).
+        fresh_sector, fresh_bytes = Medium.fresh.first
+        assert_equal fresh_bytes, medium.pread(SECTOR, fresh_sector * SECTOR), 'the fresh sector names both partitions'
+        assert_equal Medium::STAMP, medium.pread(Medium::STAMP.bytesize, CODEC.constant('medium_vault_start') * SECTOR),
+                     "the vault's stamp"
+        # The record volume as fsimg wrote it, but for the fresh sector in its reserved area.
         record = File.binread(first.record_volume.path)
+        record[(fresh_sector - CODEC.constant('medium_record_start')) * SECTOR, SECTOR] = fresh_bytes
         assert_equal record, medium.pread(record.bytesize, CODEC.constant('medium_record_start') * SECTOR), 'the record volume'
         count = (CODEC.constant('medium_record_start') + CODEC.constant('medium_record_count_start')) * SECTOR
         assert_equal "\0".b * SECTOR, medium.pread(SECTOR, count), 'the reset count is zero'
@@ -365,9 +373,9 @@ class ReleaseMediumTest < Minitest::Test
     boot_end = boot_start + written.slot.boot.file.length
     gap_start = (boot_end + SECTOR - 1) / SECTOR * SECTOR
     windows = Medium.windows(data_sectors: written.data_sectors).reject { |window| window.role == :boot_a }
-    # The data window's first sector holds the fresh volume.
-    # The record window's first sector is the record volume's boot sector.
-    starts = windows.reject { |window| %i[data record].include?(window.role) }.map(&:start)
+    # The data window's first sector holds the fresh volume, the vault's the partition
+    # stamp, and the record window's first sector is the record volume's boot sector.
+    starts = windows.reject { |window| %i[data vault record].include?(window.role) }.map(&:start)
     [*starts.map { |start| start * SECTOR }, *windows.map { |window| window.last * SECTOR },
      slot_a, boot_start - SECTOR, gap_start, slot_a + boot_bytes - SECTOR,
      system_a + tree_end(written), system_a + system_bytes - SECTOR,

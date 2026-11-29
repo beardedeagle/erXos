@@ -160,13 +160,16 @@ module Erx
     def data_sectors = MediumImage::PACKED_DATA_SECTORS
 
     # The disk the page attaches: a boot medium of data_sectors whose windows
-    # are blank but for the data partition, which holds volume, the bytes of
-    # a fresh littlefs volume of that partition (DataVolume.format). Making
-    # the disk is the page's installation, the one step that formats /data,
-    # since the guest's mount never does. erx_blk_table admits it. Only the
-    # partition table's five records and the volume hold bytes.
+    # are blank but for the first boot's marks (MediumImage.fresh and
+    # MediumImage.stamps) and the data partition, which holds volume, the bytes
+    # of a fresh littlefs volume of that partition (DataVolume.format), in its
+    # stamp's place. Making the disk is the page's installation, the one step
+    # that formats /data, since the guest's mount never does. erx_blk_table
+    # admits it. Only the partition table's five records, the marks and the
+    # volume hold bytes.
     def fresh_medium(volume:)
-      pieces = MediumImage.records(data_sectors:).merge(MediumImage.constant('data_start') => volume)
+      pieces = MediumImage.records(data_sectors:).merge(MediumImage.fresh, MediumImage.stamps,
+                                                        MediumImage.constant('data_start') => volume)
       disk(pieces:, capacity: MediumImage.sectors(data_sectors:) * SECTOR_BYTES)
     end
 

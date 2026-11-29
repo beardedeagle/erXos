@@ -11,9 +11,17 @@ module Erx
   # A disk image laid out by the boot medium's layout of the ABI file (abi/medium.txt,
   # docs/design-storage.md, "The boot medium's table"): the master boot record and the
   # four extended boot records at the sectors the layout fixes, each entry encoded through
-  # the ABI codec's erx_mbr_entry, and the pieces its caller places inside the windows.
-  # Every other sector is a hole in a sparse file, which reads as zeros, so a medium of
-  # the layout's full size costs only the blocks its pieces fill.
+  # the ABI codec's erx_mbr_entry, the first boot's marks (docs/design-storage.md, "The
+  # first boot") and the pieces its caller places inside the windows. The marks are the
+  # fresh sector, medium_fresh_both and zeros at medium_record_fresh_start of the record
+  # partition, which names both the vault's and the data partition as having no volume of
+  # this installation yet, and the partition stamp, medium_partition_stamp 128 times, over
+  # the first 8 KiB of each of those two partitions, so no earlier volume there survives
+  # the medium's writing. The stamps are written before the pieces, so a volume a writer
+  # places in a partition replaces its stamp; the records and the fresh sector after, so
+  # a piece over the whole record partition, its FAT volume, keeps the fresh sector in its
+  # reserved area. Every other sector is a hole in a sparse file, which reads as zeros, so
+  # a medium of the layout's full size costs only the blocks its pieces fill.
   #
   # Two kinds of medium use the one writer, create: the block device suite's, whose
   # pieces (probes) are the host's pattern (BlockImage.pattern, which names its sector's
@@ -35,6 +43,10 @@ module Erx
     # A bound on what the suite's checker reads: the layout and 4 GiB of data partition.
     MAX_SECTORS = CODEC.constant('medium_data_start') + (1 << 23)
     ROLES = %i[record boot_a boot_b vault data].freeze
+    # The fresh sector as the packer writes it, naming both partitions, and the 8 KiB
+    # partition stamp, the stamp's 64-byte line 128 times.
+    FRESH_SECTOR = CODEC.fixed_bytes('medium_fresh_both').b.ljust(SECTOR_BYTES, "\0").freeze
+    STAMP = (CODEC.fixed_bytes('medium_partition_stamp').b * 128).freeze
 
     # One window: its role, its first sector on the medium and its length.
     Window = Data.define(:role, :start, :sectors) do
@@ -73,6 +85,13 @@ module Erx
         [Window.new(role: :system_a, start: constant('system_a_start'), sectors: constant('system_sectors')),
          Window.new(role: :system_b, start: constant('system_b_start'), sectors: constant('system_sectors'))]
     end
+
+    # The fresh sector, by its sector on the medium.
+    def fresh = { constant('record_start') + constant('record_fresh_start') => FRESH_SECTOR }.freeze
+
+    # The partition stamps, by sector: over the first 8 KiB of the vault's and the data
+    # partition.
+    def stamps = { constant('vault_start') => STAMP, constant('data_start') => STAMP }.freeze
 
     # The medium's length in sectors: through the end of the data partition.
     def sectors(data_sectors: SUITE_DATA_SECTORS) = constant('data_start') + data_sectors
@@ -121,8 +140,9 @@ module Erx
         temporary = File.join(workspace, name)
         File.open(temporary, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |output|
           output.binmode
-          records(data_sectors: data_sectors).each { |index, bytes| output.pwrite(bytes, index * SECTOR_BYTES) }
+          stamps.each { |index, bytes| output.pwrite(bytes, index * SECTOR_BYTES) }
           pieces.sort_by(&:first).each { |index, piece| put(output, index, piece, length: lengths.fetch(index)) }
+          records(data_sectors: data_sectors).merge(fresh).each { |index, bytes| output.pwrite(bytes, index * SECTOR_BYTES) }
           output.truncate(sectors(data_sectors: data_sectors) * SECTOR_BYTES)
         end
         File.link(temporary, path)

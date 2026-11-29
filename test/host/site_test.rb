@@ -416,8 +416,11 @@ end
         end
         assert_equal content.bytesize, at
       end
-      assert_equal [0, *%w[system_a_ebr system_b_ebr vault_ebr data_ebr].map { |name| Erx::MediumImage.constant(name) }]
-                     .map { |sector| [sector * 512, 512] } + [[Erx::MediumImage.constant('data_start') * 512, VOLUME.bytesize]],
+      records = [0, *%w[system_a_ebr system_b_ebr vault_ebr data_ebr].map { |name| Erx::MediumImage.constant(name) }]
+      fresh = Erx::MediumImage.fresh.keys.first
+      vault = Erx::MediumImage.constant('vault_start')
+      assert_equal (records + [fresh]).sort.map { |sector| [sector * 512, 512] }.insert(-2, [vault * 512, 8192]) +
+                   [[Erx::MediumImage.constant('data_start') * 512, VOLUME.bytesize]],
                    disk.fetch(:extents)
     end
   end

@@ -40,18 +40,31 @@
 %% media: FAT").
 %%
 %% read_only/1 is which roles take no write.
+%%
+%% fresh/1 decodes the first boot's fresh sector, at fresh_place/0 (docs/design-storage.md,
+%% "The first boot"), into the partitions it names, and fresh_sector/1 encodes a set of
+%% them. The sector names a set by exactly one of three encodings, medium_fresh_both,
+%% medium_fresh_vault and medium_fresh_data of abi/medium.txt, each a fixed line and
+%% zeros to the sector's end, and is compared whole: every other content, zeros, a torn
+%% write or anything else, names no partition, since a set flag authorizes formatting its
+%% partition and only bytes a packer wrote on purpose may do that. The empty set encodes
+%% as zeros.
 
 -module(erx_blk_table).
 
 -export([records/0, minimum_sectors/0, check_capacity/1, admit/2, place/3]).
 -export([booted/1, system_partition/1, read_only/1]).
--export_type([role/0, window/0, slot/0, record_name/0, reason/0]).
+-export([fresh_place/0, fresh/1, fresh_sector/1]).
+-export_type([role/0, window/0, slot/0, record_name/0, reason/0, fresh/0]).
 
 -include("generated/erx_abi.hrl").
 
 %% A name of abi/manifest.txt's mf_window_role (role/1), the record partition's record,
 %% or {image, Name}, a window on one of the booted slot's EROFS images (erx_blk_image).
 -type role() :: record | erx_abi_enums:mf_window_role() | {image, binary()}.
+%% The partitions the fresh sector names, in this order: the vault's and the data
+%% partition's roles.
+-type fresh() :: [vault | data].
 %% A slot as the boot value's words name it.
 -type slot() :: a | b.
 %% A window: its role, its first sector on the medium and its length in sectors.
@@ -73,6 +86,31 @@
 -spec records() -> [{record_name(), non_neg_integer()}].
 records() ->
     [{mbr, 0} | [{Name, Ebr} || #{record := Name, ebr := Ebr} <- logicals(?ERX_MEDIUM_DATA_SECTORS_MIN)]].
+
+%% The fresh sector's place on the medium: medium_record_fresh_start of the record
+%% partition.
+-spec fresh_place() -> non_neg_integer().
+fresh_place() -> ?ERX_MEDIUM_RECORD_START + ?ERX_MEDIUM_RECORD_FRESH_START.
+
+%% The partitions Sector names: those of the one encoding it equals byte for byte, or
+%% none.
+-spec fresh(term()) -> fresh().
+fresh(Sector) ->
+    case [Fresh || Fresh <- [[vault, data], [vault], [data]], fresh_sector(Fresh) =:= Sector] of
+        [Fresh] -> Fresh;
+        [] -> []
+    end.
+
+%% The fresh sector that names Fresh: its encoding's line, then zeros to the sector's end.
+-spec fresh_sector(fresh()) -> binary().
+fresh_sector(Fresh) ->
+    Line = fresh_line(Fresh),
+    <<Line/binary, 0:((?ERX_MBR_SECTOR_SIZE - byte_size(Line)) * 8)>>.
+
+fresh_line([vault, data]) -> ?ERX_MEDIUM_FRESH_BOTH_BYTES;
+fresh_line([vault]) -> ?ERX_MEDIUM_FRESH_VAULT_BYTES;
+fresh_line([data]) -> ?ERX_MEDIUM_FRESH_DATA_BYTES;
+fresh_line([]) -> <<>>.
 
 %% The fewest sectors a medium laid out by the layout has: through the data partition's
 %% minimum length.

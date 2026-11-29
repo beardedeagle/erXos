@@ -12,6 +12,10 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("generated/erx_abi.hrl").
 
+%% The good table as its five sectors, for the partition process's cases
+%% (erx_blk_service_tests).
+-export([records/1]).
+
 -define(EXTRA, 4096).
 -define(DATA, (?ERX_MEDIUM_DATA_SECTORS_MIN + ?EXTRA)).
 -define(CAPACITY, (?ERX_MEDIUM_DATA_START + ?DATA)).
@@ -23,6 +27,9 @@ record(Entries) ->
       << <<Status:8, 16#fe, 16#ff, 16#ff, Type:8, 16#fe, 16#ff, 16#ff, Start:32/little, Count:32/little>>
          || {Status, Type, Start, Count} <- Padded >>/binary,
       16#55, 16#aa>>.
+
+%% The good table of a medium whose data partition has Data sectors, each record's sector.
+records(Data) -> [{Name, record(Entries)} || {Name, Entries} <- table(Data)].
 
 %% The good table of a medium whose data partition has Data sectors, record by record in
 %% medium order, each written out from the format: an extended boot record's first entry

@@ -54,16 +54,34 @@
 # sectors (1 MiB), counted from the partition's start; the record's region is the unit that
 # holds the record's sector (docs/design-storage.md, "System updates"), and every consumer
 # derives its clusters from these values.
+#
+# The fresh sector, medium_record_fresh_start, the sector after the reset count's and
+# in the reserved area too, names the partitions whose volumes the first boot makes
+# (docs/design-storage.md, "The first boot"). It has exactly three encodings, each a
+# fixed line followed by zeros to the end of the sector: medium_fresh_both, the text
+# "erxos fresh partitions: vault data", medium_fresh_vault, "erxos fresh partitions:
+# vault", and medium_fresh_data, "erxos fresh partitions: data", each ended by a line
+# feed. Every other content of the sector, zeros among it, names no partition. The
+# packer writes medium_fresh_both; the block driver's partition process only clears a
+# flag, and writes zeros once both are clear. medium_partition_stamp is the line the
+# packer repeats 128 times over the first 8 KiB of the vault's and of the data
+# partition, so no earlier volume on either survives the medium's writing: lowercase
+# printable ASCII and a line feed, no zero byte, no uppercase letter.
 limit medium_record_start u32 2048
 limit medium_record_sectors u32 16384
 limit medium_record_type u8 0x0e
 limit medium_record_select_start u32 6144
 limit medium_record_count_start u32 2048
+limit medium_record_fresh_start u32 2049
 limit medium_erase_sectors u32 2048
 limit medium_slot_a_partition u32 2
 limit medium_slot_b_partition u32 3
 bytes medium_record_a 64 value 5b616c6c5d0a747279626f6f745f615f623d310a626f6f745f706172746974696f6e3d320a5b747279626f6f745d0a626f6f745f706172746974696f6e3d330a
 bytes medium_record_b 64 value 5b616c6c5d0a747279626f6f745f615f623d310a626f6f745f706172746974696f6e3d330a5b747279626f6f745d0a626f6f745f706172746974696f6e3d320a
+bytes medium_fresh_both 35 value 6572786f7320667265736820706172746974696f6e733a207661756c7420646174610a
+bytes medium_fresh_vault 30 value 6572786f7320667265736820706172746974696f6e733a207661756c740a
+bytes medium_fresh_data 29 value 6572786f7320667265736820706172746974696f6e733a20646174610a
+bytes medium_partition_stamp 64 value 6572786f7320706172746974696f6e207374616d703a206e6f20766f6c756d65207965743b2074686520666972737420626f6f74206d616b6573206f6e652e0a
 limit medium_boot_a_start u32 24576
 limit medium_boot_b_start u32 417792
 limit medium_boot_sectors u32 393216
