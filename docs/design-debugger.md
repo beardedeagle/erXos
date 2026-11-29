@@ -874,9 +874,11 @@ state:
   ([design-kernel.md](design-kernel.md#execution-model-and-locking)), so
   one loop carries the check; the Fiasco fork carries it in Fiasco's
   spinlock and in its printf lock ([On Fiasco](#on-fiasco)). The leader's
-  own word never parks it as `waiting`; its waits for the printf lock
-  are bounded instead: past a fixed number of passes in all it says
-  `erx: end lock wait` and parks, as a reset that fails ends.
+  own word never parks it as `waiting`; its lock waits are bounded
+  instead: none of its passes sleeps, and past a fixed number of passes
+  in all it says `erx: end lock wait at` and the step it had begun
+  (`claim`, `census`, `lock`, `record`, `report` or `reset`), so a wait before the
+  record shows, and parks, as a reset that fails ends.
 * **Its own stop**, when it fails while another CPU leads the stop:
   `concurrent`.
 * **Its admission**, when it starts while the machine is stopped, or
@@ -1784,14 +1786,15 @@ to its file, so the fork adds the bounded take there: the same
 compare-and-swap, a fixed number of times. Its loop is a lock's wait like a
 spinlock's, so each pass that finds the word held checks the stop word
 too, and a waiter parks as `waiting` with the word's address. After its
-claim the leader takes no spinlock: the request is a write of the
-interrupt controller's register and the reset masks interrupts and calls
-the firmware. It takes the printf lock only for the line a failed reset
-prints, which a CPU parked while it holds the lock never gives back, so
-the leader's wait for it is bounded by the bounded take's count and ends
-as [Stopping every CPU](#stopping-every-cpu) says. The count bounds only
-that lock's wait, whose passes never sleep; a spinlock's pass sleeps until
-an event, so a spinlock is kept off the leader's path instead.
+claim the leader's path reads the counter, the online mask and its own
+memory and writes the interrupt controller and the UART; the reset masks
+interrupts and calls the firmware. It takes the printf lock for the line
+a failed reset prints, and a spinlock only in the reset of a board
+without PSCI, whose register mapping takes one; a CPU parked while it
+holds either never gives it back, so the leader's waits are bounded by
+one constant, and end as [Stopping every CPU](#stopping-every-cpu) says. A
+spinlock's pass sleeps until an event, so each of the leader's passes
+sets the event the next one waits for.
 
 **The hold's reader on Fiasco.** With `CONFIG_INPUT` off, as it is in
 every build, `src/Modules.generic` defines `UART_WITHOUT_INPUT` for the

@@ -119,9 +119,17 @@ namespace {
 enum { Panic_stack_bytes = Context_base::Size, Message_bytes = 512 };
 static_assert(Panic_stack_bytes >= 2 * ERX_PAGE_SIZE, "a panic stack is two pages at least");
 
-// How many times the leader tries to take the printf lock before it prints
-// without it (docs/design-debugger.md, "The stop", step 6).
-enum { Lock_tries = 100000 };
+// The leader's last step begun, which the end line of a lock wait that runs
+// out names, so a wait before the record shows where the leader was.
+static char const *erx_stop_step_word = "claim";
+static size_t erx_stop_step_length = 5;
+
+template<size_t N> static void
+erx_stop_begin(char const (&word)[N])
+{
+  erx_stop_step_word = word;
+  erx_stop_step_length = N - 1;
+}
 // A report line's bytes, its newline and terminator included.
 enum { Say_bytes = 160 };
 
@@ -257,6 +265,7 @@ erx_stop_publish(unsigned cpu, erx_stop_cpu_state_t state,
 erx_stop_end(unsigned cpu, bool say = true)
 {
   static char const line[] = "erx: end reset\n";
+  erx_stop_begin("reset");
   if (say)
     Erx_console_ring::write_uart(line, sizeof(line) - 1);
   // Fiasco finds the current CPU through the stack pointer, which on a panic
@@ -491,17 +500,20 @@ erx_stop_lead(void *arg)
   // The leader's own slot, for a reader of the slots; the census counts none
   // of the leader's.
   erx_stop_publish(cpu, ERX_STOP_CPU_STATE_LEADER, regs, 0);
+  erx_stop_begin("census");
   erx_stop_leader_t const leader = erx_stop_census(cpu);
   // The console's lock, a bounded number of tries, kept to the machine's
   // end; a leader that failed while it held the lock holds it already. A
   // CPU that did not answer may hold it for good, so a failed take prints
   // without it, best effort, and never waits. It is taken before the
   // message is formatted, so a trap there finds the lock its own.
-  bool const locked = __libc_backend_printf_take_bounded(Lock_tries) != 0;
+  erx_stop_begin("lock");
+  bool const locked = __libc_backend_printf_take_bounded(ERX_STOP_LOCK_TRIES) != 0;
   // The message is formatted once every CPU is asked, so an argument that
   // faults is a nested stop after the census, not before it.
   int const length = vsnprintf(erx_stop_message, sizeof(erx_stop_message),
                                entry->format, *entry->args);
+  erx_stop_begin("record");
   Erx_console_ring::close_at_stop();
 
   static erx_crash_cpu_t cpus[ERX_CRASH_CPUS];
@@ -542,6 +554,7 @@ erx_stop_lead(void *arg)
   input.message = erx_stop_message;
   input.message_length = length < 0 ? 0 : (size_t(length) < sizeof(erx_stop_message) ? size_t(length) : sizeof(erx_stop_message) - 1);
   (void)erx_crash_record_write(&input, erx_crash_buffer, erx_crash_scratch);
+  erx_stop_begin("report");
   erx_stop_report(input, regs.regs, leader, locked);
   erx_crash_frame_write(erx_crash_buffer, ERX_CRASH_END_FAULT);
   erx_stop_end(cpu);
@@ -793,13 +806,16 @@ Erx_machine_stop::request()
 }
 
 // The stop word's one load is the whole cost of a pass on a healthy machine.
-// Another CPU's stop parks the waiter. The leader's own waits are bounded:
-// after its claim it takes no spinlock (the debug interrupt's request is a
-// register write, the reset's path masks interrupts and calls the firmware)
-// and the printf lock only for a line a failed reset prints, which a CPU
-// parked while it holds the lock never gives back. Past Lock_tries passes
-// in all the leader says so and parks, as a failed reset ends. The count
-// bounds the printf lock's wait, whose passes never sleep, not a spinlock's.
+// Another CPU's stop parks the waiter. The leader's own waits are bounded,
+// as erx_machine_stop_lock_pass decides, since a CPU parked while it holds a
+// lock never gives it back. After its claim the leader takes the printf
+// lock for a line a failed reset prints, and a spinlock only in the reset
+// of a board without PSCI (platform_reset_dt's Kmem_mmio::map); the rest of
+// its path reads the counter, the online mask and its own memory and writes
+// the interrupt controller and the UART. Each of its passes sets the event
+// the next pass's wfe waits for, so it never sleeps, and past
+// ERX_STOP_LOCK_TRIES passes in all it says where it was and parks, as a
+// failed reset ends.
 extern "C" void
 erx_machine_stop_lock_wait(void const *lock)
 {
@@ -809,16 +825,28 @@ erx_machine_stop_lock_wait(void const *lock)
   unsigned const cpu = erx_stop_cpu();
   if (cpu >= Config::Max_num_cpus)
     return;
-  erx_stop_cpu_state_t const state = erx_machine_stop_check(ERX_STOP_AT_LOCK_WAIT, word, cpu);
-  if (state)
-    erx_stop_park_here(cpu, state, reinterpret_cast<uintptr_t>(lock));
+  // Written by the leader alone, read by every CPU that finds the word set.
   static uint32_t leader_passes;
-  if (++leader_passes > Lock_tries)
+  uint32_t const passes = __atomic_load_n(&leader_passes, __ATOMIC_RELAXED);
+  switch (erx_machine_stop_lock_pass(word, cpu, passes))
     {
-      static char const line[] = "erx: end lock wait\n";
-      Erx_console_ring::write_uart(line, sizeof(line) - 1);
-      erx_stop_park();
+    case ERX_STOP_WAIT_ON:
+      return;
+    case ERX_STOP_WAIT_PARK:
+      erx_stop_park_here(cpu, ERX_STOP_CPU_STATE_WAITING, reinterpret_cast<uintptr_t>(lock));
+      // erx_stop_park_here never returns, so no CPU but the leader counts.
+    case ERX_STOP_WAIT_AGAIN:
+      __atomic_store_n(&leader_passes, passes + 1, __ATOMIC_RELAXED);
+      erx_machine_stop_wake();
+      return;
+    case ERX_STOP_WAIT_END:
+      break;
     }
+  static char const line[] = "erx: end lock wait at ";
+  Erx_console_ring::write_uart(line, sizeof(line) - 1);
+  Erx_console_ring::write_uart(erx_stop_step_word, erx_stop_step_length);
+  Erx_console_ring::write_uart("\n", 1);
+  erx_stop_park();
 }
 
 // Called by the interrupt entry (kern/arm/64/ivt.S) before it dispatches,

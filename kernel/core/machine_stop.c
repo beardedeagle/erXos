@@ -75,6 +75,16 @@ erx_machine_stop_check(erx_stop_point_t point, uint32_t word, uint32_t cpu)
 	return (ERX_STOP_CPU_STATE_STOPPED);
 }
 
+erx_stop_wait_t
+erx_machine_stop_lock_pass(uint32_t word, uint32_t cpu, uint32_t passes)
+{
+	if (word == 0)
+		return (ERX_STOP_WAIT_ON);
+	if (erx_machine_stop_check(ERX_STOP_AT_LOCK_WAIT, word, cpu) != 0)
+		return (ERX_STOP_WAIT_PARK);
+	return (passes < ERX_STOP_LOCK_TRIES ? ERX_STOP_WAIT_AGAIN : ERX_STOP_WAIT_END);
+}
+
 erx_stop_admission_t
 erx_machine_stop_admission_begin(uint32_t cpu)
 {

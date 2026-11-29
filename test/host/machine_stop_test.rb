@@ -46,7 +46,10 @@ class MachineStopTest < Minitest::Test
        'erx_machine_stop_published(published)', 'census clock'],
     'a census asked at the last clock reading never runs out' =>
       [STOP, 'return (now_ns < since_ns || now_ns - since_ns >= CENSUS_NS);',
-       'return (since_ns < 2 * CENSUS_NS && (now_ns < since_ns || now_ns - since_ns >= CENSUS_NS));', 'stop 2 cpus']
+       'return (since_ns < 2 * CENSUS_NS && (now_ns < since_ns || now_ns - since_ns >= CENSUS_NS));', 'stop 2 cpus'],
+    "the leader's lock wait never runs out" =>
+      [STOP, 'return (passes < ERX_STOP_LOCK_TRIES ? ERX_STOP_WAIT_AGAIN : ERX_STOP_WAIT_END);',
+       'return ((void)passes, ERX_STOP_WAIT_AGAIN);', 'lock pass']
   }.freeze
 
   # A mutant may leave a parameter or helper unused.

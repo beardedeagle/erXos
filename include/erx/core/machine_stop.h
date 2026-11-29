@@ -135,10 +135,33 @@ uint32_t	erx_machine_stop_self(uint32_t found, uint32_t ncpus, bool boot_set, ui
 /*
  * What a CPU that loaded the stop word at `point` does: zero to run on, or the state it
  * publishes before it parks. The leader's own word never parks the leader: its stop path
- * waits for a lock only a bounded number of passes, which the glue counts
- * (docs/design-debugger.md, "The console's lock on Fiasco").
+ * waits for a lock only as erx_machine_stop_lock_pass bounds it.
  */
 erx_stop_cpu_state_t	erx_machine_stop_check(erx_stop_point_t point, uint32_t word, uint32_t cpu);
+
+/*
+ * How many passes the leader waits for a lock in all after its claim, and how many tries
+ * its take of the printf lock makes before it prints without it (docs/design-debugger.md,
+ * "The console's lock on Fiasco").
+ */
+#define	ERX_STOP_LOCK_TRIES	100000u
+
+/* What a pass of a lock's wait that did not take the lock does next. */
+typedef enum erx_stop_wait {
+	ERX_STOP_WAIT_ON = 1,	/* no stop: wait on as the lock's own loop does */
+	ERX_STOP_WAIT_PARK,	/* another CPU leads: publish `waiting` and park */
+	ERX_STOP_WAIT_AGAIN,	/* this CPU leads: count the pass and try again, never asleep */
+	ERX_STOP_WAIT_END,	/* this CPU leads and its passes ran out: say so and park */
+} erx_stop_wait_t;
+
+/*
+ * A pass of a lock's wait, from the stop word it loaded, its CPU and the leader's
+ * passes so far, this one not counted. The leader waits ERX_STOP_LOCK_TRIES passes in
+ * all; the glue makes each of them without sleeping, so the bound holds for a
+ * spinlock's wait, whose pass otherwise sleeps until an event, as it does for the
+ * printf lock's.
+ */
+erx_stop_wait_t	erx_machine_stop_lock_pass(uint32_t word, uint32_t cpu, uint32_t passes);
 
 /*
  * The admission, as its steps: set the bit, a barrier, load the stop word, then RUN or

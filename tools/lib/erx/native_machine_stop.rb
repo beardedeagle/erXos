@@ -32,7 +32,8 @@ module Erx
     # The seeded panic's message (fiasco/kernel/src/kern/app_cpu_thread.cpp).
     # The seed's message as the report prints it, its tab and escape escaped.
     REASON = 'machine stop seed on CPU 2\x09\x1B[0m'
-    END_LOCK_WAIT = /^erx: end lock wait\r?$/n
+    # The leader's wait runs out in its reset, which the end line names.
+    END_LOCK_WAIT = /^erx: end lock wait at reset\r?$/n
 
     # One test kernel: its defines, the state each CPU must have, by number, or nil
     # where `stopped`, `waiting` or `unanswered` is right, and the census line the

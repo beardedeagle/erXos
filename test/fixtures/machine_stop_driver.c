@@ -608,6 +608,26 @@ check_census_clock(void)
 	printf("census clock: %s%s\n", why == NULL ? "ok" : "FAIL ", why == NULL ? "" : why);
 }
 
+/* A pass of a lock's wait: run on, park, or for the leader try again until its passes run out. */
+static void
+check_lock_pass(void)
+{
+	const char *why = NULL;
+	uint32_t own = erx_machine_stop_word(1), other = erx_machine_stop_word(0);
+
+	if (erx_machine_stop_lock_pass(0, 1, ERX_STOP_LOCK_TRIES) != ERX_STOP_WAIT_ON)
+		why = "a pass without a stop does not wait on";
+	else if (erx_machine_stop_lock_pass(other, 1, ERX_STOP_LOCK_TRIES) != ERX_STOP_WAIT_PARK)
+		why = "a pass of another CPU's stop does not park";
+	else if (erx_machine_stop_lock_pass(own, 1, 0) != ERX_STOP_WAIT_AGAIN ||
+	    erx_machine_stop_lock_pass(own, 1, ERX_STOP_LOCK_TRIES - 1) != ERX_STOP_WAIT_AGAIN)
+		why = "the leader's pass within its bound does not try again";
+	else if (erx_machine_stop_lock_pass(own, 1, ERX_STOP_LOCK_TRIES) != ERX_STOP_WAIT_END ||
+	    erx_machine_stop_lock_pass(own, 1, UINT32_MAX) != ERX_STOP_WAIT_END)
+		why = "the leader's wait does not run out at its bound";
+	printf("lock pass: %s%s\n", why == NULL ? "ok" : "FAIL ", why == NULL ? "" : why);
+}
+
 int
 main(void)
 {
@@ -619,6 +639,7 @@ main(void)
 	check_claim();
 	check_self();
 	check_census_clock();
+	check_lock_pass();
 	for (unsigned n = 1; n <= MAX_CPUS; n++)
 		check_stop(n);
 	free(stack);
