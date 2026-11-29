@@ -788,8 +788,9 @@ whose size needs the high word is a size the 32-bit window cannot hold,
 and the function is reported `unplaced`. A memory BAR under 16 bytes is
 ignored, as FreeBSD ignores it. Once a function is sized, every
 structure a capability places in a BAR, its MSI-X table and a virtio
-function's regions, lies inside that BAR's hardware size, or the
-function is reported `malformed` naming it, so a capability that lies
+function's regions, lies inside that BAR's hardware size and shares
+no byte with another of them, or the function is reported `malformed`
+naming it, so a capability that lies
 takes only its own function off
 ([design-virtio-pci.md](design-virtio-pci.md#regions)). A placing walk finds
 no holder, since a function is given only once its bridge's layouts
@@ -1721,8 +1722,10 @@ an earlier state in place:
   record passes: each placed BAR is
   aligned to its span and lies inside its bridge's window; no two spans
   overlap each other or any other entry's register ranges; an MSI-X
-  table, and each virtio region, lies inside its BAR's hardware size,
-  which the walk's own bound has already held it to ([Sizing](#sizing)). One record that fails
+  table, and each virtio region, of every record, placed or not, lies
+  inside its BAR's hardware size and apart from the record's other
+  such structures, which the walk's own bound has already held it to
+  ([Sizing](#sizing)). One record that fails
   refuses the report's layouts whole, with a log line naming the record
   and the field, and the bridge stays without layouts, so its next walk
   places again. Since those checks are the placement's own rules, a

@@ -236,17 +236,26 @@ similar checks guard the NIF's other narrow calls.
 > listed in the device tree.
 
 A virtio device can also be a PCIe function, the transport called
-virtio-pci, and on QEMU `virt` the block, network and console devices
-become ones. Its registers then lie wherever capabilities in its
+virtio-pci, and on QEMU `virt`'s development and test images the block,
+network and console devices become ones; the website's image keeps them
+on virtio-mmio, and the display's devices stay there in every image.
+Each image names one transport per device, so no driver chooses
+between them. Its registers then lie wherever capabilities in its
 configuration space say, and only the PCIe domain reads configuration
 space ([section 15.6](#156-pcie)). So the PCIe domain decodes those
 capabilities into **regions** of the function's record, a BAR, an
 offset and a length each, bounded by the BAR, and the device NIF places
 the transport's registers in those regions, as it places xHCI's where
-xHCI reports them. The driver keeps its register names, its queue and
-its ring; the transport's differences live inside the NIF, and the
-driver's only transport calls, identifying the device and reading its
-interrupt status, go through `erx_virtio`, which answers for either.
+xHCI reports them. The PCIe domain also keeps each region apart from
+the others and from the MSI-X table, so a doorbell the device places
+anywhere in its notify region can never land on the table. The driver
+keeps its register names, its queue and its ring; the transport's
+differences live inside the NIF, and the driver meets them only while
+it brings the device up, after its start has returned, and on each
+interrupt: it asks the PCIe domain to open the function, identifies
+the device, lets the negotiation pause after the reset while bus
+mastering is raised, and reads the interrupt status, each through
+`erx_virtio` or `erx_pci`, which answer for either transport.
 This is **Designed**
 ([design-virtio-pci.md](../design-virtio-pci.md)); the code below is
 the virtio-mmio driver as it is **Built**.
