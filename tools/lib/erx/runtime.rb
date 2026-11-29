@@ -174,13 +174,22 @@ module Erx
     BROWSER_RULE = "deps.lock pins Playwright's Chromium for macOS on arm64 only"
     BROWSER_TESTS = %w[test/host/web_browser_test.rb].freeze
 
+    # The FAT interop test runs macOS's FAT tools, for minutes, so it runs only on
+    # macOS and only when asked; every test in it skips otherwise.
+    FAT_INTEROP_RULE = 'runs on macOS only, and only when ERX_FAT_INTEROP is set (quick or all)'
+    FAT_INTEROP_TESTS = %w[test/host/erx_fat_interop_test.rb].freeze
+
     # Test files only some hosts run: the files, why another host leaves them out,
-    # and whether a host of platform (a RUBY_PLATFORM) runs them.
+    # and whether a host of platform (a RUBY_PLATFORM) whose environment is env runs
+    # them.
     HostOnly = Data.define(:paths, :reason, :runs_on)
     HOST_ONLY = [
-      HostOnly.new(paths: HOSTED_ONLY_TESTS, reason: HOST_RULE, runs_on: ->(platform) { host_supported?(platform: platform) }),
+      HostOnly.new(paths: HOSTED_ONLY_TESTS, reason: HOST_RULE,
+                   runs_on: ->(platform, _env) { host_supported?(platform: platform) }),
       HostOnly.new(paths: BROWSER_TESTS, reason: BROWSER_RULE,
-                   runs_on: ->(platform) { DependencySchema::HOSTS.fetch('darwin-arm64').match?(platform) }),
+                   runs_on: ->(platform, _env) { DependencySchema::HOSTS.fetch('darwin-arm64').match?(platform) }),
+      HostOnly.new(paths: FAT_INTEROP_TESTS, reason: FAT_INTEROP_RULE,
+                   runs_on: ->(platform, env) { platform.include?('darwin') && env.key?('ERX_FAT_INTEROP') }),
     ].freeze
 
     # The host test files to run on this host, and each one left out with why.
@@ -191,12 +200,12 @@ module Erx
     # HOST_ONLY.
     # A listed file that does not exist raises, so a renamed file cannot drop
     # out of the list and start failing, or the list keep a stale name.
-    def self.host_test_plan(paths, root:, platform: RUBY_PLATFORM)
+    def self.host_test_plan(paths, root:, platform: RUBY_PLATFORM, env: ENV)
       rules = HOST_ONLY.map { |rule| [rule, rule.paths.map { |path| File.join(root, path) }] }
       missing = rules.flat_map(&:last).reject { |path| File.file?(path) }
       raise Error, "a host-only test list names missing files: #{missing.join(' ')}" unless missing.empty?
 
-      not_run = rules.reject { |rule, _listed| rule.runs_on.call(platform) }.flat_map do |rule, listed|
+      not_run = rules.reject { |rule, _listed| rule.runs_on.call(platform, env) }.flat_map do |rule, listed|
         (paths & listed).map { |path| NotRun.new(path: path, reason: rule.reason) }
       end
       HostTestPlan.new(run: paths - not_run.map(&:path), not_run: not_run)

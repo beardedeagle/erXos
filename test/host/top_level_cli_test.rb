@@ -145,6 +145,8 @@ end
 
   def browser_only = Erx::Runtime::BROWSER_TESTS.map { |path| File.join(Erx::ROOT, path) }
 
+  def fat_interop_only = Erx::Runtime::FAT_INTEROP_TESTS.map { |path| File.join(Erx::ROOT, path) }
+
 def test_check_runs_the_document_checks
   commands = []
   with_checks(commands) do |collaborators|
@@ -161,7 +163,7 @@ end
   def test_check_runs_the_stack_proof_and_native_integration
     commands = []
     with_checks(commands) do |collaborators|
-      status, output = run_cli('check', **collaborators, platform: MACOS)
+      status, output = run_cli('check', **collaborators, platform: MACOS, env: { 'ERX_FAT_INTEROP' => 'quick' })
       assert_equal 0, status, output
       refute_includes output, 'not run on this host'
     end
@@ -181,24 +183,29 @@ end
     refute commands.any? { |argv, _options| argv.include?('fetch') || argv.include?('emulator_test') }
   end
 
-  # Off macOS the hosted runtime's files and the browser tests are named as not run, with their rules, and
-  # counted in the closing line; the rest still run.
+  # Off macOS the hosted runtime's files, the browser tests and the FAT interop test are named as not run, with
+  # their rules, and counted in the closing line; the rest still run.
   def test_check_off_macos_reports_the_hosted_files_as_not_run
     commands = []
     output = nil
     with_checks(commands) do |collaborators|
-      status, output = run_cli('check', **collaborators, platform: FREEBSD)
+      status, output = run_cli('check', **collaborators, platform: FREEBSD, env: { 'ERX_FAT_INTEROP' => 'quick' })
       assert_equal 0, status, output
     end
     discovered = Dir.glob(File.join(Erx::ROOT, 'test/host/*_test.rb'))
-    assert_equal (discovered - hosted_only - browser_only).sort, step_commands(commands, 'host-tests').map { |argv, _options| argv.last }.sort
+    assert_equal (discovered - hosted_only - browser_only - fat_interop_only).sort,
+                 step_commands(commands, 'host-tests').map { |argv, _options| argv.last }.sort
     hosted_only.each do |path|
       assert_includes output, "host-tests: #{path}: not run on this host: #{Erx::Runtime::HOST_RULE}"
     end
     browser_only.each do |path|
       assert_includes output, "host-tests: #{path}: not run on this host: #{Erx::Runtime::BROWSER_RULE}"
     end
-    assert_includes output, "checks passed; #{hosted_only.size + browser_only.size} test files not run on this host (listed above)"
+    fat_interop_only.each do |path|
+      assert_includes output, "host-tests: #{path}: not run on this host: #{Erx::Runtime::FAT_INTEROP_RULE}"
+    end
+    assert_includes output, "checks passed; #{hosted_only.size + browser_only.size + fat_interop_only.size} test " \
+                            'files not run on this host (listed above)'
   end
 
   # The command shell's integration tests read the rc oracle, so check makes sure of it

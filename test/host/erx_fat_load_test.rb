@@ -58,11 +58,7 @@ class ErxFatLoadTest < Minitest::Test
   SOAK_VOLUMES = '300:4096:5000,1024:4096:20000,4096:32768:20000'
   DEFAULT_SEED = 1
 
-  # A fault runs at percent of the volume's bound, the margin's run for a fault only
-  # a tighter bound shows.
-  Fault = Data.define(:name, :path, :from, :to, :caught_by, :percent) do
-    def initialize(percent: 100, **fields) = super
-  end
+  Fault = Data.define(:name, :path, :from, :to, :caught_by)
 
   # Each fault replaces one passage; the short run must fail in the named job, or, for
   # IMAGE, pass the driver and leave an image that fails fsimg's verify, fsck_msdos or
@@ -84,7 +80,7 @@ class ErxFatLoadTest < Minitest::Test
               caught_by: IMAGE),
     Fault.new(name: 'the volume with an old generation', path: MEDIUM,
               from: '[{fullsweep_after, 0},', to: '[',
-              caught_by: 'files', percent: MARGIN)
+              caught_by: 'mount')
   ].freeze
 
   def test_a_seeded_load_reads_back_and_leaves_a_volume_that_checks
@@ -107,11 +103,9 @@ class ErxFatLoadTest < Minitest::Test
   FAULTS.each_with_index do |fault, index|
     define_method(:"test_seeded_fault_#{index}_is_caught") do
       skip 'a soak runs the load alone' if soak?
-      texts = bounded(fault.percent)
-      original = texts.fetch(fault.path) { File.read(File.join(ROOT, fault.path)) }
+      original = File.read(File.join(ROOT, fault.path))
       assert_equal 1, original.scan(fault.from).size, "#{fault.name}: passage not found once"
-      outcome = load(SHORT, seed: DEFAULT_SEED,
-                            replaced: texts.merge(fault.path => original.sub(fault.from) { fault.to }))
+      outcome = load(SHORT, seed: DEFAULT_SEED, replaced: { fault.path => original.sub(fault.from) { fault.to } })
       refute outcome.passed?, "#{fault.name}: the load passed"
       if fault.caught_by == IMAGE
         refute_match(/FAILED/, outcome.output, fault.name)
@@ -151,10 +145,8 @@ class ErxFatLoadTest < Minitest::Test
 
   def soak? = ENV.key?('ERX_FAT_LOAD_SOAK')
 
-  # The module texts that set the volume's bound to percent of itself; none at 100.
+  # The module texts that set the volume's bound to percent of itself.
   def bounded(percent)
-    return {} if percent == 100
-
     medium = File.read(File.join(ROOT, MEDIUM))
     assert_equal 1, medium.scan(BOUND).size, 'the bound passage not found once'
     { MEDIUM => medium.sub(BOUND) { "#{BOUND} * #{percent} div 100" } }

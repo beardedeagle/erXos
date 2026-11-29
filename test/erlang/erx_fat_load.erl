@@ -41,6 +41,12 @@ volume's calls so far, and status 1. A run that passes writes the model as a
 manifest, one line per file (`f SIZE MD5 PATH`) and per directory (`d PATH`), for
 the host test to compare with fsimg's extract, and prints one `RESULT` line per job
 and kind of call: its calls, bytes and microseconds spent in the volume's calls.
+
+Each volume process the run starts must run with `fullsweep_after` 0, as
+erx_media_medium:spawn_options/0 starts it: the volume's memory bound is sized for
+a process with no old generation, and how close an old generation takes a process
+to the bound depends on the host's collections, so the run checks the option as it
+mounts rather than waiting for the bound to end the volume.
 """.
 
 -export([main/1]).
@@ -167,6 +173,20 @@ failed(#{op := Op, job := Job, pid := Pid}, What) ->
     throw({load_failed, Op, Job, {What, {volume, Exit}}}).
 
 pid(#{pid := Pid}) -> Pid.
+
+%% Ctx, when the volume's process runs with `fullsweep_after` 0, so that every
+%% collection is a major one and it keeps no old generation
+%% (erx_media_medium:spawn_options/0).
+fullsweep_checked(Ctx) ->
+    case erlang:process_info(pid(Ctx), garbage_collection) of
+        {garbage_collection, Info} ->
+            case proplists:get_value(fullsweep_after, Info) of
+                0 -> Ctx;
+                Other -> failed(Ctx, {fullsweep_after, Other})
+            end;
+        undefined ->
+            failed(Ctx, volume_ended)
+    end.
 
 %% The volume's answer to the call, which must match Expected.
 expect(Ctx, Kind, What, Call, Expected) ->
@@ -408,7 +428,7 @@ mounted(Ctx = #{proxy := Proxy, sectors := Sectors}) ->
                                                                 Proxy, #{number => 1, first => 0, length => Sectors}),
                                                     {P, erx_media_volume:outcome(P)}
                                             end),
-    C2 = C1#{pid => Pid},
+    C2 = fullsweep_checked(C1#{pid => Pid}),
     is_map(Outcome) andalso maps:get(mount, Outcome, none) =:= rw orelse failed(C2, {outcome, Outcome}),
     case timed(C2, walk, fun() -> erx_media_volume:root(Pid) end) of
         {{ok, dir, Root}, C3} -> C3#{dirs := #{[] => Root}, held := #{}};

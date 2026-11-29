@@ -172,7 +172,7 @@ module Erx
     def self.check(input_arguments, runner_class: Runner, checks_class: Checks, arch_terms: ArchTerms,
                    fiasco_downsides: FiascoDownsides, dialyzer: Dialyzer,
                    runtime: method(:with_test_runtime), rc_oracle: method(:ensure_rc_oracle), web: WebBuild.method(:build),
-                   platform: RUBY_PLATFORM)
+                   platform: RUBY_PLATFORM, env: ENV)
       arguments = input_arguments.dup
       OptionParser.new.parse!(arguments)
       raise OptionParser::InvalidArgument, 'unexpected arguments' unless arguments.empty?
@@ -189,9 +189,9 @@ module Erx
         stack_proof(runner: runner, environment: environment)
         tests = Dir.glob(File.join(ROOT, 'test/host/*_test.rb')).sort
         raise Error, 'no host tests found' if tests.empty?
-        left_out = run_tests(tests, runner: runner, name: 'host-tests', environment: environment, platform: platform) +
-                   run_tests(integration_tests(ROOT), runner: runner, name: 'native-integration',
-                                     environment: environment, platform: platform)
+        host = { runner: runner, environment: environment, platform: platform, env: env }
+        left_out = run_tests(tests, name: 'host-tests', **host) +
+                   run_tests(integration_tests(ROOT), name: 'native-integration', **host)
       end
       Terminal.puts("offline source, generation, Dialyzer, host and native integration checks passed#{not_run_note(left_out)}")
       0
@@ -268,8 +268,9 @@ module Erx
     # deadline (see TestPool), and returns the ones it left out
     # (Runtime.host_test_plan), each named on the terminal before the rest
     # start, so the step's closing line counts them as not run, not passed.
-    def self.run_tests(paths, runner:, name:, environment:, platform: RUBY_PLATFORM, deadline: TEST_FILE_DEADLINE)
-      plan = Runtime.host_test_plan(paths, root: ROOT, platform: platform)
+    def self.run_tests(paths, runner:, name:, environment:, platform: RUBY_PLATFORM, env: ENV,
+                       deadline: TEST_FILE_DEADLINE)
+      plan = Runtime.host_test_plan(paths, root: ROOT, platform: platform, env: env)
       plan.not_run.each { |entry| Terminal.puts("#{name}: #{entry.path}: not run on this host: #{entry.reason}") }
       # A step this host left wholly out has nothing to run, which is not the pool's empty-list error.
       unless plan.run.empty? && !plan.not_run.empty?

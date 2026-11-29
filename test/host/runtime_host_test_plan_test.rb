@@ -7,15 +7,18 @@ require 'minitest/autorun'
 require 'tmpdir'
 require_relative '../../tools/lib/erx/runtime'
 
-# Which host test files the check runs on each host: on macOS on arm64 all of
-# them; elsewhere all but the hosted runtime's off macOS and the browser tests
-# off macOS on arm64, which are named as not run.
+# Which host test files the check runs on each host: on macOS on arm64 with
+# ERX_FAT_INTEROP set all of them; elsewhere all but the hosted runtime's off
+# macOS, the browser tests off macOS on arm64 and the FAT interop test off macOS
+# or unasked, which are named as not run.
 class RuntimeHostTestPlanTest < Minitest::Test
   OTHER = 'test/host/test_pool_test.rb'
+  LISTED = [*Erx::Runtime::HOSTED_ONLY_TESTS, *Erx::Runtime::BROWSER_TESTS, *Erx::Runtime::FAT_INTEROP_TESTS].freeze
+  ASKED = { 'ERX_FAT_INTEROP' => 'quick' }.freeze
 
   def setup
     @root = Dir.mktmpdir('host-test-plan-')
-    [*Erx::Runtime::HOSTED_ONLY_TESTS, *Erx::Runtime::BROWSER_TESTS, OTHER].each { |path| write(path) }
+    [*LISTED, OTHER].each { |path| write(path) }
   end
 
   def teardown
@@ -27,24 +30,33 @@ class RuntimeHostTestPlanTest < Minitest::Test
     File.write(File.join(@root, path), '')
   end
 
-  def paths = [OTHER, *Erx::Runtime::HOSTED_ONLY_TESTS, *Erx::Runtime::BROWSER_TESTS].sort.map { |path| File.join(@root, path) }
+  def paths = [OTHER, *LISTED].sort.map { |path| File.join(@root, path) }
 
   def under(root, list) = list.sort.map { |path| File.join(root, path) }
 
-  def plan(platform) = Erx::Runtime.host_test_plan(paths, root: @root, platform: platform)
+  def plan(platform, env: ASKED) = Erx::Runtime.host_test_plan(paths, root: @root, platform: platform, env: env)
 
-  def test_macos_runs_every_file
+  def test_macos_runs_every_file_when_the_fat_interop_test_is_asked_for
     result = plan('arm64-darwin25')
     assert_equal paths, result.run
     assert_empty result.not_run
   end
 
-  def test_freebsd_and_linux_name_the_hosted_and_browser_files_as_not_run
+  def test_macos_names_the_fat_interop_test_as_not_run_unless_asked_for
+    result = plan('arm64-darwin25', env: {})
+    fat_interop = under(@root, Erx::Runtime::FAT_INTEROP_TESTS)
+    assert_equal fat_interop.map { |path| [path, Erx::Runtime::FAT_INTEROP_RULE] },
+                 result.not_run.map { |entry| [entry.path, entry.reason] }
+    assert_equal paths - fat_interop, result.run
+  end
+
+  def test_freebsd_and_linux_name_the_hosted_browser_and_fat_interop_files_as_not_run
     %w[amd64-freebsd16 x86_64-linux aarch64-linux].each do |platform|
       result = plan(platform)
       assert_equal [File.join(@root, OTHER)], result.run, platform
       assert_equal [*under(@root, Erx::Runtime::HOSTED_ONLY_TESTS).map { |path| [path, Erx::Runtime::HOST_RULE] },
-                    *under(@root, Erx::Runtime::BROWSER_TESTS).map { |path| [path, Erx::Runtime::BROWSER_RULE] }],
+                    *under(@root, Erx::Runtime::BROWSER_TESTS).map { |path| [path, Erx::Runtime::BROWSER_RULE] },
+                    *under(@root, Erx::Runtime::FAT_INTEROP_TESTS).map { |path| [path, Erx::Runtime::FAT_INTEROP_RULE] }],
                    result.not_run.map { |entry| [entry.path, entry.reason] }, platform
     end
   end
@@ -64,6 +76,6 @@ class RuntimeHostTestPlanTest < Minitest::Test
   # The list names files of this tree, so a rename cannot leave a stale entry.
   def test_the_list_names_files_of_the_tree
     root = File.expand_path('../..', __dir__)
-    [*Erx::Runtime::HOSTED_ONLY_TESTS, *Erx::Runtime::BROWSER_TESTS].each { |path| assert_path_exists File.join(root, path) }
+    LISTED.each { |path| assert_path_exists File.join(root, path) }
   end
 end
