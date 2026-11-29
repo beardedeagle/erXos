@@ -48,6 +48,7 @@ begin
   require_relative 'lib/erx/bench_boot'
   require_relative 'lib/erx/bench_bytes'
   require_relative 'lib/erx/blk_bench'
+  require_relative 'lib/erx/fs_bench'
   require_relative 'lib/erx/system_bench'
   require_relative 'lib/erx/bench_g3'
   require_relative 'lib/erx/bench_g5'
@@ -1533,6 +1534,7 @@ module Erx
       return bench_net(name, arguments) if name.to_s.start_with?('net-')
       return bench_board(name, arguments) if arguments.any? { |argument| argument == '--env' || argument.start_with?('--env=') }
       return bench_blk(arguments) if name == 'blk'
+      return bench_fs(arguments) if name == 'fs'
 
       options = {}
       OptionParser.new do |flags|
@@ -1896,6 +1898,26 @@ module Erx
       Terminal.puts("bench blk: #{report.fetch('report')}") if report.key?('report')
       report.fetch('complete') ? 0 : 1
     end
+
+# tools/erx bench fs [--baseline NAME]: the data file system through `file` at /data
+# (FsBench), one boot of QEMU's virt under HVF at one CPU. NAME is the file system the
+# image mounts, which the report records as its baseline. The exit status is nonzero
+# unless every cell was measured or unsupported.
+def self.bench_fs(arguments)
+  options = { baseline: 'none' }
+  OptionParser.new do |flags|
+    flags.on('--baseline NAME', /\A[a-z0-9][a-z0-9 ._-]{0,63}\z/) { |value| options[:baseline] = value }
+  end.parse!(arguments)
+  raise OptionParser::InvalidArgument, 'unexpected arguments' unless arguments.empty?
+
+  report = FsBench::Run.new(root: ROOT, baseline: options.fetch(:baseline)).call
+  report.fetch('cells').each do |cell|
+    figure = cell.slice('mib_per_second', 'per_second', 'median_us').map { |key, value| "#{key} #{value}" }.join(', ')
+    Terminal.puts("bench fs: #{cell.fetch('operation')}: #{cell.fetch('status')} #{figure}")
+  end
+  Terminal.puts("bench fs: #{report.fetch('report')}") if report.key?('report')
+  report.fetch('complete') ? 0 : 1
+end
 
     # erx_bytes's network primitives as the stack calls them, on erXos under QEMU HVF
     # (BenchBytes). The exit status is nonzero unless the guest printed its measurement.

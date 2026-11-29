@@ -82,6 +82,8 @@ module Erx
     # sessions, which choose their accelerator, and on demand only. The blk boot's cells
     # time the block driver through the storage domain's data window; it runs on demand
     # only (tools/erx bench blk, Erx::BlkBench), on QEMU's virt and raspi4b and on a board.
+    # The fs boot's cells time the data file system through `file` in the system domain; it
+    # runs on demand only (tools/erx bench fs, Erx::FsBench), on QEMU's virt.
     Boot = Data.define(:kind, :cpus, :layer) do
       def gate = !kind.nil?
     end
@@ -89,7 +91,8 @@ module Erx
       'native' => Boot.new(kind: 'qemu-hvf', cpus: 4, layer: 'kernel'),
       'xdomain' => Boot.new(kind: 'qemu-hvf', cpus: 4, layer: 'Erlang'),
       'posix' => Boot.new(kind: nil, cpus: 4, layer: 'program'),
-      'blk' => Boot.new(kind: nil, cpus: 1, layer: 'driver')
+      'blk' => Boot.new(kind: nil, cpus: 1, layer: 'driver'),
+      'fs' => Boot.new(kind: nil, cpus: 1, layer: 'file system')
     }.freeze
 
     # A benchmark: its operations by name and its landing cells per boot, each naming a

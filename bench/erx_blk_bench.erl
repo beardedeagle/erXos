@@ -37,9 +37,8 @@ whatever happens to it, so the host sees how each ended.
 
 -ifdef(TEST).
 %% For test/erlang/erx_blk_bench_tests.erl only: act/4 (one sample of an operation),
-%% timed/4 and start/0 (samples from the seeded start), cell/5 (a cell's summary) and
-%% reason/2 (a BENCH line's reason), each documented at its definition.
--export([act/4, cell/5, reason/2, start/0, timed/4]).
+%% timed/4 and start/0 (samples from the seeded start) and cell/5 (a cell's summary), each documented at its definition.
+-export([act/4, cell/5, start/0, timed/4]).
 -endif.
 
 -define(BENCHMARK, <<"blk">>).
@@ -48,7 +47,6 @@ whatever happens to it, so the host sees how each ended.
 -define(SEED, {16#b1, 16#0c, 16#4b}).
 -define(SERVICE_POLLS, 600).
 -define(POLL_MS, 100).
--define(REASON_CHARS, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ,:_()-").
 
 -doc """
 The cells for the expensive profile's Warmup and Samples, Requests per sequential
@@ -63,7 +61,7 @@ cells(#{sizes := Sizes} = Arguments, Clock) ->
     try
         Ready = case Stopped of
                     ok -> Region;
-                    {error, Why} -> {error, reason("the data file system did not stop", Why)}
+                    {error, Why} -> {error, erx_bench_hist:reason("the data file system did not stop", Why)}
                 end,
         [cell(Operation, Size, Ready, Arguments, Clock) || Operation <- ?OPERATIONS, Size <- Sizes]
     after
@@ -81,10 +79,10 @@ region(#{scratch := Scratch}) ->
                 Sectors >= Scratch ->
                     {ok, #{window => Window, first => Sectors - Scratch, length => Scratch, max => Max}};
                 true ->
-                    {error, reason("the data window is smaller than the scratch region", Sectors)}
+                    {error, erx_bench_hist:reason("the data window is smaller than the scratch region", Sectors)}
             end;
         {error, Why} ->
-            {error, reason("the storage domain serves no data window", Why)}
+            {error, erx_bench_hist:reason("the storage domain serves no data window", Why)}
     end.
 
 served(0) ->
@@ -94,13 +92,6 @@ served(Polls) ->
         undefined -> timer:sleep(?POLL_MS), served(Polls - 1);
         _ -> erx_blk_service:window(data)
     end.
-
-%% A reason a BENCH line can carry (Erx::BenchRecord::REASON): Text and the term, any
-%% character outside the pattern's replaced, at most 80 characters.
-reason(Text, Term) ->
-    Raw = lists:flatten(io_lib:format("~s: ~0p", [Text, Term])),
-    Safe = [case lists:member(C, ?REASON_CHARS) of true -> C; false -> $_ end || C <- Raw],
-    list_to_binary(lists:sublist(Safe, 80)).
 
 cell(Operation, Size, {error, Why}, Arguments, Clock) ->
     summary(Operation, Size, Arguments, {failed, Why}, [], Clock);
@@ -115,7 +106,7 @@ cell(Operation, Size, {ok, Region}, #{warmup := Warmup, samples := Samples} = Ar
                            measured(Timed, Operation, Region)
                        catch
                            throw:{failed, Why} -> {{failed, Why}, []};
-                           Class:Raised -> {{failed, reason("the cell raised", {Class, Raised})}, []}
+                           Class:Raised -> {{failed, erx_bench_hist:reason("the cell raised", {Class, Raised})}, []}
                        end,
     summary(Operation, Size, Arguments, Outcome, Taken, Clock).
 
@@ -206,13 +197,13 @@ read(Window, Sector, Size) ->
     case erx_blk_window:read(Window, Sector, Size) of
         {ok, <<_:Bytes/binary>> = Data} -> Data;
         {ok, _} -> throw({failed, <<"a read answered other than the sectors asked">>});
-        {error, Why} -> throw({failed, reason("a read failed", Why)})
+        {error, Why} -> throw({failed, erx_bench_hist:reason("a read failed", Why)})
     end.
 
 write(Window, Sector, Data) ->
     case erx_blk_window:write(Window, Sector, Data) of
         ok -> ok;
-        {error, Why} -> throw({failed, reason("a write failed", Why)})
+        {error, Why} -> throw({failed, erx_bench_hist:reason("a write failed", Why)})
     end.
 
 summary(Operation, Size, #{requests := Requests, scratch := Scratch}, Outcome, Taken, Clock) ->

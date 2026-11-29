@@ -82,7 +82,7 @@ a_size_above_the_largest_request_is_unsupported() ->
     ?assertEqual([], requests_since_last_ask()).
 
 a_reason_holds_only_what_a_bench_line_carries() ->
-    Reason = erx_blk_bench:reason("a read failed", {<<"\e[31m\n">>, lists:duplicate(100, $x)}),
+    Reason = erx_bench_hist:reason("a read failed", {<<"\e[31m\n">>, lists:duplicate(100, $x)}),
     ?assert(byte_size(Reason) =< 80),
     Allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ,:_()-",
     ?assert(lists:all(fun(C) -> lists:member(C, Allowed) end, binary_to_list(Reason))),

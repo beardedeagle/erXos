@@ -24,7 +24,8 @@ benchmark the boot runs, then each guest module's cells (erx_xdomain_bench,
 erx_wake_bench), each module exporting cells(Arguments, Clock). main/1 is a stock
 OTP boot's entry: the same run, printed under the oracle's identity line.
 """.
--export([main/1, run/1, bucket/1, bounds/1, batch/2, cell/2, calibrate/0, clock_line/1, cell_line/1]).
+-export([main/1, run/1, bucket/1, bounds/1, batch/2, cell/2, calibrate/0, clock_line/1, cell_line/1,
+         reason/2]).
 
 %% Sub-buckets per octave, and the largest samples a line carries.
 -define(SUB, 64).
@@ -34,6 +35,19 @@ OTP boot's entry: the same run, printed under the oracle's identity line.
 -define(CALIBRATION_PAIRS, 10000).
 -define(BATCH_SPAN, 100).
 -define(BATCH_MAX, 256).
+%% The characters a BENCH line's reason may carry (Erx::BenchRecord::REASON).
+-define(REASON_CHARS, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ,:_()-").
+
+-doc """
+A reason a BENCH line can carry: Text and the term, any character outside the
+pattern's replaced, at most 80 characters. Every guest builds its failed and
+unsupported cells' reasons with it.
+""".
+-spec reason(string(), term()) -> binary().
+reason(Text, Term) ->
+    Raw = lists:flatten(io_lib:format("~s: ~0p", [Text, Term])),
+    Safe = [case lists:member(C, ?REASON_CHARS) of true -> C; false -> $_ end || C <- Raw],
+    list_to_binary(lists:sublist(Safe, 80)).
 
 -doc """
 A stock OTP boot's entry (docs/design-bench.md, "Linux's Erlang guest"): prints the

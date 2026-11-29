@@ -216,7 +216,7 @@ class BenchSuiteTest < Minitest::Test
   # The side-by-side tables are one per layer: the native boot's cells set the kernels'
   # paths beside each other, the xdomain boot's the runtimes' messages.
 def test_each_boot_is_one_layer
-  assert_equal({ 'native' => 'kernel', 'xdomain' => 'Erlang', 'posix' => 'program', 'blk' => 'driver' },
+  assert_equal({ 'native' => 'kernel', 'xdomain' => 'Erlang', 'posix' => 'program', 'blk' => 'driver', 'fs' => 'file system' },
                Suite::BOOTS.transform_values(&:layer))
 end
 
