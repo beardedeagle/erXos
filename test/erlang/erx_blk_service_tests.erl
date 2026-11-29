@@ -269,10 +269,11 @@ control(Request) ->
 %% read of Sector once that sector has been written.
 device(State = #{medium := Medium, ops := Ops}) ->
     receive
-        {'$gen_call', From, Request} ->
+        {'$gen_call', From, Stamped} ->
+            Request = unstamped(Stamped),
             {Answer, Next} = answer(Request, State),
             gen_server:reply(From, Answer),
-            device(Next#{ops := Ops ++ [op(Request)]});
+            device(Next#{ops := Ops ++ [Request]});
         {control, From, ops} ->
             From ! {control, Ops},
             device(State);
@@ -286,8 +287,11 @@ device(State = #{medium := Medium, ops := Ops}) ->
             device(State)
     end.
 
-op({write, Sector, Bytes}) -> {write, Sector, Bytes};
-op(Request) -> Request.
+%% A request without the acceptance time erx_blk stamps on it, which the stand-in ignores.
+unstamped({read, Sector, Count, _Accepted}) -> {read, Sector, Count};
+unstamped({write, Sector, Bytes, _Accepted}) -> {write, Sector, Bytes};
+unstamped({flush, _Accepted}) -> flush;
+unstamped(info) -> info.
 
 answer(info, State) ->
     {{ok, #{transport => virtio_mmio, capacity => ?CAPACITY, max_sectors => 8, flush => true, detail => #{}}}, State};

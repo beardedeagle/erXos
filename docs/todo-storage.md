@@ -316,14 +316,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   but the rest of package 2 is not built: the repair written to a copy, the second check finding
   nothing but kept lost chains, step 3 again on the repaired copy with `/LOST.DIR` left out, the
   repair traces of design-fsck-fat's damaged images, and the repair's seeded faults.
-* [Medium] storage, `erx_blk_window` keeps no clean-or-unclean fact and never ends at a break
-  (docs/design-recovery.md, "Promises across a break"): once its device process ends it answers
-  every request `eio` for good (`handle_info` of the device's `DOWN`, erx_blk_window.erl:134-137),
-  so a clean window does not cross a driver restart unseen, and an unclean one does not end: its
-  proxy lives on, the drive never sees the medium end, and the FAT volumes above answer `eio` for
-  ever instead of mounting afresh, which is the recovery case's seeded failure. The media side of
-  the rung holds over the stand-in's `break/1` (`erx_media_recovery_tests`); the window's half and
-  its case over a real transport are not built.
+* [Medium] storage, `erx_blk_window` takes the end of its driver process for no break
+  (docs/design-recovery.md, "Promises across a break"): the window keeps its clean-or-unclean
+  fact and ends at a `break/1`, which only the USB mass-storage function sends, but once its device
+  process ends it answers every request `eio` for good (`handle_info` of the device's `DOWN`), so a
+  clean window does not cross a driver restart unseen, and an unclean one does not end: its proxy
+  lives on, the drive never sees the medium end, and the FAT volumes above answer `eio` for ever
+  instead of mounting afresh. The virtio and SD transports send no break, and a partition window
+  that did end at one would end `erx_blk_service`, which links its windows without trapping exits,
+  and every sibling window with it. The case over a real transport is not built.
 * [Medium] storage, the raw process's window requests have no deadline (`erx_media_raw.erl`, its
   `gen_server:send_request(Proxy, Piece)` and the `handle_info` that waits for the answer): a piece
   the proxy drops leaves the raw process's current piece set for good, every queued raw request

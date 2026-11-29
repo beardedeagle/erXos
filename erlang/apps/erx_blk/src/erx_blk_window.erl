@@ -4,11 +4,12 @@
 %% A window of the block service (docs/design-storage.md, "Partitions are windows", PW1):
 %% one partition's sectors, numbered from 0, and nothing of the medium beyond them. A
 %% file system holds a window's pid and nothing of the device; the window checks every
-%% request against its sectors with erx_blk_table:place/3 and hands only what passes to
-%% the device process, erx_blk, at the medium's sector. erx_blk_service starts one per
-%% partition the table admits, linked to itself; a USB medium's transport, erx_blk_usb,
-%% starts one of role drive over the whole medium, linked to itself and bound to it from
-%% the start (start_link/3), so its requests reach that transport alone.
+%% request against its sectors with erx_blk_table:place/3, a write with place_write/3,
+%% and hands only what passes to the device process, erx_blk, at the medium's sector.
+%% erx_blk_service starts one per partition the table admits, linked to itself; a USB
+%% medium's transport, erx_blk_usb, starts one of role drive over the whole medium,
+%% linked to itself and bound to it from the start (start_link/3), so its requests reach
+%% that transport alone.
 %%
 %% A request answers {ok, Bytes} for a read and ok for a write or a flush, or {error,
 %% Reason}: einval for a request that names no whole sectors or more than one device
@@ -76,6 +77,8 @@
 %% final, so a later process that reused the pid is never reached. max_sectors is the
 %% most sectors one request to the device carries, which info answers. partition is the
 %% partition process that started the window, which holds its fresh flag, or none.
+%% unflushed is whether the window holds a write answered ok that no flush answered ok
+%% since has covered.
 -record(state, {window :: erx_blk_table:window(),
                 max_sectors :: pos_integer(),
                 device = unbound :: unbound | {bound, pid(), reference()} | ended,
