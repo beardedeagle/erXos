@@ -108,9 +108,11 @@ start_device(Mode) ->
 device(Mode, Disk, Log) ->
     receive
         {'$gen_call', From, Stamped} ->
-            %% erx_blk stamps each call with its acceptance as the last element; the log
-            %% keeps the request without it.
-            Request = erlang:delete_element(tuple_size(Stamped), Stamped),
+            %% erx_blk names each call's medium as its second element and stamps it with its
+            %% acceptance as the last; the window here carries current, and the log keeps the
+            %% request without either.
+            current = element(2, Stamped),
+            Request = erlang:delete_element(2, erlang:delete_element(tuple_size(Stamped), Stamped)),
             {Answer, Next} = answer(Mode, Request, Disk),
             gen_server:reply(From, Answer),
             device(Mode, Next, [Request | Log]);

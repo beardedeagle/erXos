@@ -22,7 +22,14 @@
 %% starter takes from the device's info (erx_blk:info/1): the block service, or the
 %% transport a window is bound to.
 %%
-%% A window is bound to one device process's life. One started by start_link/3 is bound
+%% A window is bound to one device process's life, and to one medium of it: every request
+%% it hands the device carries the medium reference it was started with (erx_blk:medium()),
+%% so once the device process has ended that medium (erx_blk:renew/1) the device answers
+%% the window's requests {device, gone}, its client eio, and none reaches the next medium
+%% (docs/design-drives.md, "A drive and its medium"). A window started without one
+%% carries current, the medium the device holds when each request arrives: a partition's
+%% window, on a device whose medium never ends, and a USB medium's, whose transport serves
+%% that one medium. One started by start_link/4 or start_link/3 is bound
 %% from its start to the transport it names. One started by start_link/2 is bound by its
 %% first request that reaches the device to the process erx_blk names then
 %% (erx_blk:device/0); it calls that
@@ -59,7 +66,7 @@
 -module(erx_blk_window).
 -behaviour(gen_server).
 
--export([start_link/2, start_link/3, start_on_partition/2, read/3, write/3, flush/1, info/1,
+-export([start_link/2, start_link/3, start_link/4, start_on_partition/2, read/3, write/3, flush/1, info/1,
          clear_fresh/1, break/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
@@ -77,11 +84,13 @@
 %% final, so a later process that reused the pid is never reached. max_sectors is the
 %% most sectors one request to the device carries, which info answers. partition is the
 %% partition process that started the window, which holds its fresh flag, or none.
+%% medium is the medium reference every request to the device carries.
 %% unflushed is whether the window holds a write answered ok that no flush answered ok
 %% since has covered.
 -record(state, {window :: erx_blk_table:window(),
                 max_sectors :: pos_integer(),
                 device = unbound :: unbound | {bound, pid(), reference()} | ended,
+                medium = current :: erx_blk:medium(),
                 partition = none :: none | pid(),
                 unflushed = false :: boolean()}).
 
@@ -95,7 +104,13 @@ start_link(Window, MaxSectors) ->
 %% once Device has ended.
 -spec start_link(erx_blk_table:window(), pid(), pos_integer()) -> {ok, pid()}.
 start_link(Window, Device, MaxSectors) ->
-    gen_server:start_link(?MODULE, {bound, Window, Device, MaxSectors}, []).
+    start_link(Window, Device, current, MaxSectors).
+
+%% start_link/3 of the medium Medium of Device: a request of it that Device no longer
+%% holds is the client's eio.
+-spec start_link(erx_blk_table:window(), pid(), erx_blk:medium(), pos_integer()) -> {ok, pid()}.
+start_link(Window, Device, Medium, MaxSectors) ->
+    gen_server:start_link(?MODULE, {bound, Window, Device, Medium, MaxSectors}, []).
 
 %% A window of the partition process, the caller, which answers its fresh flag and its
 %% clear; otherwise as start_link/2.
@@ -142,23 +157,25 @@ break(Window) ->
 call(Window, Request) ->
     try gen_server:call(Window, Request, ?CALL_TIMEOUT) catch exit:_ -> {error, eio} end.
 
-init({bound, Window, Device, MaxSectors}) ->
-    {ok, #state{window = Window, max_sectors = MaxSectors, device = {bound, Device, monitor(process, Device)}}};
+init({bound, Window, Device, Medium, MaxSectors}) ->
+    {ok, #state{window = Window, max_sectors = MaxSectors, device = {bound, Device, monitor(process, Device)},
+                medium = Medium}};
 init({partition, Partition, Window, MaxSectors}) ->
     {ok, #state{window = Window, max_sectors = MaxSectors, partition = Partition}};
 init({Window, MaxSectors}) ->
     {ok, #state{window = Window, max_sectors = MaxSectors}}.
 
-handle_call({read, Sector, Count}, _From, State = #state{window = Window}) ->
+handle_call({read, Sector, Count}, _From, State = #state{window = Window, medium = Medium}) ->
     case erx_blk_table:place(Window, Sector, Count) of
         {ok, First} ->
-            on_bound_device(read, fun(Device) -> erx_blk:read(Device, First, Count) end, fun answer/1,
+            on_bound_device(read, fun(Device) -> erx_blk:read(Device, Medium, First, Count) end, fun answer/1,
                             State);
         Refused -> {reply, Refused, State}
     end;
 %% A read-only window's write (erx_blk_table:read_only/1) is the client's erofs, and
 %% reaches no device.
-handle_call({write, Sector, Bytes}, _From, State = #state{window = Window = {Role, _Start, _Sectors}}) ->
+handle_call({write, Sector, Bytes}, _From,
+            State = #state{window = Window = {Role, _Start, _Sectors}, medium = Medium}) ->
     Placed = case {erx_blk_table:read_only(Role), sectors(Bytes)} of
                  {true, _} -> {error, erofs};
                  {false, {ok, Count}} -> erx_blk_table:place_write(Window, Sector, Count);
@@ -166,13 +183,13 @@ handle_call({write, Sector, Bytes}, _From, State = #state{window = Window = {Rol
              end,
     case Placed of
         {ok, First} ->
-            on_bound_device(write, fun(Device) -> erx_blk:write(Device, First, Bytes) end, fun answer/1,
+            on_bound_device(write, fun(Device) -> erx_blk:write(Device, Medium, First, Bytes) end, fun answer/1,
                             State);
         Refused -> {reply, Refused, State}
     end;
 %% A flush covers the whole medium, so it covers the window's sectors too.
-handle_call(flush, _From, State) ->
-    on_bound_device(flush, fun erx_blk:flush/1, fun flush_answer/1, State);
+handle_call(flush, _From, State = #state{medium = Medium}) ->
+    on_bound_device(flush, fun(Device) -> erx_blk:flush(Device, Medium) end, fun flush_answer/1, State);
 handle_call(info, _From, State = #state{window = {Role, _Start, Sectors}, max_sectors = Max}) ->
     case partition(State, fresh, false) of
         Fresh when is_boolean(Fresh) ->

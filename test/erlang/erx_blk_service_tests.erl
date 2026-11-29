@@ -288,9 +288,9 @@ device(State = #{medium := Medium, ops := Ops}) ->
     end.
 
 %% A request without the acceptance time erx_blk stamps on it, which the stand-in ignores.
-unstamped({read, Sector, Count, _Accepted}) -> {read, Sector, Count};
-unstamped({write, Sector, Bytes, _Accepted}) -> {write, Sector, Bytes};
-unstamped({flush, _Accepted}) -> flush;
+unstamped({read, current, Sector, Count, _Accepted}) -> {read, Sector, Count};
+unstamped({write, current, Sector, Bytes, _Accepted}) -> {write, Sector, Bytes};
+unstamped({flush, current, _Accepted}) -> flush;
 unstamped(info) -> info.
 
 answer(info, State) ->

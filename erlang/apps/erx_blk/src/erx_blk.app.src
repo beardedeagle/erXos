@@ -20,7 +20,7 @@
   {modules, [erx_blk, erx_blk_drive, erx_blk_drive_facet, erx_blk_drive_proxy, erx_blk_usb,
              erx_blk_image, erx_blk_request, erx_blk_sd, erx_blk_sd_card,
              erx_blk_sd_host, erx_blk_sd_regs, erx_blk_service, erx_blk_sup, erx_blk_table,
-             erx_blk_virtio, erx_blk_window, erx_blk_write]},
+             erx_blk_virtio, erx_blk_virtio_core, erx_blk_window, erx_blk_write]},
   {registered, [erx_blk, erx_blk_service, erx_blk_sup]},
   {applications, [kernel, stdlib, erx, erx_files]},
   {env, []}]}.

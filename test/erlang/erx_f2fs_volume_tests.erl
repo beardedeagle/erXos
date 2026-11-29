@@ -59,13 +59,13 @@ device(Image, MaxSectors) ->
 
 device_loop(Image, MaxSectors, Failing, Served) ->
     receive
-        {'$gen_call', From, {read, _Sector, Count, _Accepted}} when Count > MaxSectors ->
+        {'$gen_call', From, {read, current, _Sector, Count, _Accepted}} when Count > MaxSectors ->
             gen_server:reply(From, {error, einval}),
             device_loop(Image, MaxSectors, Failing, Served);
-        {'$gen_call', From, {read, _Sector, _Count, _Accepted}} when Failing ->
+        {'$gen_call', From, {read, current, _Sector, _Count, _Accepted}} when Failing ->
             gen_server:reply(From, {error, eio}),
             device_loop(Image, MaxSectors, Failing, Served);
-        {'$gen_call', From, {read, Sector, Count, _Accepted}} ->
+        {'$gen_call', From, {read, current, Sector, Count, _Accepted}} ->
             gen_server:reply(From, {ok, binary:part(Image, Sector * ?SECTOR, Count * ?SECTOR)}),
             Blocks = lists:seq(Sector * ?SECTOR div ?BLOCK, ((Sector + Count) * ?SECTOR - 1) div ?BLOCK),
             device_loop(Image, MaxSectors, Failing,
@@ -785,10 +785,10 @@ recorder_loop(Medium, Journal, Failing) ->
         {link, Window} ->
             link(Window),
             recorder_loop(Medium, Journal, Failing);
-        {'$gen_call', From, {read, _Sector, _Count, _Accepted}} when Failing =:= read ->
+        {'$gen_call', From, {read, current, _Sector, _Count, _Accepted}} when Failing =:= read ->
             gen_server:reply(From, {error, eio}),
             recorder_loop(Medium, Journal, Failing);
-        {'$gen_call', From, {read, Sector, Count, _Accepted}} ->
+        {'$gen_call', From, {read, current, Sector, Count, _Accepted}} ->
             case Failing of
                 {slow, Ms} -> timer:sleep(Ms * Count * ?SECTOR div ?BLOCK);
                 _ -> ok
@@ -797,18 +797,18 @@ recorder_loop(Medium, Journal, Failing) ->
             gen_server:reply(From, {ok, << <<(block(Medium, A))/binary>>
                                            || A <- lists:seq(First, First + Count * ?SECTOR div ?BLOCK - 1) >>}),
             recorder_loop(Medium, Journal, Failing);
-        {'$gen_call', From, {write, _Sector, _Bytes, _Accepted}} when Failing =:= write; Failing =:= writes_and_flushes ->
+        {'$gen_call', From, {write, current, _Sector, _Bytes, _Accepted}} when Failing =:= write; Failing =:= writes_and_flushes ->
             gen_server:reply(From, {error, eio}),
             recorder_loop(Medium, Journal, Failing);
-        {'$gen_call', From, {write, Sector, Bytes, _Accepted}} ->
+        {'$gen_call', From, {write, current, Sector, Bytes, _Accepted}} ->
             gen_server:reply(From, ok),
             Blocks = [{Sector * ?SECTOR div ?BLOCK + I, binary:part(Bytes, I * ?BLOCK, ?BLOCK)}
                       || I <- lists:seq(0, byte_size(Bytes) div ?BLOCK - 1)],
             recorder_loop(landed(Medium, Blocks), [{write, Blocks} | Journal], Failing);
-        {'$gen_call', From, {flush, _Accepted}} when Failing =:= flush; Failing =:= writes_and_flushes ->
+        {'$gen_call', From, {flush, current, _Accepted}} when Failing =:= flush; Failing =:= writes_and_flushes ->
             gen_server:reply(From, {error, eio}),
             recorder_loop(Medium, Journal, Failing);
-        {'$gen_call', From, {flush, _Accepted}} ->
+        {'$gen_call', From, {flush, current, _Accepted}} ->
             gen_server:reply(From, ok),
             recorder_loop(Medium, [flush | Journal], Failing);
         {'$gen_call', From, {failing, Failing1}} ->

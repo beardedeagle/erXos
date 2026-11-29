@@ -322,11 +322,11 @@ handle_call(info, _From, State = #state{card = Card, clock = Clock}) ->
                    flush => true,
                    detail => #{addressing => Addressing, clock => Clock, bus_width => 4, cid => Cid,
                                cache => Cache}}}, State};
-handle_call({read, Sector, Count, Stamp}, From, State = #state{card = Card}) when is_integer(Stamp) ->
+handle_call({read, current, Sector, Count, Stamp}, From, State = #state{card = Card}) when is_integer(Stamp) ->
     accept(From, {read, Sector, Stamp}, erx_blk_write:sd_read_plan(Sector, Count, Card), State);
-handle_call({write, Sector, Data, Stamp}, From, State = #state{card = Card}) when is_integer(Stamp) ->
+handle_call({write, current, Sector, Data, Stamp}, From, State = #state{card = Card}) when is_integer(Stamp) ->
     accept(From, {write, Sector, Stamp}, erx_blk_write:sd_write_plan(Sector, Data, Card), State);
-handle_call({flush, Stamp}, From, State = #state{card = Card}) when is_integer(Stamp) ->
+handle_call({flush, current, Stamp}, From, State = #state{card = Card}) when is_integer(Stamp) ->
     accept(From, {flush, 0, Stamp}, erx_blk_write:sd_status_plan(Card), State);
 %% A call outside the transport contract is refused, not crashed on, as erx_blk_virtio's.
 handle_call(_Other, _From, State) ->

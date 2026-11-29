@@ -41,9 +41,9 @@ device() ->
             device()
     end.
 
-answer({read, _Sector, Count, _Accepted}) -> {ok, <<0:(Count * ?SECTOR)/unit:8>>};
-answer({write, _Sector, _Bytes, _Accepted}) -> ok;
-answer({flush, _Accepted}) -> ok;
+answer({read, current, _Sector, Count, _Accepted}) -> {ok, <<0:(Count * ?SECTOR)/unit:8>>};
+answer({write, current, _Sector, _Bytes, _Accepted}) -> ok;
+answer({flush, current, _Accepted}) -> ok;
 answer(info) -> {ok, #{transport => virtio_mmio, capacity => 64, max_sectors => 8, flush => true, detail => #{}}}.
 
 %% Ends Device and waits until it has ended, so erx_blk names no process.
@@ -115,8 +115,8 @@ a_system_window_takes_no_write() ->
 breaking_device() ->
     receive
         {'$gen_call', From = {Window, _Tag}, Request} ->
-            %% A flush arrives stamped with its caller's acceptance time, {flush, Stamp}.
-            _ = case Request of {flush, _} -> erx_blk_window:break(Window); _ -> ok end,
+            %% A flush arrives with its medium and its caller's acceptance time.
+            _ = case Request of {flush, _Medium, _Stamp} -> erx_blk_window:break(Window); _ -> ok end,
             gen_server:reply(From, answer(Request)),
             breaking_device()
     end.

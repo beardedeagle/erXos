@@ -30,9 +30,10 @@
 
 -export([start_link/0, device/0, read/2, write/2, flush/0, info/0]).
 -export([read/3, write/3, flush/1, info/1]).
+-export([read/4, write/4, flush/2, renew/1]).
 -export([transports/0, choose/1, chosen/0]).
 
--export_type([reason/0, info/0]).
+-export_type([reason/0, info/0, medium/0]).
 
 -include("generated/erx_abi.hrl").
 
@@ -40,6 +41,14 @@
 %% (abi/formats/blk.txt).
 -define(CALL_TIMEOUT, ?ERX_BLK_CALL_TIMEOUT_MS).
 
+%% The medium a request is for: a reference the device process made for one medium, which
+%% renew/1 replaces, or current, the medium the device process holds when the request
+%% arrives. A request whose reference the device process no longer holds is answered
+%% {device, gone} and never issued (docs/design-drives.md, "A drive and its medium").
+%% Only erx_blk_virtio makes references; a USB medium's transport and the SD transport
+%% serve one medium for their whole life and take current alone, as their reference is
+%% their own (erx_blk_usb).
+-type medium() :: current | reference().
 -type reason() :: bad_count | out_of_range | erofs | busy | no_device | no_flush | {device, term()}.
 -type info() :: #{transport := virtio_mmio | sdhci | usb_bot, capacity := non_neg_integer(),
                   max_sectors := pos_integer(), flush := boolean(), detail := map()}.
@@ -115,17 +124,27 @@ device() ->
 -spec read(non_neg_integer(), pos_integer()) -> {ok, binary()} | {error, reason()}.
 read(Sector, Count) -> registered(fun(Device) -> read(Device, Sector, Count) end).
 
-%% read/2 on the device process Device.
+%% read/2 on the device process Device, of the medium it holds now.
 -spec read(pid(), non_neg_integer(), pos_integer()) -> {ok, binary()} | {error, reason()}.
-read(Device, Sector, Count) -> gen_server:call(Device, {read, Sector, Count, accepted()}, ?CALL_TIMEOUT).
+read(Device, Sector, Count) -> read(Device, current, Sector, Count).
+
+%% read/2 on the device process Device, of Medium.
+-spec read(pid(), medium(), non_neg_integer(), pos_integer()) -> {ok, binary()} | {error, reason()}.
+read(Device, Medium, Sector, Count) ->
+    gen_server:call(Device, {read, Medium, Sector, Count, accepted()}, ?CALL_TIMEOUT).
 
 %% Data, whole sectors, from Sector: ok once the controller reports them written to the medium.
 -spec write(non_neg_integer(), binary()) -> ok | {error, reason()}.
 write(Sector, Data) -> registered(fun(Device) -> write(Device, Sector, Data) end).
 
-%% write/2 on the device process Device.
+%% write/2 on the device process Device, to the medium it holds now.
 -spec write(pid(), non_neg_integer(), binary()) -> ok | {error, reason()}.
-write(Device, Sector, Data) -> gen_server:call(Device, {write, Sector, Data, accepted()}, ?CALL_TIMEOUT).
+write(Device, Sector, Data) -> write(Device, current, Sector, Data).
+
+%% write/2 on the device process Device, to Medium.
+-spec write(pid(), medium(), non_neg_integer(), binary()) -> ok | {error, reason()}.
+write(Device, Medium, Sector, Data) ->
+    gen_server:call(Device, {write, Medium, Sector, Data, accepted()}, ?CALL_TIMEOUT).
 
 %% ok once every write the same device process answered before it is durable on the medium.
 -spec flush() -> ok | {error, reason()}.
@@ -133,7 +152,20 @@ flush() -> registered(fun flush/1).
 
 %% flush/0 on the device process Device: only writes Device answered.
 -spec flush(pid()) -> ok | {error, reason()}.
-flush(Device) -> gen_server:call(Device, {flush, accepted()}, ?CALL_TIMEOUT).
+flush(Device) -> flush(Device, current).
+
+%% flush/1 of Medium.
+-spec flush(pid(), medium()) -> ok | {error, reason()}.
+flush(Device, Medium) -> gen_server:call(Device, {flush, Medium, accepted()}, ?CALL_TIMEOUT).
+
+%% Ends the medium the device process Device holds and answers the reference of the next:
+%% at once every request it holds of the ended medium, and every one that arrives later
+%% carrying its reference, is answered {device, gone} and never issued; the answer comes
+%% once the requests already issued have finished, or the device process ends at their
+%% answer bound. busy while another renew of Device is ending its medium. Only
+%% erx_blk_virtio answers it; the other transports answer bad_count.
+-spec renew(pid()) -> {ok, reference()} | {error, reason()}.
+renew(Device) -> gen_server:call(Device, renew, ?CALL_TIMEOUT).
 
 %% A request's acceptance, stamped in the caller as it makes the call, so the transport
 %% contract's answer bound (abi/formats/blk.txt) counts the time the call waits in the

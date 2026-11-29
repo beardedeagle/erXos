@@ -67,15 +67,15 @@ init(Medium = #{function := Function, lun := Lun, ref := Ref, capacity := Capaci
     {ok, Medium#{window => Window}}.
 
 -doc false.
-handle_call({read, Sector, Count, Stamp}, From, M = #{lun := Lun}) when is_integer(Stamp) ->
+handle_call({read, current, Sector, Count, Stamp}, From, M = #{lun := Lun}) when is_integer(Stamp) ->
     checked(Sector, Count, {From, Stamp}, {read, Lun, Sector, Count}, M);
-handle_call({write, Sector, Data, Stamp}, From, M = #{lun := Lun})
+handle_call({write, current, Sector, Data, Stamp}, From, M = #{lun := Lun})
   when is_binary(Data), byte_size(Data) rem ?ERX_SCSI_BLOCK_LENGTH =:= 0, is_integer(Stamp) ->
     Count = byte_size(Data) div ?ERX_SCSI_BLOCK_LENGTH,
     checked(Sector, Count, {From, Stamp}, {write, Lun, Sector, Data}, M);
-handle_call({write, _Sector, _Data, _Stamp}, _From, M) ->
+handle_call({write, current, _Sector, _Data, _Stamp}, _From, M) ->
     {reply, {error, bad_count}, M};
-handle_call({flush, Stamp}, From, M = #{lun := Lun}) when is_integer(Stamp) ->
+handle_call({flush, current, Stamp}, From, M = #{lun := Lun}) when is_integer(Stamp) ->
     hand({From, Stamp}, {flush, Lun}, M);
 handle_call(window, _From, M = #{window := Window}) ->
     {reply, Window, M};

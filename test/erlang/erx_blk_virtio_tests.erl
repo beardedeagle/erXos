@@ -71,7 +71,7 @@ a_request_accepted_past_its_wait_limit_is_never_posted_test_() ->
     {timeout, 10, fun() ->
         {Pid, Player} = start(silent),
         ?assertEqual({error, {device, deadline}},
-                     gen_server:call(Pid, {flush, now_ms() - ?SHORT_WAIT_LIMIT_MS}, ?CALL_MS)),
+                     gen_server:call(Pid, {flush, current, now_ms() - ?SHORT_WAIT_LIMIT_MS}, ?CALL_MS)),
         ?assertEqual(0, posts(Player)),
         stop(Pid, Player)
     end}.
@@ -94,6 +94,28 @@ a_call_after_the_answer_bound_is_never_posted_test_() ->
         ?assertEqual({error, {device, answer_bound}}, Answer(second)),
         ?assertEqual(1, posts(Player)),
         ?assertEqual({shutdown, answer_bound}, ended(Pid))
+    end}.
+
+%% A window carries the medium reference it was started with (erx_blk_window:start_link/4):
+%% once renew has ended that medium, the device process answers the window's requests
+%% {device, gone} and the window answers its client eio, while a window of the fresh medium
+%% is served, as is a request of the medium the device holds now.
+a_stale_window_is_refused_and_a_fresh_one_served_test_() ->
+    {timeout, 10, fun() ->
+        {Pid, Player} = start(completing),
+        {ok, Old} = erx_blk:renew(Pid),
+        {ok, Stale} = erx_blk_window:start_link({drive, 0, 64}, Pid, Old, 8),
+        ?assertEqual(ok, erx_blk_window:flush(Stale)),
+        {ok, Fresh} = erx_blk:renew(Pid),
+        ?assertNotEqual(Old, Fresh),
+        ?assertEqual({error, {device, gone}}, erx_blk:flush(Pid, Old)),
+        ?assertEqual({error, eio}, erx_blk_window:flush(Stale)),
+        ?assertEqual({error, eio}, erx_blk_window:read(Stale, 0, 1)),
+        {ok, Served} = erx_blk_window:start_link({drive, 0, 64}, Pid, Fresh, 8),
+        ?assertEqual(ok, erx_blk_window:flush(Served)),
+        ?assertEqual(ok, erx_blk:flush(Pid)),
+        [begin unlink(W), exit(W, kill) end || W <- [Stale, Served]],
+        stop(Pid, Player)
     end}.
 
 wait_posts(Player, Count) ->
@@ -174,8 +196,8 @@ answer(full, {post, _Queue, _Tag, _Segments}) -> {error, full}.
 now_ms() ->
     erlang:monotonic_time(millisecond).
 
-%% A flush as erx_blk:flush/1 sends it, accepted as the call is made.
-flush(Pid) -> gen_server:call(Pid, {flush, now_ms()}, ?CALL_MS).
+%% A flush of the current medium as erx_blk:flush/1 sends it, accepted as the call is made.
+flush(Pid) -> gen_server:call(Pid, {flush, current, now_ms()}, ?CALL_MS).
 
 %% How many requests the silent device holds posted.
 posts(Player) ->
