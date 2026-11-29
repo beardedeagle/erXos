@@ -372,8 +372,8 @@ adding attributes keeps it.
 | `[processes, Pid, source]` | the source lines around the process's current location | runtime |
 | `[devices]`, `[devices, Name]`, `[devices, Name, registers]` | device: the domain that holds it and its driver process, interrupt bindings, DMA profile (service, from the device service's table); registers read by the driver's domain through the device NIF at the device service's request and decoded field by field from the device's SVD description (runtime of the driver's domain); a register whose read has side effects is `unsupported` | each attribute marked |
 | `[devices, Name, trace]` | a snapshot of the device's register accesses among the 256 newest of its domain's access trace, oldest first, each with its sequence number, register and element, read or write, width, value and whether its completion was recorded, a read's value `unknown` without it; in scope `all` alone; `unsupported` in a release build and for a device of a domain without a crash area ([design-runtime.md](design-runtime.md#the-device-access-trace)) | runtime of the driver's domain, at the device service's request |
-| `[devices, Name, line]` | for a device the line service drives ([design-bluetooth.md](design-bluetooth.md#inspection)), its line: bytes received and sent, breaks, resets, each counted since `since`, the second of wall time the line's process started, as the clock's `record_since`; `breaks` `unsupported` on a line that has none, as virtio's console | service, kept by the line's process |
-| `[bt]` | the Bluetooth controller: bring-up state, manufacturer, versions, the patch applied, the address it reports and the identity address; the domain's counters of framing errors, dropped events and frames, refused PDUs, and failed pairings by reason ([design-bluetooth.md](design-bluetooth.md#inspection)) | runtime, of the Bluetooth domain, which serves the path |
+| `[devices, Name, line]` | for a device the line service drives ([design-bluetooth.md](design-bluetooth.md#inspection)), its line: bytes received and sent, breaks, resets, each counted since `since`, the monotonic time in seconds at which the line's process started, as the clock's `record_since` is; `breaks` `unsupported` on a line that has none, as virtio's console | service, kept by the line's process |
+| `[bt]` | the Bluetooth controller: bring-up state, manufacturer, versions, the patch applied, the address it reports and the identity address; the domain's counters of framing errors, dropped events and frames, refused PDUs, and failed pairings by reason, and the process that keeps those counters, which names the incarnation that counted them ([design-bluetooth.md](design-bluetooth.md#inspection)) | runtime, of the Bluetooth domain, which serves the path |
 | `[bt, connections]`, `[bt, connections, Conn]` | a connection, `Conn` its number: the peer's address, the bond's id and identity when resolved, the level, the MTU, subscriptions | runtime, of the Bluetooth domain |
 | `[bt, bonds]`, `[bt, bonds, Id]` | a bond: id, identity address, level; never a key | runtime, of the Bluetooth domain |
 | `[usb]` and the paths below it | the USB stack's controllers, ports and devices ([design-usb.md](design-usb.md#failure-handling)) | runtime, of the USB domain, which serves the path |
@@ -2513,33 +2513,47 @@ memory and work, charged to it.
   observes of the machine's hardware, such as the Bluetooth stack's
   controller, connections and bonds, has a top-level path of its own,
   `/proc/bt`, and is reported by that domain's runtime. The schema
-  says so with one clause, `served_by NAME`, on the top-level path,
-  `path bt bt served_by bluetooth`, which holds for every path below
-  it; NAME is the configured domain's name in the system manifest.
-  * The generator derives from the clause the routing the worker
+  says so with one path mark, `served_by NAME`, on the top-level path
+  ([design-abi.md](design-abi.md#inspection-schema)): `path bt bt`
+  marked `served_by bt`, which holds for every path below it; NAME is
+  the configured domain's name in the system manifest, `domain bt`,
+  not the name of a service it provides.
+  * The generator derives from the mark the routing the worker
     follows and the bound the agent answers within
     (`erx_schema:served_by/1`), so neither keeps a list of served
-    paths. It refuses the clause on any path but a top-level one, a
+    paths. It refuses the mark on any path but a top-level one, a
     kind at a served path with any attribute another reporter than
     `runtime` reports, and a kind reported by `runtime` at a top-level
-    path without the clause, each with a sample that breaks only it.
+    path without the mark, each with a sample that breaks only it.
   * The worker routes a served path to the agent the domain service's
     record holds for the living incarnation of the configured domain
     of that name, which the inspect view marks as configured, so a
     domain started on request or a session that took the same name
-    is never asked. It asks and checks the answer as for a domain's
-    own record (The wait, What the inspector believes): the path, or
-    for `entries` one entry below it; the kind and id the schema gives
-    it; only `runtime`'s attributes; and every `proc_id()` of another
-    domain than the one asked dropped.
+    is never asked. It finds that incarnation in the whole machine's
+    view whatever the reader's scope, since the path's own visibility
+    has already decided whether the reader reaches it. It asks and
+    checks the answer as for a domain's own record (The wait, What the
+    inspector believes): the path asked; the kind and id the schema
+    gives it; only `runtime`'s attributes; and every `proc_id()` of
+    another domain than the one asked dropped.
   * **Never a stand-in's guess.** With no living incarnation of the
-    domain, each attribute of the path reads `{error, unavailable}`
-    and a listing below it `partial`; with one that has no agent,
-    booting or refused, `unknown`; with an agent that misses its wait,
-    `{timeout, 500}`. A domain restarted is another incarnation with
-    another id, and an answer is taken only in the envelope of the id
-    asked and at the question's alias, so a late answer of the
-    incarnation before is dropped.
+    domain, each attribute of the path reads `{error, unavailable}`;
+    with one that has no agent, booting or refused, or with the view
+    unknown, `unknown`; with an agent that misses its wait, `{timeout,
+    500}`. A stand-in's children are the literals the schema declares
+    below the path, and a variable child's values `{partial, []}`, so
+    a listing below a served path that no agent answered is `partial`.
+  * **Which incarnation answered.** A domain restarted is another
+    incarnation with another id. The worker takes an answer only in
+    the envelope of the id it asked and at the question's alias, which
+    it ends when the wait ends, so no answer of the incarnation before
+    answers a question asked after the restart; an answer that
+    incarnation had already sent can still complete the question
+    outstanding to it. A record whose values depend on the incarnation,
+    such as `/proc/bt`'s counters, names the incarnation that sampled
+    it with a `proc_id()` of that incarnation's own process, which the
+    worker keeps only when its domain is the one asked
+    ([design-bluetooth.md](design-bluetooth.md#inspection)).
   * **The reader's visibility.** A served path's owner is the
     machine, not the serving domain, so the reader's scope alone
     decides what it reaches ([Scope](#the-proc-tree) below): the

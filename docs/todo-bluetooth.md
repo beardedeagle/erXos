@@ -239,7 +239,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   connection, each bond with no key, and the counters) is not declared in `abi/inspection.txt`, and the domain
   serves none of it; declare the path and serve it from the domain's agent, with `unknown` for a value the
   domain does not know, as design-live.md ("A path a configured domain serves") and design-bluetooth.md
-  ("Inspection") give it: `path bt bt served_by bluetooth`, the worker's routing and the agent's bound from
+  ("Inspection") give it: `path bt bt` marked `served_by bt`, the worker's routing and the agent's bound from
   `erx_schema:served_by/1`, the domain's `counters` array made by `erx_bt_sup`, and each never-fabricate status
   tested.
 * [Medium] line service, inspection (docs/design-bluetooth.md, "Inspection"): the line service's line at the

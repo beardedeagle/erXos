@@ -14,7 +14,8 @@
 > loading code into other domains, with overlays and `load -r`; the
 > system domain refusing code outside installed storage; the host
 > tool's `--tty`; log files under `/var/log`; a crash record that
-> survives the reset; domain crash dumps under `/proc`;
+> survives the reset; domain crash dumps under `/proc`; top-level
+> paths a configured domain serves, `/proc/bt` first;
 > the host's tree mounted in the machine; the kernel's stop with every
 > CPU's state and its last trace records in the crash record, the
 > kernel's per-CPU trace rings read live, the hold, and `tools/erx debug` over
@@ -180,15 +181,17 @@ domain 7, a driver's domain.
 
 Two rules keep a lying runtime to describing itself. An agent answers
 `{error, scope}` for any path outside its own domain
-(`erlang/apps/erx/src/erx_inspect_agent.erl`), except a top-level path
-the schema declares its configured domain serves: `path bt bt
-served_by bluetooth` sends `/proc/bt` to the Bluetooth domain's agent
-alone, and the generator refuses a runtime-reported path at the top
-of the tree without such a clause. While the serving domain restarts,
-the path reads `unavailable`; an answer from the incarnation before
-carries another domain id and is dropped; and the path belongs to the
-machine, so the reader's scope, not the serving domain's, decides who
-sees it ([design-live.md](../design-live.md#the-proc-tree)). And the worker drops
+(`erlang/apps/erx/src/erx_inspect_agent.erl`). The design adds one
+exception, not yet built: a top-level path the schema marks as served
+by a configured domain, as `/proc/bt` is marked `served_by bt`, goes
+to that domain's agent alone, and the generator refuses a
+runtime-reported path at the top of the tree without such a mark.
+While the serving domain restarts, the path reads `unavailable`; an
+answer of the incarnation before never answers a question asked after
+the restart, and a record that counts names the incarnation that
+counted; and the path belongs to the machine, so the reader's scope,
+not the serving domain's, decides who sees it
+([design-live.md](../design-live.md#the-proc-tree)). And the worker drops
 whole an answer that does not fit the question (another path, an
 attribute a runtime may not report, a record the schema refuses), so
 each runtime attribute reads `{error, invalid}`; from an answer it

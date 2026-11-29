@@ -744,6 +744,16 @@ A path's marks, at four spaces:
   so the schema, not a list in the collector, refuses the machine-wide
   paths and the crash record. A path's visibility is its own mark and
   every mark on its prefixes, each of which a caller must meet;
+* `served_by NAME`, on a top-level path alone: the configured domain
+  of the system manifest named NAME (`domain NAME`) serves the path
+  and every path below it, which inherit the mark, and its runtime
+  reports them ([design-live.md](design-live.md#the-proc-tree), "A
+  path a configured domain serves"). The generator refuses the mark
+  on a path of more than one segment, a kind at a served path with an
+  attribute that another reporter than `runtime` reports, and a kind
+  with an attribute `runtime` reports at a top-level path that has no
+  such mark, and generates `erx_schema:served_by/1`, which gives a
+  path's NAME as a binary, or `none`;
 * `present NAME`: the path is the presentation type NAME
   ([Presentations](design-display.md#presentations)). Its value is the
   path's variable segments, one segment's value or the tuple of several

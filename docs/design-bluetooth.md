@@ -3969,8 +3969,8 @@ reason. A value the domain does not know, such as the version before the
 bring-up reached it, is `unknown`, never a guess.
 
 * **Who serves it.** The Bluetooth domain's runtime, through its
-  inspection agent: the schema declares `path bt bt served_by
-  bluetooth`, and the system domain's query worker asks the agent of
+  inspection agent: the schema declares `path bt bt` with the mark
+  `served_by bt`, the configured domain's name, and the system domain's query worker asks the agent of
   the domain's living incarnation
   ([design-live.md](design-live.md#the-proc-tree), "A path a
   configured domain serves"). The paths are `[bt]`, `[bt, connections,
@@ -3990,12 +3990,22 @@ bring-up reached it, is `unknown`, never a guess.
   before it stops. The failed pairings by reason are the window's
   outcomes, counted where `erx_bt_window` reconciles them, not again
   by the links. A new incarnation starts every counter at zero, and
-  the record says from when with the domain's own start.
+  the record names the incarnation that counted: its `keeper` is
+  `erx_bt_sup`'s `proc_id()`, whose domain is that incarnation's id,
+  which the query worker keeps only when it is the domain it asked,
+  and the incarnation's start is that domain's own record's.
+* **A counter's bound.** A `counters` array holds signed 64-bit
+  values that wrap. A counter saturates: the collector reads one that
+  has passed 2^63 - 1, and so reads below zero, as `{partial,
+  9223372036854775807}`, at least that many, never a wrapped total;
+  wrapping back to zero would take 2^64 events, more than the domain
+  counts in a machine's life. The collector's test plants a counter at
+  the bound and past it.
 * **The line.** The line service shows the controller's line in the
   system domain at `[devices, Name, line]`: bytes each way, breaks
   and resets, reported by the service and kept by the line's process,
-  since the second its process started, as the clock's
-  `record_since`; `breaks` is `unsupported` on virtio's console, which
+  since `since`, the monotonic time in seconds at which its process
+  started, as the clock's `record_since` is; `breaks` is `unsupported` on virtio's console, which
   has none. Framing errors are Bluetooth's, which interprets the
   framing, never the line's.
 
