@@ -136,7 +136,7 @@ only on a request that carries the reference.
 -doc """
 Starts the owner of the volume on the block service's window of `Role`,
 registered as `Name`, and mounts it. It never formats: installation alone
-writes a volume (docs/design-storage.md, "A mount never formats"), so blocks that hold
+writes a volume (docs/design-f2fs.md, "What the switch deletes"), so blocks that hold
 no volume, or a volume whose metadata is corrupt, fail the mount with
 `eintegrity` and stay as they are. It answers `{ok, Pid}` once the volume has
 mounted; a mount that fails ends the owner, and the answer is the mount's

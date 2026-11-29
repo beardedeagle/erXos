@@ -15,8 +15,8 @@ require_relative 'pack_tools'
 require_relative 'runtime'
 
 module Erx
-  # The data partition's littlefs volume as installation writes it (docs/design-storage.md,
-  # "A mount never formats"): the only place a volume is made. The guest never formats, so a medium
+  # The data partition's littlefs volume as installation writes it (docs/design-f2fs.md,
+  # "What the switch deletes"): the only place a volume is made. The guest never formats, so a medium
   # whose data partition holds no volume fails its mount, and the storage domain with it.
   #
   # The host program lfs-format (tools/host/lfs_format.c, built by PackTools from the

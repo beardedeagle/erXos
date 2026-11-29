@@ -5,8 +5,8 @@
 
 /*
  * lfs-format SECTORS OUTPUT: the littlefs volume that installation writes
- * on a data partition of SECTORS 512-byte sectors (docs/design-storage.md,
- * "A mount never formats"), with the geometry the guest mounts it with
+ * on a data partition of SECTORS 512-byte sectors (docs/design-f2fs.md,
+ * "What the switch deletes"), with the geometry the guest mounts it with
  * (erx_littlefs.h). The guest never formats: a mount that finds no volume
  * fails, so a medium's volume exists only because this program wrote it.
  *
