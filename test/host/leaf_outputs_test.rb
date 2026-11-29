@@ -126,8 +126,9 @@ class LeafOutputsTest < Minitest::Test
     assert_equal ['pack-corpus'], Dir.children(File.dirname(corpus)).sort
   end
 
-  # Every native kind is compiled from its sources and its entry and then
-  # run, the lane reader's among them.
+  # Every native kind is compiled from its sources and its entry, the lane
+  # reader's among them, and only then is any run, so one run names every
+  # target that no longer compiles.
   def test_pack_fuzz_compiles_and_runs_every_kind
     commands = []
     recorder = Object.new.tap do |runner|
@@ -137,7 +138,8 @@ class LeafOutputsTest < Minitest::Test
       end
     end
     Erx::PackFuzz.run(root: @root, runner: recorder, runs: 1)
-    expected = Erx::PackFuzz.targets.map(&:kind).flat_map { |kind| ["compile-#{kind}-fuzz", "#{kind}-fuzz"] }
+    kinds = Erx::PackFuzz.targets.map(&:kind)
+    expected = kinds.map { |kind| "compile-#{kind}-fuzz" } + kinds.map { |kind| "#{kind}-fuzz" }
     assert_equal expected, commands.map(&:first)
     lane = commands.to_h.fetch('compile-lane-fuzz')
     assert_includes lane, File.join(@root, 'liberx/erx_lane.c')

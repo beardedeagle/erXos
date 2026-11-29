@@ -95,10 +95,10 @@ check-native-seeds:
 
 # The license allowlist check over QEMU's published medium, which passes with Fiasco's
 # notices in its NOTICES, and its seed, a file recorded under GPL-2.0 added to a QEMU test
-# medium, which the pack refuses (docs/design.md, "Licenses and notices"). Packs whole
-# media, so it needs the Doom example fetched (`tools/erx fetch --example doom`); it
-# rebuilds build/fiasco and replaces build/production-image/qemu-virt, so run no QEMU gate
-# beside it.
+# medium, which the pack refuses (docs/design.md, "Licenses and notices"). It packs whole
+# media, the published one with the Doom example on it, so no gate runs it: `make check`
+# excuses its test file, whose header names what it needs. It rebuilds build/fiasco and
+# replaces build/production-image/qemu-virt, so run no QEMU gate beside it.
 check-license-seed:
 	$(RUBY) test/integration/license_seed_test.rb
 
