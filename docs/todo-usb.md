@@ -5,20 +5,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
-* [Medium] USB, a removable unit's medium of another block length (`erlang/apps/erx_usb/src/erx_usb_bot.erl`,
-  [design-usb.md](design-usb.md#the-bot-engine), "An interface of another shape"): READ CAPACITY naming blocks of
-  other than 512 bytes refuses the unit for the instance and, once every unit is refused, ends the function unusable,
-  so a one-slot card reader given a 4096-byte card once is detached, its port disabled until replugged, and a 512-byte
-  card put in afterwards is never seen. Block length is the medium's, not the interface's: for a removable unit, treat
-  such a medium as unserved, as NOT READY is (end its reference, poll on, count it with the medium lines), and keep the
-  final refusal for fixed units and for the peripheral type. Needs the design's word first.
-* [Low] USB, an INQUIRY's peripheral qualifier (`erx_usb_bot.erl`, `unit/2`): a unit of type 0 whose qualifier is not 0
-  is refused as `{not_direct_access, 0}`, which names a direct-access type, and qualifier 001b (capable, not connected
-  now) is refused for good. Name the qualifier in the reason, and decide from what readers report whether 001b is
-  refused or polled.
-* [Low] USB, a unit's media count (`erx_usb_bot.erl`, the unit's `media`): design-usb.md's "A unit's medium lines" keeps
-  the count of a unit's later media in its record, and the function's status shows it only in a crash report. Show it
-  where the USB inspection record lands (the `usb` kind of `abi/inspection.txt` the design leaves open).
+* [Low] USB, an INQUIRY's peripheral qualifier 001b (`erx_usb_bot.erl`, `unit/2`): a unit whose qualifier says
+  capable but not connected now is refused for good as `{qualifier, 1}`. Decide from what readers report whether
+  001b is refused or polled.
+* [Low] USB, a unit's media counts (`erx_usb_bot.erl`, the unit's `media` and `other_media`): design-usb.md's "A unit's
+  medium lines" keeps the count of a unit's later media, and of its media of another block length, in its record,
+  and the function's status shows them only in a crash report. Show them where the USB inspection record lands (the `usb` kind of `abi/inspection.txt` the design leaves open).
 
 * [Medium] USB, the Pi 4's SanDisk Cruzer Fit (0781:5571) after trouble: its port's reset is its only
   recovery (`no_bot_reset`, design-usb.md, "Recovery") and every BOT function's restart path. A forced

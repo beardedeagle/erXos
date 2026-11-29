@@ -3563,20 +3563,30 @@ for once, at the start; a later reset recovery keeps them.
 
 **An interface of another shape.** Three answers say the device is not
 one the function serves, whatever it is asked again: Get Max LUN above
-15, an INQUIRY naming a peripheral type other than direct access (type
+15, an INQUIRY naming other than a connected direct-access unit (type
 0, qualifier 0), and READ CAPACITY naming blocks of other than 512
-bytes. Get Max LUN's ends the function at once; the other two refuse
-their unit, which stays unserved for the rest of the instance, a
-removable unit's later media included, and once every unit is refused
-so the function ends too. Either end is `{shutdown, {unusable, Why}}`,
-with Why `{max_lun, Max}`, `{not_direct_access, Type}` or
-`{block_length, Length}` of the last unit refused, the bus core's final
+bytes on a fixed unit. Get Max LUN's ends the function at once; the
+other two refuse their unit, which stays unserved for the rest of the
+instance, and once every unit is refused so the function ends too.
+Either end is `{shutdown, {unusable, Why}}`, with Why `{max_lun, Max}`,
+`{qualifier, Qualifier}` for a qualifier other than 0,
+`{not_direct_access, Type}` for qualifier 0 and another type, or
+`{block_length, Length}`, of the last unit refused, the bus core's final
 end ([A function's end](#ports-hubs-and-devices-the-bus-core)), neither
 counted nor restarted, so a device of another shape costs one start
 and keeps its port and its other functions, as a HID interface with no
 usable report does. A card reader whose other unit can be served runs
 on for it. A unit whose INQUIRY fails is unserved as well but refuses
 nothing: its failure is the wire's, not the device's shape.
+
+A removable unit's block length is its medium's, not the interface's,
+so it refuses nothing: a medium of other than 512-byte blocks is
+unserved, as no medium is, and the unit is polled on with TEST UNIT
+READY, its capacity not asked again, until a poll fails, as a medium
+taken out or changed makes it fail; the unit then polls for its next
+medium, and a 512-byte one is served. The unit logs its first such
+medium, `medium LUN N not served: blocks of L bytes`, and counts the
+rest in its record, as it does its media ("A unit's medium lines").
 
 ### Recovery
 
@@ -3769,7 +3779,7 @@ response ([design-storage.md](design-storage.md#the-sd-host-controller)).
 
 | Command | When | What it decides |
 | --- | --- | --- |
-| INQUIRY, 36 bytes | the unit's start | a direct-access device (peripheral type 0, qualifier 0) is served; any other type is not, with its type in the inspection record; the removable bit decides polling |
+| INQUIRY, 36 bytes | the unit's start | a direct-access device (peripheral type 0, qualifier 0) is served; a unit of another qualifier or type is not, with its qualifier or type in the inspection record; the removable bit decides polling |
 | TEST UNIT READY | until ready, and every 3 s on a removable unit, as FreeBSD polls (`scsi_da.c:3060-3065`) | whether a medium is present |
 | REQUEST SENSE, 18 bytes | after every failed command, inside that command's operation | the sense key and additional sense code, and whether the medium ends |
 | READ CAPACITY(10), and (16) when (10) answers all ones | when a medium becomes ready | capacity and block length; a block length other than 512 is not served |
@@ -3842,7 +3852,7 @@ a behaviour for. Each names its consumer and the one rule it changes:
 | --- | --- | --- |
 | `force_scsi`, `force_bot` | `erx_usb_claim` | an interface is taken as speaking SCSI, or Bulk-Only, whatever its subclass, or protocol, says; with both, whatever its class, as FreeBSD's `umass_probe_proto` takes it (`umass.c:862-898`) |
 | `single_unit` | `erx_usb_bot_core` | no Get Max LUN; unit 0 alone is served (FreeBSD's `NO_GETMAXLUN`, `umass.c:1107-1110`) |
-| `no_inquiry` | `erx_usb_bot_core` | INQUIRY is answered unsent, a removable direct-access unit, so it is polled (`umass.c:2339-2346`) |
+| `no_inquiry` | `erx_usb_bot_core` | INQUIRY is answered unsent, a removable direct-access unit, so it is polled (`umass.c:2339-2346`), and a medium of other than 512-byte blocks leaves it polled, never ended unusable |
 | `ignore_residue` | `erx_usb_bot_core` | the CSW's residue is replaced by what the data phase did not move before the CSW is judged (`umass.c:1560-1563`) |
 | `ignore_csw_tag` | `erx_usb_bot_core` | the CSW's tag is taken as the CBW's |
 | `no_bot_reset` | `erx_usb_bot_core` | no Bulk-Only Mass Storage Reset: reset recovery is the port's ([Recovery](#recovery)); erXos's own measurement, the first write after a class reset taken whole and its CSW never sent |
@@ -3969,10 +3979,12 @@ another medium's blocks.
 **A unit's medium lines.** The function logs a unit's first medium as
 it becomes ready and as it ends, one line each; every later medium of
 the unit in the same instance is counted instead, the count kept in
-the unit's record, so a removable unit that answers NOT READY or UNIT
-ATTENTION and then ready again at every poll costs two lines, not two
-per `usb_bot_poll_ms`, and the device does not choose how many lines
-the domain logs (R6). A new instance logs afresh, at the bus core's
+the unit's record. A unit logs its first medium of other than 512-byte
+blocks, `not served`, as well, and counts the later ones beside its
+media ("An interface of another shape"), so a removable unit that
+answers NOT READY or UNIT ATTENTION and then ready again at every poll
+costs at most three lines, not three per `usb_bot_poll_ms`, and the
+device does not choose how many lines the domain logs (R6). A new instance logs afresh, at the bus core's
 pace of the function's restarts.
 
 ### The block transport
@@ -4233,7 +4245,7 @@ sink shows it.
 | a walk into a volume whose mount the media domain refused | `eio`, the drive's `status` naming the failure | the mount's flush answered other than `ok` or `enotsup`, or the window ended before it answered |
 | `erx_firmware_request` | `ERX_ENOTSUP`; `ERX_EPROTO`; `ERX_ERIGHTS`; `ERX_ETIMEDOUT`; `ERX_EBUSY`; `ERX_EWOULDBLOCK` | a resource of a device without notifications or a platform without one, an index past the device's list, or a tag the firmware ignored; an answer outside the interface; a resource without `CARVE`; no answer within 1 s, and every call after one in the boot; another mailbox request in flight; a call from an executor |
 | the Pi 4's PCIe unit at boot | given to no domain, with the device service's diagnostic | the tree the firmware hands over routes the VL805's position to one of the bridge's lines, so one unit spans the PCIe domain and the USB domain |
-| a function | not started, with `no input number`; ended unusable, with `no usable report`, `max_lun`, `not_direct_access` or `block_length`; or a unit shown as `no drive`, its medium unserved | its place, its layout, its unit; every drive of its domain occupied, or the domain's drive records refused |
+| a function | not started, with `no input number`; ended unusable, with `no usable report`, `max_lun`, `qualifier`, `not_direct_access` or `block_length`; or a unit shown as `no drive`, its medium unserved; or a removable unit's medium logged `not served`, unserved while it stays | its place, its layout, its unit; every drive of its domain occupied, or the domain's drive records refused; the medium's blocks are not 512 bytes |
 | the manifest check | the build fails | a window on a `usb` device that is not a `drive` window, or a `drive` window that names a partition or no drive; a drive named twice, or on two controllers; a drive held by a domain other than the media domain ([design-drives.md](design-drives.md#manifest-rows)); more drives on one USB domain's controllers than `usb_drives_max`; a release manifest whose USB domain holds another unit or a file server; a second holder of a bridge's unit, or a `pcie` domain holding another unit; the Pi 4's INTx line given apart from its function |
 
 ## Verification
