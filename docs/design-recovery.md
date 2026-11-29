@@ -418,7 +418,14 @@ and an unclean one **ends**.
 
 Order needs no tag. Erlang delivers the messages of one process to
 another in the order they were sent, and an ended process's exit
-reaches a monitor after every message it sent. So a window sees every
+reaches a monitor after every message it sent. The breaks come from
+the process that sends the window its answers (the USB function
+answers its window's requests itself, the transport handing each on),
+and a window waiting on its call takes the answer by a receive that
+matches the answer alone, ahead of any break queued before it; so a
+window holding an answer first takes every break already in its
+mailbox, which holds each break sent before that answer, and only then
+acts on the answer. So a window sees every
 answer produced before a break before the break, and, since the break
 retired every attempt sent before it ([Retry](#retry)), every answer it
 sees after the break was earned after it. A pre-break answer can

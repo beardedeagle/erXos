@@ -3561,6 +3561,23 @@ STALL or any failure means one unit, as BOT allows, and a value above
 ("Device quirks") is sent none and has one unit. The units are asked
 for once, at the start; a later reset recovery keeps them.
 
+**An interface of another shape.** Three answers say the device is not
+one the function serves, whatever it is asked again: Get Max LUN above
+15, an INQUIRY naming a peripheral type other than direct access (type
+0, qualifier 0), and READ CAPACITY naming blocks of other than 512
+bytes. Get Max LUN's ends the function at once; the other two refuse
+their unit, which stays unserved for the rest of the instance, a
+removable unit's later media included, and once every unit is refused
+so the function ends too. Either end is `{shutdown, {unusable, Why}}`,
+with Why `{max_lun, Max}`, `{not_direct_access, Type}` or
+`{block_length, Length}` of the last unit refused, the bus core's final
+end ([A function's end](#ports-hubs-and-devices-the-bus-core)), neither
+counted nor restarted, so a device of another shape costs one start
+and keeps its port and its other functions, as a HID interface with no
+usable report does. A card reader whose other unit can be served runs
+on for it. A unit whose INQUIRY fails is unserved as well but refuses
+nothing: its failure is the wire's, not the device's shape.
+
 ### Recovery
 
 A device that stops answering in the middle of a command (a stick that
@@ -3640,9 +3657,15 @@ it.
 
 A reset recovery is a break
 ([design-recovery.md](design-recovery.md#promises-across-a-break)):
-the transport tells the medium's window of it in the stream of its
-answers, so a window holding an unflushed write ends there and the
-medium mounts afresh, while a clean window goes on. Both hold for a
+the function, which answers every request of a medium's window itself,
+tells the window of each class reset it sends in the stream of those
+answers, before any answer the reset precedes, and the window takes a
+break already in its mailbox before the answer it waits on, so a
+window holding an unflushed write ends there with `{shutdown, break}`,
+which ends its transport through their link and so only its medium,
+as a removal does, and the medium mounts afresh, while a clean window
+goes on. A class reset resets the interface, so every unit's window is
+told. Both hold for a
 `{device, reset}` answer: the medium is kept because the reset
 recovery succeeded and the device still holds it, and the window ends
 because the recovery broke its promise of the unflushed write.
@@ -3941,6 +3964,15 @@ means the device was reset: a medium ended without need costs a remount,
 while one kept across a change it could not see would be written with
 another medium's blocks.
 
+**A unit's medium lines.** The function logs a unit's first medium as
+it becomes ready and as it ends, one line each; every later medium of
+the unit in the same instance is counted instead, the count kept in
+the unit's record, so a removable unit that answers NOT READY or UNIT
+ATTENTION and then ready again at every poll costs two lines, not two
+per `usb_bot_poll_ms`, and the device does not choose how many lines
+the domain logs (R6). A new instance logs afresh, at the bus core's
+pace of the function's restarts.
+
 ### The block transport
 
 The transport, `erx_blk_usb`, is a block transport like the virtio and
@@ -4199,7 +4231,7 @@ sink shows it.
 | a walk into a volume whose mount the media domain refused | `eio`, the drive's `status` naming the failure | the mount's flush answered other than `ok` or `enotsup`, or the window ended before it answered |
 | `erx_firmware_request` | `ERX_ENOTSUP`; `ERX_EPROTO`; `ERX_ERIGHTS`; `ERX_ETIMEDOUT`; `ERX_EBUSY`; `ERX_EWOULDBLOCK` | a resource of a device without notifications or a platform without one, an index past the device's list, or a tag the firmware ignored; an answer outside the interface; a resource without `CARVE`; no answer within 1 s, and every call after one in the boot; another mailbox request in flight; a call from an executor |
 | the Pi 4's PCIe unit at boot | given to no domain, with the device service's diagnostic | the tree the firmware hands over routes the VL805's position to one of the bridge's lines, so one unit spans the PCIe domain and the USB domain |
-| a function | not started, with `no input number`, `not direct access`, `block length`, `max lun`; ended unusable, with `no usable report`; or a unit shown as `no drive`, its medium unserved | its place, its layout, its unit; every drive of its domain occupied, or the domain's drive records refused |
+| a function | not started, with `no input number`; ended unusable, with `no usable report`, `max_lun`, `not_direct_access` or `block_length`; or a unit shown as `no drive`, its medium unserved | its place, its layout, its unit; every drive of its domain occupied, or the domain's drive records refused |
 | the manifest check | the build fails | a window on a `usb` device that is not a `drive` window, or a `drive` window that names a partition or no drive; a drive named twice, or on two controllers; a drive held by a domain other than the media domain ([design-drives.md](design-drives.md#manifest-rows)); more drives on one USB domain's controllers than `usb_drives_max`; a release manifest whose USB domain holds another unit or a file server; a second holder of a bridge's unit, or a `pcie` domain holding another unit; the Pi 4's INTx line given apart from its function |
 
 ## Verification
