@@ -24,8 +24,8 @@ module Erx
   # the harness types at the system's Erlang shell, which reaches /data, the two guests
   # (erx_bench_hist, erx_fs_bench) and their run line, and reads the lines the guest
   # prints. The file system is whichever the image mounts, so the same run measures
-  # littlefs and, on the F2FS image, F2FS; the report names neither, the baseline it is
-  # recorded against does.
+  # littlefs and, on the F2FS image, F2FS; the report records the file system its caller names
+  # beside the run, and no baseline: the run is not compared with another.
   #
   # Everything the guest prints is untrusted: the BENCH and CLOCK lines go through
   # BenchMeasurement, and the report holds no guest text beyond what it judges.
@@ -106,17 +106,17 @@ module Erx
       return {} unless median.positive?
 
       seconds = median.to_r / hz
-  parameters = cell.conditions.parameters
-  { 'median_us' => microseconds(median, hz), 'max_us' => microseconds(raw.max, hz),
-    'per_second' => (1 / seconds).to_f.round(1), **throughput(parameters, seconds) }
-end
+      parameters = cell.conditions.parameters
+      { 'median_us' => microseconds(median, hz), 'max_us' => microseconds(raw.max, hz),
+        'per_second' => (1 / seconds).to_f.round(1), **throughput(parameters, seconds) }
+    end
 
-# The throughput (MiB/s) of a cell that moves a file's bytes in chunks, none for the rest.
-def throughput(parameters, seconds)
-  return {} unless parameters.key?('chunk')
+    # The throughput (MiB/s) of a cell that moves a file's bytes in chunks, none for the rest.
+    def throughput(parameters, seconds)
+      return {} unless parameters.key?('chunk')
 
-  { 'mib_per_second' => (parameters.fetch('bytes') / seconds / MIB).to_f.round(3) }
-end
+      { 'mib_per_second' => (parameters.fetch('bytes') / seconds / MIB).to_f.round(3) }
+    end
 
     def microseconds(ticks, hz) = (ticks.to_r / hz * 1_000_000).to_f.round(1)
 
@@ -139,14 +139,14 @@ end
     # One run on QEMU: the medium's boot with the checkpoints above, then its report, written
     # to build/bench/fs-<time>/result.json. The context names the host, accelerator, QEMU
     # version, the booted image's SHA-256, the compiler and ERTS's build flags
-    # (BenchG3#build_record, read before the boot), the workload and the baseline.
+    # (BenchG3#build_record, read before the boot), the workload and the file system.
     class Run
       ACCEL = 'hvf'
 
-      def initialize(root:, runner: Runner.new(owner_root: root, log_dir: File.join(root, 'build/logs')), baseline: 'none')
+      def initialize(root:, runner: Runner.new(owner_root: root, log_dir: File.join(root, 'build/logs')), file_system: 'unknown')
         @root = File.realpath(root)
         @runner = runner
-        @baseline = baseline
+        @file_system = file_system
         @bench = Bench.new(root: @root, runner: @runner)
       end
 
@@ -166,7 +166,7 @@ end
         { 'host' => @bench.host_description, 'platform' => 'qemu-virt', 'accelerator' => ACCEL, 'cpus' => booted.fetch(:cpus),
           'qemu' => booted[:qemu_version], 'image_sha256' => booted[:image_sha256],
           'compiler' => build_record.fetch('compiler'), 'erts_build_flags' => build_record.fetch('flags'),
-          'workload' => booted.fetch(:workload), 'baseline' => @baseline, 'serial' => booted.fetch(:serial),
+          'workload' => booted.fetch(:workload), 'file_system' => @file_system, 'baseline' => 'none', 'serial' => booted.fetch(:serial),
           'timed_out' => booted[:timed_out] }.compact
       end
 

@@ -2320,6 +2320,35 @@ typed events too: a session banner, a second session banner of the same
 boot, the Erlang shell's banner, the console's close, a run's first
 naming line, its `done` form, a naming line of no entry and a tail line.
 
+## The fs benchmark
+
+`tools/erx bench fs` times the data file system as a program of the system
+domain sees it, through `file` at `/data`, so one set of cells measures
+whichever file system the image mounts: littlefs, and F2FS beside it
+([design-f2fs.md](design-f2fs.md#performance)). It is a benchmark of its own
+boot, `fs`, on demand only: one CPU on QEMU's `virt` under HVF, a release
+medium, the guests loaded into the system's Erlang shell and run there, with
+the clock `counter` and the `expensive` profile (`bench/erx_fs_bench.erl`,
+`Erx::FsBench`, `benches/fs.rb`). Its guest lines are read as every
+benchmark's are, through `BenchMeasurement`.
+
+| Operation | A sample | Correct result |
+| --- | --- | --- |
+| `seq-write` | create a file, write 1 MiB in 64 KiB writes, sync, close | no call fails |
+| `seq-read` | open a file of 1 MiB, read it through in 64 KiB reads, close | the reads add up to the file's size |
+| `append-sync` | append 4 KiB to an open file and sync it: the commit latency of one `fsync` | no call fails |
+| `append-small` | append 100 bytes to an open file, no sync | no call fails |
+| `create-small` | create a file of 1 KiB and close it | no call fails |
+| `dir-lookup` | stat a seeded random name of a directory of 2001 entries | file information answers |
+| `dir-list` | list that directory | 2001 names |
+
+Files made for a sample are removed outside its timing. The report names the
+host, the accelerator, QEMU's version, the booted image's SHA-256, the
+compiler, ERTS's build flags, the modules' SHA-256 and the baseline given with
+`--baseline`, the file system the image mounts. Mount time, the cleaner's
+overhead at high utilisation and the checkpoint cost need the volume's own
+process and the card, and are measured where the design names them.
+
 ## Other systems in QEMU under HVF
 
 erXos is set beside L4Re, Linux and Genode first in QEMU's `virt`

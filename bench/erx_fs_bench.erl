@@ -6,8 +6,8 @@
 The fs benchmark's guest (docs/design-f2fs.md, "Performance"): the data file system
 as a program of the system domain sees it, through `file`, in a scratch directory
 of its own. It runs in the Erlang shell of the system domain, which reaches /data,
-and only there is the file system whichever one the image mounts: the same cells
-measure littlefs and F2FS. Each cell is one operation, timed a sample at a time on
+and the cells name no file system: the same cells measure littlefs and F2FS,
+whichever the image mounts. Each cell is one operation, timed a sample at a time on
 the boot's clock after Warmup untimed samples:
 
   seq-write     create a file, write Bytes of it in Chunk-byte writes, sync it and
@@ -77,15 +77,20 @@ sample(Act, Count, Rand, Taken) ->
 
 %% An operation's sample, as a fun from the generator to the ticks and the generator
 %% after it, and what removes the cell's files.
+prepare(<<"seq-write">>, #{bytes := Bytes, chunk := Chunk}, _Directory) when Bytes rem Chunk =/= 0 ->
+    throw({failed, <<"the file is not a whole number of chunks">>});
 prepare(<<"seq-write">>, #{bytes := Bytes, chunk := Chunk}, Directory) ->
     Path = path(Directory, <<"seq-write">>),
     Data = binary:copy(<<$w>>, Chunk),
     Act = fun(Rand) ->
               Ticks = time(fun() ->
                                F = ok(file:open(Path, [write, binary]), "an open failed"),
-                               [ok(file:write(F, Data), "a write failed") || _ <- lists:seq(1, Bytes div Chunk)],
-                               ok = ok(file:sync(F), "a sync failed"),
-                               ok = ok(file:close(F), "a close failed")
+                               try
+                                   [ok(file:write(F, Data), "a write failed") || _ <- lists:seq(1, Bytes div Chunk)],
+                                   ok = ok(file:sync(F), "a sync failed")
+                               after
+                                   ok = ok(file:close(F), "a close failed")
+                               end
                            end),
               ok = ok(file:delete(Path), "a delete failed"),
               {Ticks, Rand}
@@ -97,8 +102,11 @@ prepare(<<"seq-read">>, #{bytes := Bytes, chunk := Chunk}, Directory) ->
     Act = fun(Rand) ->
               Ticks = time(fun() ->
                                F = ok(file:open(Path, [read, binary]), "an open failed"),
-                               Bytes = read_through(F, Chunk, 0),
-                               ok = ok(file:close(F), "a close failed")
+                               try
+                                   Bytes = read_through(F, Chunk, 0)
+                               after
+                                   ok = ok(file:close(F), "a close failed")
+                               end
                            end),
               {Ticks, Rand}
           end,
