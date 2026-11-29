@@ -671,6 +671,24 @@ quirk table names them, and their ladder skips the class reset and
 goes to the port
 ([design-usb.md, Recovery](../design-usb.md#recovery)).
 
+### 15.7.5 Restarting a controller
+
+A USB controller is a device like any other, so an administrator
+restarts it the way any driver is restarted: by writing `reset` to its
+`ctl` file under `/dev`, which acts through the USB domain's
+driver-control facet. What restarts is the controller's whole bus
+group: the controller process, the bus process and every function.
+The controller is reset and every port enumerated again, as after the
+controller's own failure. The input files and drive slots are kept
+apart from the group, so they stay: a held key reads as released, and
+a mounted stick ends as if it had been pulled out and mounts again under
+the same name. A reset comes at most once per controller hold, the
+bound faults already meet. FreeBSD's `usbconfig reset` resets one
+device, not the controller, so the word stays the one `/dev` uses for
+every device
+([design-usb.md, Restarting a controller](../design-usb.md#restarting-a-controller)).
+This is designed and not built.
+
 ## 15.8 The Raspberry Pi 4's small devices
 
 The Pi 4's 40-pin header carries pins that can be GPIO, I2C, SPI,

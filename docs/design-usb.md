@@ -1466,6 +1466,149 @@ answers, each an event of the core.
 A medium's block service runs under its BOT function, so it ends with
 the function, and a medium's windows end with its block service.
 
+### Restarting a controller
+
+An administrator restarts a USB controller as any device's driver is
+restarted: by writing `reset` to the controller's `ctl` under `/dev`.
+The controller is a device of the catalogue, the PCIe function placed
+on the `usb` row as the unit `xhci`, so it already has a directory in
+the device service's `/dev` tree, `/dev/N-pci1b36,000d` on QEMU `virt`
+with `N` its catalogue index, holding `status` and, in the tree served
+to sessions that hold the device service's control facet, `ctl`
+([design-system.md](design-system.md#drivers), "The `/dev` tree"). The
+words are that tree's, `stop`, `start` and `reset`, the same for every
+device, and this section adds none. The tree is a device tree, not a
+service's control tree: `/svc/NAME` is where a service's owner serves
+what `service NAME` reads and commands
+([design-app-trees.md](design-app-trees.md)), the USB domain is a
+configured domain, for which `service` refuses every run verb, and what
+is stopped or restarted here is one device's driver. So `erx_usb` serves
+no file tree for its controllers; what it adds is the facet every holder
+of a unit serves for that tree to act through.
+
+**The facet.** The USB domain serves `usb_ctl`, a facet of the
+driver-control interface (`abi/services/driver_control.txt`), as the
+storage domain serves `storage_ctl` and the network domain
+`network_ctl` ([design-system.md](design-system.md#the-holders-driver-control-facet)):
+a `service usb_ctl` row with the USB domain as its server and a `facet
+usb_ctl` row granted to the system domain alone, in both board parts of
+the development manifest, shaped as `storage_ctl`'s. Its mint,
+`erx_driver_ctl:start_mint/2`, is a permanent child of `erx_usb` beside
+the places, started by the boot script's start of `erx_usb` before
+init's ready report, so it names itself the service's mint while it
+still can; its end ends the domain, as the places' end does and for the
+same reason, since the domain service mints a facet's grants only for a
+new incarnation of the domain.
+
+**The unit is the bus group.** The facet's units map takes each unit's
+name to the supervisor and child id of its driver. The USB domain's is
+`#{xhci => {erx_usb, xhci}}`: a controller's driver is its whole bus
+group, `erx_usb_bus_sup`, the child of `erx_usb` whose id is its unit's
+name. The constant `start_controllers/0` reads its function records
+under, `xhci`, names both the records and the child, so the map cannot
+name a group the domain does not start. A unit is one device, so it has
+one function record and one bus group. The controller process alone is
+not the unit's driver: the controller, the bus and the functions share
+the controller's state ([The process tree](#the-process-tree)), and a
+stop of the controller alone would leave a bus process and functions
+running over a controller that no longer serves them.
+
+So the three words act on the bus group through the supervisor that
+holds it: `stop` is `erx_usb`'s `terminate_child` of the group, `start`
+its `restart_child`, and `reset` both, which is the facet's `restart`.
+Neither counts toward `erx_usb`'s intensity of 0, which counts only
+restarts the supervisor makes after an end, so no word written to
+`ctl` ends the domain.
+
+**What a reset ends.** The bus group: the controller process, the bus
+process, the function supervisor and every function, the hubs' among
+them, each medium's block service with its BOT function. It ends
+nothing else: the places, the input tree's mint, the drive grants, the
+`usb_ctl` mint, the domain and its `pci` facet all stay. The new group's
+controller starts as at boot: it sends `open` for its place again, and
+its `negotiate/2` resets the controller and installs it again
+([The controller process](#the-controller-process)), and the new bus
+process powers and enumerates every root port, every device under a
+fresh reference. A reset is therefore the same event as the
+controller's own failure ([Failure handling](#failure-handling), the
+row of a command not answered in 5 s), started by a write instead of a
+deadline.
+
+**What readers see.** Every reader sees a reset as every device on the
+controller unplugged and plugged in again:
+
+* A reader of `usb_input`, the display domain, never sees its files
+  end, since the streams are places. Each input number whose occupant
+  ended carries `release`, which its stream writes when its monitor of
+  the occupant fires ([HID reaches the display](#hid-reaches-the-display)),
+  so no key stays held; then nothing, until a keyboard enumerated again
+  takes a number as at any attach, and its keys arrive from there. Keys
+  pressed between the end and the new keyboard's first report are lost,
+  as across an unplug.
+* A mounted stick's medium ends with its BOT function: its windows end,
+  and the media domain ends the medium's volumes, so open files answer
+  `eio` and `/media/diskN` holds only `status` and `ctl`; writes the
+  medium had answered but not flushed may be gone, as at a removal
+  ([design-drives.md](design-drives.md#failure-handling)). The drive's
+  grant is a place and stays, so when the stick enumerates again the
+  next walk mounts it afresh, from a fresh window, at the same `diskN`.
+
+**The ladder.** A reset is `driver_restart` taken by an operator
+([design-recovery.md](design-recovery.md#the-ladder)). It skips the
+in-process rungs below it, and it ends every ladder of the group, the
+controller's, each port's and each medium's, since each is a value of
+a process it ends; the new group's ladders and restart histories start
+at the bottom, as after an operator's stop and start. It never climbs to
+`domain_restart`. Its pace is the controller's hold, which bounds every
+end of the controller process, whatever causes it
+([The process tree](#the-process-tree)): a reset sooner than
+`usb_controller_hold_ms` after the controller's start returned waits
+out the rest in the controller's `terminate/2`, so writes in a loop
+reset the controller at most once per hold, the bound faults already
+meet, with no counter of their own. The supervisor's shutdown of the
+controller must let that wait finish, so the controller's `shutdown` in
+the bus group's child specification is derived from the hold, longer
+than it, never `brutal_kill`.
+
+**A stop.** `stop` holds the bus group down until a `start`, a `reset`
+or the domain's restart; in between every device on the controller is
+gone to its readers, as above, the drive shows `medium none`, and the
+controller is not served. Nothing more is done to it: the next start's
+reset makes whatever it did meanwhile matter to no one, as for every
+device ([design-system.md](design-system.md#drivers), "Resets"). An
+operator's stop is final in the sense of
+[design-recovery.md](design-recovery.md#the-ladder): no rung or restart
+undoes it.
+
+**Status.** The directory's `status` is the device service's record of
+the controller, as for every device: its path, registers, interrupt
+lines, unit, holder domain and driver, and its place, identity, BARs,
+state, mode and route as a PCIe function. It says who holds the
+controller, not what the USB stack does with it; ports, devices,
+functions and their reasons are the USB domain's inspection records.
+
+**Who may write.** A session writes `ctl` only through the `/dev` tree
+of the device service's control facet, which is mounted only for the
+sessions that hold that facet; the device service calls `usb_ctl`,
+which only the system domain holds, as property 8 of the manifest check
+proves from its interface. A request reaches no process but the bus
+groups of the units the USB domain holds.
+
+**FreeBSD's `usbconfig reset`** is a different operation.
+`usbconfig -d ugen0.2 reset` resets the one USB device selected, through
+`libusb20_dev_reset` (`usr.sbin/usbconfig/usbconfig.c:459-463`,
+release/15.1.0, SHA-256
+`956587d05a750ac6bc15dfc6b131fc5e2b9756c0fb19f4ec3a55da84d16e8585`),
+and its manual promises "Reset the device. This forces the USB stack to
+reenumerate the bus." (`usbconfig.8:174-176`, SHA-256
+`9c5eae5f3172eb2dded7550c3c2d1be6be7a2f38c9aa115a6e763be58b526d9d`); it
+resets devices on a bus, not the host controller. erXos's `reset`
+restarts the controller's driver and resets the controller itself, so it
+keeps the device tree's word for that and does not take `usbconfig`'s
+name. erXos offers no word for one USB device's reset: the bus core's
+`device_reset` is a rung the stack climbs by itself, and a word for it
+comes with its first consumer.
+
 ### Ports, hubs and devices: the bus core
 
 `erx_usb_bus_core:step(Event, Now, State) -> {State, Actions}` holds the
@@ -2162,8 +2305,10 @@ translator it is, as it detaches any device whose control pipe fails,
 with every device behind it, whether or not the addressed device is
 still attached; its port waits for a connection change or
 a controller restart. On the Pi 4 that hub is the VL805's internal one,
-so its USB 2 devices stay away until the controller's `restart`, which
-the port's inspection record shows with the reason.
+so its USB 2 devices stay away until the controller restarts, by its
+own failure or by a `reset` written to its `ctl`
+([Restarting a controller](#restarting-a-controller)), which the port's
+inspection record shows with the reason.
 
 The controller answers every Address Device, since its answer is what
 gives back the address-zero turn ([Ports, hubs and devices: the bus
@@ -3796,6 +3941,7 @@ mounts, the same as if the medium had gone after the request.
 | a control transfer not answered in 5 s | the controller process's deadline | the transfer, answered `timeout` after Stop Endpoint and Set TR Dequeue Pointer past it | the caller's; EP0 is open again |
 | a command not answered in 5 s, an event that fails the form's checks, the controller's host system error, host controller error or halt while it runs, read from `USBSTS` on an interrupt or once a second, an all-ones read from a function that left the bus among them, a wait of the install past its deadline | the controller process | the controller process | the bus group restarts; `negotiate/2` resets the controller and returns every buffer; every device is enumerated again; places survive, so each input number carries `release` and each medium's windows end; the controller process lives at least its hold, `usb_controller_hold_ms`, so a controller that fails at every reset restarts at most once per hold, the places still served ([The process tree](#the-process-tree)) |
 | a stream, the input tree's mint or the places end | `erx_usb_places_sup`, then `erx_usb`'s top supervisor, each of intensity 0 | the places, the top supervisor, the permanent application and the domain | the domain service restarts the domain, which holds its units again and runs every controller afresh. The domain ends rather than restart its places within itself because the places serve its input files, whose grants the domain service mints only for a new incarnation of the domain ([design-system.md](design-system.md#facets-a-configured-domain-serves)): places made again in the same incarnation would serve no reader |
+| a `reset` or `stop` written to the controller's `ctl` under `/dev` | the device service, through `usb_ctl` | the bus group: the controller, the bus, every function and every medium on the controller, never the places or the domain | for `reset` the group starts again at once, as after the controller's own failure, at most once per hold; for `stop` it stays down until a `start`, a `reset` or the domain's restart; a group whose start fails stays down, the write answered `eio` ([Restarting a controller](#restarting-a-controller)) |
 | a register access that aborts (the controller fell off its bus) | the kernel, on erXos's kernel; on Fiasco an SError ends the task of the next thread to enter user mode on its CPU, which need not be the USB domain's, and the controller's next deadline fails it | the USB domain, by the fault, on erXos's kernel; the controller process on Fiasco | the domain service restarts the domain, which gets its unit again; the display's readers see their files end and start again when the tree is granted again, and each drive's facet is minted again for the media domain, as for a block drive's domain |
 | a configuration access below the root port with the link down | the bridge driver's link reads, before and after | the access, answered `link_down`; the function's position is reported gone | none of its own; an abort that does arrive ends the PCIe domain on erXos's kernel, as the next row |
 | the PCIe domain ends | the domain service | the enumerator and the bridge driver | the domain restarts; with the link up and the VL805's firmware present the bridge driver resets nothing and running functions are unchanged; otherwise it turns the link off cleanly, brings the bridge up again and asks for the firmware |
@@ -3841,6 +3987,8 @@ sink shows it.
 | the transport | `{error, {device, {sense, Key, Asc, Ascq}}}`, `{error, {device, no_sense}}`, `{error, {device, reset}}`, `{error, {device, short}}`, `{error, {device, gone}}`, `{error, {device, deadline}}`, `{error, no_flush}` | a failed command; a failed command whose REQUEST SENSE failed too; a reset recovery; a transfer that moved less than asked; a request of an ended medium; the wait bound passed; a flush of a medium that cannot flush |
 | a device at enumeration | refused, with `descriptor too long`, `malformed descriptor`, `duplicate interface`, `missing setting`, `endpoint zero`, `duplicate endpoint`, `missing companion`, `unsupported speed`, `too deep`, `too many ports`, `too many devices`, `too many endpoints`, `endpoint too large` or `zero interval payload` | the decoder or a bound |
 | an access of the bridge driver below the root port | `{error, link_down}` | the link was down before the access or after it |
+| a write to a controller's `ctl` under `/dev` ([Restarting a controller](#restarting-a-controller)) | the device tree's answers: `einval` for any word but `stop`, `start` or `reset`; `enxio` while the USB domain does not hold the controller or `usb_ctl` is not installed, as during the domain's restart; `ebusy` for a `start` of a running group; `eio` when the group did not stop or start, or the facet's call did not complete within its 30 s | a session holding the device service's control facet writes it ([design-system.md](design-system.md#drivers), "The `/dev` tree") |
+| `usb_ctl`'s requests | `ok`; `{error, running}`, `{error, failed}`; `{error, badarg}` for a unit other than `xhci` or a request of another shape | the driver-control facet's answers ([design-system.md](design-system.md#the-holders-driver-control-facet)) |
 | the bridge's bring-up | fails, with `link_down`, `endpoint_mode`, `dma_ranges` or `ranges` logged, and no function reported | no link 200 ms after PERST#'s release; the block is not a root complex; the tree's inbound range breaks the window's rules |
 | the VL805's report | `not_ready`, never given, with `vl805 firmware not loaded` logged, and the bridge's `firmware lost` in `/dev`'s `status` after a timed-out notification | `0x50` reads 0 or all ones after the notification, or the notification's kernel call failed; for the rest of the boot after a timed-out notification, whatever `0x50` reads |
 | a write to a volume on a medium that cannot flush | `erofs` | the media domain mounted it read-only, its window having answered the mount's flush `enotsup` |
@@ -3886,6 +4034,8 @@ targeted traces carry the longer sequences.
 | `erx_blk_write`'s BOT functions on a trial boot value | the trial check removed |
 | the HID function, `erx_usb_hid` with `erx_hid_core`'s plan, from a model device behind a stand-in of `erx_usb_pipe` through the places to the records a reader of the input tree decodes: a keyboard's attach and its requests, typing, removal with a key held, a stop mid-typing and the next instance, a refused descriptor on a boot keyboard, a report storm with no reader, and no free number | a transfer not posted again; one posted again before the stream took its records; SET_IDLE(0) not sent; a failed transfer posted again instead of ending; a refused descriptor kept in the report protocol |
 | the places, a property test over attach, detach, crash, a halted interrupt pipe and restart sequences | `release` skipped on a crash; the window process kept across media |
+| `usb_ctl` over `erx_usb` with stand-in controllers (`start_controllers/1`): `restart xhci` replaces the controller, the bus and every function, keeps the places' and the streams' pids, and leaves `release` in every occupied number; `stop` then `start` does the same with nothing running between; `start` of a running group answers `{error, running}`, unit `usb` `{error, badarg}` | the bus group's child id under `erx_usb` kept apart from its unit's name, `{controller, 0}`, which must make every request answer `{error, failed}` and fail it |
+| the hold across an operator's reset: a `restart xhci` sent at once after the controller's start returned answers no sooner than `usb_controller_hold_ms` after that start | the controller's `shutdown` set to `brutal_kill`, which must make the answer come sooner and fail it |
 | the BCM2711 bridge driver, against a model of its registers whose link can fall at any step and whose VL805 loses its firmware at every PERST# | the bus-0 rule removed; the link read after the access removed, so a value read across a fall is reported; the reset run on a link up with firmware present; the notification skipped after a reset; the 100 ms wait dropped; a bridge in reset taken as out of it, and a SerDes powered down taken as powered, so the model, which hangs on any other register of a bridge in those states, hangs |
 | the stack's own bounds, on the host, and in the QEMU suite on both phases for the cases QEMU can drive | the enumeration throttle removed, so the storm's attempts exceed 3 in 60 s |
 | the writable rule over a raw window whose flush answers in turn `ok`, `enotsup`, `eio`, and nothing before the window ends, landing with the media domain ([design-drives.md](design-drives.md#host-tests)) | the mount's flush skipped, so the first write is accepted on the `enotsup` window and the dirty flag is written on the `eio` one; every answer but `ok` taken as `enotsup`, so the `eio` window mounts read-only |
@@ -3932,12 +4082,19 @@ Erlang ones run on the host's stock OTP, as the FAT decoders do:
   read, written, read back and flushed through a raw window client,
   `device_add` and `device_del` with keys held and during writes, a
   detach and attach on one port with no wait between, which must give
-  the new device a new reference, and a `restart` written to the
-  controller's `/dev` `ctl` mid-typing, after which keys still arrive,
-  which shows the interrupt delivered after the install that follows a
-  reset as well as after the first. Seeded: SET_CONFIGURATION skipped,
-  which must fail the typing case; the install's `INTE` write dropped,
-  which must fail it from the first key. The bound cases of
+  the new device a new reference, and a `reset` written to the
+  controller's `ctl` under `/dev` mid-typing, with a key held and a
+  file open on a mounted stick
+  ([Restarting a controller](#restarting-a-controller)): the held key
+  reads `release`, the open file answers `eio`, and afterwards keys
+  still arrive and the stick mounts again at the same `diskN` and reads
+  back the harness's hashes, which shows the interrupt delivered after
+  the install that follows a reset as well as after the first. Seeded:
+  SET_CONFIGURATION skipped, which must fail the typing case; the
+  install's `INTE` write dropped, which must fail it from the first key;
+  the `usb_ctl` rows left out of the manifest, which must make the write
+  answer `enxio` and fail the case, so the reset is shown to go through
+  the facet. The bound cases of
   [the host tests](#host-tests-of-the-cores) run here on both phases,
   and so do the drive cases of
   [design-drives.md](design-drives.md#qemu-cases): a stick of each
@@ -4135,6 +4292,26 @@ then settles three rules this design records:
   QEMU's tablet and every absolute pointer would be lost.
 * **UAS**: FreeBSD has no UAS driver at the pin to translate, and the
   specification is T10's, not obtained.
+
+## Open decisions
+
+* **A failed start after an operator's word.** When the bus group's
+  start fails after a `reset` or `start`, `restart_child` leaves the group
+  down and the write answers `eio`, so the controller stays unserved
+  until another word or the domain's restart; the group's own paced
+  restarts never see it. The alternative hands such a failure to the
+  domain's restart. Recommendation: keep it as designed. The
+  controller's start returns once it holds its device and interrupt,
+  and every step that touches the controller runs after, in its own
+  loop, where a failure is a fault of the running group and is paced as
+  any; what can fail before is local to the domain and a defect.
+* **A stopped controller left running.** A `stop` does nothing to the
+  controller, which may go on writing its own DMA memory unserved until
+  the next start resets it. The alternative clears its run bit in the
+  controller's `terminate/2`. Recommendation: keep it as designed: the
+  memory is the domain's, or for an unconfined controller the device's
+  for the boot and never reused, so nothing outside the domain sees the
+  difference, and no other driver's end touches its device.
 
 ## References
 
