@@ -995,52 +995,55 @@ design does not have, to be deleted so no side-by-side table can show it under s
   per name, not per inode, and no listing bounds the bytes it folds, so a sparse file of F2FS's
   largest size, or many links to it, ends only at the test's deadline.
 * [Medium] test, F2FS workloads (`test/erlang/erx_f2fs_workload.erl`, `erx_f2fs_interp.erl`,
-  [design-f2fs.md](design-f2fs.md#testing-on-the-host)): the host slice runs small geometries and
-  five of the six profiles. The near-full profile and the `enospc` margin rule wait for the cleaner;
-  until then an `enospc` fails a run. The host runs of `make check-oracle` (the large sparse
-  geometries, the Linux-made feature sets, many seeds) have no cells yet; concurrent clients are not
-  built; the trace does not place the checkpoint timer's commits as `sync`s, since every test volume
-  runs with a day-long period; the slice's time is printed by `test/host/erx_f2fs_workload_test.rb`
-  but not checked against its 30 s. The volume backend (`erx_f2fs_backend_volume.erl`) and the volume
-  tests' reader never forget the nodes they walk, and the reader leaves each directory handle open, so
-  an unlinked inode stays held until the next remount and the orphan reaping between checkpoints is
-  not reached; the backend folds the writes of a short answer into one reply and does not check that a
-  short answer ends at the 64-block cap. The littlefs and `file` backends are further backends of the
-  same interpreter.
+  [design-f2fs.md](design-f2fs.md#testing-on-the-host)): the host slice runs small geometries and five
+  of the six profiles. The near-full profile and the `enospc` margin rule wait for the cleaner; until
+  then an `enospc` fails a run. The host runs of `make check-oracle` (the large sparse geometries, the
+  Linux-made feature sets, many seeds) have no cells yet; concurrent clients are not built; the trace
+  does not place the checkpoint timer's commits as `sync`s, since every test volume runs with a
+  day-long period; the slice's time is printed by `test/host/erx_f2fs_workload_test.rb` but not
+  checked against its 30 s. The volume tests' reader (`erx_f2fs_volume_tests:volume_reader/2`) never
+  forgets the nodes it walks and leaves each directory handle open, so a volume test's listing holds
+  every inode it read until the volume or the test's process stops; the volume backend
+  (`erx_f2fs_backend_volume.erl`) reads its listings in a process of its own, whose end releases them.
+  The backend folds the writes of a short answer into one reply and does not check that a short answer
+  ends at the 64-block cap. The littlefs and `file` backends are further backends of the same
+  interpreter.
 * [Medium] test, F2FS power-cut harness (`test/erlang/erx_f2fs_harness.erl`,
   [design-f2fs.md](design-f2fs.md#the-power-cut-harness)): the host slice runs the stale-block,
-  namespace (C15-C17) and freed-section workloads and the format's cut, and the table holds three
-  seeded faults. Missing fixed workloads: large truncates and unlinks of large files with checkpoints
-  between their steps, and each file extended after the restart, with the seed "the size raise without
-  its truncate": the volume checkpoints inside a request only on its timer or a room round, so no
-  fixed workload places one between a truncate's steps, and a file of the 65 nodes a second step
-  needs spans 265 MiB, which each state's listing would hash; concurrent `fsync`s; directory growth
-  past several levels (the slice grows one past its first block); a volume filled until the cleaner
-  runs, which waits on the cleaner: at the small geometry, four files filled in turn in 64-block
-  writes to 1,536 blocks, two of them closed, unlinked and synced, a fifth file's writes answer
-  `enospc` after 448 blocks with the cleaner never due; and Linux images with chains, which come
-  with replay. The seed "the pairs installed last first" does not
-  apply: the volume answers a write past 64 blocks short and the client writes the rest as writes
-  of its own, so a checkpoint between them commits a prefix. The seed "prefree sections freed at the
-  last block's write, before its flush" cannot be planted: the volume adopts a commit, and with it
-  the free set, only after that flush, in the one process that sends every write, so no write
-  follows the last block before its flush is answered; the freed-section workload reaches C1 and C6
-  without a seed, and nothing checks from the journal that its second file's writes land in the
-  freed section. Of the fixed workloads the host runs run the stale-block one alone, not
-  the namespace, freed-section or format cases. The host runs' part
-  (`erx_f2fs_harness_tests:deep/0`) runs only under `ERX_F2FS_DEEP=1` of
-  `test/host/erx_f2fs_harness_test.rb`, not from `make check-oracle`; with one seed of each profile it
-  took 92 s of the host runs' 2 h on an Apple Silicon host under stock OTP's JIT emulator, and it runs
-  four of each. The recount checks `valid_block_count` against the SIT, which the same bookkeeping
-  wrote, and `valid_inode_count` against the tree's inodes; it does not count the blocks each inode
-  reaches, so a block a file reaches that the SIT marks free, or one marked valid that nothing reaches,
-  passes it, and its equality will refuse a Linux image whose `NEW_ADDR` slots the header counts. The
-  harness's journal phases and cut states duplicate the narrower `cuts/3` of
-  `erx_f2fs_volume_tests.erl`, which should become a caller of `erx_f2fs_harness:states/2`, and its
-  request loop repeats the interpreter's client fold; the every-sector family of a phase of two wholly
-  changed blocks is 65,536 states, about 17 minutes. A phase that writes one block twice is
-  refused, not modelled, which no write of the volume makes; the model has no discards and no `fsync`
-  states, which come with their stages.
+  namespace (C15-C17), freed-section and unlinked-room workloads and the format's cut, and the table
+  holds three seeded faults. Missing fixed workloads: large truncates and unlinks of large files with
+  checkpoints between their steps, and each file extended after the restart, with the seed "the size
+  raise without its truncate": the volume checkpoints inside a request only on its timer or a room
+  round, so no fixed workload places one between a truncate's steps, and a file of the 65 nodes a
+  second step needs spans 265 MiB, which each state's listing would hash; concurrent `fsync`s;
+  directory growth past several levels (the slice grows one past its first block); a volume filled
+  until the cleaner runs, with the seed "the cleaner never due": at the small geometry the volume
+  offers about 2,042 blocks, a small part of its 56 MiB, so a fill answers `enospc` long before fewer
+  than need + 6 sections are free, and the unlinked-room workload (four files filled in turn, two
+  unlinked, a fifth of 640 blocks) passes with the cleaner never due; only churn makes it due,
+  overwrites of about twice the offered space as `erx_f2fs_clean_volume_tests:churned/1` writes, some
+  6,000 blocks of writes whose states would take the slice past its 30 s; and Linux images with
+  chains, which come with replay. The seed "the pairs installed last first" does not apply: the volume
+  answers a write past 64 blocks short and the client writes the rest as writes of its own, so a
+  checkpoint between them commits a prefix. The seed "prefree sections freed at the last block's
+  write, before its flush" cannot be planted: the volume adopts a commit, and with it the free set,
+  only after that flush, in the one process that sends every write, so no write follows the last block
+  before its flush is answered; the freed-section workload reaches C1 and C6 without a seed, and
+  nothing checks from the journal that its second file's writes land in the freed section. Of the
+  fixed workloads the host runs run the stale-block one alone, not the namespace, freed-section,
+  unlinked-room or format cases. The host runs' part (`erx_f2fs_harness_tests:deep/0`) runs only under
+  `ERX_F2FS_DEEP=1` of `test/host/erx_f2fs_harness_test.rb`, not from `make check-oracle`; with one
+  seed of each profile it took 92 s of the host runs' 2 h on an Apple Silicon host under stock OTP's
+  JIT emulator, and it runs four of each. The recount checks `valid_block_count` against the SIT,
+  which the same bookkeeping wrote, and `valid_inode_count` against the tree's inodes; it does not
+  count the blocks each inode reaches, so a block a file reaches that the SIT marks free, or one
+  marked valid that nothing reaches, passes it, and its equality will refuse a Linux image whose
+  `NEW_ADDR` slots the header counts. The harness's journal phases and cut states duplicate the
+  narrower `cuts/3` of `erx_f2fs_volume_tests.erl`, which should become a caller of
+  `erx_f2fs_harness:states/2`, and its request loop repeats the interpreter's client fold; the
+  every-sector family of a phase of two wholly changed blocks is 65,536 states, about 17 minutes. A
+  phase that writes one block twice is refused, not modelled, which no write of the volume makes; the
+  model has no discards and no `fsync` states, which come with their stages.
 * [Medium] test, F2FS corpora (`test/erlang/erx_f2fs_corpus_tests.erl`): the corpus test checks
   features and segments per section, not `-a` or `-e cold`. The codec's fuzz target takes its
   superblock and checkpoint seeds from the corpus images, but not yet their NAT, SIT, summary, inode

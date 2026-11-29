@@ -136,6 +136,27 @@ freed_section_workload() ->
      {create, b, [<<"b">>], 8#644},
      {write, b, 0, Pay(0, 600 * ?BLOCK, 2)}].
 
+%% Four files written in turn in 64-block writes, two of them closed,
+%% unlinked and synced, then a fifth file of more blocks than the volume
+%% would have left had the unlinked files stayed: every write of the fifth
+%% file is answered, and every cut state meets the crash rule (C1, C6);
+%% nothing checks from the journal which of its blocks land where the
+%% unlinked files lay. A
+%% backend that keeps its walks' holds keeps the unlinked files as
+%% orphans, and the fifth file's eighth write answers enospc.
+unlinked_files_make_room_after_a_cut_test_() ->
+    {timeout, 600, fun() -> report(unlinked_room, erx_f2fs_harness:run(slice_wide(), unlinked_room_workload())) end}.
+
+unlinked_room_workload() ->
+    Pay = fun erx_f2fs_workload:payload/3,
+    Run = 64 * ?BLOCK,
+    Path = fun(I) -> [<<"f", (integer_to_binary(I))/binary>>] end,
+    [{create, {f, I}, Path(I), 8#644} || I <- lists:seq(1, 4)]
+    ++ [{write, {f, I}, R * Run, Pay(R * Run, Run, I)} || R <- lists:seq(0, 5), I <- lists:seq(1, 4)]
+    ++ lists:append([[{close, {f, I}}, {unlink, Path(I)}] || I <- [2, 4]])
+    ++ [sync, {create, {f, 5}, Path(5), 8#644}]
+    ++ [{write, {f, 5}, R * Run, Pay(R * Run, Run, 5)} || R <- lists:seq(0, 9)].
+
 %% The format over a volume holding a file: every cut leaves the earlier
 %% volume, no valid superblock or the empty volume, as its phase allows.
 a_cut_format_test_() ->

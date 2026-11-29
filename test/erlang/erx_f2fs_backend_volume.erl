@@ -8,7 +8,10 @@ erx_f2fs's callbacks, over a fresh medium erXos formats at the cell's
 geometry, behind erx_blk_window and the volume tests' recording device
 (erx_f2fs_volume_tests). A workload's handle maps to the volume's; one the
 volume never opened answers ebadf, so a backend that refused an open the
-model allowed fails at that reply and not after it. sync is an fsync of
+model allowed fails at that reply and not after it. Every node a request
+walks or makes is forgotten once the request ends, as a 9P client clunks
+the fids it walked, so only a workload's open handles hold its files and
+an unlinked file none holds is freed. sync is an fsync of
 the root, remount an unmount and a fresh mount of what the device holds.
 The committed version is the checkpoint version a mount of the device's
 medium reads, and the durable listing a read-only volume's of it.
@@ -68,31 +71,29 @@ stop(#{volume := Volume, device := Device}) ->
     exit(Device, kill),
     ok.
 
--doc "Volume's tree as a listing comparable to the model's.".
+-doc """
+Volume's tree as a listing comparable to the model's, read by a process of
+its own: the reader's walks and directory opens are that grant's holds,
+which its end releases, so a listing keeps no file of the workload's.
+""".
 -spec listing(pid()) -> erx_f2fs_listing:listing().
 listing(Volume) ->
-    erx_f2fs_model:comparable(erx_f2fs_listing:of_tree(erx_f2fs_volume_tests:volume_reader(Volume, ?WHOLE_FILE))).
+    Read = fun() -> erx_f2fs_listing:of_tree(erx_f2fs_volume_tests:volume_reader(Volume, ?WHOLE_FILE)) end,
+    {Reader, Ref} = spawn_monitor(fun() -> exit({listed, Read()}) end),
+    receive
+        {'DOWN', Ref, process, Reader, {listed, Listing}} -> erx_f2fs_model:comparable(Listing);
+        {'DOWN', Ref, process, Reader, Reason} -> error({listing, Reason})
+    end.
 
 %%% Requests
 
-request({create, H, Path, Mode}, #{volume := Volume, handles := Handles} = Side) ->
-    maybe
-        {ok, Dir, Name} ?= parent(Side, Path),
-        {ok, _Node, _Qid, Handle} ?= erx_f2fs:make(Dir, Name, {file, Mode, ?ERX_P9_O_RDWR bor ?ERX_P9_O_EXCL}, Volume),
-        {ok, Side#{handles := Handles#{H => Handle}}}
-    else
-        Error -> {Error, Side}
-    end;
-request({open, H, Path, Access}, #{volume := Volume, handles := Handles} = Side) ->
+request({create, H, Path, Mode}, #{volume := Volume} = Side) ->
+    What = {file, Mode, ?ERX_P9_O_RDWR bor ?ERX_P9_O_EXCL},
+    opened(H, in_parent(Side, Path, fun(Dir, Name) -> made_in(Volume, Dir, Name, What) end), Side);
+request({open, H, Path, Access}, #{volume := Volume} = Side) ->
     Flags = #{read => 0, write => ?ERX_P9_O_WRONLY, read_write => ?ERX_P9_O_RDWR,
               append => ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND},
-    maybe
-        {ok, Node} ?= walked(Side, Path),
-        {ok, Handle} ?= erx_f2fs:open(Node, maps:get(Access, Flags), Volume),
-        {ok, Side#{handles := Handles#{H => Handle}}}
-    else
-        Error -> {Error, Side}
-    end;
+    opened(H, at(Side, Path, fun(Node) -> erx_f2fs:open(Node, maps:get(Access, Flags), Volume) end), Side);
 request({close, H}, #{volume := Volume, handles := Handles} = Side) ->
     {by_handle(H, Side, fun(Handle) -> erx_f2fs:clunk(Handle, Volume) end),
      Side#{handles := maps:remove(H, Handles)}};
@@ -111,22 +112,18 @@ request({mkdir, Path, Mode}, Side) ->
 request({symlink, Target, Path}, Side) ->
     {made(Side, Path, {symlink, Target}), Side};
 request({link, Existing, Path}, Side) ->
-    case walked(Side, Existing) of
-        {ok, Node} -> {made(Side, Path, {link, Node}), Side};
-        Error -> {Error, Side}
-    end;
+    {at(Side, Existing, fun(Node) -> made(Side, Path, {link, Node}) end), Side};
 request({unlink, Path}, Side) ->
     {unlinked(Side, Path, file), Side};
 request({rmdir, Path}, Side) ->
     {unlinked(Side, Path, directory), Side};
 request({rename, From, To}, #{volume := Volume} = Side) ->
-    maybe
-        {ok, Dir, Name} ?= parent(Side, From),
-        {ok, NewDir, NewName} ?= parent(Side, To),
-        {erx_f2fs:rename(Dir, Name, NewDir, NewName, Volume), Side}
-    else
-        Error -> {Error, Side}
-    end;
+    {in_parent(Side, From,
+               fun(Dir, Name) ->
+                       in_parent(Side, To, fun(NewDir, NewName) ->
+                                                   erx_f2fs:rename(Dir, Name, NewDir, NewName, Volume)
+                                           end)
+               end), Side};
 request(sync, #{volume := Volume} = Side) ->
     {ok, Handle} = erx_f2fs:open(erx_f2fs_volume_tests:root_of(Volume), 0, Volume),
     Reply = erx_f2fs:fsync(Handle, Volume),
@@ -166,40 +163,62 @@ written(Handle, Offset, Bytes, Done, Volume) ->
             Error
     end.
 
-%% The node Path names, walked from the root.
-walked(#{volume := Volume}, Path) ->
-    lists:foldl(fun(Name, {ok, Node}) ->
-                        case erx_f2fs:walk(Node, Name, Volume) of
-                            {ok, Child, _Qid} -> {ok, Child};
-                            {error, _} = Error -> Error
-                        end;
-                   (_Name, Error) ->
-                        Error
-                end, {ok, erx_f2fs_volume_tests:root_of(Volume)}, Path).
+%% Side with workload handle H for the volume's handle an open or a file
+%% make answered, or Side and the request's error.
+opened(H, {ok, Handle}, #{handles := Handles} = Side) -> {ok, Side#{handles := Handles#{H => Handle}}};
+opened(_H, Error, Side) -> {Error, Side}.
 
-%% Path's parent directory node and its last name.
-parent(Side, Path) ->
-    {Dirs, [Name]} = lists:split(length(Path) - 1, Path),
-    case walked(Side, Dirs) of
-        {ok, Dir} -> {ok, Dir, Name};
-        Error -> Error
+%% Fun's answer for the node Path names, walked from the root, or the
+%% walk's error. As a 9P client clunks the fids a request walked once the
+%% request ends, every node the walk reached is forgotten once Fun answers:
+%% a file the workload holds open stays held by its handle's open, and a
+%% file unlinked with no handle left is the volume's to free.
+at(#{volume := Volume}, Path, Fun) ->
+    {Reached, Walked} = reached(erx_f2fs_volume_tests:root_of(Volume), Path, [], Volume),
+    Answer = case Reached of
+                 {ok, Node} -> Fun(Node);
+                 {error, _} = Error -> Error
+             end,
+    lists:foreach(fun(Node) -> ok = erx_f2fs:forget(Node, Volume) end, Walked),
+    Answer.
+
+%% {ok, Node} for the node Names walk to from Dir, or the first walk's
+%% error, and every node the walks reached.
+reached(Dir, [], Walked, _Volume) ->
+    {{ok, Dir}, Walked};
+reached(Dir, [Name | Rest], Walked, Volume) ->
+    case erx_f2fs:walk(Dir, Name, Volume) of
+        {ok, Child, _Qid} -> reached(Child, Rest, [Child | Walked], Volume);
+        {error, _} = Error -> {Error, Walked}
     end.
+
+%% Fun's answer for Path's parent directory node and its last name, the
+%% parent's walk forgotten as at/3's are.
+in_parent(Side, Path, Fun) ->
+    {Dirs, [Name]} = lists:split(length(Path) - 1, Path),
+    at(Side, Dirs, fun(Dir) -> Fun(Dir, Name) end).
 
 setattr(#{volume := Volume} = Side, Path, Changes) ->
-    case walked(Side, Path) of
-        {ok, Node} -> erx_f2fs:setattr({node, Node}, Changes, Volume);
-        Error -> Error
-    end.
+    at(Side, Path, fun(Node) -> erx_f2fs:setattr({node, Node}, Changes, Volume) end).
 
+%% Path made as What, a directory, symlink or link: ok, or its error.
 made(#{volume := Volume} = Side, Path, What) ->
-    maybe
-        {ok, Dir, Name} ?= parent(Side, Path),
-        {ok, _Node, _Qid} ?= erx_f2fs:make(Dir, Name, What, Volume),
-        ok
+    in_parent(Side, Path, fun(Dir, Name) -> made_in(Volume, Dir, Name, What) end).
+
+%% Name made in Dir as What, its node forgotten as a walk's is: ok, or
+%% {ok, Handle} for a file make's handle, which holds the file until its
+%% clunk, or the make's error.
+made_in(Volume, Dir, Name, What) ->
+    case erx_f2fs:make(Dir, Name, What, Volume) of
+        {ok, Node, _Qid} ->
+            ok = erx_f2fs:forget(Node, Volume),
+            ok;
+        {ok, Node, _Qid, Handle} ->
+            ok = erx_f2fs:forget(Node, Volume),
+            {ok, Handle};
+        {error, _} = Error ->
+            Error
     end.
 
 unlinked(#{volume := Volume} = Side, Path, Kind) ->
-    case parent(Side, Path) of
-        {ok, Dir, Name} -> erx_f2fs:unlink(Dir, Name, Kind, Volume);
-        Error -> Error
-    end.
+    in_parent(Side, Path, fun(Dir, Name) -> erx_f2fs:unlink(Dir, Name, Kind, Volume) end).
