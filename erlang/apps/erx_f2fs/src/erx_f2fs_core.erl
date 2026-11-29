@@ -75,6 +75,7 @@ every change since the checkpoint and no summary a commit replaced.
 -export([state/2, allocate/3, set_slot/5, set_node/5, put_node/3, put_dentries/3, logs/1,
          free_sections/1, charge/1, charge_bound/0, room/2, cut_free/3, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
          change/4, max_size/1, hold/4, release/4, release_grant/2, unheld_orphans/1]).
+-export([closed/1, segment/3, held_node/3, value_slot/2, victim/1, put_victim/2]).
 -export_type([nat/0, node_ref/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, state/0, node_value/0,
               epoch/0, change/0, setattr_changes/0]).
 
@@ -121,10 +122,11 @@ every change since the checkpoint and no summary a commit replaced.
 %% is the ordset of the files whose data, size or entries the step under
 %% way, a write/6 or a change/4, has altered, which put_node/3 and
 %% put_dentries/3 add to as they make a block dirty; a state between steps
-%% holds none.
+%% holds none. victim is the victim in progress, the section erx_f2fs_clean
+%% is emptying, or none (docs/design-f2fs.md, "The cleaner").
 -record(state, {volume, logs, free, summaries, sit_dirty, nodes, dentries, counts, orphans,
                 allocated, nid_cursor = 0, pool = gb_sets:new(), pending = gb_sets:new(),
-                freed = #{}, holds = #{}, altered = []}).
+                freed = #{}, holds = #{}, altered = [], victim = none}).
 
 -doc """
 A node as a caller holds it (docs/design-f2fs.md, "The interface"): an
@@ -165,7 +167,7 @@ the block's index times 214 plus the slot, or its inline slot ([F 59]).
                    {data, block_addr | owner} | {file, inline | size | type} | {dir, dot} |
                    {space, no_free_section | full} | {mode, read_only} |
                    {sit, valid_bit | summary} | {file, unmapped} | {dir, entry} |
-                   {refused, enospc | emlink | enametoolong} | {orphan, links} |
+                   {refused, enospc | emlink | enametoolong} | {orphan, links} | {node, offset} |
                    erx_f2fs_codec:failure().
 -type blocks() :: #{non_neg_integer() => binary()}.
 -type result(Value) :: {ok, Value} | {need, [non_neg_integer()]} | {error, failure()}.
@@ -887,6 +889,114 @@ logs(#state{logs = Logs}) -> [maps:get(Type, Logs) || Type <- lists:seq(0, ?ERX_
 -spec free_sections(state()) -> [non_neg_integer()].
 free_sections(#state{free = Free}) -> Free.
 
+%%% What the cleaner reads (docs/design-f2fs.md, "The cleaner")
+
+-doc """
+The closed sections, neither free nor any log's, in order, each
+{Section, Valid}, Valid the valid blocks of its segments.
+""".
+-spec closed(state()) -> [{non_neg_integer(), non_neg_integer()}].
+closed(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec := S}, sit := Sit},
+              free = Free} = State) ->
+    Open = maps:from_keys(Free ++ [(A - Main) div ?BLOCKS_PER_SEG div S || A <- logs(State)], open),
+    [{Sec, lists:sum([maps:get(valid_blocks, element(Segno + 1, Sit))
+                      || Segno <- lists:seq(Sec * S, Sec * S + S - 1)])}
+     || Sec <- lists:seq(0, tuple_size(Sit) div S - 1), not is_map_key(Sec, Open)].
+
+-doc """
+Main segment Segno's type and its valid blocks, in order, each {Address,
+Summary}: the summary entry State holds for the segment, else its SSA
+block's ([F 45]), read only when the segment holds a valid block.
+""".
+-spec segment(state(), non_neg_integer(), blocks()) ->
+          result({0..5, [{non_neg_integer(), erx_f2fs_codec:summary()}]}).
+segment(#state{volume = #{superblock := #{main_blkaddr := Main} = Super, sit := Sit},
+               summaries = Held}, Segno, Blocks) ->
+    run(fun() ->
+                #{type := Type, valid_map := Map} = element(Segno + 1, Sit),
+                case [I || {I, 1} <- lists:enumerate(0, [B || <<B:1>> <= Map])] of
+                    [] ->
+                        {Type, []};
+                    Valid ->
+                        #{Segno := Entries} = segment_summaries(Super, Held, [Segno], Blocks),
+                        {Type, [{Main + Segno * ?BLOCKS_PER_SEG + I, element(I + 1, Entries)} || I <- Valid]}
+                end
+        end).
+
+-doc """
+Node Nid as State holds it: free when its NAT entry places no node, else
+the address the entry places it at, whether it is dirty, and its value,
+the dirty one or its block's, read through the one lookup and decoded as
+the kind of node its footer's offset names in its file's tree ([F 53]).
+""".
+-spec held_node(state(), non_neg_integer(), blocks()) ->
+          result(free | #{address := non_neg_integer(), dirty := boolean(), value := node_value()}).
+held_node(#state{nodes = Nodes, volume = #{superblock := Super}} = State, Nid, Blocks) ->
+    run(fun() ->
+                #{block_addr := Address, ino := Ino} = nat_entry(State, Nid, Blocks),
+                case Nodes of
+                    #{Nid := Value} ->
+                        #{address => Address, dirty => true, value => Value};
+                    #{} when Address =:= ?ERX_F2FS_NULL_ADDR ->
+                        free;
+                    #{} ->
+                        Block = node_block(view(State), Nid, Ino, Blocks),
+                        #{address => Address, dirty => false, value => medium_node(Super, Nid, Ino, Block)}
+                end
+        end).
+
+-doc """
+The address slot Index of a node's value holds, an inode's address array
+or a direct node's, the slots set_slot/5 sets; none for any other slot.
+""".
+-spec value_slot(node_value(), non_neg_integer()) -> non_neg_integer() | none.
+value_slot({inode, #{addresses := Addresses}}, Index) when Index < length(Addresses) ->
+    lists:nth(Index + 1, Addresses);
+value_slot({direct, Addresses, _Footer}, Index) when Index < length(Addresses) ->
+    lists:nth(Index + 1, Addresses);
+value_slot(_Value, _Index) ->
+    none.
+
+%% A node's value from its block, of the kind its footer's offset names;
+%% an inode only at its own nid, so no other nid is read as one.
+medium_node(Super, Nid, Ino, Block) ->
+    #{flag := Flag} = Footer = ok(erx_f2fs_codec:node_footer(Block)),
+    Offset = Flag bsr ?ERX_F2FS_NODE_MARK_BITS,
+    case offset_kind(Offset) of
+        inode when Nid =:= Ino -> {inode, ok(erx_f2fs_codec:inode(Super, Nid, Block))};
+        inode -> fail({node, offset});
+        direct -> {direct, ok(erx_f2fs_codec:direct_node(Nid, Ino, Offset, Block)), Footer};
+        indirect -> {indirect, ok(erx_f2fs_codec:indirect_node(Nid, Ino, Offset, Block)), Footer};
+        none -> fail({node, offset})
+    end.
+
+%% The kind of node at node offset Offset of a file's tree ([F 53]): the
+%% inode at 0, then each tree in turn, as place/1 numbers them, a direct
+%% node a tree of depth 1 and a deeper tree's first node an indirect one,
+%% its children's trees after it; none past the double indirect tree.
+offset_kind(0) -> inode;
+offset_kind(Offset) -> offset_kind(Offset, ?TREE_DEPTHS, 1).
+
+offset_kind(_Offset, [], _First) ->
+    none;
+offset_kind(Offset, [Depth | Depths], First) ->
+    case tree_nodes(Depth) of
+        Nodes when Offset < First + Nodes -> in_tree(Offset - First, Depth);
+        Nodes -> offset_kind(Offset, Depths, First + Nodes)
+    end.
+
+in_tree(0, 1) -> direct;
+in_tree(0, _Depth) -> indirect;
+in_tree(At, Depth) -> in_tree((At - 1) rem tree_nodes(Depth - 1), Depth - 1).
+
+-doc "The victim in progress, the section the cleaner is emptying, or none.".
+-spec victim(state()) -> non_neg_integer() | none.
+victim(#state{victim = Victim}) -> Victim.
+
+-doc "State with Section the victim in progress.".
+-spec put_victim(state(), non_neg_integer()) -> state().
+put_victim(State, Section) -> State#state{victim = Section}.
+
 -doc """
 The epoch's charge (docs/design-f2fs.md, "The room rule"): the blocks the
 next checkpoint writes into the logs, its dirty nodes and dentry blocks.
@@ -1268,10 +1378,13 @@ cleared, the summaries the six logs' alone, and the free set every
 section with no live block that no log holds, so the sections the epoch
 emptied join it here and nowhere else, as the pending nids the scan has
 passed join the free nid pool; those it has not it finds free itself.
+The victim in progress ends when its section joins the free set, so no
+victim outlives its section's freeing.
 """.
 -spec committed(state(), erx_f2fs_codec:checkpoint(), non_neg_integer()) -> state().
 committed(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec := S}, sit := Sit} = Volume,
-                 summaries = Summaries, nid_cursor = Cursor, pool = Pool, pending = Pending} = State,
+                 summaries = Summaries, nid_cursor = Cursor, pool = Pool, pending = Pending,
+                 victim = Victim} = State,
           Header, Pack) ->
     LogSegments = [(A - Main) div ?BLOCKS_PER_SEG || A <- logs(State)],
     LogSections = [Segno div S || Segno <- LogSegments],
@@ -1281,7 +1394,11 @@ committed(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec :
                 free = Free, summaries = maps:with(LogSegments, Summaries),
                 sit_dirty = [], nodes = #{}, dentries = #{}, allocated = 0,
                 pool = gb_sets:union(Pool, gb_sets:filter(fun(Nid) -> Nid < Cursor end, Pending)),
-                pending = gb_sets:new()}.
+                pending = gb_sets:new(),
+                victim = case lists:member(Victim, Free) of
+                             true -> none;
+                             false -> Victim
+                         end}.
 
 %%% The namespace
 

@@ -955,6 +955,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   FreeBSD does (`mmc.c:1876-1882`, `mmcreg.h:362-363` at `release/15.1.0`), and discards with TRIM only
   on a device with GB_CL_EN that matches no row of FreeBSD's TRIM exclusions (`mmc.c:115-130`), after its
   board probe shows sectors outside a discarded range unchanged ([design-storage.md](design-storage.md)).
+* [Medium] storage, F2FS cleaner (`erx_f2fs_clean`, `erx_f2fs_core:held_node/3`): a valid xattr node
+  block in a victim fails every cleaning step with `{node, offset}`, since the node values carry no
+  xattr node to dirty and write afresh, so a Linux-written volume whose victim holds one stops
+  cleaning and answers `enospc` with space left to reclaim
+  ([design-f2fs.md](design-f2fs.md#the-cleaner)). A failed cleaning step is not yet recorded, so
+  the volume would choose the same victim again at each request; what erx_f2fs_volume does with it
+  belongs to its wiring of the cleaner. The cleaner's reads of a hostile image (a summary nid past
+  the NAT, a NAT entry in a data segment, an inode footer at another nid, an offset past the
+  double indirect tree) have no case of their own beyond the shifted summary.
 * [High] storage, F2FS's read-write volume beyond its first operations: erx_f2fs_volume mounts
   read-write, writes the mount checkpoint, checkpoints at each fsync, at unmount and every 30 s while anything is dirty, writes anywhere
   in a file, truncates and raises sizes, keeps holds and orphans, and creates regular files and

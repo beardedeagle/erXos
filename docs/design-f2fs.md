@@ -1701,7 +1701,11 @@ two) is cleaned as erXos's own are.
   `set_slot`, which dirties its dnode; each live node block is marked
   dirty, so the next checkpoint writes it afresh, as Linux's cleaner
   re-dirties nodes ([R 81]). The victim, emptied, becomes prefree, and
-  free at the next checkpoint's commit ([R 82]).
+  free at the next checkpoint's commit ([R 82]). A valid block that is
+  neither live nor a dirty node's waiting for that commit is one no node
+  holds, which only a damaged volume has: a victim left with nothing
+  else fails the step with a diagnostic, rather than being chosen again
+  without end.
 * **Freeing**: when cleaning has emptied sections that are still
   prefree, it asks for a checkpoint.
 

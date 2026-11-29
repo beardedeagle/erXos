@@ -14,7 +14,7 @@
 {application, erx_f2fs,
  [{description, "erXos F2FS"},
   {vsn, "1"},
-  {modules, [erx_f2fs, erx_f2fs_codec, erx_f2fs_core, erx_f2fs_format, erx_f2fs_mount,
+  {modules, [erx_f2fs, erx_f2fs_clean, erx_f2fs_codec, erx_f2fs_core, erx_f2fs_format, erx_f2fs_mount,
              erx_f2fs_plan, erx_f2fs_request, erx_f2fs_volume]},
   {registered, []},
   {applications, [kernel, stdlib, erx, erx_files, erx_blk]},
