@@ -171,10 +171,11 @@ ep0_is_reset_before_its_halted_request_is_answered_test() ->
 %% the request meets a transaction error, EP0's reset clears the translator's buffer on
 %% the hub's EP0, whose own reset follows the clear's transaction error, and the clear
 %% fails. The controller goes on: the bus is told first that the translator of the hub,
-%% named by its reference, failed; EP0 is left halted, the request waiting on it answered
-%% halted and the one that halted the clear's failure. EP0 then refuses posts and resets
-%% as halted, and only the device's detach takes it out, tearing its slot down.
-a_failed_translator_clear_halts_ep0_and_names_the_hub_test() ->
+%% named by its reference, failed; EP0 is left uncleared, the request waiting on it
+%% answered uncleared and the one that halted the clear's failure. EP0 then refuses posts
+%% and resets as uncleared, and only the device's detach takes it out, tearing its slot
+%% down.
+a_failed_translator_clear_leaves_ep0_uncleared_and_names_the_hub_test() ->
     {S0, _} = addressed(hd(devices())),
     {S1, [{transfer, ?DEV_EP0, T1, _}]} = step({post, first, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S0),
     {S2, []} = step({post, second, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S1),
@@ -184,15 +185,17 @@ a_failed_translator_clear_halts_ep0_and_names_the_hub_test() ->
     {S6, [{command, T5, {set_tr_dequeue, ?HUB, 1}}]} = step({complete, T4, ?SUCCESS, none}, S5),
     {S7, Failed} = step({complete, T5, ?SUCCESS, none}, S6),
     ?assertEqual([{bus, {tt_clear_failed, ?HUB_REF, {controller, transaction_error}}},
-                  {reply, second, {error, halted}},
+                  {reply, second, {error, uncleared}},
                   {reply, first, {error, {tt_clear, {controller, transaction_error}}}}], Failed),
-    ?assertEqual([{reply, third, {error, halted}}],
+    ?assertEqual([{reply, third, {error, uncleared}}],
                  element(2, step({post, third, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S7))),
-    ?assertEqual([{reply, again, {error, halted}}], element(2, step({reset_pipe, again, ?DEV_EP0, stopped}, S7))),
+    ?assertEqual([{reply, again, {error, uncleared}}], element(2, step({reset_pipe, again, ?DEV_EP0, stopped}, S7))),
     ?assertMatch({_, [{command, _, {disable_slot, ?DEV}}]}, step({bus, {detach, ?DEV_REF}}, S7)).
 
-%% A bulk pipe's reset whose translator clear fails halts the pipe, tells the bus that
-%% the hub's translator failed before it answers the reset's caller the clear's failure.
+%% A bulk pipe's reset whose translator clear fails leaves the pipe uncleared, tells the
+%% bus that the hub's translator failed before it answers the reset's caller the clear's
+%% failure, and then refuses the pipe's posts and resets, so nothing reaches the
+%% translator's uncleared buffer before the hub's detach takes the device out.
 a_failed_translator_clear_in_a_bulk_reset_names_the_hub_test() ->
     {S0, _} = addressed(hd(devices())),
     {S1, [{command, T1, {reset_endpoint, ?DEV, 5}}]} = step({reset_pipe, me, ?BULK, halted}, S0),
@@ -201,7 +204,9 @@ a_failed_translator_clear_in_a_bulk_reset_names_the_hub_test() ->
     {S4, [{command, T4, {set_tr_dequeue, ?HUB, 1}}]} = step({complete, T3, ?SUCCESS, none}, S3),
     {S5, Failed} = step({complete, T4, ?SUCCESS, none}, S4),
     ?assertEqual([{bus, {tt_clear_failed, ?HUB_REF, stall}}, {reply, me, {error, {tt_clear, stall}}}], Failed),
-    ?assertEqual([{reply, you, {error, halted}}], element(2, step({post, you, ?BULK, {normal, {in, 64}}}, S5))).
+    ?assertEqual([{reply, you, {error, uncleared}}], element(2, step({post, you, ?BULK, {normal, {in, 64}}}, S5))),
+    ?assertEqual([{reply, again, {error, uncleared}}], element(2, step({reset_pipe, again, ?BULK, stopped}, S5))),
+    ?assertMatch({_, [{command, _, {disable_slot, ?DEV}}]}, step({bus, {detach, ?DEV_REF}}, S5)).
 
 %% A bulk pipe's reset whose CLEAR_FEATURE(ENDPOINT_HALT) waits on EP0 behind another
 %% function's request keeps its place when that request stalls, and the bulk reset
@@ -680,7 +685,7 @@ trace(M, Seen, Events) ->
 %% The state Event leads to from M; or `ended`, when a command of EP0's reset fails
 %% with the TRB error the model gave it, which fails the controller, as the design has
 %% it, whose restart is the rest of that world. Any other failure of EP0's reset ending
-%% the controller is a fault: a failed translator clear halts EP0 instead, and a step
+%% the controller is a fault: a failed translator clear leaves EP0 uncleared instead, and a step
 %% refused by the core itself, `halted`, `resetting` or `gone`, cannot come, since a
 %% request to an EP0 in its own reset waits.
 follow(Event, M) ->
@@ -893,7 +898,7 @@ act({command, Tag, Command}, {M, Followups}) ->
     {accept_command(Command, M#{command := {Tag, Command}}), Followups};
 act({transfer, Pipe, Tag, Transfer}, {M = #{posted := Posted}, Followups}) ->
     Ep0Busy = element(2, Pipe) =:= 1 andalso [T || T := {P, _} <- Posted, P =:= Pipe] =/= [],
-    Pipe =:= ?DEV_EP0 andalso uncleared(M) andalso throw({posted_through_an_uncleared_translator, Transfer}),
+    uncleared(Pipe, M) andalso throw({posted_through_an_uncleared_translator, Pipe, Transfer}),
     case queue(Pipe, M) of
         _ when Ep0Busy -> throw({two_requests_on, Pipe});
         open -> {posted(Tag, Pipe, purpose(Pipe, Transfer, M), M), Followups};
@@ -925,8 +930,9 @@ told(Answer = {error, {tt_clear, _}}, M = #{told := Told}) ->
 told(_Answer, M) ->
     M.
 
-%% Whether a clear of EP0's translator buffer failed, which leaves EP0 halted for good.
-uncleared(#{failed_clears := Failed}) -> lists:member({tt_cleared, ?DEV_EP0}, Failed).
+%% Whether a clear of Pipe's translator buffer failed, which leaves the pipe uncleared
+%% until its device detaches.
+uncleared(Pipe, #{failed_clears := Failed}) -> lists:member({tt_cleared, Pipe}, Failed).
 
 %% A transfer posted, for Purpose; the failed address's translator clear is awaited.
 posted(Tag, Pipe, address_tt_clear, M = #{posted := Posted}) ->
@@ -1008,22 +1014,23 @@ endpoint_dci(EpAddress) -> 2 * (EpAddress band 16#f) + (EpAddress bsr 7).
 %% A reset answered ok left the queue open; a bulk pipe's reset reset both toggles; and
 %% one that met a halt cleared the translator's buffer for an endpoint behind one. An
 %% aborted request is answered timeout only with its EP0 open again, the translator's
-%% buffer cleared when the abort met a halt. EP0 refuses a post as halted only once a
-%% clear of its translator's buffer has failed, and a reset of it then too; it never
-%% refuses one as resetting: its requests wait through its own reset.
+%% buffer cleared when the abort met a halt. A pipe refuses a post or a reset as
+%% uncleared only once a clear of its translator's buffer has failed, and a bulk pipe's
+%% reset fails uncleared too when its CLEAR_FEATURE(ENDPOINT_HALT) meets an EP0 so left;
+%% EP0 never refuses one as halted or resetting: its requests wait through its own reset.
 answered({reset, Pipe}, ok, M = #{done := Done}) ->
     Needed = [host_toggle || Pipe =:= ?BULK] ++ [device_toggle || Pipe =:= ?BULK] ++ tt_needed(Pipe, M),
     settled(Pipe, Needed, maps:get(Pipe, Done), M#{done := maps:remove(Pipe, Done)});
-answered({reset, ?DEV_EP0}, {error, halted}, M = #{done := Done}) ->
-    uncleared(M) orelse throw({ep0_reset_refused_halted, ?DEV_EP0}),
-    M#{done := maps:remove(?DEV_EP0, Done)};
+answered({reset, Pipe}, {error, uncleared}, M = #{done := Done}) ->
+    uncleared(Pipe, M) orelse uncleared(?DEV_EP0, M) orelse throw({reset_refused_uncleared, Pipe}),
+    M#{done := maps:remove(Pipe, Done)};
 answered({reset, Pipe}, _Failed, M = #{done := Done}) ->
     M#{done := maps:remove(Pipe, Done)};
 answered({post, Pipe}, {error, timeout}, M = #{aborts := Aborts}) ->
     #{Pipe := Facts} = Aborts,
     settled(Pipe, tt_needed(Pipe, Facts, M), Facts, M);
-answered({post, ?DEV_EP0}, {error, halted}, M) ->
-    uncleared(M) orelse throw({ep0_refused_a_post, ?DEV_EP0, halted}),
+answered({post, Pipe}, {error, uncleared}, M) ->
+    uncleared(Pipe, M) orelse throw({post_refused_uncleared, Pipe}),
     M;
 answered({post, Pipe = {_Slot, 1}}, {error, Refused}, _M) when Refused =:= halted; Refused =:= resetting ->
     throw({ep0_refused_a_post, Pipe, Refused});
@@ -1042,19 +1049,19 @@ settled(Pipe, Needed, Facts, M) ->
         Wrong -> throw({settled_wrongly, Pipe, Wrong})
     end.
 
-%% From M, with every later answer a success, every caller is answered, and a detached
-%% device's slot disabled, within 100 events. A transfer still posted on a ring that
+%% From M, with every later answer a success, every caller is answered, every failed
+%% clear reported to the bus, and a detached device's slot disabled, within 100 events. A transfer still posted on a ring that
 %% does not run, a caller's or a reset's request, waits for the pipe's next reset, which
 %% a caller's failure brings in the system (the bus detaches a device whose control pipe
 %% fails), so the drain resets each pipe of a device still attached that holds one, or
 %% holds a caller's post, and has no caller's reset outstanding.
 pipe_drained(M) -> drained(M, 100).
 
-drained(#{callers := Callers, detached := Detached, disabled := Disabled}, _Budget)
+drained(#{callers := Callers, detached := Detached, disabled := Disabled, untold := 0}, _Budget)
   when map_size(Callers) =:= 0, Disabled orelse not Detached ->
     [];
 drained(M, 0) ->
-    [{never_drained, maps:keys(maps:get(callers, M)), maps:get(disabled, M)}];
+    [{never_drained, maps:keys(maps:get(callers, M)), maps:get(disabled, M), maps:get(untold, M)}];
 drained(M = #{callers := Callers, posted := Posted, queues := Queues, detached := Detached}, Budget) ->
     Successes = successes(pipe_events(M)),
     Holding = [P || {post, P} <- maps:keys(Callers)]
@@ -1062,7 +1069,7 @@ drained(M = #{callers := Callers, posted := Posted, queues := Queues, detached :
     Resets = [{caller_reset, P} || P <- lists:usort(Holding), not is_map_key({reset, P}, Callers),
                                    not (Detached andalso element(1, P) =:= ?DEV)],
     case Successes ++ Resets of
-        [] -> [{never_drained, maps:keys(Callers)}];
+        [] -> [{never_drained, maps:keys(Callers), maps:get(untold, M)}];
         [Event | _] ->
             case follow(Event, M) of
                 {ok, Next} -> drained(Next, Budget - 1);
@@ -1139,14 +1146,15 @@ check_address_answer(Answer, #{failed := true, disabled := true, device := #{tt 
 check_address_answer(Answer, M) ->
     throw({address_answered_early, Answer, maps:with([failed, disabled, tt_clear], M)}).
 
-%% From M, with every later answer a success, the Address Device sent is answered and a
-%% detached or failed device's slot disabled, within 60 events.
+%% From M, with every later answer a success, the Address Device sent is answered, a
+%% failed clear reported to the bus, and a detached or failed device's slot disabled,
+%% within 60 events.
 address_drained(M) ->
-    settles(M, 60, fun address_events/1, [slot_answer, address_answer, disabled],
+    settles(M, 60, fun address_events/1, [slot_answer, address_answer, disabled, untold],
             fun(#{slot_answer := SlotAnswer, address_sent := Sent, address_answer := AddressAnswer,
-                  detached := Detached, failed := Failed, disabled := Disabled}) ->
+                  detached := Detached, failed := Failed, disabled := Disabled, untold := Untold}) ->
                     SlotAnswer =/= none andalso (not Sent orelse AddressAnswer =/= none)
-                        andalso (Disabled orelse not (Detached orelse Failed))
+                        andalso (Disabled orelse not (Detached orelse Failed)) andalso Untold =:= 0
             end).
 
 %% The failures met following, from M, the first success Events allows at each state

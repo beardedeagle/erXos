@@ -65,9 +65,8 @@ the slot down; then, when its code is a USB Transaction Error and the
 device sits behind a translator, it sends CLEAR_TT_BUFFER for address 0's
 default control endpoint to the translator's hub (4.6.5, pp. 114-115),
 and only then answers `{error, {address, Code}}`, or, when the clear
-fails or passes its deadline, tells the bus process
-`{tt_clear_failed, Hub, Reason}` and then answers `{error, {tt_clear,
-Reason}}`. An Address Device
+fails or passes its deadline, `{error, {tt_clear, Reason}}`, after the
+report every failed clear sends (reset_pipe, below). An Address Device
 whose device detached while it was posted is answered when it completes:
 with its address on success, the teardown following; after the cleanup
 on failure.
@@ -197,8 +196,10 @@ a slot not enabled error, which an enabled slot cannot get (4.6.9, p.
 140), fails the controller.
 
 **Pipes** are in one of the design's states: `open`, which accepts posts;
-`halted`, which answers them `{error, halted}`; `{resetting, Reset}`,
-which answers them `{error, resetting}`; `{draining, Activity}`, which
+`halted`, which answers them `{error, halted}`; `uncleared`, a pipe
+whose translator's buffer a failed clear left uncleared, which answers
+them `{error, uncleared}`; `{resetting, Reset}`, which answers them
+`{error, resetting}`; `{draining, Activity}`, which
 answers them `{error, gone}` until its slot is freed. set_pipe/3 is the one
 writer of a pipe's state, so a pipe that stops taking posts answers its
 waiting requests as it would a post, and one that returns to `open` posts
@@ -208,10 +209,9 @@ request on EP0 is answered for. A transfer that completes with a code that
 halts the endpoint (every code but success, short packet and the stop
 codes) halts its pipe, but EP0 is reset as `reset_pipe` would reset it before
 the core answers the request that halted it. A reset of EP0 whose
-command fails fails the controller; one whose CLEAR_TT_BUFFER fails
-leaves EP0 `halted`, which refuses posts and resets `{error, halted}`
-until the device detaches, since its translator's buffer was never
-cleared.
+command fails fails the controller. A reset of any pipe whose
+CLEAR_TT_BUFFER fails leaves it `uncleared`, which refuses posts and
+resets `{error, uncleared}` until the device detaches.
 
 **reset_pipe** first asks the NIF for the queue's state, `idle`, `busy`,
 `stopped` or `halted`, and chooses its steps from the answer by plan/3,
@@ -233,11 +233,14 @@ Endpoint still waits to be posted plans the reset again as halted, since
 the NIF accepts only Reset Endpoint on a halted queue. The last step's
 success opens the pipe and answers `ok`; a failed step halts it and
 answers the step's error, but EP0's fails the controller. A
-CLEAR_TT_BUFFER names the translator's hub by its reference, resolved to
-the hub's EP0 when it is posted; one that fails halts the pipe, EP0's
-too, tells the bus process `{tt_clear_failed, Hub, Reason}` and only then
-answers the waiting requests and the reset's requester, `{error,
-{tt_clear, Reason}}`, the bus core's rule detaching that hub.
+CLEAR_TT_BUFFER, a reset's or a failed address's, names the
+translator's hub by its reference, resolved to the hub's EP0 when it is
+posted, and its requester is `{tt_clear, Hub, Then}`, whose one answer
+clause tells the bus process `{tt_clear_failed, Hub, Reason}` on any
+failure, the bus core's rule detaching that hub, and only then answers
+Then `{error, {tt_clear, Reason}}`. A reset so answered leaves its pipe
+`uncleared` and answers the waiting requests `{error, uncleared}` and
+its requester the clear's failure.
 """.
 
 -export([new/0, step/3, next_deadline/1, capabilities/1]).
@@ -368,14 +371,15 @@ deadline; running, with the time USBSTS is next read.
 -doc """
 Who an answer goes to: the bus process for one of its requests; a function
 process for one of its requests; the reset of a pipe whose step it is; the
-failed Address Device a translator's clear follows, with the hub's
-reference and the command's answer; or no
-one, for a request its abort answers.
+translator's clear, with the hub's reference and who its answer goes
+to; the failed Address Device a translator's clear follows, with the
+command's answer; or no one, for a request its abort answers.
 """.
 -type requester() :: {bus, erx_usb_bus_link:request()}
                    | {pipe, From :: pid(), erx_usb_pipe:request()}
                    | {step, pipe(), ref()}
-                   | {tt_clear, Hub :: ref(), requester(), Failed :: {error, term()}}
+                   | {tt_clear, Hub :: ref(), Then :: requester()}
+                   | {failed_address, requester(), Failed :: {error, term()}}
                    | aborted.
 
 -type step() :: stop_endpoint | reset_endpoint | set_tr_dequeue | drop_add | clear_tt | clear_halt.
@@ -394,7 +398,7 @@ A pipe's state. A draining pipe's Activity is `running` while its queue may
 still run a transfer posted on it, so its teardown stops it, and `quiet`
 once the queue is halted, stopped or was idle at the detach.
 """.
--type pipe_state() :: open | halted | {resetting, reset()} | {draining, running | quiet}.
+-type pipe_state() :: open | halted | uncleared | {resetting, reset()} | {draining, running | quiet}.
 -type pipe_record() :: #{endpoint := #{address := byte(), type := control | bulk | interrupt, atom() => term()},
                          state := pipe_state(),
                          waiting := [{requester(), transfer()}]}.
@@ -1122,8 +1126,9 @@ asked_by(Requester) -> Requester.
 %% Whether a pipe's queue may still run a posted transfer, from the pipe's
 %% state: an open queue with a transfer posted does, as does a reset's queue
 %% whose Stop Endpoint waits to be posted; a halted pipe's queue is halted or
-%% stopped, a stop in flight leaves its queue stopped or halted, and a
-%% reset's later steps run on a queue that is halted, stopped or idle.
+%% stopped, an uncleared pipe's stopped by its Reset Endpoint, a stop in
+%% flight leaves its queue stopped or halted, and a reset's later steps run
+%% on a queue that is halted, stopped or idle.
 activity(Pipe, open, Acc) -> running_if_posted(Pipe, Acc);
 activity(Pipe, {resetting, #{steps := {asking, open}}}, Acc) -> running_if_posted(Pipe, Acc);
 activity(Pipe, {resetting, #{steps := [stop_endpoint | _]}}, Acc) ->
@@ -1165,7 +1170,7 @@ then({answer_address, Requester, Failed, Tt}, Acc) ->
     case {Failed, Tt} of
         {TransactionError, #{}} ->
             {Hub, Request} = tt_clear(#{address => 0, type => control}, 0, Tt),
-            post_through(Hub, 0, {tt_clear, Hub, Requester, Failed}, Request, Acc);
+            post_through(Hub, 0, {tt_clear, Hub, {failed_address, Requester, Failed}}, Request, Acc);
         _ ->
             answer(Requester, Failed, Acc)
     end.
@@ -1285,6 +1290,7 @@ set_pipe(Pipe, PipeState, {S = #{pipes := Pipes}, A}) ->
     end.
 
 refusal(halted) -> halted;
+refusal(uncleared) -> uncleared;
 refusal({resetting, _}) -> resetting;
 refusal({draining, _}) -> gone.
 
@@ -1293,17 +1299,17 @@ refusal({draining, _}) -> gone.
 %% A reset of a pipe, the bus process's for a function that ended or a
 %% function's own (erx_usb_pipe:reset_pipe/1): the pipe resets at
 %% once, asking the NIF for its queue's state, or answers that it is already
-%% resetting or gone. A halted EP0 was left so by a failed translator clear,
-%% its buffer uncleared, so it is never reset and opened again: only its
-%% device's detach takes it out of `halted`.
+%% resetting, uncleared or gone. An uncleared pipe is never reset and opened
+%% again, since a post through it could meet the old split transaction left in
+%% its translator's buffer: only its device's detach takes it out.
 ask_reset(Ref, EpAddress, Requester, Acc = {S = #{pipes := Pipes}, _}) ->
     case lookup(Ref, EpAddress, S) of
         {ok, Pipe} ->
             case Pipes of
                 #{Pipe := #{state := {resetting, _}}} ->
                     answer(Requester, {error, resetting}, Acc);
-                #{Pipe := #{state := halted, endpoint := #{type := control}}} ->
-                    answer(Requester, {error, halted}, Acc);
+                #{Pipe := #{state := uncleared}} ->
+                    answer(Requester, {error, uncleared}, Acc);
                 #{Pipe := #{state := Was}} ->
                     emit({queue_state, Pipe},
                          set_pipe(Pipe, {resetting, #{requester => Requester, steps => {asking, Was}}}, Acc))
@@ -1362,7 +1368,7 @@ advance(Pipe = {Slot, _}, Acc = {S = #{pipes := Pipes, slots := Slots, commands 
         [clear_tt | _] ->
             #{Slot := #{device := #{address := Address, tt := Tt}}} = Slots,
             {Hub, Request} = tt_clear(Endpoint, Address, Tt),
-            post_through(Hub, 0, {step, Pipe, Ref}, Request, Acc);
+            post_through(Hub, 0, {tt_clear, Hub, {step, Pipe, Ref}}, Request, Acc);
         [clear_halt | _] ->
             post({Slot, ?EP0}, {step, Pipe, Ref}, endpoint_clear(Endpoint), Acc);
         [_Command | _] ->
@@ -1375,7 +1381,7 @@ advance(Pipe = {Slot, _}, Acc = {S = #{pipes := Pipes, slots := Slots, commands 
 %% The answer to a reset's first step. A Stop Endpoint's success plans the
 %% reset again as stopped, and its context state error, the endpoint having
 %% halted meanwhile, as halted; any other success runs the next step, and a
-%% failure ends the reset, a translator clear's as `tt_clear`. An answer for
+%% failure ends the reset, a translator clear's leaving the pipe uncleared. An answer for
 %% a pipe no longer resetting is stale and changes nothing, so removing a
 %% pipe leaves no step to purge.
 step_answered(Pipe, Answer, Acc = {#{pipes := Pipes}, _}) ->
@@ -1384,8 +1390,8 @@ step_answered(Pipe, Answer, Acc = {#{pipes := Pipes}, _}) ->
             replan(Pipe, Reset, stopped, Acc);
         {#{Pipe := #{state := {resetting, Reset = #{steps := [stop_endpoint | _]}}}}, {error, context_state_error}} ->
             replan(Pipe, Reset, halted, Acc);
-        {#{Pipe := #{state := {resetting, #{steps := [clear_tt | _]}}}}, {error, Reason}} ->
-            translator_failed(Pipe, Reason, Acc);
+        {#{Pipe := #{state := {resetting, #{steps := [clear_tt | _]}}}}, Failed = {error, _}} ->
+            translator_failed(Pipe, Failed, Acc);
         {#{Pipe := #{state := {resetting, #{steps := [_ | _]}}}}, {error, Reason}} ->
             finish(Pipe, {error, Reason}, Acc);
         {#{Pipe := #{state := {resetting, Reset = #{steps := [_Done | Rest]}}}}, _Success} ->
@@ -1408,18 +1414,14 @@ finish(Pipe, Outcome, Acc = {#{pipes := Pipes}, _}) ->
         {_, _, ok} -> answer(Requester, ok, set_pipe(Pipe, open, Acc))
     end.
 
-%% Ends a reset whose CLEAR_TT_BUFFER failed for Reason, a fault of the
-%% translator's hub rather than of the controller: the pipe is halted,
-%% EP0 too, its buffer in the translator never cleared, so only its
-%% device's detach takes it out (ask_reset/4); the bus is told the hub's
-%% translator failed, naming the hub by its reference, before any
-%% requester hears of it; then the requests waiting on EP0 are answered
-%% halted, and the reset's caller the clear's failure.
-translator_failed(Pipe = {Slot, _}, Reason, Acc = {#{pipes := Pipes, slots := Slots}, _}) ->
+%% Ends a reset whose CLEAR_TT_BUFFER failed, a fault of the translator's
+%% hub rather than of the controller, which the bus has already been told
+%% of (answer/3): the pipe, EP0 too, is left uncleared, so only its device's
+%% detach takes it out (ask_reset/4); the requests waiting on EP0 are
+%% answered uncleared, and the reset's caller the clear's failure.
+translator_failed(Pipe, Failed, Acc = {#{pipes := Pipes}, _}) ->
     #{Pipe := #{state := {resetting, #{requester := Requester}}}} = Pipes,
-    #{Slot := #{device := #{tt := #{hub := Hub}}}} = Slots,
-    Told = emit({bus, {tt_clear_failed, Hub, Reason}}, Acc),
-    answer(asked_by(Requester), {error, {tt_clear, Reason}}, set_pipe(Pipe, halted, Told)).
+    answer(asked_by(Requester), Failed, set_pipe(Pipe, uncleared, Acc)).
 
 %% CLEAR_TT_BUFFER to the translator's hub, for the endpoint by its number,
 %% direction and type at device address Address; wIndex the translator's
@@ -1448,10 +1450,12 @@ endpoint_clear(#{address := EpAddress}) ->
 
 %% Answers Requester with Answer: the bus process's and a function's requests
 %% in the messages their modules spell; a reset's step continues its reset; a
-%% translator's clear answers the failed Address Device it follows, with that
-%% command's answer or, once the bus is told the hub's translator failed, the
-%% clear's failure; an aborted request's own completion is dropped, since its
-%% abort answers it.
+%% translator's clear passes its answer on, and its failure, whoever the
+%% clear is for and whether or not that one still listens, first tells the
+%% bus the hub's translator failed, so every failed clear is reported once;
+%% the clear after a failed Address Device answers that command's answer, or
+%% the clear's failure; an aborted request's own completion is dropped, since
+%% its abort answers it.
 answer({bus, Request}, Answer, Acc) ->
     emit({bus, erx_usb_bus_link:reply(Request, Answer)}, Acc);
 answer({pipe, From, Request}, Answer, Acc) ->
@@ -1465,10 +1469,14 @@ answer({step, Pipe = {Slot, _}, Ref}, Answer, Acc = {S, _}) ->
         true -> step_answered(Pipe, Answer, Acc);
         false -> Acc
     end;
-answer({tt_clear, _Hub, Requester, Failed}, {ok, _Bytes}, Acc) ->
+answer({tt_clear, _Hub, Then}, Cleared = {ok, _Bytes}, Acc) ->
+    answer(Then, Cleared, Acc);
+answer({tt_clear, Hub, Then}, {error, Reason}, Acc) ->
+    answer(Then, {error, {tt_clear, Reason}}, emit({bus, {tt_clear_failed, Hub, Reason}}, Acc));
+answer({failed_address, Requester, Failed}, {ok, _Bytes}, Acc) ->
     answer(Requester, Failed, Acc);
-answer({tt_clear, Hub, Requester, _Failed}, {error, Reason}, Acc) ->
-    answer(Requester, {error, {tt_clear, Reason}}, emit({bus, {tt_clear_failed, Hub, Reason}}, Acc));
+answer({failed_address, Requester, _Failed}, ClearFailed = {error, _}, Acc) ->
+    answer(Requester, ClearFailed, Acc);
 answer(aborted, _Answer, Acc) ->
     Acc.
 

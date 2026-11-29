@@ -13,7 +13,9 @@ require_relative '../fixtures/erlang_build'
 # Reset Endpoint issued on a stopped queue; a stopped EP0 dropped and added; the
 # translator's buffer left uncleared after a halt; EP0's waiting requests answered at its own
 # reset; a failed reset of EP0 leaving it halted; a failed translator clear in EP0's reset
-# failing the controller; a reset reopening an EP0 that clear left halted; an abort's failed
+# failing the controller; a reset reopening a pipe that clear left uncleared; a failed clear
+# leaving its pipe halted; a failed clear of a detached device's reset left unreported to
+# the bus; an abort's failed
 # step answered as its timeout with EP0 open again; a transfer's refusal other than full
 # answered to its caller; a reset whose Stop Endpoint still waits keeping it when the
 # endpoint halts, so the stop goes to a halted queue; a pipe that leaves
@@ -80,13 +82,24 @@ class ErxXhciCoreSeedsTest < Minitest::Test
                           '{true, _, {error, _}} -> answer(Requester, Outcome, set_pipe(Pipe, halted, Acc));',
              catching_case: EXPLORED),
     Seed.new(fault: "a failed translator clear in EP0's reset failing the controller",
-             anchor: '            translator_failed(Pipe, Reason, Acc);',
-             replacement: '            finish(Pipe, {error, Reason}, Acc);',
+             anchor: '            translator_failed(Pipe, Failed, Acc);',
+             replacement: '            finish(Pipe, Failed, Acc);',
              catching_case: EXPLORED),
-    Seed.new(fault: 'a reset reopening an EP0 left halted by a failed translator clear',
-             anchor: "                \#{Pipe := \#{state := halted, endpoint := \#{type := control}}} ->\n" \
-                     "                    answer(Requester, {error, halted}, Acc);\n",
+    Seed.new(fault: 'a reset reopening a pipe a failed translator clear left uncleared',
+             anchor: "                \#{Pipe := \#{state := uncleared}} ->\n" \
+                     "                    answer(Requester, {error, uncleared}, Acc);\n",
              replacement: '',
+             catching_case: EXPLORED),
+    Seed.new(fault: 'a failed translator clear leaving its pipe halted, so a reset reopens it',
+             anchor: 'answer(asked_by(Requester), Failed, set_pipe(Pipe, uncleared, Acc)).',
+             replacement: 'answer(asked_by(Requester), Failed, set_pipe(Pipe, halted, Acc)).',
+             catching_case: EXPLORED),
+    Seed.new(fault: "a failed translator clear of a detached device's reset left unreported",
+             anchor: "answer({tt_clear, Hub, Then}, {error, Reason}, Acc) ->\n",
+             replacement: "answer({tt_clear, _Hub, Then = {step, _, Ref}}, {error, Reason}, Acc = {S, _})\n" \
+                          "  when not is_map_key(Ref, map_get(refs, S)) ->\n" \
+                          "    answer(Then, {error, {tt_clear, Reason}}, Acc);\n" \
+                          "answer({tt_clear, Hub, Then}, {error, Reason}, Acc) ->\n",
              catching_case: EXPLORED),
     Seed.new(fault: "an abort's failed step answered as its timeout, EP0 open again",
              anchor: '{true, _, {error, Reason}} -> emit({fail, {ep0_reset_failed, Pipe, Reason}}, Acc);',
