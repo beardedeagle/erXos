@@ -15,12 +15,15 @@ erx_starter:rows/0, in the system domain, and is reported by `service`.
   the manifest enables it, its display, and the fields rc.conf sets. Its
   state is `refused`, with the refusal as its reason, `disabled`, or,
   for an enabled row, where the keepers' branch says its session stands
-  (erx_starter:run()): `running`, `down`, `stopped` (marked so by
-  `service NAME stop`) or `starting` (neither held nor marked). The
-  reason of a down row, its session's last end, is not collected here
-  and is `unknown`; the session's domain and the ends within the row's
-  period have no collector and are `unsupported`. Before the table is
-  first made every attribute of a row is `unknown`.
+  (erx_starter:run()): `running` (its keeper holds the session), `down`,
+  `stopped` (marked so by `service NAME stop`) or `starting` (its keeper
+  waits for its session, or neither held nor marked). A running row
+  carries its session's domain id, and a row that is not has no
+  `domain`; a row a supervisor keeps carries its ends within its period,
+  and one no supervisor keeps, a down row's included, has them `unknown`.
+  The reason of a down row, its session's last end, is not collected here
+  and is `unknown`. Before the table is first made every attribute of a
+  row is `unknown`.
 * With no start service in this runtime, as in the rescue configuration
   or on a development host, both paths are `{error, unsupported}`; a
   start service that does not answer is `{error, failed}`.
@@ -75,15 +78,23 @@ validate(Path, Kind, Attrs, Children) ->
                                            id => lists:last(Path), attrs => Attrs, children => Children}).
 
 %% A merged row's attributes (erx_start_table:merged() with its run).
-attributes(#{enable := Enable, display := Display, from_rc_conf := Local, status := Status, run := Run}) ->
+%% `domain` is there only while the row's session stands; `ends` is unknown for a
+%% row no supervisor keeps, a down row's included, since nothing counts its ends.
+attributes(#{enable := Enable, display := Display, from_rc_conf := Local, status := Status, run := Run} = Row) ->
     {State, Reason} = state(Status, Run),
-    #{state => {service, {ok, State}},
-      reason => {service, Reason},
-      domain => {service, unsupported},
-      enabled => {service, {ok, Enable}},
-      display => {service, {ok, display(Display)}},
-      local => {service, {ok, Local}},
-      ends => {service, unsupported}}.
+    Domain = case Row of
+                 #{domain := Id} -> #{domain => {service, {ok, Id}}};
+                 #{} -> #{}
+             end,
+    Domain#{state => {service, {ok, State}},
+            reason => {service, Reason},
+            enabled => {service, {ok, Enable}},
+            display => {service, {ok, display(Display)}},
+            local => {service, {ok, Local}},
+            ends => {service, ends(Row)}}.
+
+ends(#{ends := Ends}) -> {ok, Ends};
+ends(#{}) -> unknown.
 
 %% A row's state and its reason's value.
 state({refused, Refusal}, _Run) -> {refused, {ok, refusal(Refusal)}};

@@ -109,11 +109,12 @@ erx_start_table's; this process carries them out.
 %% (erx_start_table:published_defaults/1). The keepers' branch records it.
 -type basis() :: {rc_conf, binary()} | card_defaults.
 %% Where an enabled row's session stands, from the keepers' branch alone
-%% (erx_starter_sup:held/0): `running`, its supervisor alive; `down`, its
-%% supervisor ended at its intensity; `stopped`, marked so by `stop`; or
-%% `starting`, neither held nor marked, which the table starts at its next
-%% reconciling, as at boot before rc.conf's read answers. A row that is not
-%% enabled is `none`.
+%% (erx_starter_sup:held/0, erx_starter_row:session/1): `running`, its keeper
+%% holding its session; `down`, its supervisor ended at its intensity; `stopped`,
+%% marked so by `stop`; or `starting`, its keeper waiting for its session's
+%% answer, or neither held nor marked, which the table starts at its next
+%% reconciling, as at boot before rc.conf's read answers, or once its display has
+%% settled. A row that is not enabled is `none`.
 -type run() :: running | down | stopped | starting | none.
 
 -doc "The table over Source's rows, with rc.conf in Directory.".
@@ -149,7 +150,10 @@ packages(Lifetime, Set) ->
     end.
 
 -doc """
-The table: each manifest row merged, with the key `run` (run()), or
+The table: each manifest row merged, with the key `run` (run()), and, read
+from its supervisor when asked (erx_starter_row:session/1), `domain`, its
+session's domain id, for a running row, and `ends`, its keeper's restarts
+within its period, for a row a supervisor keeps; or
 `unmade` before the table is first made; the lines of rc.conf that were
 skipped; `rc_conf`, `read` once this process's read of rc.conf has
 answered, `unread` before; and `boot_order`, the configured domains'
@@ -666,26 +670,41 @@ table(#{merged := none, skipped := Skipped, local := Local, boot_order := Order}
     #{rows => unmade, skipped => Skipped, rc_conf => reading(Local), boot_order => Order};
 table(#{merged := Merged, skipped := Skipped, local := Local, boot_order := Order}) ->
     {Rows, Stopped} = erx_starter_sup:held(),
-    Runs = #{Name => running_or_down(Run) || {Name, Run, _Row} <- Rows},
-    #{rows => [Row#{run => run_state(Row, Runs, Stopped)} || Row <- Merged], skipped => Skipped,
+    %% Each running row's session is asked of its supervisor and keeper here, when
+    %% rows/0 asks, and not where reconciling reads held/0. The asks are prompt
+    %% only because the table alone stops rows, from this process: a row's
+    %% supervisor ending at its intensity has no child left to wait for, and one
+    %% another process stopped would hold this call until its session's domain
+    %% ended (erx_starter_row:session/1).
+    Sessions = #{Name => session(Run) || {Name, Run, _Row} <- Rows},
+    #{rows => [with_run(Row, Sessions, Stopped) || Row <- Merged], skipped => Skipped,
       rc_conf => reading(Local), boot_order => Order}.
 
 reading(read) -> read;
 reading({unread, _Failures}) -> unread.
 
+%% Whether a held row's supervisor is alive, which is all reconciling compares.
 running_or_down(Pid) when is_pid(Pid) -> running;
 running_or_down(down) -> down.
 
-%% An enabled row's run(): held, marked stopped, or neither, which is a row
-%% the table has yet to start.
-run_state(#{status := enabled, principal := Name}, Runs, Stopped) ->
-    case Runs of
-        #{Name := Run} -> Run;
-        #{} ->
-            case lists:member(Name, Stopped) of
-                true -> stopped;
-                false -> starting
-            end
+session(Sup) when is_pid(Sup) -> erx_starter_row:session(Sup);
+session(down) -> down.
+
+%% A row with its run() and, from its supervisor, its session's domain while the
+%% session stands and its ends while a supervisor keeps it. An enabled row no
+%% supervisor keeps is marked stopped or is a row the table has yet to start.
+with_run(#{status := enabled, principal := Name} = Row, Sessions, Stopped) ->
+    case Sessions of
+        #{Name := {running, Domain, Ends}} -> Row#{run => running, domain => Domain, ends => Ends};
+        #{Name := {starting, Ends}} -> Row#{run => starting, ends => Ends};
+        #{Name := down} -> Row#{run => down};
+        #{} -> Row#{run => unheld(Name, Stopped)}
     end;
-run_state(_Row, _Runs, _Stopped) ->
-    none.
+with_run(Row, _Sessions, _Stopped) ->
+    Row#{run => none}.
+
+unheld(Name, Stopped) ->
+    case lists:member(Name, Stopped) of
+        true -> stopped;
+        false -> starting
+    end.

@@ -28,7 +28,9 @@ module Erx
   #   where the clock service started the clock, so the calendar it reads is the wall clock;
   # * the screen read through QMP equals the dashboard as the host's erx-lvgl draws it
   #   with every quote's first round failed for OFFLINE_REASON (DashboardScreen) at
-  #   that minute or the next, since the guest's clock is not pinned and a minute may turn before the screen is read.
+  #   that minute or the next, since the guest's clock is not pinned and a minute may turn before the screen is read;
+  # * /proc/apps/dashboard/status, which rc then prints, gives the row running with its
+  #   session's domain and the ends its supervisor counts (APP_STATUS).
   #
   # The seeded fault, the altered cell, flips a bit of the package header's root_hash, the
   # root of the image's hash tree, and binds the package row to the altered header's
@@ -111,6 +113,18 @@ module Erx
     FRONT_DRAWING = /frontfill: drawing\r?\n/n
     FRONT_KILL = "kill %1\r"
     FRONT_KILLED = /kill %1\r*\n/n
+    # rc's line, typed once the first cell's dashboard is shown, that prints the
+    # dashboard's row of the start table from /proc/apps (erx_app_records), one attribute
+    # a line, its name, value and reporter tab-separated (erx_procfs_core). The harness
+    # matches one line at a time, so the checkpoint is the answer's last line, `ends`
+    # whatever its value (APP_STATUS_ENDS), and its verify checks the whole answer in the
+    # serial log: the row running, its session's domain and the ends its supervisor
+    # counts (APP_STATUS_SHOWN).
+    APP_STATUS = "cat /proc/apps/#{NAME}/status\r".freeze
+    APP_STATUS_ENDS = /^ends\t[^\t\r\n]*\t[^\t\r\n]+\r*\n/n
+    APP_STATUS_SHOWN = /^state\trunning\t[^\t\r\n]+\r*\n(?:[^\r\n]*\r*\n)*?domain\t[0-9]+\t[^\t\r\n]+\r*\n
+                        (?:[^\r\n]*\r*\n)*?ends\t[0-9]+\t[^\t\r\n]+\r*\n/xn
+    APP_STATUS_SECONDS = 60
     # The root row whose front parameter the seeded front cell takes out.
     FRONT_GRANT = 'facet display_root'
     # How far apart the program's two screenshots are; how long the harness waits for the
@@ -188,6 +202,25 @@ module Erx
     # The points of a cell that checks its boot at the command shell alone: shell, the
     # production checkpoints' last, verified by the block.
     def at_shell(shell, &check) = [shell.merge(verify: ->(_text) { check.call }).freeze]
+
+    # The first cell's points from the command shell on: the shell's, verified by the
+    # block, which types APP_STATUS, and the row's answer, checked whole in the serial log
+    # at serial.
+    def shown_points(shell, serial:, &check)
+      [shell.merge(verify: ->(_text) { check.call }, type: APP_STATUS).freeze,
+       { name: 'app-status', pattern: APP_STATUS_ENDS, seconds: APP_STATUS_SECONDS,
+         verify: ->(_line) { check_app_status(serial: serial) } }.freeze]
+    end
+
+    # The answer to APP_STATUS in the serial log at serial, the text after the command's
+    # last echo, against APP_STATUS_SHOWN.
+    def check_app_status(serial:)
+      log = File.binread(serial).b
+      answer = log[(log.rindex(APP_STATUS.chomp("\r")) || 0)..]
+      return if answer.match?(APP_STATUS_SHOWN)
+
+      raise Error, "/proc/apps/#{NAME}/status does not show the row running with its domain and ends; see #{serial}"
+    end
 
     # The front cell's points from the command shell on, over the serial log at serial,
     # the QMP socket and the cell's directory. At the shell: the dashboard as check_shown
@@ -321,15 +354,15 @@ module Erx
         'failed'
       end
 
-      # The dashboard's boot: its screen and its minute against the build date, or for the
-      # altered cell its refusal.
+      # The dashboard's boot: its screen and its minute against the build date, then its
+      # row at /proc/apps, or for the altered cell its refusal.
       def shown_boot(cell, package, fiasco, work, draw:)
         build_date = self.build_date
         boot(cell, package, fiasco, work) do |shell, serial, socket, directory|
-          Kiosk.at_shell(shell) do
-            if cell.end_with?(ALTERED)
-              Kiosk.check_altered(serial: serial)
-            else
+          if cell.end_with?(ALTERED)
+            Kiosk.at_shell(shell) { Kiosk.check_altered(serial: serial) }
+          else
+            Kiosk.shown_points(shell, serial: serial) do
               Kiosk.check_shown(serial: serial, socket: socket, directory: directory, draw: draw, build_date: build_date)
             end
           end

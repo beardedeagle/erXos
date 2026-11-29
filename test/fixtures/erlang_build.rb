@@ -129,6 +129,13 @@ module ErlangBuild
     "#{silence}#{before}halt(case eunit:test(#{spec}, [#{options}]) of ok -> 0; _ -> 1 end)."
   end
 
+  # eunit_eval's before: text that loads erXos's version of each module, compiled into the
+  # run's directory, over stock's, which the boot loaded already (supervisor), so -pa alone
+  # does not reach it. Each is unstuck alone, since stock's are in sticky directories.
+  def self.load_ours(*modules)
+    modules.map { |name| "true = code:unstick_mod(#{name}), {module, #{name}} = code:load_abs(\"#{name}\"), " }.join
+  end
+
   # The line EUnit prints when every case passed and none was cancelled; a run with no
   # cases prints another, so it fails.
   EUNIT_SUMMARY = /^\s*(?:Test passed|2 tests passed|All \d+ tests passed)\.\r?$/

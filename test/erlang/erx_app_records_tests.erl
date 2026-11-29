@@ -7,8 +7,9 @@ EUnit cases of the start table's records (erx_app_records,
 docs/design-apps.md, "Interfaces"): each state `/proc/apps` shows, from a
 table made up as erx_starter:rows/0 answers it, and nothing shown that
 the start service did not report: a down row's reason is `unknown`, a
-row's domain and ends `unsupported`, and every attribute of a row
-`unknown` before the table is made.
+row's domain shown only while its session stands, its ends `unknown`
+where no supervisor keeps it, and every attribute of a row `unknown`
+before the table is made.
 """.
 
 -include_lib("eunit/include/eunit.hrl").
@@ -19,12 +20,12 @@ row(Name, Status, Run) ->
 
 table() ->
     #{rows => [row(<<"clock">>, disabled, none),
-               row(<<"kiosk">>, enabled, running),
+               (row(<<"kiosk">>, enabled, running))#{domain => 7, ends => 1},
                (row(<<"pager">>, {refused, {no_grant, <<"display">>}}, none))#{display => <<"display">>,
                                                                               from_rc_conf => [enable, display]},
                row(<<"logger">>, enabled, down),
                row(<<"shelf">>, enabled, stopped),
-               row(<<"slate">>, enabled, starting),
+               (row(<<"slate">>, enabled, starting))#{ends => 0},
                row(<<"tally">>, {refused, {display_held, <<"kiosk">>}}, none),
                row(<<"ticker">>, {refused, {past_ceiling, restarts}}, none)],
       skipped => [], rc_conf => read, boot_order => [<<"storage">>, <<"net">>]}.
@@ -68,8 +69,20 @@ a_row_shows_its_settings_test() ->
     ?assertMatch(#{enabled := {service, {ok, false}}, display := {service, {ok, <<>>}},
                    local := {service, {ok, []}}}, attrs(<<"clock">>)).
 
-what_is_not_collected_is_unsupported_test() ->
-    ?assertMatch(#{domain := {service, unsupported}, ends := {service, unsupported}}, attrs(<<"kiosk">>)).
+%% A running row's session domain and the ends its supervisor counts within the period.
+a_running_row_shows_its_domain_and_ends_test() ->
+    ?assertMatch(#{domain := {service, {ok, 7}}, ends := {service, {ok, 1}}}, attrs(<<"kiosk">>)).
+
+%% A row its supervisor keeps while its session does not stand has no domain; a row no
+%% supervisor keeps, a down one included, has its ends unknown, never 0.
+a_row_with_no_session_has_no_domain_test_() ->
+    [?_assertEqual(false, maps:is_key(domain, attrs(Name)))
+     || Name <- [<<"slate">>, <<"logger">>, <<"shelf">>, <<"clock">>, <<"pager">>]].
+
+a_row_no_supervisor_keeps_has_unknown_ends_test_() ->
+    [?_assertMatch(#{ends := {service, {ok, 0}}}, attrs(<<"slate">>)) |
+     [?_assertMatch(#{ends := {service, unknown}}, attrs(Name))
+      || Name <- [<<"logger">>, <<"shelf">>, <<"clock">>, <<"pager">>]]].
 
 a_name_no_row_has_names_nothing_test() ->
     ?assertEqual({error, scope}, erx_app_records:record([apps, <<"nobody">>], table())).

@@ -16,6 +16,11 @@ contract:
   the domain pid, which stops the domain (erx_domain_pid), so the session
   ends with its keeper and none outlives the row that kept it.
 
+Once linked, the keeper labels itself with its session's domain
+(proc_lib:set_label/1), which domain/1 reads for `/proc/apps`: the
+keeper is the one holder of the fact, and a keeper with no label holds
+no session yet. The label's shape is this module's alone.
+
 The keeper traps exits, so its supervisor's shutdown, which waits for it
 without a bound, stops the session and returns only once the domain pid
 has ended: a row's supervisor that has stopped holds no session, which a
@@ -39,6 +44,7 @@ service it serves and is refused without making one.
 
 -export([start_link/2]).
 -export([keep/2]).
+-export([domain/1]).
 -export_type([who/0]).
 
 %% Whose session a keeper holds: a manifest principal's, by its number, or an app's, by
@@ -48,6 +54,20 @@ service it serves and is refused without making one.
 -spec start_link(who(), #{display => binary(), default_display => binary()}) -> {ok, pid()}.
 start_link(Who, Start) ->
     {ok, proc_lib:spawn_link(?MODULE, keep, [Who, Start])}.
+
+-doc """
+The domain of the session Keeper holds, from the label the keeper sets once it
+holds it (proc_lib:get_label/1), so nothing but the keeper keeps the fact; none
+for a keeper still waiting for its session's answer and for one that has ended.
+A session that ended before the keeper linked to it is named until the keeper
+takes its end, which it does next.
+""".
+-spec domain(pid()) -> {ok, pos_integer()} | none.
+domain(Keeper) ->
+    case proc_lib:get_label(Keeper) of
+        {keeper, _Who, Id} -> {ok, Id};
+        undefined -> none
+    end.
 
 -doc false.
 keep(Who, Start) ->
@@ -61,6 +81,7 @@ keep(Who, Start) ->
             %% {'EXIT', Pid, noproc}, which hold/2 ends the keeper with.
             Pid = erx_domain:pid(Domain),
             true = link(Pid),
+            ok = proc_lib:set_label({keeper, Who, erx_domain:id(Domain)}),
             Helper ! {Keeper, taken},
             hold(Pid, Helper);
         {Helper, {error, Reason}} ->

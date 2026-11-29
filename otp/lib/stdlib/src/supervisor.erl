@@ -17,6 +17,9 @@
 %% See the License for the specific language governing permissions and
 %% limitations under the License.
 %%
+%% Modified by erXos: restarts/1 returns the restarts a supervisor counts within
+%% its period, the count its intensity is checked against.
+%%
 %% %CopyrightEnd%
 %%
 -module(supervisor).
@@ -299,7 +302,7 @@ but the map is preferred.
 	 start_child/2, restart_child/2,
 	 delete_child/2, terminate_child/2,
 	 which_children/1, which_child/2,
-	 count_children/1, check_childspecs/1,
+	 count_children/1, restarts/1, check_childspecs/1,
 	 check_childspecs/2, get_childspec/2,
 	 stop/1, stop/3]).
 
@@ -829,6 +832,19 @@ processes:
 count_children(Supervisor) ->
     call(Supervisor, count_children).
 
+-doc """
+Returns the number of restarts supervisor `SupRef` counts within its period: its
+children's restarts in the last `period` seconds, the count its intensity is
+checked against when a child terminates. A restart drops out of the count once it
+is more than `period` seconds old.
+
+This function is an erXos addition; stock OTP has no such function.
+""".
+-spec restarts(SupRef) -> non_neg_integer() when
+      SupRef :: sup_ref().
+restarts(Supervisor) ->
+    call(Supervisor, restarts).
+
 -doc(#{equiv => stop(SupRef, normal, infinity)}).
 -doc(#{since => <<"OTP 29.0">>}).
 -spec stop(SupRef :: sup_ref()) -> ok.
@@ -1233,6 +1249,13 @@ handle_call(count_children, _From, State) ->
     %% Reformat counts to a property list.
     Reply = [{specs, Specs}, {active, Active},
 	     {supervisors, Supers}, {workers, Workers}],
+    {reply, Reply, State, hibernate_after_action(State)};
+
+%% The restarts add_restart/1 still counts: those no older than the period, as
+%% can_restart/5 keeps them at its threshold Now - Period.
+handle_call(restarts, _From, #state{period = Period, restarts = Restarts} = State) ->
+    Threshold = erlang:monotonic_time(second) - Period,
+    Reply = length([Restart || Restart <- Restarts, Restart >= Threshold]),
     {reply, Reply, State, hibernate_after_action(State)}.
 
 count_child(#child{pid = Pid, child_type = worker},

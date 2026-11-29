@@ -55,6 +55,7 @@ starter_test_() ->
       fun a_crash_of_the_records_ends_every_session_and_record/1,
       fun a_crash_of_the_keepers_branch_ends_every_session_and_record/1,
       fun a_row_neither_held_nor_marked_is_starting/1,
+      fun the_records_show_a_rows_domain_and_its_ends/1,
       fun a_write_of_an_ended_table_lands_before_the_next_table_reads/1]}.
 
 %% A first read of rc.conf that fails: the file is a directory until the case
@@ -328,7 +329,7 @@ a_published_app_has_a_keeper_row(_) ->
             ok = erx_starter:packages(self(), [package(<<"dash">>, system), package(<<"notes">>, installed)]),
             Dash = started({app, <<"dash">>}),
             ?assertEqual(none, started_within({app, <<"notes">>}, 200)),
-            ?assertEqual(running, run(<<"dash">>)),
+            ?assertEqual(ok, wait_until(fun() -> run(<<"dash">>) =:= running end)),
             ?assertEqual(none, run(<<"notes">>)),
             ok = erx_starter:packages(self(), [package(<<"notes">>, installed)]),
             ?assertNot(is_process_alive(Dash)),
@@ -348,7 +349,7 @@ a_restarted_table_keeps_the_last_package_set(_) ->
             Dash = started({app, <<"dash">>}),
             ok = restart_table(),
             ok = wait_until(fun() -> maps:get(rc_conf, erx_starter:rows()) =:= read end),
-            ?assertEqual(running, run(<<"dash">>)),
+            ?assertEqual(ok, wait_until(fun() -> run(<<"dash">>) =:= running end)),
             ?assert(is_process_alive(Dash)),
             ?assertEqual(none, started_within({app, <<"dash">>}, 200))
     end.
@@ -431,7 +432,7 @@ a_crash_of_the_table_ends_no_session(_) ->
             Kiosk = started(?KIOSK),
             Logger = started(?LOGGER),
             ok = restart_table(),
-            ?assertEqual(running, run(<<"kiosk">>)),
+            ?assertEqual(ok, wait_until(fun() -> run(<<"kiosk">>) =:= running end)),
             ?assertEqual(none, started_within(?KIOSK, 200)),
             ?assert(is_process_alive(Kiosk)),
             ?assert(is_process_alive(Logger))
@@ -460,6 +461,36 @@ stop_ends_the_session_and_start_starts_it_again(_) ->
             ?assertEqual(ok, erx_starter:command({start, <<"kiosk">>, #{}})),
             ?assertNotEqual(Kiosk, started(?KIOSK)),
             ?assertEqual({error, {undeclared, <<"nobody">>}}, erx_starter:command({stop, <<"nobody">>, #{}}))
+    end.
+
+%% `/proc/apps` over the running table (erx_app_records:collect/1): a session that
+%% stands shows its domain and the ends within the row's period, a restart counts one
+%% end and shows the new session's domain, and a down row has no domain and its ends
+%% unknown, never 0.
+the_records_show_a_rows_domain_and_its_ends(_) ->
+    fun() ->
+            ok = watch(),
+            First = started(?KIOSK),
+            ok = wait_until(fun() -> run(<<"kiosk">>) =:= running end),
+            #{domain := {service, {ok, Id}}, ends := {service, {ok, 0}}} = app(<<"kiosk">>),
+            ?assert(is_integer(Id)),
+            First ! {end_session, crashed},
+            Second = started(?KIOSK),
+            ok = wait_until(fun() ->
+                                    case app(<<"kiosk">>) of
+                                        #{domain := {service, {ok, New}}} -> New =/= Id;
+                                        #{} -> false
+                                    end
+                            end),
+            ?assertMatch(#{state := {service, {ok, running}}, domain := {service, {ok, _}},
+                           ends := {service, {ok, 1}}}, app(<<"kiosk">>)),
+            %% Two restarts a minute: two more ends leave the row down.
+            Second ! {end_session, crashed},
+            started(?KIOSK) ! {end_session, crashed},
+            ok = wait_until(fun() -> run(<<"kiosk">>) =:= down end),
+            Down = app(<<"kiosk">>),
+            ?assertMatch(#{ends := {service, unknown}}, Down),
+            ?assertNot(maps:is_key(domain, Down))
     end.
 
 %% A row whose supervisor ended with no stopped mark, as when a table ends
@@ -516,7 +547,7 @@ a_restart_while_rc_conf_is_unreadable_stops_no_row(Setup) ->
             ok = restart_table(),
             ?assertEqual(unread, rc_conf()),
             receive {ended, ?CLOCK, Clock, _} -> error(rc_conf_row_stopped) after 300 -> ok end,
-            ?assertEqual(running, run(<<"clock">>)),
+            ?assertEqual(ok, wait_until(fun() -> run(<<"clock">>) =:= running end)),
             ?assertEqual({error, rc_conf_unread}, erx_starter:command({disable, <<"clock">>, #{}}))
     end.
 
@@ -540,7 +571,7 @@ enable_writes_rc_conf_and_starts_the_row(Setup) ->
             ?assertEqual(ok, erx_starter:command({enable, <<"clock">>, #{restarts => 3}})),
             ?assertEqual({ok, <<"clock_enable=\"YES\"\nclock_restarts=\"3\"\n">>}, file:read_file(rc_path(Setup))),
             _ = started(?CLOCK),
-            ?assertEqual(running, run(<<"clock">>)),
+            ?assertEqual(ok, wait_until(fun() -> run(<<"clock">>) =:= running end)),
             ?assertEqual({error, enoent}, file:read_file_info(<<(rc_path(Setup))/binary, ".new">>))
     end.
 
@@ -565,6 +596,8 @@ a_keeper_stopped_while_its_start_is_pending_ends_the_session(_) ->
             %% The stub has made the session and holds its answer to the keeper's helper.
             Pending = started(?KIOSK),
             Helper = receive {held, ?KIOSK, Caller} -> Caller after ?WAIT_MS -> error(no_held_start) end,
+            %% Its supervisor runs, but the keeper holds no session yet.
+            ?assertEqual(starting, run(<<"kiosk">>)),
             Case = self(),
             _ = spawn(fun() -> Case ! {stopped, erx_starter:command({stop, <<"kiosk">>, #{}})} end),
             %% The answer is released only once the keeper's stop waits in its helper's
@@ -624,12 +657,12 @@ enable_starts_a_stopped_row_and_clears_its_mark(_) ->
             receive {ended, ?KIOSK, Kiosk, _} -> ok after ?WAIT_MS -> error(session_outlived_stop) end,
             ?assertEqual(ok, erx_starter:command({enable, <<"kiosk">>, #{}})),
             Again = started(?KIOSK),
-            ?assertEqual(running, run(<<"kiosk">>)),
+            ?assertEqual(ok, wait_until(fun() -> run(<<"kiosk">>) =:= running end)),
             %% A mark left behind would stop the row at the next table's read.
             ok = restart_table(),
             ok = wait_until(fun() -> rc_conf() =:= read end),
             receive {ended, ?KIOSK, Again, _} -> error(marked_row_stopped) after 300 -> ok end,
-            ?assertEqual(running, run(<<"kiosk">>))
+            ?assertEqual(ok, wait_until(fun() -> run(<<"kiosk">>) =:= running end))
     end.
 
 %% A table that ends between the two steps of a stop must find the row
@@ -905,6 +938,11 @@ run(Name) ->
         %% The table has not been made yet.
         [] -> unmade
     end.
+
+%% The attributes of `[apps, Name]` as `/proc/apps` collects them.
+app(Name) ->
+    {ok, #{attrs := Attrs}} = erx_app_records:collect([apps, Name]),
+    Attrs.
 
 wait_until(Done) -> wait_until(Done, ?WAIT_MS div 10).
 

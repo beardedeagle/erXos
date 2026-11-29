@@ -23,8 +23,11 @@ class ErxStarterTest < Minitest::Test
   APPLICATIONS = %w[erx erx_files erx_domain erx_starter].freeze
   # erx_ns_prim_stub stands in for prim_file under the start tree's own mount at /svc/start,
   # and erx_path, preloaded and so outside the applications, orders the mount's rights.
-  TESTS = %w[test/erlang/erx_ns_prim_stub.erl otp/erts/preloaded/src/erx_path.erl test/erlang/erx_starter_tests.erl
-             test/erlang/erx_starter_fs_tests.erl].freeze
+  # erXos's supervisor, whose restarts/1 the table reads a row's ends with, is loaded over
+  # stock's (ErlangBuild.load_ours); it includes kernel's logger.hrl by its quoted name.
+  TESTS = %w[test/erlang/erx_ns_prim_stub.erl otp/erts/preloaded/src/erx_path.erl otp/lib/stdlib/src/supervisor.erl
+             test/erlang/erx_starter_tests.erl test/erlang/erx_starter_fs_tests.erl].freeze
+  INCLUDES = %w[otp/lib/kernel/include].freeze
 
   Fault = Data.define(:name, :file, :from, :to, :caught_by)
 
@@ -216,12 +219,12 @@ class ErxStarterTest < Minitest::Test
   # and runs the suite mod.
   def eunit(replaced, mod: 'erx_starter_tests')
     Dir.mktmpdir('erx-starter-test') do |work|
-      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
+      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced, includes: INCLUDES)
       manifest = File.join(work, 'manifest.bin')
       File.binwrite(manifest, self.class.packed_manifest)
       ErlangBuild.capture_eunit({ 'ERX_STARTER_MANIFEST' => manifest },
                                 'gtimeout', '-k', '10', '180', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                                ErlangBuild.eunit_eval(mod),
+                                ErlangBuild.eunit_eval(mod, before: ErlangBuild.load_ours('supervisor')),
                                 chdir: work, stdin_data: '')
     end
   end

@@ -310,17 +310,26 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   refusing both keys; start-display then becomes a call-site rule like start-callers.
 * [Low] `erx_starter` review residuals (A5b): the rename over rc.conf is not followed by a sync of its directory;
     the process tests make their rc.conf directories in the current directory.
-* [Low] `/proc/apps` and `service` (A7) leave out what the start service's read API does not expose: a row's
-  `domain` and its `ends` within the period are `unsupported`, a down row's `reason` (its session's last end) is
-  `unknown`, a session `onestart` started (an `{once, Name}` keeper) shows nowhere, so `onestatus` of a row that
-  is not enabled cannot say whether one runs, and `service NAME status` of a configured domain says only that it
-  is configured, not its state. `erx_starter_sup:held/0` returning each keeper's session domain, its row
-  supervisor's recent ends and the once keepers would fill all but the last; a configured domain's state needs the
-  domain service's attributes at `[domains, Id]`. `rows/0`'s skipped rc.conf lines are not shown either. A row is
-  `running` while its supervisor lives, a keeper still starting its session included, against "nothing is shown
-  as running that the domain service does not list"; a failed read of the manifest shows an empty, known table and
-  boot order; and no test reads `manifest_table/1`'s boot order from a packed manifest, which the QEMU
-  `service -e` checkpoint checks only by its exit status.
+* [Low] `/proc/apps` and `service` (A7) leave out what the start service's read API does not expose: a down row's
+  `reason` (its session's last end) is `unknown`, a session `onestart` started (an `{once, Name}` keeper) shows
+  nowhere, so `onestatus` of a row that is not enabled cannot say whether one runs, and `service NAME status` of a
+  configured domain says only that it is configured, not its state. Reading the once keepers from the keepers'
+  branch, as `erx_starter:table/1` reads a row's keeper, would show a session `onestart` started and let `onestatus` answer; a configured domain's state
+  needs the domain service's attributes at `[domains, Id]`. `rows/0`'s skipped rc.conf lines are not shown either;
+  a failed read of the manifest shows an empty, known table and boot order; and no test reads
+  `manifest_table/1`'s boot order from a packed manifest, which the QEMU `service -e` checkpoint checks only by its
+  exit status.
+* [Low] A down row's last count of ends is not kept (`erx_starter_row:session/1`): `ends` is read from the row's
+  supervisor when the table is asked, and a row whose supervisor ended at its intensity has none, so `/proc/apps`
+  shows its `ends` as `unknown`, never the count that took it down (more than its `restarts`). Keeping it needs a
+  record of the supervisor's end, such as the exit reason the keepers' branch sees.
+* [Medium] apps, `erx_starter_row:session/1`: the table's two reads of a row's supervisor (`which_child/2`,
+  `restarts/1`) are calls without a bound, prompt only because the table alone stops rows; `erx_starter_sup:stop/1`
+  and `stop_row/1` are exported, so nothing but that rule keeps another caller from stopping a row, whose
+  supervisor then waits for its session's domain to end and holds the table, and every `service` command, until it
+  has. The one case reachable is the keepers' branch shutting down after `held/0` returned, which ends the table
+  next. Making the stop calls private to the table, or bounding the reads with a timeout shown as `unknown`
+  (never `down`), would close it.
 * [Low] `erx_starter_rc:read/1` treats `enoent` as a machine with no `rc.conf`. If a storage domain that is down
   answers `enoent` under `/data` rather than another error, the boot's read finds no settings and starts each row
   at its manifest `enable` rather than at its published default, as a failed read would, and `/proc/apps` shows
