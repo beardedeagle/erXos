@@ -63,8 +63,8 @@ module Erx
   #
   # The corrupt volume boots the same image on a fresh medium whose /data a first boot
   # fills (the block device suite's data_write), and whose volume's superblock pair, both
-  # copies of the root's metadata pair, the host then inverts. A mount never formats, so
-  # each boot of the storage domain fails its mount with eintegrity and ends the domain,
+  # copies of the root's metadata pair, the host then inverts. littlefs's mount never formats
+  # (docs/design-f2fs.md, "What the switch deletes"), so each boot of the storage domain fails its mount with eintegrity and ends the domain,
   # and the domain service restarts it until its row's five restarts are spent. The second
   # boot starts the module's `lfs_corrupt` entry in the system domain, which prints
   #
