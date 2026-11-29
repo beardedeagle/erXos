@@ -103,12 +103,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      report are in the tree, checked by the `native_machine_stop` cell's `stopped` and `lock-held` runs and
      the `native_kernel_trap` seed; the check of the stop word in the printf lock's wait, by `waiting` in
      the cell's `lock-held` run; and the drain's positions fixed at the close, by the console ring's race
-     cases): the seed of the spinlock's wait, which carries the check but no run drives, with the
-     slot's lock address checked against the symbol table (design-debugger.md's verification row); a
-     bound on the leader's own lock waits after its claim, since a waiter now parks holding its locks
-     and a lock the leader then needs is never released (`Ipi::send`, the reset, and
-     `Trap_state::dump`'s `Erx_console_ring::close()` on a nested trap, unverified which take one); the
-     platform control object's shutdown that names the root's cause; the report's message through the console's one escaping function (`erx_log_escape`, whose `include/erx/log.h` the kernel's glue does not see); one routine for the depth that the claim and the stop request still count on their own (the
+     cases; the leader's bounded wait, by the cell's `leader-wait` run; the report's message through
+     `erx_crash_message_text`, by the seed's tab and escape): the seed of the spinlock's wait, which
+     carries the check but no run drives, with the slot's lock address checked against the symbol
+     table (design-debugger.md's verification row), which needs the crash frame reader to give an
+     entry's `aux` and the judge the test kernel's symbols; whether `platform_reset_dt`'s
+     `Kmem_mmio::map`, on a board without PSCI, takes a spinlock the leader could wait on unbounded (both
+     boards' kernels detect PSCI); the
+     platform control object's shutdown that names the root's cause; one routine for the depth that the claim and the stop request still count on their own (the
      admission and a lock's wait share `erx_stop_park_here`); cells for a
      nested stop and the brief form's report, a kernel trap's among them; the census's clock read in program
      order as the binding asks (an ISB around `CNTVCT_EL0`, which the glue cannot write while only listed
@@ -117,9 +119,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      checked against the Arm ARM's own `FAR_EL1` text (Arm's open register data has no descriptions): that
      `FAR_EL1` holds a watchpoint's address, and that `ELR_EL1` holds a misaligned pc, as
      [design-arch-aarch64.md](design-arch-aarch64.md)'s SError row, which names `FAR_EL1`, needs checking too;
-     `ivt.S`'s stop offsets (`kern/arm/64/erx_stop_offsets.h`) generated from the layout rather than held to it by
-     `erx_machine_stop.cpp`'s assertion, which needs the seam's offsets in a header that `ivt.S`, an inherited
-     module, may include (`Makeconf` gives the core's include directory to the glue's modules alone); every development boot is one of a kernel without the
+     `ivt.S`'s stop offsets: they are in one header, `kern/arm/64/erx_stop_offsets.h`, but written by hand and
+     held to `erx_stop_regs_t` by `erx_machine_stop.cpp`'s assertions; generating them from the layout needs
+     the seam's offsets in a header that `ivt.S`, an inherited module, may include (`Makeconf` gives the core's
+     include directory to the glue's modules alone); every development boot is one of a kernel without the
      object, and a boot checks that `sigma0` ignores its object-naming calls failing (P9);
   2. `tools/erx debug` over crash records and memory images (its `trace` reads a record's trace tail), the debug bundle with its layout table and
      walkers, and the harness's image and report on a failing QEMU run;

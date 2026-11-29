@@ -134,8 +134,9 @@ uint32_t	erx_machine_stop_self(uint32_t found, uint32_t ncpus, bool boot_set, ui
 
 /*
  * What a CPU that loaded the stop word at `point` does: zero to run on, or the state it
- * publishes before it parks. The leader's own word never parks the leader, so its
- * stop path may wait for a lock.
+ * publishes before it parks. The leader's own word never parks the leader: its stop path
+ * waits for a lock only a bounded number of passes, which the glue counts
+ * (docs/design-debugger.md, "The console's lock on Fiasco").
  */
 erx_stop_cpu_state_t	erx_machine_stop_check(erx_stop_point_t point, uint32_t word, uint32_t cpu);
 

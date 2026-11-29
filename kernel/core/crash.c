@@ -380,12 +380,23 @@ erx_crash_write_trace(const erx_crash_input_t *input, erx_crash_record_t *record
 _Static_assert(ERX_CRASH_TRACE_RECORDS >= ERX_CRASH_CPUS,
     "every covered ring's share is at least one slot");
 
+size_t
+erx_crash_message_text(const erx_crash_input_t *input, char *dst, size_t capacity)
+{
+	erx_log_escape_result_t escaped;
+
+	if (input->message == NULL)
+		return (0);
+	escaped = erx_log_escape(input->message, input->message_length, dst,
+	    capacity < ERX_CRASH_MESSAGE_MAX ? capacity : ERX_CRASH_MESSAGE_MAX);
+	return (escaped.written);
+}
+
 /* The full form's fields past the brief form's end; returns the record's length. */
 static uint32_t
 erx_crash_write_body(const erx_crash_input_t *input, erx_crash_record_t *record,
     erx_crash_scratch_t *scratch)
 {
-	erx_log_escape_result_t escaped;
 	char *text;
 	size_t room, used;
 	uint32_t cause, nframes;
@@ -409,9 +420,7 @@ erx_crash_write_body(const erx_crash_input_t *input, erx_crash_record_t *record,
 	room = ERX_CRASH_TEXT_ROOM;
 	used = 0;
 	if (input->message != NULL) {
-		escaped = erx_log_escape(input->message, input->message_length,
-		    text, ERX_CRASH_MESSAGE_MAX);
-		used = escaped.written;
+		used = erx_crash_message_text(input, text, ERX_CRASH_MESSAGE_MAX);
 		text[used++] = '\n';
 	}
 	if (input->log != NULL)

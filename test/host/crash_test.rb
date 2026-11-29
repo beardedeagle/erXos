@@ -336,6 +336,22 @@ class CrashTest < Minitest::Test
     assert_includes rest.last, 'line 1'
   end
 
+  # The stop's report prints the message through erx_crash_message_text
+  # (fiasco/kernel/src/erx/erx_machine_stop.cpp): the record's own escaping,
+  # cut only between whole escapes, never longer than the record's message.
+  def test_the_reports_message_is_the_records_escaped_text
+    message = "bad\e]0;owned\a\tline\xFF".b
+    written = write(message: message, lines: -1)
+    record_line = FRAME.read(written.frame).text.split("\n").fetch(0)
+    assert_equal "message #{record_line.bytesize} #{record_line}", report_message(message, 4096)
+    assert_equal 'bad\\x1B]0;owned\\x07\\x09line\\xFF', record_line
+    assert_equal 'message 7 bad\\x1B', report_message(message, 7)
+    assert_equal 'message 3 bad', report_message(message, 6)
+    assert_equal 'message 0 ', report_message(''.b, 64)
+  end
+
+  def report_message(message, capacity) = drive(["message #{capacity} #{hex(message)}"]).fetch(0)
+
   def test_no_message_and_no_log_leave_no_text
     written = write(message: nil, lines: -1)
     assert_equal FRAME::RECORD_SIZE, written.length
@@ -876,9 +892,9 @@ class CrashTest < Minitest::Test
       ['entries go into the brief form', '	erx_crash_settle(input, &record->header);',
        '	erx_crash_settle(input, &record->header);
 	erx_crash_write_cpus(input, record);'],
-      ['the message goes unescaped', 'escaped = erx_log_escape(input->message, input->message_length,
-		    text, ERX_CRASH_MESSAGE_MAX);', "__builtin_memcpy(text, input->message, input->message_length);
-		escaped = (erx_log_escape_result_t){ .written = input->message_length };"]
+      ['the message goes unescaped', 'escaped = erx_log_escape(input->message, input->message_length, dst,', "__builtin_memcpy(dst, input->message, input->message_length);
+	escaped = (erx_log_escape_result_t){ .written = input->message_length };
+	(void)erx_log_escape(input->message, 0, dst,"]
     ],
     'crash_read.c' => [
       ['a header length is unbounded', 'header->length <= ERX_CRASH_SIZE', 'header->length <= ERX_CRASH_SIZE + 1'],

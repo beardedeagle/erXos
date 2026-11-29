@@ -30,12 +30,22 @@ module Erx
     CPUS = 4
     LEADER = 2
     # The seeded panic's message (fiasco/kernel/src/kern/app_cpu_thread.cpp).
-    REASON = 'machine stop seed on CPU 2'
+    # The seed's message as the report prints it, its tab and escape escaped.
+    REASON = 'machine stop seed on CPU 2\x09\x1B[0m'
+    END_LOCK_WAIT = /^erx: end lock wait\r?$/n
 
     # One test kernel: its defines, the state each CPU must have, by number, or nil
     # where `stopped`, `waiting` or `unanswered` is right, and the census line the
     # report must begin with, if any.
-    Variant = Data.define(:name, :defines, :states, :census_line)
+    # A run's end: the reset's line, or for leader-wait the leader's bounded
+    # wait for the printf lock CPU 3 holds, after which it parks and the
+    # harness ends the guest at that line.
+    Variant = Data.define(:name, :defines, :states, :census_line, :end_line) do
+      def initialize(end_line: CrashFrame::RESET_LINE, **fields) = super
+      def machine_end? = end_line == CrashFrame::RESET_LINE
+    end
+
+    LOCK_HELD_CENSUS = /^erx: kernel stop: census incomplete: unanswered( \d)* 3\b[^\n]*; console lock not taken\r?$/n
 
     VARIANTS = [
       Variant.new(name: 'stopped', defines: ['-DERX_TEST_MACHINE_STOP'].freeze,
@@ -43,14 +53,21 @@ module Erx
       Variant.new(name: 'lock-held',
                   defines: ['-DERX_TEST_MACHINE_STOP', '-DERX_TEST_MACHINE_STOP_LOCK_HELD'].freeze,
                   states: [nil, 'waiting', 'leader', 'unanswered'].freeze,
-                  census_line: /^erx: kernel stop: census incomplete: unanswered( \d)* 3\b[^\n]*; console lock not taken\r?$/n)
+                  census_line: LOCK_HELD_CENSUS),
+      Variant.new(name: 'leader-wait',
+                  defines: ['-DERX_TEST_MACHINE_STOP', '-DERX_TEST_MACHINE_STOP_LOCK_HELD',
+                            '-DERX_TEST_MACHINE_STOP_LEADER_WAIT'].freeze,
+                  states: [nil, 'waiting', 'leader', 'unanswered'].freeze,
+                  census_line: LOCK_HELD_CENSUS, end_line: END_LOCK_WAIT)
     ].freeze
 
     module_function
 
-    def checkpoints
+    def checkpoints(variant = VARIANTS.first)
+      ending = variant.machine_end? ? [] : [{ name: 'end-lock-wait', pattern: variant.end_line, seconds: 30 }.freeze]
       [*Qemu.boot_transcript(memory_mib: MEMORY_MIB),
-       { name: 'machine-stop-seed', pattern: /^erx: machine stop seed\r?\n/n, seconds: 30 }.freeze].freeze
+       { name: 'machine-stop-seed', pattern: /^erx: machine stop seed\r?\n/n, seconds: 30 }.freeze,
+       *ending].freeze
     end
 
     # The report's first part, the text before the crash frame (docs/design-debugger.md,
@@ -123,7 +140,7 @@ module Erx
       problems << "ncpus #{record.fetch('ncpus', 0)}" unless record.fetch('ncpus', 0) == CPUS
       problems.concat(state_problems(states, variant))
       problems.concat(trace_problems(record, states))
-      problems << 'no reset' unless CrashFrame::RESET_LINE.match?(serial)
+      problems << "no #{variant.machine_end? ? 'reset' : 'end lock wait'}" unless variant.end_line.match?(serial)
       problems.concat(text_problems(serial, variant, states))
       raise Error, "machine stop #{variant.name}: the record's #{problems.join('; ')} disagree" unless problems.empty?
 
@@ -158,7 +175,8 @@ module Erx
                          .build(directory: File.join(@build, variant.name, 'image'))
         report = Qemu.new(root: @root, runner: @runner)
                      .run(platform: @platform, accel: accel, cpus: CPUS, remote: remote, image: image.single,
-                          memory_mib: MEMORY_MIB, checkpoints: NativeMachineStop.checkpoints, machine_end: true)
+                          memory_mib: MEMORY_MIB, checkpoints: NativeMachineStop.checkpoints(variant),
+                          machine_end: variant.machine_end?)
         NativeMachineStop.judge(File.binread(File.expand_path(report.fetch('serial_log'), @root)), variant: variant)
       end
     end

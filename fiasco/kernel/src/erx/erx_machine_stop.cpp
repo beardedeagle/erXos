@@ -122,6 +122,8 @@ static_assert(Panic_stack_bytes >= 2 * ERX_PAGE_SIZE, "a panic stack is two page
 // How many times the leader tries to take the printf lock before it prints
 // without it (docs/design-debugger.md, "The stop", step 6).
 enum { Lock_tries = 100000 };
+// A report line's bytes, its newline and terminator included.
+enum { Say_bytes = 160 };
 
 // How long the census waits before it asks a silent CPU again.
 static constexpr uint64_t Ask_again_ns = 1000000;
@@ -257,6 +259,12 @@ erx_stop_end(unsigned cpu, bool say = true)
   static char const line[] = "erx: end reset\n";
   if (say)
     Erx_console_ring::write_uart(line, sizeof(line) - 1);
+#ifdef ERX_TEST_MACHINE_STOP_LEADER_WAIT
+  // The test kernel of tools/lib/erx/native_machine_stop.rb only: a line
+  // through printf, as a failed reset prints one, while CPU 3 holds the
+  // printf lock for good, so the run reaches the leader's bounded wait.
+  printf("erx: machine stop seed: the reset's line\n");
+#endif
   // Fiasco finds the current CPU through the stack pointer, which on a panic
   // stack names no thread, so the reset is told the stop's own number.
   // A CPU whose number is out of range resets as the boot CPU, so the reset
@@ -407,7 +415,7 @@ __attribute__((format(printf, 1, 2))) static void
 erx_stop_say(char const *format, ...)
 {
   static char const prefix[] = "erx: kernel stop: ";
-  char line[160];
+  char line[Say_bytes];
   va_list args;
   va_start(args, format);
   int const length = vsnprintf(line, sizeof(line) - 1, format, args);
@@ -423,8 +431,9 @@ erx_stop_say(char const *format, ...)
 // The report's first part (docs/design-debugger.md, "The stop", step 6): the
 // record's own fields as text for the person at the console. After an
 // incomplete census its first line names the CPUs that did not answer and
-// whether the console's lock was taken. The message in
-// every form, any control byte in it shown as '?'; in the full form the
+// whether the console's lock was taken. The message in every form, as the
+// record's text escapes it (erx_crash_message_text) and cut to the line; in
+// the full form the
 // leader's registers and frames; and one line for each CPU with its state,
 // and in the full form where it was.
 static void
@@ -442,13 +451,8 @@ erx_stop_report(erx_crash_input_t const &input, erx_regs_t const &regs,
           used += size_t(snprintf(line + used, sizeof(line) - used, " %u", cpu));
       erx_stop_say("%s; console lock %s", line, locked ? "taken" : "not taken");
     }
-  char message[Message_bytes];
-  for (size_t at = 0; at < input.message_length; ++at)
-    {
-      unsigned char const c = input.message[at];
-      message[at] = c >= 0x20 && c < 0x7f ? char(c) : '?';
-    }
-  message[input.message_length] = '\0';
+  char message[Say_bytes - 1];
+  message[erx_crash_message_text(&input, message, sizeof(message) - 1)] = '\0';
   erx_stop_say("%s", message);
   bool const full = input.form == ERX_CRASH_FORM_FULL;
   if (full)
@@ -795,7 +799,13 @@ Erx_machine_stop::request()
 }
 
 // The stop word's one load is the whole cost of a pass on a healthy machine.
-// The leader's own waits run on: its check decides nothing for it.
+// Another CPU's stop parks the waiter. The leader's own waits are bounded:
+// after its claim it takes no spinlock (the debug interrupt's request is a
+// register write, the reset's path masks interrupts and calls the firmware)
+// and the printf lock only for a line a failed reset prints, which a CPU
+// parked or unanswered while it holds the lock never gives back. Past
+// Lock_tries passes the leader, its record written, says so and parks, as a
+// failed reset ends.
 extern "C" void
 erx_machine_stop_lock_wait(void const *lock)
 {
@@ -808,6 +818,13 @@ erx_machine_stop_lock_wait(void const *lock)
   erx_stop_cpu_state_t const state = erx_machine_stop_check(ERX_STOP_AT_LOCK_WAIT, word, cpu);
   if (state)
     erx_stop_park_here(cpu, state, reinterpret_cast<uintptr_t>(lock));
+  static uint32_t leader_passes;
+  if (++leader_passes > Lock_tries)
+    {
+      static char const line[] = "erx: end lock wait\n";
+      Erx_console_ring::write_uart(line, sizeof(line) - 1);
+      erx_stop_park();
+    }
 }
 
 // Called by the interrupt entry (kern/arm/64/ivt.S) before it dispatches,

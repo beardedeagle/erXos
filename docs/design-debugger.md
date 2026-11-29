@@ -873,7 +873,10 @@ state:
   interrupt at all. erXos's kernel has one spinlock, the ticket lock
   ([design-kernel.md](design-kernel.md#execution-model-and-locking)), so
   one loop carries the check; the Fiasco fork carries it in Fiasco's
-  spinlock and in the cores' ticket lock ([On Fiasco](#on-fiasco)).
+  spinlock and in its printf lock ([On Fiasco](#on-fiasco)). The leader's
+  own waits never park it and are bounded instead: past a fixed number
+  of passes it says `erx: end lock wait` and parks with its record
+  written, as a reset that fails ends.
 * **Its own stop**, when it fails while another CPU leads the stop:
   `concurrent`.
 * **Its admission**, when it starts while the machine is stopped, or
@@ -1734,7 +1737,7 @@ The routes into the stop:
 | `kdb_ke` (`kern/kdb_ke.cpp`), from "DEAD SCHED" and "I'm dead" (`kern/thread.cpp`) and "BUG in KU memory mapping" (`kern/task.cpp`) | with JDB enters it; without, prints `NO JDB` and goes on | the message, cause `panic`, in every build ([Decisions](#decisions), 5) |
 | a kernel trap, `Thread::call_nested_trap_handler` (`kern/arm/thread-jdb.cpp`), and the three trap reports that end in a panic: the two kernel-mode abort checks (`kern/arm/64/thread-arm-64.cpp`) and `sigma0`'s exception (`kern/thread-ipc.cpp`) | with JDB the first enters it, and without it prints the trap state, ends the current thread and returns to the faulting instruction; the three reports print the trap state with `Trap_state::dump` and panic, while the other CPUs run | the trap state as the leader's registers and the exception in the fault field, with nothing printed before the census |
 | the debug inter-processor interrupt, `Thread::handle_debug_remote_requests_irq` (`kern/arm/thread-arm.cpp`), which every multiprocessor kernel attaches and only JDB sent | a breakpoint instruction into the nested trap handler | the stop request: publish the interrupted registers as `stopped` and park |
-| a spinlock's wait (`kern/arm/64/spin_lock-arm-64.cpp`, and the cores' ticket lock) | waits | the check of the stop word after each wake; `waiting` |
+| a spinlock's wait (`kern/arm/64/spin_lock-arm-64.cpp`, and the printf lock's, `kern/libc_backend_lock.cc`) | waits | the check of the stop word after each wake; `waiting` |
 | a secondary CPU's start, `App_cpu_thread::bootstrap` (`kern/app_cpu_thread.cpp`) | marks the CPU online near its beginning, sets up its timer and scheduler state, unmasks interrupts, prints and enters its idle loop | the admission, as the last step before interrupts are unmasked: the CPU sets its bit and, if the stop word is set, parks as `starting`. The boot CPU is admitted where the glue sets the stop up |
 | the console path's lock, Fiasco's printf lock (`kern/libc_backend_lock.cc`) | a take that loops without bound | a bounded take beside it, which the leader calls once and never undoes |
 | the root's request for a reset after its own crash record, arguments of the platform control object's shutdown that name the cause and the record's address in the root's space (`kern/platform_control_object.cpp`) | resets | the stop from its census on; the kernel writes no record of its own; in a boot that holds it copies the root's into its crash buffer, checked, after its census |
@@ -1780,7 +1783,13 @@ compare-and-swap without bound, and a second take by the owner nests
 to its file, so the fork adds the bounded take there: the same
 compare-and-swap, a fixed number of times. Its loop is a lock's wait like a
 spinlock's, so each pass that finds the word held checks the stop word
-too, and a waiter parks as `waiting` with the word's address.
+too, and a waiter parks as `waiting` with the word's address. After its
+claim the leader takes no spinlock: the request is a write of the
+interrupt controller's register and the reset masks interrupts and calls
+the firmware. It takes the printf lock only for the line a failed reset
+prints, which a CPU parked or unanswered while it holds the lock never
+gives back, so the leader's wait is bounded by the bounded take's count
+and ends as [Stopping every CPU](#stopping-every-cpu) says.
 
 **The hold's reader on Fiasco.** With `CONFIG_INPUT` off, as it is in
 every build, `src/Modules.generic` defines `UART_WITHOUT_INPUT` for the
@@ -1927,7 +1936,7 @@ closes for every end that passes the stop, since that CPU is parked
 before the end ([design-fiasco.md](design-fiasco.md#the-watchdog)).
 
 **What Fiasco's stop lacks.** Fiasco's wait loops other than its
-spinlock's, a cross-CPU call's and the printf lock's among them, do not
+spinlock's and the printf lock's, a cross-CPU call's among them, do not
 check the stop word, so a CPU stuck in one with interrupts masked is
 `unanswered`. A CPU inside a print holds the printf lock with interrupts
 masked for the length of a line, about 5 ms

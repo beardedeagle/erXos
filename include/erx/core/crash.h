@@ -113,6 +113,18 @@ size_t erx_crash_record_write(const erx_crash_input_t *input, void *buffer,
 void erx_crash_frame_write(const void *buffer, erx_crash_end_t end);
 
 /*
+ * input's message as the record's text holds it, for a report that prints it:
+ * every byte through erx_log_escape, the console's one escaping function, so a
+ * control byte, an escape sequence or invalid UTF-8 in the message reaches the
+ * line as \xNN, at most the record's message bytes and capacity, cut only
+ * between whole escapes. Returns the bytes written to dst; no terminator
+ * follows them. A message the record leaves out, in the brief form, is still
+ * escaped the same way.
+ */
+size_t erx_crash_message_text(const erx_crash_input_t *input, char *dst,
+    size_t capacity);
+
+/*
  * Boot step 4's decision on region_size bytes that firmware and the previous
  * boot wrote; build_form is the form this build writes. Returns how many bytes
  * to copy into fresh pages for the root task, or 0 when no record is to be

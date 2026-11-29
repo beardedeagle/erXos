@@ -2,7 +2,8 @@
 // machine (docs/design-debugger.md, "Stopping every CPU"); and a test kernel's
 // seeded panic on CPU 2 (ERX_TEST_MACHINE_STOP, tools/lib/erx/native_machine_stop.rb),
 // with CPU 3 holding the printf lock and CPU 1 waiting for it under
-// ERX_TEST_MACHINE_STOP_LOCK_HELD,
+// ERX_TEST_MACHINE_STOP_LOCK_HELD, and the leader then printing under
+// ERX_TEST_MACHINE_STOP_LEADER_WAIT (erx/erx_machine_stop.cpp),
 // which no other kernel builds.
 INTERFACE [mp]:
 
@@ -127,7 +128,8 @@ App_cpu_thread::bootstrap(Mword resume)
       printf("erx: machine stop seed\n");
       while (Timer::system_clock() < 3000000)
         Proc::pause();
-      panic("machine stop seed on CPU 2");
+      // A tab and an escape sequence, which the report escapes.
+      panic("machine stop seed on CPU 2\t\x1b[0m");
     }
 #ifdef ERX_TEST_MACHINE_STOP_LOCK_HELD
   // And CPU 3 takes the printf lock just before that panic and never lets go,

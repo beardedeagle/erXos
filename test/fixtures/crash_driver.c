@@ -345,6 +345,17 @@ driver_command(char *line)
 		hex = strtok_r(NULL, " \n", &rest);
 		length = driver_unhex(hex);
 		printf("previous %u\n", erx_crash_previous_length(driver_bytes, length, form));
+	} else if (strcmp(name, "message") == 0) {
+		erx_crash_input_t input = { 0 };
+		size_t capacity = (size_t)strtoul(strtok_r(NULL, " \n", &rest), NULL, 10);
+
+		hex = strtok_r(NULL, " \n", &rest);
+		input.message = (const char *)driver_bytes;
+		input.message_length = hex == NULL ? 0 : driver_unhex(hex);
+		if (capacity > sizeof(driver_line))
+			driver_fail("capacity");
+		length = erx_crash_message_text(&input, driver_line, capacity);
+		printf("message %zu %.*s\n", length, (int)length, driver_line);
 	} else {
 		hex = strtok_r(NULL, " \n", &rest);
 		if (hex == NULL)
