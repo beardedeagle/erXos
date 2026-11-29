@@ -448,7 +448,9 @@ facet by the manifest's own path: the manifest compiler resolves each
 name against `abi/services/clock.txt` into the facet record's operations
 span, the boot's reader of the manifest checks each number against the
 interface's declared operations, and the facet admits only the operations
-the list names, so a row of `operations none` admits nothing
+the list names; a row of `operations none` mints no clock facet at all,
+since `erx_facet` refuses to start a facet of an operation-checked
+service whose grant lists none (`{error, no_operations}`)
 ([design-domains.md](design-domains.md#facets)).
 
 The answer is `{ok, Action}`:

@@ -112,7 +112,7 @@ the_grant_s_line_is_the_row_s_test_() ->
         ?assertEqual({error, unknown_line},
                      erx_facet:start(erx_login_facet,
                                      #{grantee => ?GRANTEE, ends_with => [domain_pid(), Login], behind => Login,
-                                       line => <<"ssh_line">>, logins => 16},
+                                       line => <<"ssh_line">>, logins => 16, operations => [root_line]},
                                      #{exports => ?MODULE}))
     end).
 

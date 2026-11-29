@@ -188,16 +188,18 @@ class ManifestEditTest < Minitest::Test
 
   # A domain's windows go with it, as its units do: the media domain's drive window
   # disk0 leaves with the domain, as root's session's facets of its services media and
-  # media_raw do, and nothing else that names no record taken out. The window is the
-  # drive grant that joins the media domain to the USB domain, whose xhci unit the drive
-  # lies on, so its connection comes back to the USB domain's limits and to
-  # max_connections beside the media domain's system connection and root's two, its
-  # session's and its replacement's, each of which carries both facets.
+  # media_raw do, and nothing else that names no record taken out. Its service
+  # durability leaves too, with the system domain's facet of it. The window is the
+  # drive grant that joins the media domain to the USB domain, whose xhci unit the drive lies on, so its connection
+  # comes back to the USB domain's limits and to max_connections beside the media
+  # domain's system connection, which carries the durability facet, and root's two, its
+  # session's and its replacement's, each of which carries both of its facets.
   def test_without_domain_takes_the_windows_it_holds
     gone = Edit.without_domain(SOURCE, 'media', units: VIRT.record.fetch('units'))
     taken = records(SOURCE).keys - records(gone).keys
-    assert_equal [%w[domain media], %w[facet media], %w[facet media_raw], %w[limits media], %w[runtime_limits media],
-                  %w[service media], %w[service media_raw], %w[share media], %w[window disk0]], taken.sort
+    assert_equal [%w[domain media], %w[facet durability], %w[facet media], %w[facet media_raw], %w[limits media],
+                  %w[runtime_limits media], %w[service durability], %w[service media], %w[service media_raw],
+                  %w[share media], %w[window disk0]], taken.sort
     { %w[machine max_connections] => -4, ['limits usb', 'connections'] => -1 }.each do |(record, field), change|
       assert_equal value(SOURCE, record, field) + change, value(gone, record, field), "#{record} #{field}"
     end

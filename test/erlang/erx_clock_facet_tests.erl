@@ -94,7 +94,6 @@ grant_admits_only_its_operations_test() ->
     ?assertEqual({ok, {sample, ?GRANTEE, {sample, 0, 0, 1, ?SERVER}}},
                  through([sample], {sample, 0, 0, 1, ?SERVER})),
     ?assertEqual({error, eperm}, through([sample], {set, 5})),
-    ?assertEqual({error, eperm}, through([], {set, 5})),
     ?assertEqual({error, badarg}, through([set], {set, ?MAX + 1})).
 
 %% With no erx_clock registered, the facet refuses a request it admits as unavailable,
