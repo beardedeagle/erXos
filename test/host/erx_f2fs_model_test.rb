@@ -19,7 +19,9 @@ class ErxF2fsModelTest < Minitest::Test
   CORE = 'erlang/apps/erx_f2fs/src/erx_f2fs_core.erl'
   TESTS = [*%w[test/erlang/erx_f2fs_codec_tests.erl test/erlang/erx_f2fs_corpus.erl
                test/erlang/erx_f2fs_mount_tests.erl test/erlang/erx_f2fs_core_tests.erl
-               test/erlang/erx_f2fs_listing.erl test/erlang/erx_f2fs_volume_tests.erl],
+               test/erlang/erx_f2fs_listing.erl test/erlang/erx_f2fs_volume_tests.erl
+               test/erlang/erx_f2fs_workload.erl test/erlang/erx_f2fs_interp.erl
+               test/erlang/erx_f2fs_backend_model.erl test/erlang/erx_f2fs_backend_volume.erl],
            MODEL, MODEL_TESTS].freeze
 
   # Each fault replaces one passage of a module; the case named in caught_by, run alone,

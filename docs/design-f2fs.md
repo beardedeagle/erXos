@@ -2373,7 +2373,9 @@ the same three parts:
   module over a mounted directory, which reaches Linux's F2FS and `tmpfs`
   in the oracle guest; and, for the file-semantics corpus alone, against
   littlefs (below). Each client is a process of its own that
-  reports every request and reply to the run's recorder.
+  reports every request and reply to the run's recorder. A client writes
+  as a POSIX client does: a write the backend answers short is followed
+  by a write of the rest.
 * A **listing** is the canonical, sorted description of a tree, built the
   same way from every reader: the model, erXos's mount read-only or
   read-write, and Linux's mount with recovery or `ro,norecovery`. Each

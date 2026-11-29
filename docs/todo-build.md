@@ -989,6 +989,15 @@ design does not have, to be deleted so no side-by-side table can show it under s
   a bound on a path's joined length, refused in the walk, would cap it. A regular file is hashed once
   per name, not per inode, and no listing bounds the bytes it folds, so a sparse file of F2FS's
   largest size, or many links to it, ends only at the test's deadline.
+* [Medium] test, F2FS workloads (`test/erlang/erx_f2fs_workload.erl`, `erx_f2fs_interp.erl`,
+  [design-f2fs.md](design-f2fs.md#testing-on-the-host)): the host slice runs small geometries and
+  five of the six profiles. The near-full profile and the `enospc` margin rule wait for the cleaner;
+  until then an `enospc` fails a run. The host runs of `make check-oracle` (the large sparse
+  geometries, the Linux-made feature sets, many seeds) have no cells yet; concurrent clients are not
+  built; the trace does not place the checkpoint timer's commits as `sync`s, since every test volume
+  runs with a day-long period; the slice's time is printed by `test/host/erx_f2fs_workload_test.rb`
+  but not checked against its 30 s. The littlefs and `file` backends are further backends of the
+  same interpreter.
 * [Medium] test, F2FS corpora (`test/erlang/erx_f2fs_corpus_tests.erl`): the corpus test checks
   features and segments per section, not `-a` or `-e cold`. The codec's fuzz target takes its
   superblock and checkpoint seeds from the corpus images, but not yet their NAT, SIT, summary, inode

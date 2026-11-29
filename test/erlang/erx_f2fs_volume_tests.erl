@@ -24,7 +24,7 @@
          oracle_churn_facts/1]).
 %% A volume on a fresh medium and its reader, for the reference model's
 %% agreement test (erx_f2fs_model_tests).
--export([fresh/0, start_on/2, root_of/1, stop/1, volume_reader/1]).
+-export([fresh/0, fresh/1, start_on/2, root_of/1, stop/1, volume_reader/1, volume_reader/2, version/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include("generated/erx_abi.hrl").
@@ -167,8 +167,11 @@ resolved(Memo, Root, Child, Path) ->
 %% chunk: its first Limit.
 chunks(Size, Limit) -> [{At, min(?CHUNK, Limit - At)} || At <- lists:seq(0, min(Size, Limit) - 1, ?CHUNK)].
 
-%% The tree through erx_f2fs's callbacks.
-volume_reader(Volume) ->
+%% The tree through erx_f2fs's callbacks, each file's bytes folded up to
+%% its first ?FOLD_BYTES, or its first FoldBytes.
+volume_reader(Volume) -> volume_reader(Volume, ?FOLD_BYTES).
+
+volume_reader(Volume, FoldBytes) ->
     {ok, <<"data">>, Root, _Qid} = erx_f2fs:root(Volume),
     Memo = ets:new(volume_paths, [set, private]),
     Child = fun(Node, Name) ->
@@ -198,7 +201,7 @@ volume_reader(Volume) ->
               end,
       sha256 => fun(Path) ->
                         On(Path, fun(Node) ->
-                                         erx_f2fs_listing:sha256_of(fun(Fun, Acc) -> folded(Volume, Node, Fun, Acc) end)
+                                         erx_f2fs_listing:sha256_of(fun(Fun, Acc) -> folded(Volume, Node, FoldBytes, Fun, Acc) end)
                                  end)
                 end,
       read_link => fun(Path) -> On(Path, fun(Node) -> erx_f2fs:readlink(Node, Volume) end) end}.
@@ -223,20 +226,22 @@ listed(Volume, Handle, Offset, Names) ->
             Error
     end.
 
-%% Fun folded over the file's first ?FOLD_BYTES, read through the volume
-%% until it answers no bytes or the bound.
-folded(Volume, Node, Fun, Acc) ->
+%% Fun folded over the file's first FoldBytes, read through the volume
+%% until it answers no bytes or the bound; the handle is clunked after.
+folded(Volume, Node, FoldBytes, Fun, Acc) ->
     maybe
         {ok, Handle} ?= erx_f2fs:open(Node, 0, Volume),
-        folded(Volume, Handle, 0, Fun, Acc)
+        Folded = folded(Volume, Handle, 0, FoldBytes, Fun, Acc),
+        ok = erx_f2fs:clunk(Handle, Volume),
+        Folded
     end.
 
-folded(_Volume, _Handle, Offset, _Fun, Acc) when Offset >= ?FOLD_BYTES ->
+folded(_Volume, _Handle, Offset, FoldBytes, _Fun, Acc) when Offset >= FoldBytes ->
     {ok, Acc};
-folded(Volume, Handle, Offset, Fun, Acc) ->
-    case erx_f2fs:read(Handle, Offset, min(?CHUNK, ?FOLD_BYTES - Offset), Volume) of
+folded(Volume, Handle, Offset, FoldBytes, Fun, Acc) ->
+    case erx_f2fs:read(Handle, Offset, min(?CHUNK, FoldBytes - Offset), Volume) of
         {ok, <<>>} -> {ok, Acc};
-        {ok, Bytes} -> folded(Volume, Handle, Offset + byte_size(Bytes), Fun, Fun(Bytes, Acc));
+        {ok, Bytes} -> folded(Volume, Handle, Offset + byte_size(Bytes), FoldBytes, Fun, Fun(Bytes, Acc));
         Error -> Error
     end.
 
@@ -1675,9 +1680,12 @@ a_failed_write_or_flush_ends_the_volume_with_eio_test_() ->
 %%% The namespace
 
 %% A volume erxos formats on the data partition, as a medium, with the
-%% checkpoint version the format gives it.
-fresh() ->
-    #{sectors := Sectors} = Geometry = #{start => ?ERX_MEDIUM_DATA_START, sectors => ?ERX_MEDIUM_DATA_SECTORS_MIN},
+%% checkpoint version the format gives it: at the partition's least, or of
+%% Sectors.
+fresh() -> fresh(?ERX_MEDIUM_DATA_SECTORS_MIN).
+
+fresh(Sectors) ->
+    Geometry = #{start => ?ERX_MEDIUM_DATA_START, sectors => Sectors},
     {ok, Plan} = erx_f2fs_format:plan(Geometry, #{version => 16#2468ace1, uuid => binary:copy(<<16#5a>>, 16),
                                                   time => 1700000000}),
     {Sectors * ?SECTOR div ?BLOCK,

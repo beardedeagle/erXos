@@ -4,7 +4,7 @@
 %% The reference model, erx_f2fs_model (docs/design-f2fs.md, "The reference
 %% model" and "The crash rule"): its semantics pinned by hand-checked cases,
 %% and its agreement with erXos's F2FS volume on the host, over a fresh
-%% medium through erx_f2fs's callbacks, on fixed workloads and on random
+%% medium through erx_f2fs_interp, on fixed workloads and on generated
 %% small ones from fixed seeds. Every reply the volume gives must be one the
 %% model answers, and the volume's listing must equal the model's at every
 %% fsync, sync and remount and at the end.
@@ -12,11 +12,9 @@
 -module(erx_f2fs_model_tests).
 
 -include_lib("eunit/include/eunit.hrl").
--include("generated/erx_abi.hrl").
 
 -define(BLOCK, 4096).
 -define(SEEDS, 24).
--define(STEPS, 60).
 
 %%% Hand-checked semantics
 
@@ -145,181 +143,13 @@ a_commit_during_a_long_write_holds_each_block_prefix_test() ->
 
 %%% Agreement with the volume
 
-%% The volume's side of a run: the volume, its device and the medium it
-%% started on, and the volume's handle for each of the workload's.
-volume_side() ->
-    Medium = erx_f2fs_volume_tests:fresh(),
-    {Volume, Device} = erx_f2fs_volume_tests:start_on(Medium, read_write),
-    #{volume => Volume, device => Device, handles => #{}}.
+%% Every run here goes through the interpreter, erx_f2fs_interp, on erXos's
+%% F2FS at the data partition's least: every reply is one the model
+%% answers, and the volume's listings at every sync and remount and at the
+%% end are the model's, its durable listings the model's durable trees.
+volume(Profile, Seed) ->
+    #{seed => Seed, profile => Profile, geometry => data, backend => erx_f2fs_backend_volume}.
 
-%% The node Path names, walked from the root.
-walked(#{volume := Volume}, Path) ->
-    lists:foldl(fun(Name, {ok, Node}) ->
-                        case erx_f2fs:walk(Node, Name, Volume) of
-                            {ok, Child, _Qid} -> {ok, Child};
-                            {error, _} = Error -> Error
-                        end;
-                   (_Name, Error) ->
-                        Error
-                end, {ok, erx_f2fs_volume_tests:root_of(Volume)}, Path).
-
-%% Path's parent directory node and its last name.
-parent(Side, Path) ->
-    {Dirs, [Name]} = lists:split(length(Path) - 1, Path),
-    case walked(Side, Dirs) of
-        {ok, Dir} -> {ok, Dir, Name};
-        Error -> Error
-    end.
-
-%% Op run on the volume: the reply and the side after it.
-on_volume({create, H, Path, Mode}, #{volume := Volume, handles := Handles} = Side) ->
-    maybe
-        {ok, Dir, Name} ?= parent(Side, Path),
-        {ok, _Node, _Qid, Handle} ?= erx_f2fs:make(Dir, Name, {file, Mode, ?ERX_P9_O_RDWR bor ?ERX_P9_O_EXCL}, Volume),
-        {ok, Side#{handles := Handles#{H => Handle}}}
-    else
-        Error -> {Error, Side}
-    end;
-on_volume({open, H, Path, Access}, #{volume := Volume, handles := Handles} = Side) ->
-    Flags = #{read => 0, write => ?ERX_P9_O_WRONLY, read_write => ?ERX_P9_O_RDWR,
-              append => ?ERX_P9_O_WRONLY bor ?ERX_P9_O_APPEND},
-    maybe
-        {ok, Node} ?= walked(Side, Path),
-        {ok, Handle} ?= erx_f2fs:open(Node, maps:get(Access, Flags), Volume),
-        {ok, Side#{handles := Handles#{H => Handle}}}
-    else
-        Error -> {Error, Side}
-    end;
-on_volume({close, H}, #{volume := Volume, handles := Handles} = Side) ->
-    {erx_f2fs:clunk(maps:get(H, Handles), Volume), Side#{handles := maps:remove(H, Handles)}};
-on_volume({read, H, Offset, Count}, #{volume := Volume, handles := Handles} = Side) ->
-    {erx_f2fs:read(maps:get(H, Handles), Offset, Count, Volume), Side};
-on_volume({write, H, Offset, Bytes}, #{volume := Volume, handles := Handles} = Side) ->
-    case erx_f2fs:write(maps:get(H, Handles), Offset, Bytes, Volume) of
-        {ok, Count, _At} -> {{ok, Count}, Side};
-        Error -> {Error, Side}
-    end;
-on_volume({fsync, H}, #{volume := Volume, handles := Handles} = Side) ->
-    {erx_f2fs:fsync(maps:get(H, Handles), Volume), Side};
-on_volume({truncate, Path, Size}, Side) ->
-    {setattr(Side, Path, #{size => Size}), Side};
-on_volume({chmod, Path, Mode}, Side) ->
-    {setattr(Side, Path, #{mode => Mode}), Side};
-on_volume({mkdir, Path, Mode}, Side) ->
-    {made(Side, Path, {directory, Mode, self()}), Side};
-on_volume({symlink, Target, Path}, Side) ->
-    {made(Side, Path, {symlink, Target}), Side};
-on_volume({link, Existing, Path}, Side) ->
-    case walked(Side, Existing) of
-        {ok, Node} -> {made(Side, Path, {link, Node}), Side};
-        Error -> {Error, Side}
-    end;
-on_volume({unlink, Path}, Side) ->
-    {unlinked(Side, Path, file), Side};
-on_volume({rmdir, Path}, Side) ->
-    {unlinked(Side, Path, directory), Side};
-on_volume({rename, From, To}, #{volume := Volume} = Side) ->
-    maybe
-        {ok, Dir, Name} ?= parent(Side, From),
-        {ok, NewDir, NewName} ?= parent(Side, To),
-        {erx_f2fs:rename(Dir, Name, NewDir, NewName, Volume), Side}
-    else
-        Error -> {Error, Side}
-    end;
-on_volume(sync, #{volume := Volume} = Side) ->
-    {ok, Handle} = erx_f2fs:open(erx_f2fs_volume_tests:root_of(Volume), 0, Volume),
-    Reply = erx_f2fs:fsync(Handle, Volume),
-    ok = erx_f2fs:clunk(Handle, Volume),
-    {Reply, Side};
-on_volume(remount, #{volume := Volume, device := Device}) ->
-    Reply = erx_f2fs_volume:unmount(Volume),
-    {Medium, _Journal} = gen_server:call(Device, journal),
-    erx_f2fs_volume_tests:stop(Volume),
-    unlink(Device),
-    exit(Device, kill),
-    {Volume1, Device1} = erx_f2fs_volume_tests:start_on(Medium, read_write),
-    {Reply, #{volume => Volume1, device => Device1, handles => #{}}}.
-
-setattr(#{volume := Volume} = Side, Path, Changes) ->
-    case walked(Side, Path) of
-        {ok, Node} -> erx_f2fs:setattr({node, Node}, Changes, Volume);
-        Error -> Error
-    end.
-
-made(#{volume := Volume} = Side, Path, What) ->
-    maybe
-        {ok, Dir, Name} ?= parent(Side, Path),
-        {ok, _Node, _Qid} ?= erx_f2fs:make(Dir, Name, What, Volume),
-        ok
-    end.
-
-unlinked(#{volume := Volume} = Side, Path, Kind) ->
-    case parent(Side, Path) of
-        {ok, Dir, Name} -> erx_f2fs:unlink(Dir, Name, Kind, Volume);
-        Error -> Error
-    end.
-
-%% The volume's listing, comparable to the model's.
-volume_listing(#{volume := Volume}) ->
-    erx_f2fs_model:comparable(erx_f2fs_listing:of_tree(erx_f2fs_volume_tests:volume_reader(Volume))).
-
-%% Ops run on the model and the volume side by side from a fresh medium,
-%% each next op chosen by Next from the step and the volume side's open
-%% handles: every reply the volume gives is one the model answers, and the
-%% volume's listing equals the model's after every op. Whenever the model
-%% commits, a read-only mount of what the volume wrote lists the durable
-%% tree. Label names the run in a failure.
-agree(Label, Next) ->
-    agree(Label, Next, erx_f2fs_model:new(), volume_side(), 1).
-
-agree(Label, Next, Model, #{volume := Volume, device := Device} = Side, Step) ->
-    case Next(Step, maps:keys(maps:get(handles, Side))) of
-        done ->
-            erx_f2fs_volume_tests:stop(Volume),
-            unlink(Device),
-            exit(Device, kill);
-        Op ->
-            {Model1, Replies} = erx_f2fs_model:step(Op, Model),
-            {Reply, Side1} = on_volume(Op, Side),
-            ?assert(lists:member(Reply, Replies), {Label, Step, Op, {volume, Reply}, {model, Replies}}),
-            Where = {Label, Step, Op},
-            agreed(Where, erx_f2fs_model:tree(Model1), volume_listing(Side1)),
-            case erx_f2fs_model:durable(Model1) =:= erx_f2fs_model:durable(Model) of
-                true -> ok;
-                false -> agreed(Where, durable_tree(Model1), durable_listing(Side1))
-            end,
-            agree(Label, Next, Model1, Side1, Step + 1)
-    end.
-
-agreed(Where, Tree, Listing) ->
-    ?assertEqual({Where, []}, {Where, erx_f2fs_listing:diff(erx_f2fs_model:listing(Tree), Listing)}).
-
-%% The one durable tree of a model that committed between requests.
-durable_tree(Model) ->
-    [Tree] = erx_f2fs_model:durable(Model),
-    Tree.
-
-%% The listing of what the volume side's device holds, through a read-only
-%% volume of its own.
-durable_listing(#{device := Device}) ->
-    {Medium, _Journal} = gen_server:call(Device, journal),
-    {Volume, Reader} = erx_f2fs_volume_tests:start_on(Medium, read_only),
-    Listing = volume_listing(#{volume => Volume}),
-    erx_f2fs_volume_tests:stop(Volume),
-    unlink(Reader),
-    exit(Reader, kill),
-    Listing.
-
-%% A fixed workload as a Next.
-fixed(Ops) ->
-    Indexed = maps:from_list(lists:enumerate(Ops)),
-    fun(Step, _Open) -> maps:get(Step, Indexed, done) end.
-
-%% Directories made, renamed over empty and non-empty ones and into
-%% themselves, removed and chmodded; files written, linked, renamed over a
-%% link, appended through a second handle, read through a handle across
-%% their unlink, truncated and symlinked. Some operations are refused on
-%% purpose, each with the error the model answers.
 fixed_workloads_agree_with_the_volume_test_() ->
     D = [<<"d">>], E = [<<"e">>], F = [<<"f">>], G = [<<"g">>],
     Workloads =
@@ -333,44 +163,13 @@ fixed_workloads_agree_with_the_volume_test_() ->
                     {write, 1, ?BLOCK - 2, binary:copy(<<"z">>, 9000)}, {truncate, G, 1}, {read, 2, 0, 1},
                     {read, 1, 0, 4}, {close, 2}, {close, 1}, {symlink, <<"g">>, F}, {truncate, F, 0},
                     {open, 3, F, read}, remount]}],
-    [{Label, {timeout, 120, fun() -> agree(Label, fixed(Ops)) end}} || {Label, Ops} <- Workloads].
+    [{Label, {timeout, 120, fun() -> erx_f2fs_interp:agree(volume(fixed, none), Ops) end}}
+     || {Label, Ops} <- Workloads].
 
-%% A random op over a small pool of names two deep, in the seeded stream; a
-%% handle is named by the step that opens it, so a seed replays its workload.
-random_op(Step, _Open) when Step > ?STEPS -> done;
-random_op(Step, Open) ->
-    Path = fun() -> [pick([<<"a">>, <<"b">>, <<"c">>]) || _ <- lists:seq(1, rand:uniform(2))] end,
-    case rand:uniform(20) of
-        1 -> {create, {h, Step}, Path(), 8#600 bor rand:uniform(8#77)};
-        2 -> {open, {h, Step}, Path(), pick([read, write, read_write, append])};
-        3 -> case Open of [] -> sync; _ -> {close, pick(Open)} end;
-        N when N =< 6 ->
-            case Open of
-                [] -> {mkdir, Path(), 8#755};
-                _ -> {write, pick(Open), pick([0, 1, ?BLOCK - 3, 2 * ?BLOCK, 5000]),
-                      binary:copy(<<(rand:uniform(255))>>, pick([1, 10, ?BLOCK, 6000]))}
-            end;
-        7 -> case Open of [] -> sync; _ -> {read, pick(Open), pick([0, 3, ?BLOCK]), pick([5, 9000])} end;
-        8 -> case Open of [] -> sync; _ -> {fsync, pick(Open)} end;
-        9 -> {truncate, Path(), pick([0, 7, ?BLOCK + 1, 3 * ?BLOCK])};
-        10 -> {chmod, Path(), 8#700 bor rand:uniform(8#77)};
-        11 -> {mkdir, Path(), 8#755};
-        12 -> {rmdir, Path()};
-        13 -> {unlink, Path()};
-        N when N =< 16 -> {rename, Path(), Path()};
-        17 -> {link, Path(), Path()};
-        18 -> {symlink, pick([<<"a">>, <<"b/c">>]), Path()};
-        19 -> sync;
-        20 -> pick([remount, sync, sync])
-    end.
-
-pick(List) -> lists:nth(rand:uniform(length(List)), List).
-
+%% The general profile's workloads from fixed seeds.
 random_workloads_agree_with_the_volume_test_() ->
     {timeout, 600,
      fun() ->
-             [begin
-                  rand:seed(exsss, {Seed, Seed * 7, Seed * 13}),
-                  agree({seed, Seed}, fun random_op/2)
-              end || Seed <- lists:seq(1, ?SEEDS)]
+             [erx_f2fs_interp:agree(volume(general, Seed), erx_f2fs_workload:generate(Seed, general))
+              || Seed <- lists:seq(1, ?SEEDS)]
      end}.
