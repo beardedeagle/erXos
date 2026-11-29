@@ -148,8 +148,9 @@ the first time.
 * A fix for a non-trivial bug starts with a regression test that you see
   fail on the unfixed tree, then pass.
 * A check that guards something subtle gets a seeded fault: plant it and
-  confirm the check fails. `make check-native-seeds` and `make
-  check-qemu-mutant` do this for the native suites, the benchmarks'
-  guests and the QEMU gate.
+  confirm the check fails. `make check-native-seeds`, `make
+  check-qemu-mutant` and `make check-license-seed` do this for the
+  native suites, the benchmarks' guests, the QEMU gate and the license
+  allowlist check.
 * Where code does not touch hardware, it also builds for the host, so its
   unit tests, fuzz targets and sanitizers run there.

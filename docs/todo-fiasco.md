@@ -517,12 +517,16 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   records waits on a workload pinned to each CPU, and no Erlang path reaches
   `erx_thread_set_affinity` (`liberx/backend/fiasco/service.c`) to pin one: add that path, or a
   pinned test task, and make the suite check each CPU's ring.
-* [Medium] Release licensing, `tools/lib/erx/fiasco.rb` (`build_board_bootstrap`): a development
+* [High] Release licensing, `tools/lib/erx/fiasco.rb` (`build_board_bootstrap`): a development
   medium for the Raspberry Pi 4 packs `images/bootstrap-raspi4b.raw` without any link audit; only
   `build release-kernel` runs `FiascoProvenance#certify` over the board's own bootstrap, so a
   development image can carry a bootstrap that links a source under terms a release may not carry
-  and nothing says so until a release build. Run the audit over every bootstrap a pack carries, or
-  record its result beside the image.
+  and nothing says so until a release build. The Pi 4 card the website offers is such a medium, so
+  0.2's exit criterion that each published image's closure passes the license check holds for the
+  card only through a release build's `build release-kernel` of the same commit, whose audit reads
+  `users-raspi4b`; `make check-license-seed` covers QEMU's medium alone, whose first stage the
+  development audit binds. Run the audit over every bootstrap a pack carries, or record its result
+  beside the image.
 * [Medium] Fiasco inventory re-derivation, `fiasco/*/ORIGIN.md`: each part's `ORIGIN.md`
   is the one record of its import, and no tool re-derives an inventory from its pinned
   archive while keeping its `changes` rows, its exclusion reasons (`l4re-core`'s libgcc

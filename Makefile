@@ -17,7 +17,7 @@ DOCKER_CONTEXT ?=
 .PHONY: generate web pack
 .PHONY: check-reproducible check-fuzz check-sanitizers check-asan check-ubsan check-tsan
 .PHONY: check-runtime-seam check-runtime-hosted check-openssl
-.PHONY: check-stack-proof check-conformance check-debug-log check-qemu check-qemu-mutant check-native-seeds check-boot-image
+.PHONY: check-stack-proof check-conformance check-debug-log check-qemu check-qemu-mutant check-native-seeds check-license-seed check-boot-image
 
 all: build
 
@@ -92,6 +92,15 @@ check-openssl:
 check-native-seeds:
 	$(RUBY) test/integration/native_seeds_test.rb
 	$(RUBY) test/integration/linux_guest_seed_test.rb
+
+# The license allowlist check over QEMU's published medium, which passes with Fiasco's
+# notices in its NOTICES, and its seed, a file recorded under GPL-2.0 added to a QEMU test
+# medium, which the pack refuses (docs/design.md, "Licenses and notices"). Packs whole
+# media, so it needs the Doom example fetched (`tools/erx fetch --example doom`); it
+# rebuilds build/fiasco and replaces build/production-image/qemu-virt, so run no QEMU gate
+# beside it.
+check-license-seed:
+	$(RUBY) test/integration/license_seed_test.rb
 
 # ERTS's imports against sys/erxos/imports.txt, on the built hosted runtime. It
 # fails when the runtime is not built or is older than the tree.

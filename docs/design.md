@@ -2099,7 +2099,12 @@ hold by construction:
   that thousands of files share costs one copy. A license allowlist
   check fails the build when a closure holds a license outside it, so an
   excluded file, such as one of Fiasco's excluded GPL parts, cannot come
-  back unnoticed. Beyond the closed table below, the allowlist admits a
+  back unnoticed. Its seed is a file recorded under GPL-2.0 added to the
+  QEMU medium: `make check-license-seed` packs QEMU's published medium,
+  whose closure passes with Fiasco's notices in its `NOTICES`, and then a
+  QEMU test medium, since a published one carries no test code, with the
+  file added as a test program, which the pack refuses. Beyond the
+  closed table below, the allowlist admits a
 copyleft license only for a file
   that the packer places on its own, outside every executable and every
   EROFS image: the Pi 4's device tree, which ships with its source beside

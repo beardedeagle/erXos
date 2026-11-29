@@ -771,6 +771,11 @@ for what counts as evidence.
   native bench image, Linux's guests) must fail its cell; the Linux guests
   need `tools/erx fetch --linux` and the oracle's install export. A failure seeded into a copy of the Fiasco backend
   must make the QEMU gate fail, while an unmutated copy passes.
+  `make check-license-seed` packs QEMU's published medium (`MediumKind.published`), whose closure must
+  pass the license allowlist check with Fiasco's notices in its `NOTICES`, and
+  then a QEMU test medium with one test program recorded under GPL-2.0 added, which the
+  pack must refuse; it needs `tools/erx fetch --example doom`, rebuilds `build/fiasco` and
+  replaces `build/production-image/qemu-virt`, so no QEMU gate runs beside it.
 * **Stack proof** (`make check-stack-proof`, part of `make check`). The
   worst-case stack depth of the C17 cores is computed from their call
   graph. A frame over the cap, an unlisted indirect call or a cycle that

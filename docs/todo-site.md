@@ -219,6 +219,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   would run QEMU, which it does not yet. The published medium carries Doom and is packed for 768 MiB
   (`ProductionImage::Machine.development`), so its command takes `-m 768`, a display and the virtio keyboard,
   as `tools/erx boot --medium --print` gives them.
+* [High] site, the QEMU virt download (`config/manifest/qemu-virt-development.txt`, `root_memory`;
+  `config/platforms/qemu-virt.json`, `ram_bytes`): the published medium does not pack. Its closure passes the
+  license allowlist check and its `NOTICES` is written, but the pack then refuses it at the root startup rule:
+  the archive, 103.88 MiB with Doom, and `root_memory`, 533.42 MiB, exceed the 633.50 MiB the 704 MiB machine
+  leaves them by 3,896 KiB. The test medium, without Doom, still fits. So `make check-license-seed`'s
+  published half fails until one of these: a smaller archive (the duplicate OTP files and second OpenSSL of
+  [todo-performance.md](todo-performance.md)), a smaller `root_memory` (the manifest's budgets promise all of
+  it but its margin), or more RAM in QEMU's platform record, which every QEMU cell and the download's `-m`
+  take.
 * [Medium] docs/design-storage.md, failure handling: a device reset in the target design breaks the volumes over
   the device, since each window is bound to one device process's life, but nothing names how a file system that
   restarts after the reset gets a window bound to the new process: the device service would name new windows and
