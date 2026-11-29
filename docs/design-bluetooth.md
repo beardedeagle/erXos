@@ -3966,8 +3966,38 @@ identity when resolved, the level, the MTU, subscriptions), each bond
 (id, identity address, level; never a key), and the counters: framing errors, dropped
 events and frames, refused PDUs, failed pairings by
 reason. A value the domain does not know, such as the version before the
-bring-up reached it, is `unknown`, never a guess. The line service shows
-its line at the system domain's `/proc`: bytes each way, breaks, resets.
+bring-up reached it, is `unknown`, never a guess.
+
+* **Who serves it.** The Bluetooth domain's runtime, through its
+  inspection agent: the schema declares `path bt bt served_by
+  bluetooth`, and the system domain's query worker asks the agent of
+  the domain's living incarnation
+  ([design-live.md](design-live.md#the-proc-tree), "A path a
+  configured domain serves"). The paths are `[bt]`, `[bt, connections,
+  Conn]` and `[bt, bonds, Id]`, every one `visible all`, so only the
+  whole machine's scope reads the addresses and the bonds. While the
+  domain restarts they read `{error, unavailable}`, and before its
+  agent reports ready `unknown`. Text a peer supplied is a value of the
+  record, escaped by whatever sink shows it.
+* **Where the counters live.** The counters count at the event into
+  one `counters` array whose life is the domain's incarnation:
+  `erx_bt_sup` makes it before its first child starts and hands it to
+  each child that counts, so a link that ends, or a controller process
+  that restarts within the incarnation, loses none of them; each
+  counter's index is its attribute's position in the `bt` kind, which
+  the generator gives. A framing error ends the controller process
+  (`erx_h4`'s `split/1` refuses the stream), so it adds its count
+  before it stops. The failed pairings by reason are the window's
+  outcomes, counted where `erx_bt_window` reconciles them, not again
+  by the links. A new incarnation starts every counter at zero, and
+  the record says from when with the domain's own start.
+* **The line.** The line service shows the controller's line in the
+  system domain at `[devices, Name, line]`: bytes each way, breaks
+  and resets, reported by the service and kept by the line's process,
+  since the second its process started, as the clock's
+  `record_since`; `breaks` is `unsupported` on virtio's console, which
+  has none. Framing errors are Bluetooth's, which interprets the
+  framing, never the line's.
 
 ## Concurrency
 

@@ -238,16 +238,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Medium] bluetooth, inspection (docs/design-bluetooth.md, "Inspection"): `/proc/bt` (the controller, each
   connection, each bond with no key, and the counters) is not declared in `abi/inspection.txt`, and the domain
   serves none of it; declare the path and serve it from the domain's agent, with `unknown` for a value the
-  domain does not know. The design does not yet say how: design-live.md ("What a runtime reports") lets a
-  kind reported by `runtime` sit only under a domain id or a process id, and the runtime agent answers only
-  `[domains, Self | _]` and its own processes, so a top-level `[bt]` from the Bluetooth domain's runtime
-  contradicts it; design-live.md's Paths table has no `[bt]` row, no kinds or ids for a connection or a bond;
-  and the domain-wide counters (refused PDUs, dropped frames, framing errors, failed pairings by reason) have
-  no named keeper that outlives the links and the line reader, which end on the faults they count.
+  domain does not know, as design-live.md ("A path a configured domain serves") and design-bluetooth.md
+  ("Inspection") give it: `path bt bt served_by bluetooth`, the worker's routing and the agent's bound from
+  `erx_schema:served_by/1`, the domain's `counters` array made by `erx_bt_sup`, and each never-fabricate status
+  tested.
 * [Medium] line service, inspection (docs/design-bluetooth.md, "Inspection"): the line service's line at the
   system domain's `/proc` (bytes each way, breaks, resets) is not declared in `abi/inspection.txt`; declare it,
   and move counters the line drivers write to the log, such as `erx_mini_uart`'s receive overruns
-  (todo-drivers.md), onto it. No design names its path: design-live.md's Paths table has no line row.
+  (todo-drivers.md), onto it, at `[devices, Name, line]` as design-live.md's Paths table gives it.
 * [Medium] bluetooth, the Pi 4's patch (docs/design-bluetooth.md "The bring-up", step 4, and "Decisions", 4):
   the Pi 4's development manifest names no patch, so its controller runs on the ROM alone, because no Pi 4 image
   carries `BCM4345C0.hcd` and the fetch step does not pin it; fetch and pack it into `erx_bt`'s `priv` directory of

@@ -4207,7 +4207,12 @@ mounts, the same as if the medium had gone after the request.
 
 The stack's state for inspection, each a path of the inspection schema
 reported by the USB domain and shown under `/proc/usb`
-([design.md](design.md#decisions)):
+([design.md](design.md#decisions)). The schema declares the top-level
+path `usb` `served_by` the USB domain's configured name, so the system
+domain's query worker asks that domain's living incarnation, and the
+paths read `{error, unavailable}` while it restarts, as
+[design-live.md](design-live.md#the-proc-tree) states for every served
+path ("A path a configured domain serves"):
 
 * `[usb, Controller]`: the controller's kind, ports, slots in use and in
   teardown, queue blocks free of each kind, and restarts;

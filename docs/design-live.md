@@ -372,6 +372,11 @@ adding attributes keeps it.
 | `[processes, Pid, source]` | the source lines around the process's current location | runtime |
 | `[devices]`, `[devices, Name]`, `[devices, Name, registers]` | device: the domain that holds it and its driver process, interrupt bindings, DMA profile (service, from the device service's table); registers read by the driver's domain through the device NIF at the device service's request and decoded field by field from the device's SVD description (runtime of the driver's domain); a register whose read has side effects is `unsupported` | each attribute marked |
 | `[devices, Name, trace]` | a snapshot of the device's register accesses among the 256 newest of its domain's access trace, oldest first, each with its sequence number, register and element, read or write, width, value and whether its completion was recorded, a read's value `unknown` without it; in scope `all` alone; `unsupported` in a release build and for a device of a domain without a crash area ([design-runtime.md](design-runtime.md#the-device-access-trace)) | runtime of the driver's domain, at the device service's request |
+| `[devices, Name, line]` | for a device the line service drives ([design-bluetooth.md](design-bluetooth.md#inspection)), its line: bytes received and sent, breaks, resets, each counted since `since`, the second of wall time the line's process started, as the clock's `record_since`; `breaks` `unsupported` on a line that has none, as virtio's console | service, kept by the line's process |
+| `[bt]` | the Bluetooth controller: bring-up state, manufacturer, versions, the patch applied, the address it reports and the identity address; the domain's counters of framing errors, dropped events and frames, refused PDUs, and failed pairings by reason ([design-bluetooth.md](design-bluetooth.md#inspection)) | runtime, of the Bluetooth domain, which serves the path |
+| `[bt, connections]`, `[bt, connections, Conn]` | a connection, `Conn` its number: the peer's address, the bond's id and identity when resolved, the level, the MTU, subscriptions | runtime, of the Bluetooth domain |
+| `[bt, bonds]`, `[bt, bonds, Id]` | a bond: id, identity address, level; never a key | runtime, of the Bluetooth domain |
+| `[usb]` and the paths below it | the USB stack's controllers, ports and devices ([design-usb.md](design-usb.md#failure-handling)) | runtime, of the USB domain, which serves the path |
 | `[budgets]`, `[budgets, Id]` | budget: kind (wall or elastic), guarantee, cap, used, carved, lent, pinned and threshold, the watch's threshold, as the kernel reports them; from them the inspector derives and shows spending (`used + carved + lent`), borrowing (spending above the guarantee, else 0), room (cap less spending, saturating at 0), deficit (spending above the cap after a shrink, else 0) and what a destroy would give back to the parent (`guarantee + borrowing - pinned`, exact, since a pin counts the record pages it keeps when it is made), never an unsigned difference that could wrap, with a test for a budget whose spending stands above its cap; a dead budget is not shown, since the kernel refuses every capability to it from its close, and what it still holds is in its nearest live ancestor's `used` and `pinned` ([design-kernel.md](design-kernel.md#budgets)); the funded domain (service) | kernel; the funded domain, service |
 | `[kernel, trace]`, `[kernel, log]` | trace records and log lines | kernel |
 | `[kernel, crash]` | the crash record of the machine's last end, read from the region that survives a warm reset where the platform keeps one, with its form: in a release build the brief form, the cause, program counter, fault address, build, boot value and its slot, uptime and time since the last pet, each CPU's stop state, and for a kernel panic the message and the panicking CPU's registers and backtrace ([design-debugger.md](design-debugger.md#the-records-cpu-entries)), and nothing else; in a development build the full form, with the registers, the backtrace and the kernel's final lines ([design-kernel.md](design-kernel.md#the-root-task)); `unsupported` where it has none. Only a call that presents the system-shell facet reaches it, whatever its inspect facet's scope, and the console lends that facet only to the system shell it starts ([The console](#the-console)); any other caller gets `{error, scope}`, and the console shows nothing of it before a login ([design-system.md](design-system.md#the-crash-record)) | kernel |
@@ -2296,6 +2301,9 @@ programs and pipes, the inspector asks that domain's inspection agent:
   `[processes, Pid]` and every path the schema declares below it, such
   as `[processes, Pid, source]`, for a `Pid` whose domain is its own,
   and the listing `{entries, [processes]}` with its own processes only,
+  and a path its configured domain serves
+  ([What a runtime reports](#the-proc-tree)), whose declaration names
+  its own domain's name, its node's name before the `@`,
   with the attributes
   its runtime's collectors give, and answers any other path `{error,
   scope}`: a runtime describes only itself. A session's agent relays its
@@ -2492,7 +2500,8 @@ memory and work, charged to it.
   domain it lists are dropped, so a lying runtime can describe only its
   own processes ([The runtime agent](#the-runtime-agent)). The schema
   declares a kind whose reporter is `runtime` only at paths under a
-  domain id or a process id, and its generator refuses any other, so
+  domain id or a process id, or under a top-level path a configured
+  domain serves (below), and its generator refuses any other, so
   `/proc` holds what the system observes, the kernel's, the system
   services', the configured domains' and each runtime's about its own
   processes, and no service's own words. A service speaks in a tree of its
@@ -2500,6 +2509,46 @@ memory and work, charged to it.
   ([design-app-trees.md](design-app-trees.md)); of an app,
   `/proc` shows the start table's record at `/proc/svc/NAME` and its
   session's domain.
+* **A path a configured domain serves.** What a configured domain
+  observes of the machine's hardware, such as the Bluetooth stack's
+  controller, connections and bonds, has a top-level path of its own,
+  `/proc/bt`, and is reported by that domain's runtime. The schema
+  says so with one clause, `served_by NAME`, on the top-level path,
+  `path bt bt served_by bluetooth`, which holds for every path below
+  it; NAME is the configured domain's name in the system manifest.
+  * The generator derives from the clause the routing the worker
+    follows and the bound the agent answers within
+    (`erx_schema:served_by/1`), so neither keeps a list of served
+    paths. It refuses the clause on any path but a top-level one, a
+    kind at a served path with any attribute another reporter than
+    `runtime` reports, and a kind reported by `runtime` at a top-level
+    path without the clause, each with a sample that breaks only it.
+  * The worker routes a served path to the agent the domain service's
+    record holds for the living incarnation of the configured domain
+    of that name, which the inspect view marks as configured, so a
+    domain started on request or a session that took the same name
+    is never asked. It asks and checks the answer as for a domain's
+    own record (The wait, What the inspector believes): the path, or
+    for `entries` one entry below it; the kind and id the schema gives
+    it; only `runtime`'s attributes; and every `proc_id()` of another
+    domain than the one asked dropped.
+  * **Never a stand-in's guess.** With no living incarnation of the
+    domain, each attribute of the path reads `{error, unavailable}`
+    and a listing below it `partial`; with one that has no agent,
+    booting or refused, `unknown`; with an agent that misses its wait,
+    `{timeout, 500}`. A domain restarted is another incarnation with
+    another id, and an answer is taken only in the envelope of the id
+    asked and at the question's alias, so a late answer of the
+    incarnation before is dropped.
+  * **The reader's visibility.** A served path's owner is the
+    machine, not the serving domain, so the reader's scope alone
+    decides what it reaches ([Scope](#the-proc-tree) below): the
+    Bluetooth paths are `visible all`, and a principal whose domain
+    serves a path reaches no more of it than any other.
+  * In the serving domain the agent collects the path through its
+    runtime's collector for it, a module of the serving application
+    that reads the stack's records; a runtime without that
+    application answers `{error, unavailable}` for each attribute.
 * **Scope.** A path outside the facet's scope answers `enoent`, as a path
   that names nothing does. The inspector decides scope from the path and
   the domain service's record of the domain the path names, before it

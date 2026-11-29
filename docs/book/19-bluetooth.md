@@ -501,7 +501,9 @@ The maker of a device plugs in at four places, each with one home
 ([design-bluetooth.md, The interface](../design-bluetooth.md#the-interface)).
 What a phone sees is declared as data. An Erlang process answers the
 phone through a facet. Pairing and the bonds are commanded in a file
-tree. And what the stack observes is read at `/proc/bt`. Only Erlang
+tree. And what the stack observes is read at `/proc/bt`, which the
+Bluetooth domain's own runtime serves to the inspector, with counters
+that live as long as the domain's incarnation, not a link's. Only Erlang
 code uses the facet; a native program has no route to Bluetooth.
 
 An app declares its services as data, one checked-in file per service
