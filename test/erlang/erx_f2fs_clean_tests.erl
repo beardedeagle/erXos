@@ -217,7 +217,7 @@ adopted(#{medium := Medium} = World, State, Writes) ->
     World#{medium := put_all(Writes, Medium), state := State}.
 
 checkpointed(#{state := State, medium := Medium} = World) ->
-    {ok, Plan, Committed} = need(fun(B) -> erx_f2fs_plan:checkpoint(State, B) end, Medium),
+    {ok, Plan, Committed} = need(fun(B) -> erx_f2fs_plan:checkpoint(State, ordinary, B) end, Medium),
     adopted(World, Committed, lists:append(Plan)).
 
 %%% Volumes
