@@ -1421,7 +1421,7 @@ medium ([Finishing a volume](#finishing-a-volume)); any other answers
 
 A file's qid path is its volume's mount number, drawn from the media
 domain's counter at each mount, in its high 24 bits, and the path its
-format gives it within the volume in its low 40: EROFS's inode number,
+format gives it within the volume in its low 40: EROFS's inode number plus one,
 bounded by the image's length, and FAT's paths drawn per
 mount as the storage design draws them
 ([design-storage.md](design-storage.md#read-write-storage), "File

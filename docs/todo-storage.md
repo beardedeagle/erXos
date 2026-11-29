@@ -105,13 +105,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      finish, and `erx_fat:check/1` runs the ownership check, neither yet called by the volume. A volume whose sectors are not 512 bytes is
      `not_its_volume`.
   6. EROFS: the decoder's source entry, `erx_erofs:mount_source/2`, its block source
-     `erx_media_blocks`, the compression refusals by name and the calls check are built, and
-     `erx_verity` has no `unchecked` form. What remains is the frontend: `erx_erofs_tree` factored out
-     of `erx_storage_system`, rooted at `apps/` for the `system` tree and at an image's root for a
-     volume; `erx_media_erofs`, the volume module, mounting over `erx_media_blocks` in the volume's
-     process and serving its links as links; `erx_media_volume`'s mount (`mounted/3`) handing an
-     `erofs` volume to it, with `sN_label` and `sN_serial` from the superblock, where it now answers
-     `none format`; and the `usb` suite's EROFS stick.
+     `erx_media_blocks`, the compression refusals by name, the calls check, `erx_erofs_tree` (the
+     `system` tree's callbacks, rooted at `apps/` there and at an image's root for a volume) and the
+     volume module `erx_media_erofs`, which `mounted/3` hands an `erofs` volume, are built, and
+     `erx_verity` has no `unchecked` form. What remains is the `usb` suite's EROFS stick, a cell of
+     the stick matrix in `tools/lib/erx/usb_boot.rb`, its seed mounting with `erx_erofs:mount/2`.
   7. The harness: stick images from a declared tree with their files' SHA-256 (fsimg's FAT12, FAT16,
      FAT32 and EROFS; an MBR and
      a GPT writer; signature-only images of the refused formats, littlefs's among them), and the QEMU cases of design-drives.md
