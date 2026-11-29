@@ -66,9 +66,10 @@ a_failed_cleaning_step_passes_its_section_over_test_() ->
              {ok, Node, _} = erx_f2fs:walk(erx_f2fs_volume_tests:root_of(Volume), <<"a">>, Volume),
              {ok, _} = erx_f2fs:getattr(Node, Volume),
              Passed = core(Volume),
-             ?assertEqual({[Section], none}, {erx_f2fs_core:passed(Passed), erx_f2fs_core:victim(Passed)}),
+             ?assertEqual({[Section], none}, {gb_sets:to_list(erx_f2fs_core:passed(Passed)),
+                                              erx_f2fs_core:victim(Passed)}),
              {ok, _} = erx_f2fs:getattr(Node, Volume),
-             ?assertEqual([Section], erx_f2fs_core:passed(core(Volume))),
+             ?assertEqual([Section], gb_sets:to_list(erx_f2fs_core:passed(core(Volume)))),
              erx_f2fs_volume_tests:stop(Volume)
      end}.
 

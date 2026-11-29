@@ -130,7 +130,7 @@ frozen volume reads frozen_view/1, the same volume with nothing to change.
 %% (docs/design-f2fs.md, "The cleaner").
 -record(state, {volume, logs, free, summaries, sit_dirty, nodes, dentries, counts, orphans,
                 allocated, nid_cursor = 0, pool = gb_sets:new(), pending = gb_sets:new(),
-                freed = #{}, holds = #{}, altered = [], victim = none, passed = []}).
+                freed = #{}, holds = #{}, altered = [], victim = none, passed = gb_sets:new()}).
 
 -doc """
 A node as a caller holds it (docs/design-f2fs.md, "The interface"): an
@@ -1001,8 +1001,8 @@ victim(#state{victim = Victim}) -> Victim.
 -spec put_victim(state(), non_neg_integer()) -> state().
 put_victim(State, Section) -> State#state{victim = Section}.
 
--doc "The sections the cleaner passes over, in order.".
--spec passed(state()) -> [non_neg_integer()].
+-doc "The set of sections the cleaner passes over.".
+-spec passed(state()) -> gb_sets:set(non_neg_integer()).
 passed(#state{passed = Passed}) -> Passed.
 
 -doc """
@@ -1015,7 +1015,7 @@ pass_over(#state{victim = Victim, passed = Passed} = State, Section) ->
                              Section -> none;
                              _ -> Victim
                          end,
-                passed = lists:usort([Section | Passed])}.
+                passed = gb_sets:add_element(Section, Passed)}.
 
 -doc """
 The epoch's charge (docs/design-f2fs.md, "The room rule"): the blocks the
@@ -1430,7 +1430,7 @@ committed(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec :
                              true -> none;
                              false -> Victim
                          end,
-                passed = [Sec || Sec <- Passed, not lists:member(Sec, Free)]}.
+                passed = gb_sets:subtract(Passed, gb_sets:from_list(Free))}.
 
 %%% The namespace
 

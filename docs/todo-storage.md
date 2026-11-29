@@ -1041,9 +1041,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   checkpoint"), though no volume reaches it yet: it writes into the logs only the nodes its orphans'
   freeing dirtied, which the room rule admits only at need + 2 free sections, and replay, which would
   write more, is not built, so the read-only fallback belongs with replay; a mount whose orphans cleaning cannot make
-  room to free mounts read-only (`orphans_without_room` in erx_f2fs_volume:mounted/3), which no
-  case reaches since the mount cleans first: a case needs a volume below need + 2 free sections
-  whose every victim's step fails; the room rule's charge has no record's part, which fsync
+  room to free mounts read-only (`orphans_without_room` in erx_f2fs_volume:mounted/3), from its
+  last commit once its cleaning committed one (left_read_only/2), which no case reaches since
+  the mount's cleaning frees the orphans: a case needs a volume below need + 2 free sections at
+  mount whose cleaning commits without gaining a section, such as sections of one invalid block
+  each (a filled volume does not stay below need + 2 once its epoch's charge is committed);
+  background cleaning and the foreground rounds' bound have no case of their own either; the room rule's charge has no record's part, which fsync
   records must add, with their blocks in need's chain, when they are built; no volume case drives a
   write past the space to enospc but the cleaner's filling cases (erx_f2fs_clean_volume_tests);
   the write move's

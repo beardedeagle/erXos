@@ -1438,7 +1438,12 @@ must have no link, and has its blocks, nodes and xattr node freed through
 children before it, each unlinked from its parent as it goes, so a checkpoint the
 room rule forces between two steps still lists the orphan. An orphan
 whose inode is not an inode, or has links, or whose freeing fails a check,
-fails the mount.
+fails the mount. A read-write mount whose cleaning cannot make room to
+free its orphans mounts read-only: from the checkpoint it mounted when
+that cleaning committed nothing, else from a freezing checkpoint of what
+its last commit and the moves after it hold, since that commit may have
+freed sections the mounted checkpoint names and the moves after it
+written over them.
 
 ### Replay
 
@@ -1691,7 +1696,9 @@ sections are below `need + 6` and a checkpoint of what the epoch holds
 when no step can be taken, and answers `enospc` when a round can make no
 room or after twice the main area's segments in rounds, about one
 cleaning of the whole volume, which bounds the wait on the most
-fragmented volume below. The cleaner works in sections, whatever their
+fragmented volume below. A step that passes its victim over makes no
+room, so its round goes on with the next victim, and a block read the
+window refuses ends the request with `eio`. The cleaner works in sections, whatever their
 size, so a volume of another writer with several segments per section
 (`mkfs.f2fs -s` makes them, and eight of syzkaller's sixteen seeds have
 two) is cleaned as erXos's own are.

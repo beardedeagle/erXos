@@ -238,7 +238,7 @@ mounted(#{volume := Volume} = State, true, Blocks) ->
                             end;
                         Left ->
                             read_only_because({orphans_without_room, Left}),
-                            {ok, State}
+                            left_read_only(State, Freed)
                     end;
                 {ok, #{stuck := Stuck}} ->
                     logger:error("f2fs: the checkpoint's orphans ~w failed their freeing", [Stuck]),
@@ -251,6 +251,18 @@ mounted(#{volume := Volume} = State, true, Blocks) ->
             {ok, State};
         {Failed, _Blocks, _Read} ->
             {error, refused(Failed)}
+    end.
+
+%% The read-only volume of a mount that found no room to free its orphans:
+%% the mounted volume, State, when the cleaning that tried to make room
+%% committed nothing, as the medium then still holds that checkpoint
+%% whole; else the frozen view of Freed's last commit, since that commit
+%% may have freed sections the mounted checkpoint names and the moves
+%% after it written over them.
+left_read_only(#{volume := #{checkpoint := Mounted}} = State, #{core := Core} = Freed) ->
+    case erx_f2fs_core:view(Core) of
+        #{checkpoint := Mounted} -> {ok, State};
+        #{} -> frozen(ticked(Freed))
     end.
 
 %% Why a mount failed, logged once.
@@ -409,8 +421,8 @@ handle_info({timeout, Tick, checkpoint}, #{tick := Tick} = State) ->
         {ok, Committed} -> {noreply, Committed};
         {error, eio} -> {stop, eio, State}
     end;
-handle_info(clean, #{core := Core} = State) ->
-    case erx_f2fs_clean:due(Core) andalso cleaned(State) of
+handle_info(clean, #{core := _} = State) ->
+    case due_step(State) of
         false -> {noreply, State};
         {ended, State1} -> {stop, eio, State1};
         {_Cleaned, State1} -> {noreply, State1}
@@ -597,24 +609,31 @@ attempted(Attempt, State, Rounds) ->
 
 %% The step the rule refused tried again after each round of foreground
 %% cleaning that made room, at most Rounds rounds; enospc when a round can
-%% make none or the rounds have passed.
+%% make none or the rounds have passed, eio when a round's block read the
+%% window refused.
 made_room(_Attempt, State, 0) ->
     {{error, enospc}, State};
 made_room(Attempt, State, Rounds) ->
     case room_round(State) of
         {made, State1} -> attempted(Attempt, State1, Rounds - 1);
         {stuck, State1} -> {{error, enospc}, State1};
+        {unread, State1} -> {{error, eio}, State1};
         {ended, State1} -> {ended, {error, eio}, State1}
     end.
 
 %% One round of foreground cleaning: a cleaning step while the cleaner is
 %% due; else, or when the step can make no room, a checkpoint of what the
 %% epoch holds, which frees the sections cleaning emptied and empties the
-%% charge; stuck when there is nothing to commit either.
-room_round(#{core := Core} = State) ->
-    case erx_f2fs_clean:due(Core) andalso cleaned(State) of
+%% charge; stuck when there is nothing to commit either, unread when a
+%% block read the window refused. A victim passed over makes no room, so
+%% the round goes on with the next; each pass adds a section to the
+%% passed ones, so a round passes over at most every section once.
+room_round(State) ->
+    case due_step(State) of
         {cleaned, State1} -> {made, State1};
+        {passed, State1} -> room_round(State1);
         {ended, _State1} = Ended -> Ended;
+        {unread, _State1} = Unread -> Unread;
         false -> committed_round(State);
         {stuck, State1} -> committed_round(State1)
     end.
@@ -626,13 +645,19 @@ committed_round(#{core := Core} = State) ->
         {error, eio} -> {ended, State}
     end.
 
+%% One cleaning step over State while the cleaner is due, else false: the
+%% one way to a cleaning step, in the background and in a round alike.
+due_step(#{core := Core} = State) ->
+    erx_f2fs_clean:due(Core) andalso cleaned(State).
+
 %% One cleaning step over State (docs/design-f2fs.md, "The cleaner"):
 %% {cleaned, State1} when it moved blocks, written before the state that
-%% holds them is adopted, took the checkpoint the cleaner asked for, or
-%% passed over a victim that failed a check, logged; {stuck, State1} when
-%% it can make no room, with no victim, no free section for its moves, a
-%% state the rule does not admit for cleaning or a block read the window
-%% refused; {ended, State1} when a write or a flush failed.
+%% holds them is adopted, or took the checkpoint the cleaner asked for;
+%% {passed, State1} when it passed over a victim that failed a check,
+%% logged; {stuck, State1} when it can make no room, with no victim, no
+%% free section for its moves or a state the rule does not admit for
+%% cleaning; {unread, State1} when the window refused a block read;
+%% {ended, State1} when a write or a flush failed.
 cleaned(#{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
     {Answer, Blocks, Read} = need_loop(fun(Given) -> erx_f2fs_clean:step(Core, Given) end, Cached, [], State),
     State1 = State#{cache := trimmed(Cache#{blocks := Blocks}, Read)},
@@ -652,10 +677,11 @@ cleaned(#{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
             {stuck, State1};
         {error, Failure, Passed} ->
             logger:error("f2fs: the cleaner passes over section ~w, which failed a check: ~0p",
-                         [erx_f2fs_core:passed(Passed) -- erx_f2fs_core:passed(Core), Failure]),
-            {cleaned, State1#{core := Passed}};
+                         [gb_sets:to_list(gb_sets:subtract(erx_f2fs_core:passed(Passed), erx_f2fs_core:passed(Core))),
+                          Failure]),
+            {passed, State1#{core := Passed}};
         {unread, _Runs} ->
-            {stuck, State1}
+            {unread, State1}
     end.
 
 %% The core's state after the write, and the blocks to write, {Address,

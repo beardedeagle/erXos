@@ -96,7 +96,7 @@ step(State, Blocks) ->
 %% none of these.
 victim(State) ->
     Passed = erx_f2fs_core:passed(State),
-    Closed = [Sec || {Section, _Valid} = Sec <- erx_f2fs_core:closed(State), not lists:member(Section, Passed)],
+    Closed = [Sec || {Section, _Valid} = Sec <- erx_f2fs_core:closed(State), not gb_sets:is_element(Section, Passed)],
     Full = ?BLOCKS_PER_SEG * segs_per_sec(State),
     case lists:keyfind(erx_f2fs_core:victim(State), 1, Closed) of
         {Section, Valid} when Valid > 0 ->
