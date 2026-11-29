@@ -361,6 +361,9 @@ plan({open, Path, Flags}, _State) ->
      fun({ok, {file, _, _}} = Reply, S) when Flags band ?ERX_P9_O_TRUNC =/= 0 -> {Reply, changed(Path, S)};
         (Reply, S) -> {Reply, S}
      end};
+%% A read of no bytes answers none: littlefs's NIF refuses a count of 0.
+plan({read, {file, _, _}, _Offset, 0}, State) ->
+    {reply, {ok, <<>>}, State};
 plan({read, {file, _, Slot}, Offset, Count}, _State) ->
     work(fun(V) -> erx_littlefs:read(V, Slot, Offset, Count) end);
 plan({readdir, {dir, Path}, Offset, Max}, _State) ->
@@ -430,13 +433,8 @@ plan({unlink, Dir, Name, Kind}, State) ->
     end;
 plan({rename, Dir, Name, NewDir, NewName}, State) ->
     case {child(Dir, Name), child(NewDir, NewName)} of
-        %% A directory moved below itself would leave a cycle littlefs cannot
-        %% reach from the root: einval, as rename(2) answers.
-        {{ok, From}, {ok, To}} when byte_size(To) > byte_size(From),
-                                    binary_part(To, 0, byte_size(From) + 1) =:= <<From/binary, "/">> ->
-            {reply, {error, einval}, State};
         {{ok, From}, {ok, To}} ->
-            {run, fun(V) -> erx_littlefs:rename(V, From, To) end,
+            {run, fun(V) -> renamed(V, From, To) end,
              fun(ok, S) -> {ok, S#owner{paths = moved(From, To, moved(To, none, S#owner.paths))}};
                 (Error, S) -> {Error, S}
              end};
@@ -469,6 +467,19 @@ truncate_path(V, Path, Size) ->
             end;
         Error ->
             Error
+    end.
+
+%% A rename to a path below From: a directory moved below itself would leave
+%% a cycle littlefs cannot reach from the root, einval as rename(2) answers,
+%% and a path below a file is enotdir.
+renamed(V, From, To) ->
+    Below = byte_size(To) > byte_size(From) andalso
+        binary_part(To, 0, byte_size(From) + 1) =:= <<From/binary, "/">>,
+    case {Below, erx_littlefs:stat(V, From)} of
+        {true, {ok, directory, _}} -> {error, einval};
+        {true, {ok, file, _}} -> {error, enotdir};
+        {true, Error} -> Error;
+        {false, _} -> erx_littlefs:rename(V, From, To)
     end.
 
 %% unlink's kind must be the entry's: rmdir of a file is enotdir, unlink of

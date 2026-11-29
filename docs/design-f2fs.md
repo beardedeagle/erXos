@@ -2442,8 +2442,8 @@ backend, each with a test that littlefs answers it as documented: links
 and symlinks ([The interface](#the-interface)), modes and directories'
 link counts, which `erx_lfs` shows as fixed values, and its commit
 model, which makes a file's bytes durable and visible to other handles
-at that file's own sync, so durable listings are compared at `sync` and
-`remount` alone. Every other difference from the model is a bug fixed in
+at that file's own sync, so littlefs's workloads fsync after every
+write. Every other difference from the model is a bug fixed in
 that backend, an improvement documented with a test, or a littlefs bug
 recorded as such. The comparison
 runs before the switch deletes littlefs, and its littlefs backend goes

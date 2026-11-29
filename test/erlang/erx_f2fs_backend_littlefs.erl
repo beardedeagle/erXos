@@ -20,12 +20,12 @@ durable, and the durable listing a fresh mount's of a copy of the window's
 blocks.
 
 littlefs's documented differences from the model are the corpus's own
-(workload/1, trace/1 and view/1), so each is stated once, here.
+(workload/1 and view/1), so each is stated once, here.
 """.
 -behaviour(erx_f2fs_interp).
 
 -export([start/1, request/2, committed/1, current/1, durable/1, stop/1]).
--export([workload/1, trace/1, view/1, window/2]).
+-export([workload/1, view/1, window/2]).
 
 -include("generated/erx_abi.hrl").
 
@@ -45,7 +45,8 @@ judged.
 %%
 %% A write is followed by an fsync of its handle: littlefs keeps a file's
 %% unsynced bytes in the handle that wrote them, so another handle, and a
-%% listing, reads the file as its last sync left it.
+%% listing, reads the file as its last sync left it, and a fresh mount
+%% shows only what each file's own sync committed.
 -spec workload([erx_f2fs_model:op()]) -> [erx_f2fs_model:op()].
 workload(Ops) ->
     lists:flatmap(fun({link, _, _}) -> [];
@@ -53,19 +54,6 @@ workload(Ops) ->
                      ({write, H, _, _} = Op) -> [Op, {fsync, H}];
                      (Op) -> [Op]
                   end, Ops).
-
--doc """
-Trace as the model judges littlefs: the durable listings only where every
-file is synced, at sync and at remount, since littlefs commits a file's
-bytes at that file's own sync where the model commits the whole tree at
-every fsync.
-""".
--spec trace(erx_f2fs_interp:trace()) -> erx_f2fs_interp:trace().
-trace(#{events := Events} = Trace) ->
-    Trace#{events := [case Op =:= sync orelse Op =:= remount of
-                          true -> Event;
-                          false -> maps:remove(durable, Event)
-                      end || #{op := Op} = Event <- Events]}.
 
 -doc """
 Listing as littlefs keeps it, the view erx_f2fs_interp:check/2 compares
@@ -210,12 +198,11 @@ written(Handle, Offset, Bytes, Done, Fs) ->
 %% Count bytes read from Offset as a grant reaches erx_lfs: a 9P read carries
 %% at most a message's bytes, so a longer one is read as reads of at most
 %% the NIF's ERX_LFS_IO_MAX, until one answers short or fails.
-read(_Handle, _Offset, 0, Read, _Fs) when Read =/= <<>> ->
-    {ok, Read};
 read(Handle, Offset, Count, Read, Fs) ->
-    case erx_lfs:read(Handle, Offset, min(Count, ?CHUNK), Fs) of
-        {ok, Bytes} when byte_size(Bytes) =:= min(Count, ?CHUNK) ->
-            read(Handle, Offset + byte_size(Bytes), Count - byte_size(Bytes), <<Read/binary, Bytes/binary>>, Fs);
+    Piece = min(Count, ?CHUNK),
+    case erx_lfs:read(Handle, Offset, Piece, Fs) of
+        {ok, Bytes} when byte_size(Bytes) =:= Piece, Count > Piece ->
+            read(Handle, Offset + Piece, Count - Piece, <<Read/binary, Bytes/binary>>, Fs);
         {ok, Bytes} -> {ok, <<Read/binary, Bytes/binary>>};
         Error when Read =:= <<>> -> Error;
         _Error -> {ok, Read}
@@ -301,7 +288,10 @@ names(Fs, Node) ->
 names(Fs, Handle, Offset, Names) ->
     case erx_lfs:readdir(Handle, Offset, ?ENTRIES, Fs) of
         {ok, []} -> {ok, [Name || Name <- lists:reverse(Names), Name =/= <<".">>, Name =/= <<"..">>]};
-        {ok, Entries} -> names(Fs, Handle, element(2, lists:last(Entries)), lists:reverse([N || {_, _, _, N} <- Entries], Names));
+        {ok, Entries} ->
+            {_Qid, Next, _Type, _Name} = lists:last(Entries),
+            true = Next > Offset,
+            names(Fs, Handle, Next, lists:reverse([N || {_, _, _, N} <- Entries], Names));
         Error -> Error
     end.
 

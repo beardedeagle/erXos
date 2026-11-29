@@ -6,7 +6,7 @@
 %% generated ones, each cell's seeds at its geometry, run through
 %% erx_f2fs_interp on erx_f2fs_backend_littlefs and judged against the
 %% model, with littlefs's documented differences taken out by the backend
-%% (workload/1, trace/1 and view/1); and a case for each of those differences,
+%% (workload/1 and view/1); and a case for each of those differences,
 %% which shows littlefs answers it as documented. Run by
 %% test/host/erx_f2fs_littlefs_test.rb, beside the littlefs NIF built for
 %% the host.
@@ -16,14 +16,16 @@
 -include_lib("eunit/include/eunit.hrl").
 
 -define(BACKEND, erx_f2fs_backend_littlefs).
-%% The workloads whose first disagreement is a read through a handle opened
-%% before another handle or a truncate changed its file, which reads the
-%% file as littlefs's handle keeps it
+%% The workloads whose first disagreement is littlefs's handle keeping its
+%% file as it was at the handle's open
 %% (a_handle_sees_another_handles_write_only_when_opened_after_it_test),
-%% each with the trace index of that read: littlefs's difference, recorded
-%% in TODO.md, past which the workload is not judged.
--define(STALE_READS, #{"files" => 11, "small one_file seed 1" => 11, "small one_file seed 2" => 5,
-                       "small node_tree seed 1" => 22}).
+%% each with the trace index and the expectation it breaks there: a read
+%% through such a handle, or the durable listing after its fsync, which
+%% writes the size it saw back over a truncate by path. littlefs's
+%% difference, recorded in docs/todo-storage.md; past it the workload is
+%% not judged.
+-define(STALE_HANDLES, #{"files" => {11, reply}, "small one_file seed 1" => {11, reply},
+                         "small one_file seed 2" => {5, reply}, "small node_tree seed 1" => {4, durable}}).
 
 corpus_agrees_with_the_model_test_() ->
     Fixed = [{Label, cell(small, fixed, none), Ops} || {Label, Ops} <- erx_f2fs_workload:fixed()],
@@ -31,7 +33,7 @@ corpus_agrees_with_the_model_test_() ->
                   cell(Geometry, Profile, Seed), erx_f2fs_workload:generate(Seed, Profile)}
                  || #{geometry := Geometry, profile := Profile, seeds := Seeds} <- erx_f2fs_workload:cells(),
                     Seed <- Seeds],
-    [{Label, {timeout, 300, fun() -> judged(Cell, Ops, maps:get(Label, ?STALE_READS, none)) end}}
+    [{Label, {timeout, 300, fun() -> judged(Cell, Ops, maps:get(Label, ?STALE_HANDLES, none)) end}}
      || {Label, Cell, Ops} <- Fixed ++ Generated].
 
 %% littlefs keeps no links and no symlinks: a make of either is eperm and
@@ -77,6 +79,13 @@ a_handle_sees_another_handles_write_only_when_opened_after_it_test() ->
                              {fsync, w}, {read, r, 0, 3}, {open, s, F, read}, {read, s, 0, 3}]),
     ?assertMatch([ok, ok, {ok, 3}, ok, {ok, <<>>}, ok, {ok, <<"new">>}], [Reply || #{reply := Reply} <- Events]).
 
+%% A read of no bytes answers none and leaves the volume serving.
+a_read_of_no_bytes_answers_none_test() ->
+    #{events := Events} =
+        erx_f2fs_interp:run(cell(small, fixed, none),
+                            [{create, h, [<<"f">>], 8#644}, {read, h, 0, 0}, {write, h, 0, <<"x">>}]),
+    ?assertEqual([ok, {ok, <<>>}, {ok, 1}], [Reply || #{reply := Reply} <- Events]).
+
 sizes(Listing) -> [{Path, Size} || {Path, #{kind := regular, size := Size}} <- Listing].
 
 cell(Geometry, Profile, Seed) ->
@@ -84,19 +93,19 @@ cell(Geometry, Profile, Seed) ->
 
 %% Ops run on littlefs and judged as erx_f2fs_interp:agree/2 judges a
 %% backend, littlefs's documented differences taken out and its listings
-%% compared through its view: ok, or for a workload of STALE_READS the
-%% read at its index.
-judged(Cell, Ops, Stale) ->
-    Trace = ?BACKEND:trace(erx_f2fs_interp:run(Cell, ?BACKEND:workload(Ops))),
-    case {erx_f2fs_interp:check(Trace, fun ?BACKEND:view/1), Stale} of
+%% compared through its view: ok, or for a workload of STALE_HANDLES the
+%% failure it names, at its index and of its expectation, the workload
+%% run up to that index.
+judged(Cell, Ops, Expected) ->
+    Served = ?BACKEND:workload(Ops),
+    Trace = erx_f2fs_interp:run(Cell, case Expected of
+                                          none -> Served;
+                                          {Index, _} -> lists:sublist(Served, Index)
+                                      end),
+    case {erx_f2fs_interp:check(Trace, fun ?BACKEND:view/1), Expected} of
         {ok, none} -> ok;
-        {{failed, {Stale, {read, _, _, _}, {reply, {ok, _}, model, [{ok, _}]}}}, _} -> ok;
-        {Failure0, _} ->
-            {Index, _, _} = Failure = case Failure0 of
-                                          {failed, F} -> F;
-                                          ok -> {final, none, {stale_read_expected, Stale}}
-                                      end,
-            Upto = [{I, Op, Reply} || #{index := I, op := Op, reply := Reply} <- maps:get(events, Trace),
-                                      Index =:= final orelse I =< Index],
-            error({disagreement, Cell, Failure, {trace, Upto}})
+        {{failed, {At, _Op, Why}}, {At, Kind}} when element(1, Why) =:= Kind -> ok;
+        {Outcome, _} ->
+            Upto = [{I, Op, Reply} || #{index := I, op := Op, reply := Reply} <- maps:get(events, Trace)],
+            error({disagreement, Cell, Outcome, {expected, Expected}, {trace, Upto}})
     end.

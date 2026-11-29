@@ -184,15 +184,17 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Stopgap replacements
 
-* [Low] storage, littlefs: a littlefs handle reads its file as it was at the handle's open, with its
-  own writes: another handle's write, synced or not, and a truncate by path are not seen through it,
-  where POSIX shows them at once. The file-semantics corpus records the four workloads that meet it
-  (`STALE_READS` of `test/erlang/erx_f2fs_littlefs_tests.erl`) and judges each only up to that read.
-  It ends with littlefs at the F2FS switch.
-* [Medium] storage, `erx_lfs`: a read or write callback whose count is 0 or past `ERX_LFS_IO_MAX`
-  (64 KiB) is `badarg` in the NIF, which ends the worker and so the volume. Unverified whether a
-  grant passes such a count: 9P's message size bounds the upper end, and a zero-count read may reach
-  it. The corpus's backend reads and writes as a grant does, in pieces of at most 64 KiB.
+* [High] storage, littlefs: a handle keeps its file as it was at the handle's open, with its own
+  writes, and its sync writes that back: a truncate by path, or another handle's synced write, is
+  not seen through it and is undone on disk when it syncs or closes, so `/data` loses an answered
+  change. The file-semantics corpus records the four workloads that meet it (`STALE_HANDLES` of
+  `test/erlang/erx_f2fs_littlefs_tests.erl`, one a lost truncate) and judges each only up to there.
+  The fix is one littlefs file per path that every open and every truncate by path shares in
+  `erx_lfs`; littlefs is deleted at the F2FS switch, so whether to fix it first is open.
+* [Low] storage, `erx_lfs`: a read or write callback whose count is past `ERX_LFS_IO_MAX` (64 KiB) is
+  `badarg` in the NIF, which ends the worker and so the volume. A grant's 9P message size bounds
+  the count below that; nothing but that bound stops a longer one. The corpus's backend reads and
+  writes as a grant does, in pieces of at most 64 KiB.
 * [High] storage: replace littlefs, which runs as a NIF in the storage domains of
   the data partition and of the vault's partition, with erXos's F2FS, written in Erlang, at parity over the file-semantics
   corpus, by gate G13. Nothing written under littlefs is converted: erXos's
