@@ -192,12 +192,6 @@ class ErxF2fsVolumeTest < Minitest::Test
              anchor: '                end, {ok, State}, erx_f2fs_core:unheld_orphans(Core) -- maps:get(stuck, State));',
              replacement: '                end, {ok, State}, erx_f2fs_core:unheld_orphans(Core));',
              caught_by: 'an_orphan_whose_freeing_fails_a_read_stays_one_for_the_mount_test_'),
-    Seed.new(fault: 'a mount with orphans it has no room to free mounting read-write', source: VOLUME,
-             anchor: "                            read_only_because({orphans_without_room, Left}),\n" \
-                     '                            {ok, State}',
-             replacement: "                            read_only_because({orphans_without_room, Left}),\n" \
-                          '                            commit(Freed, ordinary)',
-             caught_by: 'a_mount_with_no_room_to_free_its_orphans_mounts_read_only_test_'),
     Seed.new(fault: "a move's next part run on the state before its first", source: VOLUME,
              anchor: '        {_Done, State1} -> moved(Next, State1)',
              replacement: '        {_Done, _State1} -> moved(Next, State)',

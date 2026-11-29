@@ -1683,9 +1683,15 @@ want of room (F2-R8).
 ### The cleaner
 
 The cleaner is steps of the volume process. When free sections fall
-below `need + 6`, the volume runs cleaning steps between requests; when
-the rule refuses a request, the request waits while cleaning runs first
-(foreground cleaning). The cleaner works in sections, whatever their
+below `need + 6`, the volume runs cleaning steps between requests: after
+each request it asks itself for one step, which runs behind the requests
+already waiting. When the rule refuses a request's step, the step waits
+for rounds of foreground cleaning, each a cleaning step while free
+sections are below `need + 6` and a checkpoint of what the epoch holds
+when no step can be taken, and answers `enospc` when a round can make no
+room or after twice the main area's segments in rounds, about one
+cleaning of the whole volume, which bounds the wait on the most
+fragmented volume below. The cleaner works in sections, whatever their
 size, so a volume of another writer with several segments per section
 (`mkfs.f2fs -s` makes them, and eight of syzkaller's sixteen seeds have
 two) is cleaned as erXos's own are.
@@ -1707,8 +1713,11 @@ two) is cleaned as erXos's own are.
   free at the next checkpoint's commit ([R 82]). A valid block that is
   neither live nor a dirty node's waiting for that commit is one no node
   holds, which only a damaged volume has: a victim left with nothing
-  else fails the step with a diagnostic, rather than being chosen again
-  without end.
+  else fails the step with a diagnostic, as does one whose step fails
+  any other check, and the cleaner passes its section over, choosing no
+  victim among the passed sections until that section is free again or
+  the volume is mounted again, rather than taking the same failing step
+  at every request.
 * **Freeing**: when cleaning has emptied sections that are still
   prefree, it asks for a checkpoint.
 

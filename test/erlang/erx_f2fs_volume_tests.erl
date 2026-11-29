@@ -2772,9 +2772,11 @@ filled(Core, G, Block, Left, Read) ->
     end.
 
 %% A read-write mount whose checkpoint lists an orphan, on a volume of
-%% one free section, fewer than need + 2 for any need, where the room rule leaves no room to free it, mounts
-%% read-only: it refuses every change, writes nothing and keeps the orphan.
-a_mount_with_no_room_to_free_its_orphans_mounts_read_only_test_() ->
+%% one free section, fewer than need + 2 for any need, where the room rule
+%% refuses its freeing, cleans first: the sections each holding one block
+%% of g are victims, and once their blocks are moved and the sections
+%% freed, the orphan is freed and the volume mounts read-write.
+a_mount_with_no_room_to_free_its_orphans_cleans_to_free_them_test_() ->
     {timeout, 600,
      fun() ->
              {Base, {Root, O, G}} = made_on(fresh(), fun(Volume, Root) ->
@@ -2792,13 +2794,14 @@ a_mount_with_no_room_to_free_its_orphans_mounts_read_only_test_() ->
                                     end),
              ?assertEqual([nid(O)], maps:get(orphans, mount_of(Medium))),
              {Volume, Device} = start_on(Medium, read_write),
-             ?assertEqual({error, erofs},
+             ?assertMatch({ok, _, _, _},
                           erx_f2fs:make(root_of(Volume), <<"x">>, {file, 8#644, ?ERX_P9_O_RDWR}, Volume)),
-             ?assertEqual({Medium, []}, gen_server:call(Device, journal)),
-             stop(Volume)
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             ?assertEqual([], maps:get(orphans, mount_of(element(1, gen_server:call(Device, journal)))))
      end}.
 
-%% A truncate whose later step the room rule refuses answers enospc with
+%% A truncate whose later step the room rule refuses, on a volume the
+%% cleaner can make no room on, answers enospc with
 %% the size already set, which the checkpoint the refusal took commits,
 %% and every node and block past the size still counted; the next
 %% truncate, on a mount with room, frees them.
@@ -2836,6 +2839,11 @@ a_truncate_the_room_rule_stops_keeps_its_size_and_the_next_frees_the_rest_test_(
              #{volume := #{superblock := #{main_blkaddr := Main}}} = sys:get_state(Volume),
              Patch(fun(Core) -> ending_its_section(Core, Main) end),
              Patch(fun(Core) -> filled(Core, G, 1000, 3, Read) end),
+             %% Every closed section passed over, as if a cleaning step over
+             %% each had failed, so cleaning makes no room.
+             Patch(fun(Core) -> lists:foldl(fun({Sec, _}, C) -> erx_f2fs_core:pass_over(C, Sec) end,
+                                            Core, erx_f2fs_core:closed(Core))
+                   end),
              ?assertEqual({Bound - 1, 3, 1},
                           {dirty_blocks(Volume), free_sections(Volume), erx_f2fs_plan:need(core(Volume))}),
              Before = counts(Volume),

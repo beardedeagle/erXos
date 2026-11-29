@@ -76,7 +76,7 @@ frozen volume reads frozen_view/1, the same volume with nothing to change.
 -export([state/2, allocate/3, set_slot/5, set_node/5, put_node/3, put_dentries/3, logs/1,
          free_sections/1, charge/1, charge_bound/0, room/2, cut_free/3, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
          change/4, max_size/1, hold/4, release/4, release_grant/2, unheld_orphans/1]).
--export([closed/1, segment/3, held_node/3, value_slot/2, victim/1, put_victim/2]).
+-export([closed/1, segment/3, held_node/3, value_slot/2, victim/1, put_victim/2, passed/1, pass_over/2]).
 -export([frozen_view/1]).
 -export_type([nat/0, node_ref/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, state/0, node_value/0,
               epoch/0, change/0, setattr_changes/0]).
@@ -125,10 +125,12 @@ frozen volume reads frozen_view/1, the same volume with nothing to change.
 %% way, a write/6 or a change/4, has altered, which put_node/3 and
 %% put_dentries/3 add to as they make a block dirty; a state between steps
 %% holds none. victim is the victim in progress, the section erx_f2fs_clean
-%% is emptying, or none (docs/design-f2fs.md, "The cleaner").
+%% is emptying, or none, and passed the sections it passes over, each one
+%% a cleaning step failed on, until the section joins the free set
+%% (docs/design-f2fs.md, "The cleaner").
 -record(state, {volume, logs, free, summaries, sit_dirty, nodes, dentries, counts, orphans,
                 allocated, nid_cursor = 0, pool = gb_sets:new(), pending = gb_sets:new(),
-                freed = #{}, holds = #{}, altered = [], victim = none}).
+                freed = #{}, holds = #{}, altered = [], victim = none, passed = []}).
 
 -doc """
 A node as a caller holds it (docs/design-f2fs.md, "The interface"): an
@@ -999,6 +1001,22 @@ victim(#state{victim = Victim}) -> Victim.
 -spec put_victim(state(), non_neg_integer()) -> state().
 put_victim(State, Section) -> State#state{victim = Section}.
 
+-doc "The sections the cleaner passes over, in order.".
+-spec passed(state()) -> [non_neg_integer()].
+passed(#state{passed = Passed}) -> Passed.
+
+-doc """
+State with Section passed over by the cleaner, as a cleaning step over it
+failed, and no longer the victim in progress.
+""".
+-spec pass_over(state(), non_neg_integer()) -> state().
+pass_over(#state{victim = Victim, passed = Passed} = State, Section) ->
+    State#state{victim = case Victim of
+                             Section -> none;
+                             _ -> Victim
+                         end,
+                passed = lists:usort([Section | Passed])}.
+
 -doc """
 The epoch's charge (docs/design-f2fs.md, "The room rule"): the blocks the
 next checkpoint writes into the logs, its dirty nodes and dentry blocks.
@@ -1391,12 +1409,13 @@ section with no live block that no log holds, so the sections the epoch
 emptied join it here and nowhere else, as the pending nids the scan has
 passed join the free nid pool; those it has not it finds free itself.
 The victim in progress ends when its section joins the free set, so no
-victim outlives its section's freeing.
+victim outlives its section's freeing, and so does the cleaner's passing
+over a section.
 """.
 -spec committed(state(), erx_f2fs_codec:checkpoint(), non_neg_integer()) -> state().
 committed(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec := S}, sit := Sit} = Volume,
                  summaries = Summaries, nid_cursor = Cursor, pool = Pool, pending = Pending,
-                 victim = Victim} = State,
+                 victim = Victim, passed = Passed} = State,
           Header, Pack) ->
     LogSegments = [(A - Main) div ?BLOCKS_PER_SEG || A <- logs(State)],
     LogSections = [Segno div S || Segno <- LogSegments],
@@ -1410,7 +1429,8 @@ committed(#state{volume = #{superblock := #{main_blkaddr := Main, segs_per_sec :
                 victim = case lists:member(Victim, Free) of
                              true -> none;
                              false -> Victim
-                         end}.
+                         end,
+                passed = [Sec || Sec <- Passed, not lists:member(Sec, Free)]}.
 
 %%% The namespace
 

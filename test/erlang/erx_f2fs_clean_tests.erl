@@ -17,6 +17,10 @@ more than a segment's 512 blocks, and a fresh mount reads every file's
 blocks as last written.
 """.
 
+%% A volume re-described with wider sections, for the volume's cleaning
+%% cases (erx_f2fs_clean_volume_tests).
+-export([wide/2]).
+
 -include_lib("eunit/include/eunit.hrl").
 -include("generated/erx_abi.hrl").
 
@@ -63,7 +67,8 @@ a_victim_ends_with_the_commit_that_frees_it_test() ->
 %% its address at the entry's index: a closed section moves each of its
 %% valid blocks, but with every entry of its SSA block naming the slot
 %% after its own, no block of it is moved and the step answers that no
-%% node holds them.
+%% node holds them, with the state that passes the section over, so the
+%% next step does not choose it again.
 a_block_is_moved_only_while_its_summary_slot_holds_it_test() ->
     {Ino, World} = created(mounted(format(64)), <<"f">>),
     #{state := State, medium := Medium} = checkpointed(written(World, Ino, lists:seq(0, ?SEG + 63))),
@@ -75,8 +80,10 @@ a_block_is_moved_only_while_its_summary_slot_holds_it_test() ->
     Victim = erx_f2fs_core:put_victim(State, Section),
     {ok, {moved, Moved, _Next}} = need(fun(B) -> erx_f2fs_clean:step(Victim, B) end, Medium),
     ?assertEqual(Valid, length(Moved)),
-    ?assertEqual({error, {clean, unowned}},
-                 need(fun(B) -> erx_f2fs_clean:step(Victim, B) end, Medium#{Ssa + Section => Shifted})).
+    Damaged = Medium#{Ssa + Section => Shifted},
+    {error, {clean, unowned}, Passed} = need(fun(B) -> erx_f2fs_clean:step(Victim, B) end, Damaged),
+    ?assertEqual({[Section], none}, {erx_f2fs_core:passed(Passed), erx_f2fs_core:victim(Passed)}),
+    ?assertMatch({ok, _}, need(fun(B) -> erx_f2fs_clean:step(Passed, B) end, Damaged)).
 
 %% Fills Image's volume to nine tenths of the space it offers with
 %% ?FILES files, overwrites twice that space in runs, and checks the

@@ -957,11 +957,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   board probe shows sectors outside a discarded range unchanged ([design-storage.md](design-storage.md)).
 * [Medium] storage, F2FS cleaner (`erx_f2fs_clean`, `erx_f2fs_core:held_node/3`): a valid xattr node
   block in a victim fails every cleaning step with `{node, offset}`, since the node values carry no
-  xattr node to dirty and write afresh, so a Linux-written volume whose victim holds one stops
-  cleaning and answers `enospc` with space left to reclaim
-  ([design-f2fs.md](design-f2fs.md#the-cleaner)). A failed cleaning step is not yet recorded, so
-  the volume would choose the same victim again at each request; what erx_f2fs_volume does with it
-  belongs to its wiring of the cleaner. The cleaner's reads of a hostile image (a summary nid past
+  xattr node to dirty and write afresh, so a Linux-written volume whose victim holds one passes
+  that section over until it is free, and answers `enospc` early when such sections hold the
+  space left to reclaim ([design-f2fs.md](design-f2fs.md#the-cleaner)). The cleaner's reads of a
+  hostile image (a summary nid past
   the NAT, a NAT entry in a data segment, an inode footer at another nid, an offset past the
   double indirect tree) have no case of their own beyond the shifted summary.
 * [High] storage, F2FS's read-write volume beyond its first operations: erx_f2fs_volume mounts
@@ -1041,13 +1040,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   fail the mount with eio rather than mount read-only (design-f2fs.md, "Read-write mounts: the mount
   checkpoint"), though no volume reaches it yet: it writes into the logs only the nodes its orphans'
   freeing dirtied, which the room rule admits only at need + 2 free sections, and replay, which would
-  write more, is not built, so the read-only fallback belongs with replay; the room rule (erx_f2fs_core:room/2, erx_f2fs_plan:need/1) has
-  no cleaner behind it, so a volume left with fewer than need + 2 free sections, as the checkpoint a
-  refused step takes can leave it, refuses every step, an unlink and an orphan's or a truncate's
-  freeing included, and never regains room by itself; its charge has no record's part, which fsync
+  write more, is not built, so the read-only fallback belongs with replay; a mount whose orphans cleaning cannot make
+  room to free mounts read-only (`orphans_without_room` in erx_f2fs_volume:mounted/3), which no
+  case reaches since the mount cleans first: a case needs a volume below need + 2 free sections
+  whose every victim's step fails; the room rule's charge has no record's part, which fsync
   records must add, with their blocks in need's chain, when they are built; no volume case drives a
-  write past the space to enospc,
-  only the core's plan cases; the write move's
+  write past the space to enospc but the cleaner's filling cases (erx_f2fs_clean_volume_tests);
+  the write move's
   allocation and pairing sit in erx_f2fs_volume rather than the pure step; erx_f2fs_plan's `ino/2`
   copies erx_f2fs_core's; the walk
   reruns the whole mount per block it reads

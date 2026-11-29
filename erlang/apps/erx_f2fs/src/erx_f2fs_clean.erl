@@ -28,6 +28,13 @@ for that checkpoint, so a victim with nothing left to move but such
 blocks asks for one too, after which it is empty, and prefree, and free
 at the next commit ([R 82]), which ends it as the victim in progress.
 
+A step over a victim that fails a check, a damaged volume's or one
+holding a block the cleaner cannot move, answers the failure with the
+state that passes the section over (erx_f2fs_core:pass_over/2): no
+victim is chosen among the passed sections, so the volume that adopts
+that state does not take the same failing step again at every request,
+and a passed section is a candidate again once it is free.
+
 step/2 answers which of these the volume does next; whether the step's
 state has room is the room rule's question (erx_f2fs_core:room/2, with
 cleaning), and when cleaning runs is due/1's.
@@ -62,27 +69,34 @@ due(State) ->
 The next cleaning step over State from Blocks, the blocks read so far:
 {ok, Answer}, {need, Addresses} naming the SSA, NAT, node and data
 blocks it needs, every one a step needs asked at once, or {error,
-Failure}, {clean, unowned} for a victim whose valid blocks no node holds.
+Failure, Passed}, Failure the check the victim failed, {clean, unowned}
+for one whose valid blocks no node holds, and Passed State with the
+victim passed over.
 """.
 -spec step(erx_f2fs_core:state(), erx_f2fs_core:blocks()) ->
-          {ok, answer()} | {need, [non_neg_integer()]} | {error, term()}.
+          {ok, answer()} | {need, [non_neg_integer()]} | {error, term(), erx_f2fs_core:state()}.
 step(State, Blocks) ->
-    try
-        {ok, case victim(State) of
-                 prefree -> checkpoint;
-                 none -> none;
-                 {victim, Section} -> cleaned(State, Section, Blocks)
-             end}
-    catch
-        throw:{?MODULE, need, Addresses} -> {need, Addresses};
-        throw:{?MODULE, failure, Failure} -> {error, Failure}
+    case victim(State) of
+        prefree ->
+            {ok, checkpoint};
+        none ->
+            {ok, none};
+        {victim, Section} ->
+            try
+                {ok, cleaned(State, Section, Blocks)}
+            catch
+                throw:{?MODULE, need, Addresses} -> {need, Addresses};
+                throw:{?MODULE, failure, Failure} -> {error, Failure, erx_f2fs_core:pass_over(State, Section)}
+            end
     end.
 
 %% The victim in progress while it is closed with a valid block; else
 %% prefree when a closed section holds none; else the greedy choice among
-%% the closed sections that hold an invalid block.
+%% the closed sections that hold an invalid block; a passed section is
+%% none of these.
 victim(State) ->
-    Closed = erx_f2fs_core:closed(State),
+    Passed = erx_f2fs_core:passed(State),
+    Closed = [Sec || {Section, _Valid} = Sec <- erx_f2fs_core:closed(State), not lists:member(Section, Passed)],
     Full = ?BLOCKS_PER_SEG * segs_per_sec(State),
     case lists:keyfind(erx_f2fs_core:victim(State), 1, Closed) of
         {Section, Valid} when Valid > 0 ->
