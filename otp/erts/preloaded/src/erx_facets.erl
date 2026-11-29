@@ -182,7 +182,7 @@ await(Name, Seen, Timeout) ->
                 {error, noproc} = NoAgent ->
                     NoAgent;
                 Request ->
-                    case gen:receive_response(Request, Timeout) of
+                    case gen_server:receive_response(Request, Timeout) of
                         {reply, ok} -> await(Name, Seen, Timeout);
                         timeout -> timeout;
                         %% The agent's end, which ends the runtime too.
@@ -204,11 +204,11 @@ gen_server:receive_response/2, which drops a late answer once its timeout has
 passed. `{error, noproc}` when the runtime is no node and runs no agent; the agent
 answers `{error, badarg}` for a generation that is no non-negative integer.
 """.
--spec changed(non_neg_integer()) -> gen:request_id() | {error, noproc}.
+-spec changed(non_neg_integer()) -> gen_server:request_id() | {error, noproc}.
 changed(Generation) ->
     case whereis(erx_connections) of
         undefined -> {error, noproc};
-        Agent -> gen:send_request(Agent, '$gen_call', {changed, Generation})
+        Agent -> gen_server:send_request(Agent, {changed, Generation})
     end.
 
 -doc "Whether `Term` is a name as the system domain sends one, name/0's.".

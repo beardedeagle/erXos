@@ -741,7 +741,7 @@ facet() ->
 answered(Request) ->
     _ = erx_connections:dropped(),
     {messages, Messages} = process_info(self(), messages),
-    lists:any(fun(Message) -> gen:check_response(Message, Request) =/= no_reply end, Messages).
+    lists:any(fun(Message) -> gen_server:check_response(Message, Request) =/= no_reply end, Messages).
 
 %% Waits until the agent monitors Pid, or no longer does when Monitored is false.
 monitoring(Agent, Pid, Monitored) ->
@@ -763,7 +763,7 @@ answered_after_installation(_Agent, Install) ->
     Request = erx_facets:changed(erx_facets:generation()),
     ?assertNot(answered(Request)),
     Install(data, Facet),
-    ?assertEqual({reply, ok}, gen:receive_response(Request, 2000)),
+    ?assertEqual({reply, ok}, gen_server:receive_response(Request, 2000)),
     exit(Facet, kill).
 
 installed_before_request(_Agent, Install) ->
@@ -772,7 +772,7 @@ installed_before_request(_Agent, Install) ->
     Facet = facet(),
     Seen = erx_facets:generation(),
     Install(data, Facet),
-    ?assertEqual({reply, ok}, gen:receive_response(erx_facets:changed(Seen), 1000)),
+    ?assertEqual({reply, ok}, gen_server:receive_response(erx_facets:changed(Seen), 1000)),
     exit(Facet, kill).
 
 second_request_answers_first(_Agent, Install) ->
@@ -781,10 +781,10 @@ second_request_answers_first(_Agent, Install) ->
     Seen = erx_facets:generation(),
     First = erx_facets:changed(Seen),
     Second = erx_facets:changed(Seen),
-    ?assertEqual({reply, ok}, gen:receive_response(First, 1000)),
+    ?assertEqual({reply, ok}, gen_server:receive_response(First, 1000)),
     ?assertNot(answered(Second)),
     Install(data, Facet),
-    ?assertEqual({reply, ok}, gen:receive_response(Second, 2000)),
+    ?assertEqual({reply, ok}, gen_server:receive_response(Second, 2000)),
     exit(Facet, kill).
 
 waiter_monitored(Agent, Install) ->
@@ -793,12 +793,12 @@ waiter_monitored(Agent, Install) ->
     Test = self(),
     Facet = facet(),
     Seen = erx_facets:generation(),
-    Waiter = spawn(fun() -> Test ! {woke, gen:receive_response(erx_facets:changed(Seen), infinity)} end),
+    Waiter = spawn(fun() -> Test ! {woke, gen_server:receive_response(erx_facets:changed(Seen), infinity)} end),
     monitoring(Agent, Waiter, true),
     Install(data, Facet),
     ?assertEqual({reply, ok}, receive {woke, Woke} -> Woke after 2000 -> timeout end),
     monitoring(Agent, Waiter, false),
-    Asker = spawn(fun() -> gen:receive_response(erx_facets:changed(erx_facets:generation()), infinity) end),
+    Asker = spawn(fun() -> gen_server:receive_response(erx_facets:changed(erx_facets:generation()), infinity) end),
     monitoring(Agent, Asker, true),
     Dropped = erx_connections:dropped(),
     exit(Asker, kill),
@@ -842,7 +842,7 @@ granted_before_wake(Agent) ->
     Test = self(),
     Seen = erx_facets:generation(),
     Waiter = spawn(fun() ->
-                           {reply, ok} = gen:receive_response(erx_facets:changed(Seen), infinity),
+                           {reply, ok} = gen_server:receive_response(erx_facets:changed(Seen), infinity),
                            Test ! {granted, erx:granted()}
                    end),
     monitoring(Agent, Waiter, true),
@@ -873,7 +873,7 @@ empty_answer_raises(Agent) ->
     %% generation, so a waiter on the granted names alone is answered.
     Seen = erx_facets:generation(),
     record(Agent, {erx_facets, #{}, [{data, 5}]}),
-    ?assertEqual({reply, ok}, gen:receive_response(erx_facets:changed(Seen), 1000)),
+    ?assertEqual({reply, ok}, gen_server:receive_response(erx_facets:changed(Seen), 1000)),
     ?assertEqual(Seen + 1, erx_facets:generation()).
 
 install_refused(_Agent) ->
@@ -902,8 +902,8 @@ install_enveloped_refused(Agent) ->
     ?assertEqual(undefined, erx_facets:find(forged)),
     ?assertEqual(1, erx_facets:generation()),
     ?assertEqual({messages, []}, process_info(self(), messages)),
-    ?assertEqual({reply, {error, badarg}}, gen:receive_response(erx_facets:changed(-1), 1000)),
-    ?assertEqual({reply, {error, badarg}}, gen:receive_response(erx_facets:changed(none), 1000)),
+    ?assertEqual({reply, {error, badarg}}, gen_server:receive_response(erx_facets:changed(-1), 1000)),
+    ?assertEqual({reply, {error, badarg}}, gen_server:receive_response(erx_facets:changed(none), 1000)),
     exit(Facet, kill).
 
 install_only_from_service(Agent) ->

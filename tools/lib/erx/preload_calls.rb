@@ -41,7 +41,7 @@ module Erx
     AFTER_BOOT = {
       # await/3 and changed/1, a waiter's request to the connection agent, which runs
       # once the domain's applications are started, never in a path's resolution.
-      'erx_facets' => %w[gen:receive_response/2 gen:send_request/3],
+      'erx_facets' => %w[gen_server:receive_response/2 gen_server:send_request/2],
       # A program's start, which a session asks once the boot is done.
       'erx_program' => %w[lists:flatmap/2 lists:keysort/2 lists:partition/2 lists:seq/2 lists:seq/3 lists:sort/1
                           maps:map/2 maps:with/2],

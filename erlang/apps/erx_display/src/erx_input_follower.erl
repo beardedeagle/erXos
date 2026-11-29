@@ -70,7 +70,7 @@ name, grant and file name, linked to the caller.
 """.
 -type env() :: #{generation := fun(() -> non_neg_integer()),
                  granted := fun(() -> [atom()]),
-                 changed := fun((non_neg_integer()) -> gen:request_id() | {error, noproc}),
+                 changed := fun((non_neg_integer()) -> gen_server:request_id() | {error, noproc}),
                  resolve := fun((atom()) -> {ok, erx_input_reader:grant()} | {error, term()}),
                  list := fun((erx_input_reader:grant()) -> {ok, [binary()]} | {error, term()}),
                  start := fun((binary(), erx_input_reader:grant(), binary()) -> pid())}.

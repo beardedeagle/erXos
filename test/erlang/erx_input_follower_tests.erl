@@ -44,7 +44,7 @@ setup() ->
     {ok, Follower} = erx_input_follower:start_link(
                        #{generation => fun() -> read(?GENERATION, after_generation) end,
                          granted => fun() -> read(?GRANTED, after_names) end,
-                         changed => fun(Generation) -> gen:send_request(Agent, '$gen_call', {changed, Generation}) end,
+                         changed => fun(Generation) -> gen_server:send_request(Agent, {changed, Generation}) end,
                          resolve => fun(Name) ->
                                             case persistent_term:get(?GRANTS) of
                                                 #{Name := Server} -> {ok, {Server, atom_to_binary(Name), ro}};

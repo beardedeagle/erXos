@@ -91,7 +91,7 @@ request(_Change, _Tree) ->
     {error, erofs}.
 
 -doc "At most Count bytes of the file at Path from Offset.".
--spec read(erx_media_volume:path(), non_neg_integer(), pos_integer(), erx_erofs_tree:tree()) ->
+-spec read(erx_media_volume:path(), non_neg_integer(), 1..65536, erx_erofs_tree:tree()) ->
           {ok, binary()} | {error, file:posix()}.
 read(Path, Offset, Count, Tree) ->
     erx_erofs_tree:read({file, node(Path, Tree)}, Offset, Count, Tree).

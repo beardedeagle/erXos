@@ -100,7 +100,7 @@ all`; or `unknown` since a put it could not confirm, which reads before the next
     backend :: backend(),
     timeout :: pos_integer(),
     pace :: {pos_integer(), pos_integer()},                % the recovery's first pause and its cap
-    changed = none :: none | gen:request_id(),             % the one erx_facets:changed/1 request held
+    changed = none :: none | gen_server:request_id(),      % the one erx_facets:changed/1 request held
     retry = none :: none | {reference(), pos_integer()},   % the recovery's timer and the pause it runs
     id_source :: fun(() -> <<_:128>>)                     % crypto:strong_rand_bytes(16) unless a test gives one
 }).

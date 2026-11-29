@@ -112,6 +112,7 @@ init(Tree) ->
     {ok, Tree}.
 
 -doc false.
+-spec root(tree()) -> {ok, binary(), non_neg_integer() | none, erx_fs:qid()}.
 root(#tree{name = Name, top = Top, base = Base}) -> {ok, Name, Top, {?ERX_P9_QTDIR, 0, Base}};
 root({none, Name}) -> {ok, Name, none, {?ERX_P9_QTDIR, 0, 0}}.
 
@@ -149,6 +150,8 @@ listed({error, _} = Error) -> Error.
 
 %% A handle is made only by open/3 on a mounted tree.
 -doc false.
+-spec read({file, non_neg_integer()} | {entries, term()}, non_neg_integer(), 1..65536, tree()) ->
+          {ok, binary()} | {error, file:posix()}.
 read({file, Node}, Offset, Count, #tree{fs = Fs}) ->
     case erx_erofs:pread(Fs, {Node, []}, Offset, Count) of
         eof -> {ok, <<>>};
@@ -164,6 +167,7 @@ readdir(Handle, Offset, Max, _Tree) ->
 %% A link's text, on a tree that serves links; einval for any other node, as
 %% readlink(2) answers for a file that is not a link.
 -doc false.
+-spec readlink(non_neg_integer() | none, tree()) -> {ok, binary()} | {error, file:posix()}.
 readlink(Node, #tree{fs = Fs, kinds = Kinds}) ->
     case lists:member(symlink, Kinds) of
         true -> erx_erofs:read_link(Fs, {Node, []});
