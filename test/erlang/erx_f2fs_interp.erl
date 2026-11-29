@@ -46,8 +46,9 @@ listings taken there.
 -type event() :: #{index := pos_integer(), op := erx_f2fs_model:op(), reply := erx_f2fs_model:reply(),
                    committed := non_neg_integer(), current => erx_f2fs_listing:listing(),
                    durable => erx_f2fs_listing:listing()}.
--type trace() :: #{cell := cell(), image := binary(), events := [event()],
-                   final := erx_f2fs_listing:listing()}.
+-doc "A run's record: its cell, starting image and version, events and final listing.".
+-type trace() :: #{cell := cell(), image := binary(), started := non_neg_integer(),
+                   events := [event()], final := erx_f2fs_listing:listing()}.
 -type failure() :: {Index :: pos_integer() | final, erx_f2fs_model:op() | none,
                     {reply, erx_f2fs_model:reply(), model, [erx_f2fs_model:reply()]}
                     | {current | durable, [term()]}}.
@@ -67,25 +68,21 @@ of the image it starts on.
 -callback durable(State :: term()) -> erx_f2fs_listing:listing().
 -callback stop(State :: term()) -> ok.
 
-%% The longest a run may take before its client is killed.
--define(RUN_TIMEOUT, 600000).
-
 %%% Running
 
--doc "Workload run on Cell's backend in a client of its own: the trace.".
+-doc """
+Workload run on Cell's backend in a client of its own: the trace. A run
+that never ends is ended by its caller's deadline, the EUnit case's.
+""".
 -spec run(cell(), [erx_f2fs_model:op()]) -> trace().
 run(#{backend := Backend, geometry := Geometry} = Cell, Workload) ->
     Runner = self(),
     Recorder = spawn_link(fun() -> recorder(Runner, []) end),
     Client = spawn_link(fun() -> client(Recorder, Backend, Geometry, Workload) end),
     receive
-        {Recorder, Image, Events, Final} ->
+        {Recorder, Image, Started, Events, Final} ->
             unlink(Client),
-            #{cell => Cell, image => Image, events => Events, final => Final}
-    after ?RUN_TIMEOUT ->
-            exit(Client, kill),
-            exit(Recorder, kill),
-            error({run_timeout, Cell})
+            #{cell => Cell, image => Image, started => Started, events => Events, final => Final}
     end.
 
 %% The recorder: every event the client reports, in the order received,
@@ -93,11 +90,12 @@ run(#{backend := Backend, geometry := Geometry} = Cell, Workload) ->
 recorder(Runner, Events) ->
     receive
         {event, Event} -> recorder(Runner, [Event | Events]);
-        {done, Image, Final} -> Runner ! {self(), Image, lists:reverse(Events), Final}
+        {done, Image, Started, Final} -> Runner ! {self(), Image, Started, lists:reverse(Events), Final}
     end.
 
 client(Recorder, Backend, Geometry, Workload) ->
     {State0, Image} = Backend:start(Geometry),
+    Started = Backend:committed(State0),
     {State, _Version} =
         lists:foldl(fun({Index, Op}, {S, Version}) ->
                             {Reply, S1} = Backend:request(Op, S),
@@ -106,10 +104,10 @@ client(Recorder, Backend, Geometry, Workload) ->
                             Recorder ! {event, Listings#{index => Index, op => Op, reply => Reply,
                                                          committed => Committed}},
                             {S1, Committed}
-                    end, {State0, Backend:committed(State0)}, lists:enumerate(Workload)),
+                    end, {State0, Started}, lists:enumerate(Workload)),
     Final = Backend:current(State),
     ok = Backend:stop(State),
-    Recorder ! {done, Image, Final}.
+    Recorder ! {done, Image, Started, Final}.
 
 %% The listings taken after Op: the current tree after a sync or remount,
 %% the durable tree after an fsync, sync or remount and whenever the
@@ -120,22 +118,24 @@ listings(Backend, State, Op, Moved) ->
                   remount -> #{current => Backend:current(State)};
                   _ -> #{}
               end,
-    case Moved orelse commits(Op) of
+    case Moved orelse durable_point(Op) of
         true -> Current#{durable => Backend:durable(State)};
         false -> Current
     end.
 
-commits(sync) -> true;
-commits(remount) -> true;
-commits({fsync, _}) -> true;
-commits(_Op) -> false.
+%% Where a client lists the durable tree whatever the version did: an
+%% operation that asks for durability.
+durable_point(sync) -> true;
+durable_point(remount) -> true;
+durable_point({fsync, _}) -> true;
+durable_point(_Op) -> false.
 
 %%% Judging
 
 -doc "Trace judged against the model: ok, or its first disagreement.".
 -spec check(trace()) -> ok | {failed, failure()}.
-check(#{events := Events, final := Final}) ->
-    try lists:foldl(fun judged/2, {erx_f2fs_model:new(), 0}, Events) of
+check(#{started := Started, events := Events, final := Final}) ->
+    try lists:foldl(fun judged/2, {erx_f2fs_model:new(), Started}, Events) of
         {Model, _Version} ->
             case erx_f2fs_listing:diff(erx_f2fs_model:listing(erx_f2fs_model:tree(Model)), Final) of
                 [] -> ok;

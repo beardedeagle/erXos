@@ -2366,8 +2366,10 @@ the same three parts:
 * A **workload** is a list of operations: the `erx_fs` requests
   ([erx_fs.erl](../erlang/apps/erx_files/src/erx_fs.erl)) and three
   more, `sync` (a checkpoint), `remount` and, in the power-cut harness,
-  `cut`. `erx_f2fs_workload` generates one from a seed, a geometry and a
-  profile; a failure reruns from its seed.
+  `cut`. `erx_f2fs_workload` generates one from a seed and a profile,
+  and a cell runs it at a geometry; a failure reruns from its seed. A
+  profile that fills a volume reads the geometry's size; every other
+  workload is the same at every geometry.
 * An **interpreter** runs a workload against one of three backends: the
   reference model; erXos's F2FS over the test window; and OTP's `file`
   module over a mounted directory, which reaches Linux's F2FS and `tmpfs`

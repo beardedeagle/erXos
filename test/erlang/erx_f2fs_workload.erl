@@ -9,18 +9,20 @@ seed and a profile, and cells/0 is the fixed list of cells the host slice
 runs, each a geometry, a profile and its seeds.
 
 A workload is a pure function of its seed and profile, so a failure reruns
-from its seed. Each profile has a byte budget, the same at every geometry,
-so a workload does not depend on the volume it runs on and a geometry is
-only the volume a cell formats. The generator steps the reference model
-alongside, taking its first reply, so it opens, reads and closes only the
-handles the model holds open; a backend that disagrees has already failed
-at the first reply that differs.
+from its seed. A workload ends at a fixed count of operations, so its bytes
+are bounded the same at every geometry, and a geometry is only the volume
+a cell formats. The generator steps the reference model alongside, taking
+its first reply, so it writes, reads and closes only the handles the model
+holds open, and reads only through those it holds readable; a backend
+that disagrees has already failed at the first reply that differs. Every
+written byte depends on its file offset, as fsx's do, so a block placed in
+the wrong slot reads back wrong.
 
 The profiles weight the generator:
 
 * general: every operation over a small pool of names two deep;
 * one_file: one file written, truncated and reopened, its bytes read back
-  after every change, the method of fsx;
+  through a readable handle after every change, the method of fsx;
 * node_tree: one sparse file written across the edges of its node tree,
   the inode's address array to the first direct node, the first direct
   node to the second, and the second to the first indirect node's first
@@ -53,14 +55,16 @@ data, the data partition's least.
 -doc "A geometry, a profile and the seeds the cell runs.".
 -type cell() :: #{geometry := geometry(), profile := profile(), seeds := [pos_integer()]}.
 
-%% The operations and bytes a workload stops at, whichever comes first.
+%% The operations a workload stops at.
 -define(STEPS, 60).
--define(BYTE_BUDGET, (24 * ?MIB)).
 %% The node tree's edges a node_tree workload writes across, in file
 %% blocks: a window of WINDOW blocks from each edge's base covers it
 %% whatever the inode's extra attributes and inline xattrs leave of its
-%% 923 addresses.
+%% 923 addresses. The volume answers a write past 64 blocks short, so a
+%% window write starts at the base or HALF blocks into the window, and one
+%% of the two volume writes spans the edge wherever it lies.
 -define(WINDOW, 80).
+-define(HALF, 32).
 -define(INODE_SLOTS_LEAST, (?ERX_F2FS_ADDRS_PER_INODE - 70)).
 
 %%% The cells
@@ -90,7 +94,7 @@ geometry_sectors(data) -> ?ERX_MEDIUM_DATA_SECTORS_MIN.
 -spec generate(pos_integer(), profile()) -> [erx_f2fs_model:op()].
 generate(Seed, Profile) ->
     State = #{rand => rand:seed_s(exsss, {Seed, Seed * 7 + 1, Seed * 13 + 2}),
-              model => erx_f2fs_model:new(), open => [], step => 1, bytes => 0, ops => []},
+              model => erx_f2fs_model:new(), open => [], readable => [], step => 1, ops => []},
     #{ops := Ops} = generated(Profile, prologue(Profile, State)),
     lists:reverse(Ops).
 
@@ -101,27 +105,24 @@ prologue(names, State) -> emit({mkdir, [<<"d">>], 8#755}, State);
 prologue(_Profile, State) -> State.
 
 generated(_Profile, #{step := Step} = State) when Step > ?STEPS -> State;
-generated(_Profile, #{bytes := Bytes} = State) when Bytes > ?BYTE_BUDGET -> State;
 generated(Profile, State) ->
     {Ops, State1} = next(Profile, State),
-    generated(Profile, lists:foldl(fun emit/2, State1, Ops)).
+    generated(Profile, read_back(Profile, lists:foldl(fun emit/2, State1, Ops))).
 
 %% Op appended to the workload, stepped on the model to follow which
-%% handles it holds open.
-emit(Op, #{model := Model, open := Open, step := Step, bytes := Bytes, ops := Ops} = State) ->
+%% handles it holds open, and which of them it may read through.
+emit(Op, #{model := Model, open := Open, readable := Readable, step := Step, ops := Ops} = State) ->
     {Model1, [Reply | _]} = erx_f2fs_model:step(Op, Model),
-    Open1 = case {Op, Reply} of
-                {{create, H, _, _}, ok} -> [H | Open];
-                {{open, H, _, _}, ok} -> [H | Open];
-                {{close, H}, _} -> lists:delete(H, Open);
-                {remount, _} -> [];
-                _ -> Open
-            end,
-    Written = case Op of
-                  {write, _, _, Data} -> byte_size(Data);
-                  _ -> 0
-              end,
-    State#{model := Model1, open := Open1, step := Step + 1, bytes := Bytes + Written, ops := [Op | Ops]}.
+    {Open1, Readable1} = case {Op, Reply} of
+                             {{create, H, _, _}, ok} -> {[H | Open], [H | Readable]};
+                             {{open, H, _, read}, ok} -> {[H | Open], [H | Readable]};
+                             {{open, H, _, read_write}, ok} -> {[H | Open], [H | Readable]};
+                             {{open, H, _, _}, ok} -> {[H | Open], Readable};
+                             {{close, H}, _} -> {lists:delete(H, Open), lists:delete(H, Readable)};
+                             {remount, _} -> {[], []};
+                             _ -> {Open, Readable}
+                         end,
+    State#{model := Model1, open := Open1, readable := Readable1, step := Step + 1, ops := [Op | Ops]}.
 
 %% The next operations of Profile, a handle named by the step that opens it.
 next(general, #{open := Open, step := Step} = State0) ->
@@ -161,19 +162,24 @@ next(one_file, #{open := Open, step := Step} = State) ->
                     {_, {9, S}} -> {[sync], S};
                     {_, {10, S}} -> {[remount], S}
                 end,
-    {Ops ++ read_back(S1), S1};
+    {Ops, S1};
 next(node_tree, #{open := Open, step := Step} = State) ->
-    Edges = [?INODE_SLOTS_LEAST + E || E <- [0, 1018, 2 * 1018, 3 * 1018]],
+    Edges = [?INODE_SLOTS_LEAST + K * ?ERX_F2FS_ADDRS_PER_BLOCK || K <- lists:seq(0, 3)],
     {Edge, S0} = pick(Edges, State),
     {Into, S1} = uniform(?WINDOW, S0),
     At = (Edge + Into - 1) * ?BLOCK,
     case {Open, uniform(8, S1)} of
         {[], {_, S}} -> {[{open, {h, Step}, [<<"f">>], read_write}], S};
         {_, {N, S}} when N =< 3 ->
-            %% A write across the whole window, so it crosses the edge.
-            {Byte, S2} = uniform(255, S),
-            pick_with(Open, fun(H) -> {write, H, Edge * ?BLOCK - 3, binary:copy(<<Byte>>, ?WINDOW * ?BLOCK)} end, S2);
-        {_, {4, S}} -> pick_with(Open, fun(H) -> {write, H, At - 5, <<"edge-crossing">>} end, S);
+            %% A write across the window from its base or its middle, so
+            %% it crosses the edge.
+            {Start, S2} = pick([Edge, Edge + ?HALF], S),
+            {Tag, S3} = uniform(255, S2),
+            From = Start * ?BLOCK - 3,
+            pick_with(Open, fun(H) -> {write, H, From, payload(From, (Edge + ?WINDOW - Start) * ?BLOCK, Tag)} end, S3);
+        {_, {4, S4}} ->
+            {Tag, S} = uniform(255, S4),
+            pick_with(Open, fun(H) -> {write, H, At - 5, payload(At - 5, 13, Tag)} end, S);
         {_, {5, S}} -> {[{truncate, [<<"f">>], At}], S};
         {_, {6, S}} -> pick_with(Open, fun(H) -> {read, H, Edge * ?BLOCK, ?WINDOW * ?BLOCK} end, S);
         {_, {7, S}} -> pick_with([sync, remount], fun(Op) -> Op end, S);
@@ -202,16 +208,23 @@ next(fsync_chains, #{open := Open, step := Step} = State) ->
     end.
 
 %% A one_file workload reads the whole file back after every operation
-%% through a handle it holds, when it holds one.
-read_back(#{open := []}) -> [];
-read_back(#{open := [H | _]}) -> [{read, H, 0, 64 * ?BLOCK}].
+%% through a readable handle the model holds, when it holds one.
+read_back(one_file, #{readable := [H | _]} = State) -> emit({read, H, 0, 64 * ?BLOCK}, State);
+read_back(_Profile, State) -> State.
+
+%% Size bytes written at Offset: each 8-byte word of the file holds its own
+%% offset in words, mixed with Tag, so no two blocks of a write read alike.
+payload(Offset, Size, Tag) ->
+    First = Offset div 8,
+    Words = << <<(W bxor (Tag bsl 56)):64>> || W <- lists:seq(First, (Offset + Size - 1) div 8) >>,
+    binary:part(Words, Offset rem 8, Size).
 
 write(Open, Offsets, Sizes, S0) ->
     {H, S1} = pick(Open, S0),
     {Offset, S2} = pick(Offsets, S1),
     {Size, S3} = pick(Sizes, S2),
-    {Byte, S} = uniform(255, S3),
-    {[{write, H, Offset, binary:copy(<<Byte>>, Size)}], S}.
+    {Tag, S} = uniform(255, S3),
+    {[{write, H, Offset, payload(Offset, Size, Tag)}], S}.
 
 read(Open, Offsets, Counts, S0) ->
     {H, S1} = pick(Open, S0),

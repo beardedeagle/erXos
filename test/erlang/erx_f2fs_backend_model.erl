@@ -5,9 +5,9 @@
 -moduledoc """
 The reference model as an erx_f2fs_interp backend: each request answers
 the first reply the model gives, and its committed version counts the
-checkpoints the model took, so a trace of the model checks against the
-model and a backend that has no medium of its own (littlefs, OTP's file
-module) is judged against the same trace shape.
+times the model's durable trees changed. A trace of the model must check
+against the model, which tests the interpreter and the generator apart
+from any file system.
 """.
 -behaviour(erx_f2fs_interp).
 

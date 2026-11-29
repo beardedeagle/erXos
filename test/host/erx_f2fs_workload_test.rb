@@ -24,6 +24,10 @@ class ErxF2fsWorkloadTest < Minitest::Test
   # what it took.
   BUDGET_SECONDS = 30
 
+  # erXos places a write block by block, so no fault is particular to a write that spans an
+  # edge: the seed shifts every block past the inode's address array one slot on the write
+  # path alone, so the part of a write past the inode's edge lands one slot from where a read
+  # finds it, which only the node_tree cell reaches.
   # Each fault replaces one passage of a module; the case named in caught_by, run alone,
   # must fail with the interpreter's disagreement.
   Seed = Data.define(:fault, :source, :anchor, :replacement, :caught_by)

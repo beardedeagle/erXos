@@ -6,8 +6,9 @@
 %% and its agreement with erXos's F2FS volume on the host, over a fresh
 %% medium through erx_f2fs_interp, on fixed workloads and on generated
 %% small ones from fixed seeds. Every reply the volume gives must be one the
-%% model answers, and the volume's listing must equal the model's at every
-%% fsync, sync and remount and at the end.
+%% model answers, its listing must equal the model's at every sync and
+%% remount and at the end, and its durable listing one of the model's
+%% durable trees at every fsync, sync and remount.
 
 -module(erx_f2fs_model_tests).
 
@@ -150,6 +151,11 @@ a_commit_during_a_long_write_holds_each_block_prefix_test() ->
 volume(Profile, Seed) ->
     #{seed => Seed, profile => Profile, geometry => data, backend => erx_f2fs_backend_volume}.
 
+%% Directories made, renamed over empty and non-empty ones and into
+%% themselves, removed and chmodded; files written, linked, renamed over a
+%% link, appended through a second handle, read through a handle across
+%% their unlink, truncated and symlinked. Some operations are refused on
+%% purpose, each with the error the model answers.
 fixed_workloads_agree_with_the_volume_test_() ->
     D = [<<"d">>], E = [<<"e">>], F = [<<"f">>], G = [<<"g">>],
     Workloads =

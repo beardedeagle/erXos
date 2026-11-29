@@ -996,7 +996,11 @@ design does not have, to be deleted so no side-by-side table can show it under s
   geometries, the Linux-made feature sets, many seeds) have no cells yet; concurrent clients are not
   built; the trace does not place the checkpoint timer's commits as `sync`s, since every test volume
   runs with a day-long period; the slice's time is printed by `test/host/erx_f2fs_workload_test.rb`
-  but not checked against its 30 s. The littlefs and `file` backends are further backends of the
+  but not checked against its 30 s. The volume backend (`erx_f2fs_backend_volume.erl`) and the volume
+  tests' reader never forget the nodes they walk, and the reader leaves each directory handle open, so
+  an unlinked inode stays held until the next remount and the orphan reaping between checkpoints is
+  not reached; the backend folds the writes of a short answer into one reply and does not check that a
+  short answer ends at the 64-block cap. The littlefs and `file` backends are further backends of the
   same interpreter.
 * [Medium] test, F2FS corpora (`test/erlang/erx_f2fs_corpus_tests.erl`): the corpus test checks
   features and segments per section, not `-a` or `-e cold`. The codec's fuzz target takes its
