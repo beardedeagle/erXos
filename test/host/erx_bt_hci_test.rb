@@ -35,6 +35,11 @@ class ErxBtHciTest < Minitest::Test
   Seed = Data.define(:fault, :module_path, :anchor, :replacement, :catching_case)
 
   SEEDS = [
+    Seed.new(fault: 'an event dropped without being counted',
+             module_path: CORE,
+             anchor: 'dropped(Core) -> {[{count, dropped_events}], Core}.',
+             replacement: 'dropped(Core) -> {[], Core}.',
+             catching_case: 'a_link_that_acknowledges_nothing_is_sent_32_messages_test'),
     Seed.new(fault: 'new advertising data kept behind data not yet written, so the earlier is written',
              module_path: CORE,
              anchor: '    {[], Core#core{advertising_data = Data}};',

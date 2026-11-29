@@ -3981,15 +3981,20 @@ bring-up reached it, is `unknown`, never a guess.
   record, escaped by whatever sink shows it.
 * **Where the counters live.** The counters count at the event into
   one `counters` array whose life is the domain's incarnation:
-  `erx_bt_sup` makes it before its first child starts and hands it to
-  each child that counts, so a link that ends, or a controller process
+  `erx_bt_sup` makes it before its first child starts and publishes it
+  in the domain's runtime as its keeper (`erx_bt_counters`), where each
+  process that counts and the collector find it, so a link that ends, or a controller process
   that restarts within the incarnation, loses none of them; each
-  counter's index is its attribute's position in the `bt` kind, which
-  the generator gives. A framing error ends the controller process
+  counter's index is derived from the schema: a scalar counter's
+  is its attribute's position in the `bt` kind, and a failed pairing's
+  reason follows every attribute, at its position in the reasons of
+  the `failed_pairings` attribute's type. A framing error ends the controller process
   (`erx_h4`'s `split/1` refuses the stream), so it adds its count
   before it stops. The failed pairings by reason are the window's
   outcomes, counted where `erx_bt_window` reconciles them, not again
-  by the links. A new incarnation starts every counter at zero, and
+  by the links. A pure core never counts itself: the controller's and
+  a link's core give a `{count, Counter}` action, which the process
+  performs. A new incarnation starts every counter at zero, and
   the record names the incarnation that counted: its `keeper` is
   `erx_bt_sup`'s `proc_id()`, whose domain is that incarnation's id,
   which the query worker keeps only when it is the domain it asked,

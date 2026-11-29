@@ -86,6 +86,10 @@ inspection 1
   text bt_bond_id 64
   atoms bt_link_level open encrypted authenticated bonded
   atoms bt_bond_level unauthenticated authenticated
+  # A failed pairing's reason, abi/formats/bluetooth.txt's bt_pair_reason, and
+  # how many pairings failed for it; the list holds a reason only once one has.
+  tuple bt_pair_failure @bt_pair_reason count
+  list bt_pair_failures bt_pair_failure 14
   list urgency_counts count 64
   list proc_ids proc_id 1000
   tuple location module_name name arity file_name line_number
@@ -221,7 +225,9 @@ inspection 1
 
   # The Bluetooth controller, reported by the runtime of the configured
   # domain bt; keeper is the process that keeps the domain's counters, so
-  # its domain names the incarnation the record describes.
+  # its domain names the incarnation the record describes. The counters
+  # count since that incarnation started (docs/design-bluetooth.md,
+  # "Inspection").
   kind bt
     attr state bt_stage reporters runtime visible all build all projections shell,host,proc,web
     attr manufacturer bt_word reporters runtime visible all build all projections shell,host,proc,web
@@ -233,6 +239,11 @@ inspection 1
     attr address bt_address reporters runtime visible all build all projections shell,host,proc,web
     attr identity bt_address reporters runtime visible all build all projections shell,host,proc,web
     attr keeper proc_id reporters runtime visible all build all projections shell,host,proc,web
+    attr framing_errors count reporters runtime visible all build all projections shell,host,proc,web
+    attr dropped_events count reporters runtime visible all build all projections shell,host,proc,web
+    attr dropped_frames count reporters runtime visible all build all projections shell,host,proc,web
+    attr refused_pdus count reporters runtime visible all build all projections shell,host,proc,web
+    attr failed_pairings bt_pair_failures reporters runtime visible all build all projections shell,host,proc,web
 
   # A connection of the Bluetooth domain, and a bond it keeps, never a key.
   kind bt_connection

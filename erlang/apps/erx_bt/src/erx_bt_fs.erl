@@ -196,6 +196,7 @@ perform({demonitor, Link}, {Answer, #fs{links = Links} = Fs}) ->
     demonitor(Monitor, [flush]),
     {Answer, Fs#fs{links = Rest}};
 perform({log, #{address := Address, outcome := Outcome}}, Acc) ->
+    failed(Outcome),
     ?LOG_NOTICE(#{what => bt_pairing, address => Address, outcome => Outcome}),
     Acc.
 
@@ -228,3 +229,8 @@ cancel(none) -> ok;
 cancel({Timer, _}) -> _ = erlang:cancel_timer(Timer), ok.
 
 clock() -> erlang:monotonic_time(millisecond).
+
+%% A pairing the window reconciled as failed counts among the domain's failed pairings
+%% by its reason (erx_bt_counters), once, here; a bond and a withdrawal count nothing.
+failed({failed, Failure}) -> erx_bt_counters:add({failed_pairings, erx_bt_pair:reason(Failure)});
+failed(_Outcome) -> ok.

@@ -168,7 +168,7 @@ the bond to keep with the link's subscriptions, a kept bond's new subscriptions,
 table's hash once Service Changed is confirmed; a notification's answer to its caller; or
 the link's end, which disconnects it.
 """.
--type action() :: {hci, {send, 0..3, binary()} | {ltk_reply, erx_smp_crypto:value() | none} | taken}
+-type action() :: {count, dropped_frames | refused_pdus} | {hci, {send, 0..3, binary()} | {ltk_reply, erx_smp_crypto:value() | none} | taken}
                 | {registry, {write, ref(), key(), binary()} | {subscribed, key(), subscription()}
                              | {mtu, pos_integer()} | {security, erx_gatt_registry:security()}}
                 | {window, to_window()}
@@ -209,9 +209,7 @@ the link's end, which disconnects it.
     acl_tx_max :: pos_integer(),
     outstanding = 0 :: non_neg_integer(),                 % packets handed over and not completed
     current = [] :: [{0..3, binary()}],                   % the packets left of the frame being handed over
-    queue = queue:new() :: queue:queue({erx_l2cap:cid(), binary()}),
-    dropped = 0 :: non_neg_integer(),                     % frames on a channel the link does not serve
-    refused = 0 :: non_neg_integer()                      % SMP and signaling answers met by a full queue
+    queue = queue:new() :: queue:queue({erx_l2cap:cid(), binary()})
 }).
 -opaque core() :: #core{}.
 
@@ -262,7 +260,7 @@ facts(#core{} = Core) ->
     #{key => key_level(Core#core.key), encrypted => Core#core.encrypted, bonded => bonded(Core),
       ltk_answer => Core#core.ltk_answer, pairing => Core#core.smp_deadline =/= none,
       mtu => erx_gatt_server:mtu(Core#core.bearer), queued => queue:len(Core#core.queue),
-      outstanding => Core#core.outstanding, dropped => Core#core.dropped, refused => Core#core.refused}.
+      outstanding => Core#core.outstanding}.
 
 %% ---- the inputs, by role ----
 
@@ -443,8 +441,8 @@ channel(?ERX_L2CAP_CID_LE_SIGNALING, Frame, _Now, Core) ->
         {reply, Reply} -> queue(?ERX_L2CAP_CID_LE_SIGNALING, Reply, droppable, Core);
         drop -> {[], Core}
     end;
-channel(_Cid, _Payload, _Now, #core{dropped = Dropped} = Core) ->
-    {[], Core#core{dropped = Dropped + 1}}.
+channel(_Cid, _Payload, _Now, Core) ->
+    {[{count, dropped_frames}], Core}.
 
 %% ---- the ATT bearer ----
 
@@ -588,9 +586,9 @@ bond_id(_Bond) -> none.
 %% received the last response, which is then off the queue, so past bt_notify_queue and
 %% the two ATT may add an `always` frame means the phone did not wait (Part F, 3.3.2),
 %% and ends the link.
-queue(Cid, Payload, droppable, #core{queue = Queue, refused = Refused} = Core) ->
+queue(Cid, Payload, droppable, #core{queue = Queue} = Core) ->
     case full(Queue) of
-        true -> {[], Core#core{refused = Refused + 1}};
+        true -> {[{count, refused_pdus}], Core};
         false -> {[], Core#core{queue = queue:in({Cid, Payload}, Queue)}}
     end;
 queue(Cid, Payload, always, #core{queue = Queue} = Core) ->

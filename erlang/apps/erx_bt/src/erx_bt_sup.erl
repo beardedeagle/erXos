@@ -19,6 +19,9 @@ intensity. A group's own restart, the one a radio peer's traffic can cause beyon
 own link, leaves the store, its address, the handlers' attachments and the pairing
 wait alone.
 
+The incarnation's counters (erx_bt_counters) are made in init/1, before the first child
+starts, and kept by this process, whose end ends the domain.
+
 The registry is given the services it serves, read here once from `erx_bt`'s `services`
 key, which the build derives from the manifest's `ble` rows, and GAP's values, the name
 and the appearance, read here once from
@@ -39,6 +42,7 @@ start_link() ->
     supervisor:start_link({local, ?MODULE}, ?MODULE, []).
 
 init([]) ->
+    ok = erx_bt_counters:start(),
     {ok, {#{strategy => rest_for_one, auto_shutdown => any_significant},
           [#{id => erx_gatt_srv, start => {erx_gatt_srv, start_link, [gap(), served()]}, restart => temporary,
              significant => true},

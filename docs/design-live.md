@@ -2578,8 +2578,9 @@ memory and work, charged to it.
     Bluetooth paths are `visible all`, and a principal whose domain
     serves a path reaches no more of it than any other.
   * In the serving domain the agent collects the path through its
-    runtime's collector for it, a module of the serving application
-    that reads the stack's records; a runtime without that
+    runtime's collector for it, `erx_NAME_records`, a module of the
+    serving application that reads the stack's records, found from the
+    mark alone, so the inspector names no served path; a runtime without that
     application answers `{error, unavailable}` for each attribute.
 * **Scope.** A path outside the facet's scope answers `enoent`, as a path
   that names nothing does. The inspector decides scope from the path and

@@ -72,7 +72,7 @@ alone, so neither the raise's terms nor a queued `keep` reach a crash report.
 -include("generated/erx_abi.hrl").
 -include_lib("kernel/include/logger.hrl").
 
--export([start_link/0, start_link/1, address/0, known/0, resolve/1, forget/1, bonds/0, facts/0, static_address/1]).
+-export([start_link/0, start_link/1, address/0, address/1, known/0, resolve/1, forget/1, bonds/0, bonds/1, facts/0, static_address/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
 -export_type([backend/0, known/0]).
 
@@ -131,7 +131,12 @@ start_link(Options) ->
 -doc "The identity address, most significant octet first.".
 -spec address() -> <<_:48>>.
 address() ->
-    gen_server:call(?MODULE, address, infinity).
+    address(infinity).
+
+-doc "The identity address, asked within Timeout milliseconds, as `/proc/bt` asks it.".
+-spec address(timeout()) -> <<_:48>>.
+address(Timeout) ->
+    gen_server:call(?MODULE, address, Timeout).
 
 -doc """
 The store's state, which the window takes at its start (docs/design-bluetooth.md, "The
@@ -170,7 +175,12 @@ and a put.
 """.
 -spec bonds() -> {ok, [erx_bt_pair:bond()]} | {error, eio}.
 bonds() ->
-    gen_server:call(?MODULE, bonds, infinity).
+    bonds(infinity).
+
+-doc "The bonds, asked within Timeout milliseconds, as `/proc/bt` asks them.".
+-spec bonds(timeout()) -> {ok, [erx_bt_pair:bond()]} | {error, eio}.
+bonds(Timeout) ->
+    gen_server:call(?MODULE, bonds, Timeout).
 
 -doc "What the store shows (docs/design-bluetooth.md, \"Inspection\"): never a key.".
 -spec facts() -> map().

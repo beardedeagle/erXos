@@ -17,7 +17,8 @@ ends it, and the group's restart resets the line and the controller.
   `line_ready`, are inputs. Stepping `line_ready` gives the reader, `erx_bt_line_rx`, its
   first acknowledgement; each read's bytes are appended to what the last split left, split
   with `erx_h4:split/1`, decoded with `erx_hci` and stepped packet by packet, and then
-  acknowledged. A split error stops the process.
+  acknowledged. A split error stops the process, which counts it first among the
+  domain's framing errors (erx_bt_counters).
 - **Links.** `link_up` starts a temporary `erx_bt_link` under `erx_bt_link_sup` with a fresh
   `Conn`, monitors it and maps the link's full name to it; `to_link` goes as `{hci, Event}`, the
   role the link knows the controller process by, to the process a
@@ -35,7 +36,7 @@ ends it, and the group's restart resets the line and the controller.
 
 -include("generated/erx_abi.hrl").
 
--export([start_link/0, facts/0]).
+-export([start_link/0, facts/0, facts/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
 
 -record(hci, {
@@ -55,7 +56,12 @@ start_link() ->
 -doc "For `/proc/bt`: the core's facts and the bring-up's, `none` before `ready`.".
 -spec facts() -> #{core := map(), ready := none | map()}.
 facts() ->
-    gen_server:call(?MODULE, facts).
+    facts(5000).
+
+-doc "The facts, asked within Timeout milliseconds, as `/proc/bt` asks them.".
+-spec facts(timeout()) -> #{core := map(), ready := none | map()}.
+facts(Timeout) ->
+    gen_server:call(?MODULE, facts, Timeout).
 
 init([]) ->
     Core = erx_bt_hci_core:new(config()),
@@ -84,6 +90,7 @@ handle_info({erx_bt_line_tx, Answer}, State) when Answer =:= written; Answer =:=
 handle_info({erx_bt_line_rx, Bytes}, #hci{rest = Rest} = State) ->
     case erx_h4:split(<<Rest/binary, Bytes/binary>>) of
         {error, Reason} ->
+            erx_bt_counters:add(framing_errors),
             {stop, {h4, Reason}, State};
         {Packets, Left} ->
             case steps([input(Packet) || Packet <- Packets], State#hci{rest = Left}) of
@@ -172,6 +179,9 @@ perform(line_reset, State) ->
     State;
 perform({write, Bytes}, State) ->
     erx_bt_line_tx ! {write, self(), Bytes},
+    State;
+perform({count, Counter}, State) ->
+    erx_bt_counters:add(Counter),
     State;
 perform({ready, Facts}, State) ->
     State#hci{ready = Facts};

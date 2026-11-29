@@ -235,7 +235,7 @@ a_link_that_acknowledges_nothing_is_sent_32_messages_test() ->
     ?assertEqual(32, length(Sent)),
     ?assertEqual(16, length([C || {completed, _} = C <- Sent])),
     {Cut, Actions} = going(step({event, {encryption_change, 0, 16#41, 1}}, Full)),
-    ?assertEqual([{write, <<1, 16#06, 16#04, 3, 16#41, 0, 16#14>>}], Actions),
+    ?assertEqual([{count, dropped_events}, {write, <<1, 16#06, 16#04, 3, 16#41, 0, 16#14>>}], Actions),
     {Acknowledged, []} = going(step({request, Link, taken}, Cut)),
     {_, Later} = traffic(Link, 4, element(1, going(step(written, Acknowledged)))),
     ?assertEqual([], Later).
@@ -256,7 +256,7 @@ a_link_that_acknowledges_everything_is_never_disconnected_test() ->
 a_cut_handle_given_a_new_peer_starts_afresh_test() ->
     {Old, Core} = linked(1, 16#41),
     {Full, _} = traffic(Old, 16, Core),
-    {Cut, [{write, _}]} = going(step({acl, 16#41, 2, 0, <<3>>}, Full)),
+    {Cut, [{count, dropped_events}, {write, _}]} = going(step({acl, 16#41, 2, 0, <<3>>}, Full)),
     {Answered, []} = going(answer(element(1, going(step(written, Cut))), {command_status, 0, 1, 16#0406})),
     {Gone, _} = going(answer(Answered, {disconnection_complete, 0, 16#41, 16#14})),
     {Reused, Up} = going(answer(Gone, {le_connection_complete, 16#41, ?PEER})),
@@ -270,7 +270,7 @@ a_cut_after_the_links_own_disconnect_writes_one_disconnect_test() ->
     {Full, _} = traffic(Link, 16, Core),
     {Asked, [{write, Written}]} = going(step({request, Link, {disconnect, 16#13}}, Full)),
     ?assertEqual(<<1, 16#06, 16#04, 3, 16#41, 0, 16#13>>, Written),
-    ?assertMatch({_, []}, going(step({acl, 16#41, 2, 0, <<3>>}, element(1, going(step(written, Asked)))))).
+    ?assertMatch({_, [{count, dropped_events}]}, going(step({acl, 16#41, 2, 0, <<3>>}, element(1, going(step(written, Asked)))))).
 
 %% A gone link's acknowledgement changes nothing, even with its handle given a new
 %% peer: it never lowers the new link's backlog.
@@ -828,14 +828,14 @@ count_reused(#world{names = Ids, gone = Gone}, #{reused := N} = Stats) ->
         false -> Stats
     end.
 
-%% What the line, the controller and the clock may do next. Left out: a dropped input
-%% after the first, since the count is all it changes; an answer to a command due and
+%% What the line, the controller and the clock may do next. A dropped input changes no
+%% state, only counts, so its next state is one already seen. Left out: an answer to a command due and
 %% not yet written, which a case gives; events with a failed status except Disconnection Complete, the link events
 %% other than Encryption Change, and completions of several handles or of no packet,
 %% none of which the core reads beyond passing it on or ignoring it.
 inputs(#world{core = Core, line = Line, writer = Writer, command = Command, ready = Ready, names = Ids,
               connections = Connections, replied = Replied, replies = Replies}) ->
-    #{links := Links, dropped := Dropped, limit := Limit} = erx_bt_hci_core:facts(Core),
+    #{links := Links, limit := Limit} = erx_bt_hci_core:facts(Core),
     Deadline = erx_bt_hci_core:next_deadline(Core),
     [line_ready || Line =:= resetting] ++
         [written || Writer =:= busy] ++
@@ -843,7 +843,7 @@ inputs(#world{core = Core, line = Line, writer = Writer, command = Command, read
         answers(Command) ++
         [{event, {command_complete, Allowed, 0, <<>>}} || Allowed <- [0, 1]] ++
         [{event, {hardware_error, 1}}, {event, malformed}, {event, {le_connection_complete, {failed, 16#3C}}}] ++
-        [Drop || Dropped =:= 0, Drop <- [{event, {unknown, 16#FF}}, {acl, 3, 2, 0, <<1>>},
+        [Drop || Drop <- [{event, {unknown, 16#FF}}, {acl, 3, 2, 0, <<1>>},
                                          {event, {disconnection_complete, 0, 3, 16#13}}]] ++
         [{event, {le_connection_complete, Handle, ?PEER}} || Connections < ?EXPLORE_CONNECTIONS, Handle <- [1, 2],
                                                               not is_map_key(Handle, Links)] ++

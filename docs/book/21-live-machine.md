@@ -15,7 +15,8 @@
 > system domain refusing code outside installed storage; the host
 > tool's `--tty`; log files under `/var/log`; a crash record that
 > survives the reset; domain crash dumps under `/proc`; the
-> Bluetooth domain's record at `/proc/bt`, whose route is built;
+> Bluetooth domain's record at `/proc/bt`, with its counters and
+> bonds, whose connections are not yet collected;
 > the host's tree mounted in the machine; the kernel's stop with every
 > CPU's state and its last trace records in the crash record, the
 > kernel's per-CPU trace rings read live, the hold, and `tools/erx debug` over
@@ -184,8 +185,9 @@ Two rules keep a lying runtime to describing itself. An agent answers
 (`erlang/apps/erx/src/erx_inspect_agent.erl`), with one exception: a
 top-level path the schema marks as served by a configured domain, as
 `/proc/bt` is marked `served_by bt`, goes to that domain's agent alone
-(`erlang/apps/erx/src/erx_inspect_worker.erl`), though the Bluetooth
-domain's collector for it is designed and not built, and the generator refuses a
+(`erlang/apps/erx/src/erx_inspect_worker.erl`), whose collector there
+(`erlang/apps/erx_bt/src/erx_bt_records.erl`) reads the controller,
+the bonds and the counters the domain keeps for its incarnation, and the generator refuses a
 runtime-reported path at the top of the tree without such a mark.
 The path exists only on a machine whose boot manifest configures that
 domain: on QEMU's `virt` board, whose manifest has no `domain bt`,

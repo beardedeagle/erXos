@@ -456,7 +456,10 @@ collect([apps | _] = Path, _Scope) ->
 collect([time], _Scope) ->
     erx_time_records:collect();
 collect(Path, Scope) ->
-    listing(Path, enumerate(Path, Scope)).
+    case erx_schema:served_by(Path) of
+        {ok, Name} -> served(Name, collect, Path);
+        none -> listing(Path, enumerate(Path, Scope))
+    end.
 
 %% The record of a listing the schema extends by literal segments: those
 %% segments, from the declaration alone.
@@ -489,8 +492,23 @@ enumerate([processes], Scope) ->
                                 end),
     Records = [Record || Pid <- Pids, {ok, Record} <- [erx_process_records:process(Pid, Domain)]],
     page_entries(page_add(Records, page()), Status);
-enumerate(_Path, _Scope) ->
-    {error, unsupported}.
+enumerate(Path, _Scope) ->
+    case erx_schema:served_by(Path) of
+        {ok, Name} -> served(Name, entries, Path);
+        none -> {error, unsupported}
+    end.
+
+%% A path the schema marks as served by the configured domain Name, collected by
+%% Function of that domain's collector, `erx_NAME_records`, a module of the serving
+%% application (docs/design-live.md, "A path a configured domain serves"): a runtime
+%% without that application answers `{error, unavailable}`. The name is the schema's,
+%% so the atom is one the build already knows.
+served(Name, Function, Path) ->
+    Module = binary_to_atom(<<"erx_", Name/binary, "_records">>),
+    case code:ensure_loaded(Module) of
+        {module, Module} -> Module:Function(Path);
+        {error, _Absent} -> {error, unavailable}
+    end.
 
 -doc """
 The `proc_id()` of Pid as this runtime names it (docs/design-live.md,

@@ -153,6 +153,9 @@ step(Input, #link{core = Core} = Link) ->
 close_to_stop({close, Reason}) -> {stop, {shutdown, Reason}};
 close_to_stop(Action) -> Action.
 
+perform({count, Counter}, Link) ->
+    erx_bt_counters:add(Counter),
+    Link;
 perform({hci, Message}, #link{hci = Hci, name = Name} = Link) ->
     Hci ! {?MODULE, Name, Message},
     Link;

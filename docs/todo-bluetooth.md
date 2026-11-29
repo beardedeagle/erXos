@@ -236,12 +236,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   stays connected to no tty until it disconnects; a handler's `{disconnect, Conn}` on the `ble` facet would let
   `bleuart` drop the link.
 * [Medium] bluetooth, inspection (docs/design-bluetooth.md, "Inspection"): `abi/inspection.txt` declares
-  `/proc/bt`, its connections and bonds, marked `served_by bt`, and the query worker routes them to the
-  domain's agent, but the domain serves none of it: no collector in `erx_bt` answers the paths, and the `bt`
-  kind has no counters yet (framing errors, dropped events and frames, refused PDUs, failed pairings by
-  reason). Add the counters to the kind, the domain's `counters` array made by `erx_bt_sup`, each counter
-  saturating as `{partial, 2^63 - 1}` with a test at the bound, and the collector, with `unknown` for a value
-  the domain does not know.
+  `/proc/bt`, its connections and bonds; `erx_bt_records` answers `[bt]` with its counters and the bonds, but
+  `[bt, connections]` and the paths below it answer `{error, unsupported}`: a connection's number, the
+  path's `bt_connection_id`, is not defined, since `Conn` is a reference. Define it (one choice: a number
+  per incarnation from the counters array, handed to the link beside `Conn` at `link_up`) and collect each
+  link's peer, bond, identity, level, MTU and subscriptions through a bounded call to the link.
+* [Low] bluetooth, inspection (`abi/inspection.txt`, `bt_pair_failures`): the list's bound, 14, copies the number of
+  `bt_pair_reason` members by hand; a fifteenth reason with every reason counted would fail the `[bt]` record
+  whole (`{error, failed}`). Let the schema bound a list of an enum's tuples by that enum, or derive the number.
 * [Medium] line service, inspection (docs/design-bluetooth.md, "Inspection"): the line service's line at the
   system domain's `/proc` (bytes each way, breaks, resets, `since` in monotonic seconds) is not declared in
   `abi/inspection.txt`; declare it with its prefixes `[devices]` and `[devices, Name]`, whose device record no

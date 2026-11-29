@@ -25,6 +25,16 @@ class ErxBtGroupTest < Minitest::Test
   Seed = Data.define(:fault, :module_path, :anchor, :replacement, :catching_case)
 
   SEEDS = [
+    Seed.new(fault: 'a framing error not counted before the controller process stops',
+             module_path: HCI,
+             anchor: "            erx_bt_counters:add(framing_errors),\n",
+             replacement: '',
+             catching_case: 'counts_survive_the_controller_and_the_link_test'),
+    Seed.new(fault: "a link's count kept by the link, so it ends with the link",
+             module_path: 'erlang/apps/erx_bt/src/erx_bt_link.erl',
+             anchor: "perform({count, Counter}, Link) ->\n    erx_bt_counters:add(Counter),\n    Link;\n",
+             replacement: "perform({count, _Counter}, Link) ->\n    Link;\n",
+             catching_case: 'counts_survive_the_controller_and_the_link_test'),
     Seed.new(fault: 'the reader reading at its start, so its read meets the reset',
              module_path: RX,
              anchor: '{ok, Data} -> {ok, Data};',

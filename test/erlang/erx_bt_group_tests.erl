@@ -30,6 +30,34 @@ group_reaches_ready_and_keeps_the_address_test() ->
         ?assertEqual(lists:duplicate(2, [reset, reset_done, read]), starts(Log))
     end).
 
+%% A framing error ends the controller process, which counts it first: the count is the
+%% incarnation's, kept past the restart. A link's dropped frame outlives the link.
+counts_survive_the_controller_and_the_link_test() ->
+    Self = self(),
+    Keeper = spawn(fun() -> ok = erx_bt_counters:start(), Self ! kept, receive stop -> ok end end),
+    receive kept -> ok end,
+    try
+        with_group(#{}, fun(Model) ->
+            Link = connect(Model, 16#40),
+            erx_bt_line_model:inject(Model, <<2, (16#40 bor (2 bsl 12)):16/little, 5:16/little,
+                                              1:16/little, 16#0041:16/little, 1>>),
+            await(fun() -> counted(dropped_frames) =:= {ok, 1} end),
+            exit(Link, kill),
+            Hci = whereis(erx_bt_hci),
+            erx_bt_line_model:inject(Model, <<16#FF>>),
+            await(fun() -> is_ready() andalso whereis(erx_bt_hci) =/= Hci end),
+            ?assertEqual({ok, 1}, counted(framing_errors)),
+            ?assertEqual({ok, 1}, counted(dropped_frames))
+        end)
+    after
+        Keeper ! stop,
+        persistent_term:erase(erx_bt_counters)
+    end.
+
+counted(Counter) ->
+    {ok, _Keeper, Attrs} = erx_bt_counters:read(),
+    maps:get(Counter, Attrs).
+
 %% The controller advertises what the registry answers, erx_gatt_srv:advertised/0: the
 %% service UUIDs in the advertising data, the name and appearance in the scan response.
 advertising_is_the_registrys_test() ->

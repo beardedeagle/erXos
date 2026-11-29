@@ -142,7 +142,7 @@ slice): this core sends what it is given.
                | {request, link(), request()}
                | {advertising_data, binary()}.
 -type request() :: {send, 0..3, binary()} | {disconnect, byte()} | {ltk_reply, erx_hci:key() | none} | taken.
--type action() :: line_reset | {write, binary()} | {ready, map()} | {link_up, link(), map()} | {link_down, link()}
+-type action() :: line_reset | {count, dropped_events} | {write, binary()} | {ready, map()} | {link_up, link(), map()} | {link_down, link()}
                 | {to_link, link(), term()} | {stop, term()}.
 
 %% A bring-up step: reset the line, send a command under a label, or wait.
@@ -175,8 +175,7 @@ slice): this core sends what it is given.
     advertising_data = none :: none | binary(),  % data given and not yet written
     disconnects = [] :: [{handle(), {asked, Reason :: byte()} | {taken, Deadline :: time()}}],  % live handles only
     replies = [] :: [{handle(), erx_hci:key() | none}],  % asked and not taken, live handles only
-    facts = #{} :: map(),
-    dropped = 0 :: non_neg_integer()
+    facts = #{} :: map()
 }).
 -opaque core() :: #core{}.
 
@@ -216,13 +215,13 @@ patch(#{records := Records}) ->
 mask(Members) -> lists:foldl(fun({_Event, Bit}, Mask) -> Mask bor (1 bsl Bit) end, 0, Members).
 
 -doc """
-For `/proc/bt`: what the bring-up read from the controller, the events dropped, the
+For `/proc/bt`: what the bring-up read from the controller, the
 connection limit in force, each live handle's packets in flight and its link's backlog,
 the free credits and whether advertising is on.
 """.
 -spec facts(core()) -> map().
-facts(#core{facts = Facts, dropped = Dropped, limit = Limit, links = Links, advertising = Advertising} = Core) ->
-    Facts#{dropped => Dropped, limit => Limit, free => free(Core), advertising => Advertising,
+facts(#core{facts = Facts, limit = Limit, links = Links, advertising = Advertising} = Core) ->
+    Facts#{limit => Limit, free => free(Core), advertising => Advertising,
            links => #{Handle => N || Handle := #live{in_flight = N} <- Links},
            backlogs => #{Handle => Backlog || Handle := #live{backlog = Backlog} <- Links}}.
 
@@ -364,7 +363,9 @@ free(#core{credits = Credits, links = Links}) ->
 %% At least one: the bring-up keeps the limit at most the credits.
 share(#core{credits = Credits, limit = Limit}) -> Credits div Limit.
 
-dropped(#core{dropped = Dropped} = Core) -> Core#core{dropped = Dropped + 1}.
+%% An event or a message the core drops, counted among the domain's dropped events
+%% (erx_bt_counters) by the process that performs the action.
+dropped(Core) -> {[{count, dropped_events}], Core}.
 
 %% The events of Part E, 7.7, as erx_hci decodes them.
 event({command_complete, Allowed, Opcode, Return}, Core) ->
@@ -392,7 +393,7 @@ event({disconnection_complete, ?ERX_HCI_STATUS_SUCCESS, Handle, _Reason}, #core{
                        disconnects = lists:keydelete(Handle, 1, Core#core.disconnects),
                        replies = lists:keydelete(Handle, 1, Core#core.replies)}};
         #{} ->
-            {[], dropped(Core)}
+            dropped(Core)
     end;
 event({encryption_key_refresh_complete, _Status, Handle} = Event, Core) ->
     to_link(Handle, Event, Core);
@@ -406,7 +407,7 @@ event({le_long_term_key_request, Handle, _Random, _Ediv} = Event, Core) ->
 event({disconnection_complete, _Failed, _Handle, _Reason}, Core) ->
     {[], Core};
 event({unknown, _Code}, Core) ->
-    {[], dropped(Core)};
+    dropped(Core);
 event(malformed, _Core) ->
     stop(malformed_event).
 
@@ -418,15 +419,15 @@ event(malformed, _Core) ->
 to_link(Handle, Message, #core{links = Links} = Core) ->
     case Links of
         #{Handle := #live{backlog = cut}} ->
-            {[], dropped(Core)};
+            dropped(Core);
         #{Handle := #live{backlog = ?ERX_BT_LINK_BACKLOG} = Live} ->
             Cut = Core#core{links = Links#{Handle := Live#live{backlog = cut}}},
-            {[], dropped(disconnect(Handle, ?ERX_HCI_DISCONNECT_REASON_LOW_RESOURCES, Cut))};
+            dropped(disconnect(Handle, ?ERX_HCI_DISCONNECT_REASON_LOW_RESOURCES, Cut));
         #{Handle := #live{serial = Serial, backlog = Backlog} = Live} ->
             {[{to_link, {Handle, Serial}, Message}],
              Core#core{links = Links#{Handle := Live#live{backlog = Backlog + 1}}}};
         #{} ->
-            {[], dropped(Core)}
+            dropped(Core)
     end.
 
 %% A completion returns a live handle's packets, never more than it has given the

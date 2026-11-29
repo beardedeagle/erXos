@@ -36,7 +36,7 @@ keeps them out of what its crash reports and logs show, as the window does.
 
 -include("generated/erx_abi.hrl").
 
--export([format_bond/1, parse_bond/1, id/1, is_bond_id/1, format/1, parse/1, reason/1, reader/1, next/1, bonds/1]).
+-export([address_text/1, format_bond/1, parse_bond/1, id/1, is_bond_id/1, format/1, parse/1, reason/1, reader/1, next/1, bonds/1]).
 -export_type([address/0, bond/0, bond_id/0, line/0, reason/0, failure/0, reader/0]).
 
 %% An address as erx_hci decodes it, most significant octet first.
@@ -245,4 +245,4 @@ upper_hex(C) when C >= $A, C =< $F -> C - $A + 10;
 upper_hex(_) -> throw(invalid).
 
 address_text(<<_:48>> = Octets) ->
-    lists:join($:, [binary:encode_hex(<<Octet>>) || <<Octet>> <= Octets]).
+    iolist_to_binary(lists:join($:, [binary:encode_hex(<<Octet>>) || <<Octet>> <= Octets])).

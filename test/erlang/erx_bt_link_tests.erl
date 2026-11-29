@@ -142,9 +142,8 @@ facts(Core) -> erx_bt_link_core:facts(Core).
 
 %% A frame on a channel the link does not serve is dropped and counted, and the link stays.
 unknown_channel_counted_test() ->
-    {Actions, Core} = run([acl(16#0040, <<1, 2, 3>>), acl(16#0003, <<>>)]),
-    ?assertEqual([], Actions),
-    ?assertMatch(#{dropped := 2}, facts(Core)).
+    {Actions, _Core} = run([acl(16#0040, <<1, 2, 3>>), acl(16#0003, <<>>)]),
+    ?assertEqual([{count, dropped_frames}, {count, dropped_frames}], Actions).
 
 %% Every split of a frame into ACL packets reassembles to the same frame (Part A, 3.1).
 reassembly_at_every_fragment_size_test() ->
@@ -178,7 +177,8 @@ signaling_rejects_commands_test() ->
 signaling_answers_dropped_at_full_queue_test() ->
     {Actions, Core} = run([acl(5, <<16#12, I, 8:16/little, 0:64>>) || I <- lists:seq(1, ?SHARE + ?QUEUE + 2)]),
     ?assertEqual([], closed(Actions)),
-    ?assertMatch(#{queued := ?QUEUE, refused := 2}, facts(Core)).
+    ?assertEqual([{count, refused_pdus}, {count, refused_pdus}], [A || {count, _} = A <- Actions]),
+    ?assertMatch(#{queued := ?QUEUE}, facts(Core)).
 
 %% ---- the ATT bearer through the link ----
 
@@ -691,7 +691,7 @@ explore_step(Input, {Core, Now, Ref, Asked}) ->
         {wait, 0} when map_get(ltk_answer, Before) =/= none; map_get(encrypted, Before); map_get(pairing, Before) ->
             ?assertEqual([], Requests),
             ?assert(maps:get(queued, After) =< maps:get(queued, Before)),
-            ?assertEqual(maps:get(refused, Before), maps:get(refused, After));
+            ?assertEqual([], [A || {count, refused_pdus} = A <- Actions]);
         _ -> ok
     end,
     %% The registry hears a bond's id exactly where the gate's `bonded` holds, and the id
@@ -711,7 +711,7 @@ explore_step(Input, {Core, Now, Ref, Asked}) ->
 
     case closed(Actions) of
         [] ->
-            [?assertEqual(maps:get(dropped, Before) + 1, maps:get(dropped, After)) || Input =:= acl(16#0040, <<1>>)],
+            [?assertEqual([{count, dropped_frames}], Actions) || Input =:= acl(16#0040, <<1>>)],
             Answered = case Input of
                            {wait, _} -> maps:remove(wait, Asked);
                            {kept, _} -> maps:remove(store, Asked);
