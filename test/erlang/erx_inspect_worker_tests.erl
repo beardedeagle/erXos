@@ -371,3 +371,65 @@ a_scoped_caller_reads_only_its_domains_group_test() ->
     [?assertEqual({error, scope}, Ask({principal, 7}, options(View), [domains, D, Kind]))
      || D <- [?D + 1, ?D + 2], Kind <- [group, budget]],
     ?assertEqual({error, scope}, Ask(all, #{view => fun(_) -> unavailable end}, [domains, ?D, group])).
+
+%%% A path a configured domain serves (docs/design-live.md, "A path a configured
+%%% domain serves"): /proc/bt goes to the agent of the living incarnation of the
+%%% configured domain bt, and never to a domain of that name started otherwise.
+
+%% Domain D named bt as the domain service's view gives it, configured or not.
+bt(D, Agent, Configured) ->
+    {D, Agent, #{name => <<"bt">>, principal => 1, state => running, configured => Configured}}.
+
+%% The record of [bt] an agent of domain D gives, its counters kept by Keeper.
+bt_record(Keeper) ->
+    #{schema => erx_schema:schema(), path => [bt], kind => bt, id => bt,
+      attrs => #{state => {runtime, {ok, ready}}, keeper => {runtime, {ok, Keeper}}},
+      children => [connections, bonds]}.
+
+served(Path, View) ->
+    erx_inspect_worker:call({inspect, Path, #{}}, all, options(View)).
+
+%% With no living incarnation of the configured domain, each attribute reads
+%% unavailable and a listing below the path is partial; a domain of the same name
+%% that the manifest does not configure is never asked.
+a_served_path_without_its_domain_is_unavailable_test() ->
+    Namesake = agent(?D, fun(_Query) -> {ok, bt_record({pid, ?D, 1, 0})} end),
+    [begin
+         {ok, #{attrs := Attrs, children := Children}} = served([bt], View),
+         ?assertEqual({runtime, {error, unavailable}}, maps:get(state, Attrs)),
+         ?assertEqual([connections, bonds], Children),
+         {ok, #{children := Listed}} = served([bt, connections], View),
+         ?assertEqual({partial, []}, Listed)
+     end || View <- [[], [{?D, ended}], [bt(?D, Namesake, false)]]].
+
+%% A living incarnation with no agent yet, or a view that is unknown, gives unknown.
+a_served_path_without_an_agent_is_unknown_test() ->
+    {ok, #{attrs := Attrs}} = served([bt], [bt(?D, none, true)]),
+    ?assertEqual({runtime, unknown}, maps:get(state, Attrs)),
+    Unknown = (options([]))#{view => fun(_Scope) -> unavailable end},
+    {ok, #{attrs := Unseen}} = erx_inspect_worker:call({inspect, [bt], #{}}, all, Unknown),
+    ?assertEqual({runtime, unknown}, maps:get(state, Unseen)).
+
+%% An agent that misses its wait gives each attribute the wait's timeout.
+a_served_paths_silent_agent_times_out_test() ->
+    {ok, #{attrs := Attrs}} = served([bt], [bt(?D, stalling(?D), true)]),
+    ?assertEqual({runtime, {timeout, 500}}, maps:get(state, Attrs)).
+
+%% The serving agent's record is taken, its attributes runtime's, and a keeper of
+%% another domain than the one asked is dropped, so the record names only the
+%% incarnation that answered.
+a_served_paths_answer_names_its_incarnation_test() ->
+    Own = agent(?D, fun({inspect, [bt], _}) -> {ok, bt_record({pid, ?D, 3, 0})} end),
+    {ok, #{attrs := Attrs}} = served([bt], [{?D + 1, listing(?D + 1, 1, 0)}, bt(?D, Own, true)]),
+    ?assertEqual({runtime, {ok, ready}}, maps:get(state, Attrs)),
+    ?assertEqual({runtime, {ok, {pid, ?D, 3, 0}}}, maps:get(keeper, Attrs)),
+    Liar = agent(?D, fun({inspect, [bt], _}) -> {ok, bt_record({pid, ?D + 1, 3, 0})} end),
+    {ok, #{attrs := Lied}} = served([bt], [bt(?D, Liar, true)]),
+    ?assertEqual({runtime, unknown}, maps:get(keeper, Lied)).
+
+%% A served path belongs to the machine: a principal's scope does not reach the
+%% Bluetooth paths, which are visible all, even the serving domain's principal.
+a_served_path_is_the_machines_test() ->
+    Own = agent(?D, fun(_Query) -> {ok, bt_record({pid, ?D, 3, 0})} end),
+    ?assertEqual({error, scope},
+                 erx_inspect_worker:call({inspect, [bt], #{}}, {principal, 1}, options([bt(?D, Own, true)]))).

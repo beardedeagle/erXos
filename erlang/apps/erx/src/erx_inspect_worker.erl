@@ -7,7 +7,9 @@ A query worker of the system domain (docs/design-live.md, "The query
 worker"): one process per inspector query, which collects what its own
 runtime knows through erx_inspector's core and asks other domains' agents
 (erx_inspect_agent) for what only their runtimes know, then sends the one
-answer and exits.
+answer and exits. A top-level path the schema marks as served by a
+configured domain (erx_schema:served_by/1) it asks of that domain's living
+incarnation alone (served/4).
 
 * **Who starts it.** A local call in the system domain (call/3), whose
   caller takes the answer at an alias of its own, or an inspect facet
@@ -183,7 +185,8 @@ context(Scope, Options, Owner) ->
     #{until => Until, query_max => QueryMax, agent_wait => maps:get(agent_wait, Options, ?ERX_INSPECT_AGENT_WAIT),
       owner => Owner, kernel => maps:get(kernel, Options, fun kernel_record/2),
       system => maps:get(system, Options, fun erx_inspector:system_report/0),
-      scope => Resolved, domains => Domains, known => Known, self => erx_inspector:runtime_domain()}.
+      scope => Resolved, domains => Domains, known => Known, self => erx_inspector:runtime_domain(),
+      view => View}.
 
 view_scope({principal, _} = Scope) -> Scope;
 view_scope(_Scope) -> all.
@@ -209,6 +212,7 @@ answer({inspect, Path, Options}, #{scope := Scope, self := Self} = Context) ->
     case route(Path, Context) of
         {agent, Domain} -> remote(Path, Options, Domain, Context);
         {root_object, Domain, Object} -> root_object(Domain, Object, Context);
+        {served, Name} -> served(Path, Options, Name, Context);
         local when Path =:= [domains, Self] -> domain_record(Self, Context);
         local -> erx_inspector:inspect(Path, Scope, Options)
     end;
@@ -223,11 +227,13 @@ answer({literals, Path}, #{scope := Scope} = Context) ->
 %% (root_object/3), every other path as the core decides it
 %% (erx_inspector:collects/1). route/2 sends an agent only a process's or a
 %% domain's own record, neither a literal path; one would be the agent's
-%% domain's while the view holds it living.
+%% domain's while the view holds it living. A served path always names
+%% something: its record, a stand-in's while no agent answers (served/4).
 exists(Path, Context) ->
     case route(Path, Context) of
         {root_object, Domain, _Object} -> living(Domain, Context);
         {agent, Domain} -> living(Domain, Context);
+        {served, _Name} -> true;
         local -> erx_inspector:collects(Path)
     end.
 
@@ -237,12 +243,16 @@ exists(Path, Context) ->
 %%   from D's agent (remote/4);
 %% * {root_object, D, Object}: a domain's group or budget, the root's
 %%   objects, collected here (root_object/3);
+%% * {served, Name}: a path the configured domain Name serves, from the agent
+%%   of its living incarnation (served/4);
 %% * local: every other path, and every path outside the scope, by the core.
 route(Path, #{scope := Scope, self := Self}) ->
-    case {Path, erx_inspector:declared_reachable(Path, erx_schema:resolve(Path), Scope)} of
-        {[processes, {pid, Domain, _, _}], {ok, _Owner}} when Domain =/= Self -> {agent, Domain};
-        {[domains, Domain], {ok, _Owner}} when Domain =/= Self -> {agent, Domain};
-        {[domains, Domain, Object], {ok, _Owner}} when Domain =/= Self, Object =:= group orelse Object =:= budget ->
+    Reachable = erx_inspector:declared_reachable(Path, erx_schema:resolve(Path), Scope),
+    case {Path, Reachable, erx_schema:served_by(Path)} of
+        {_Path, {ok, _Owner}, {ok, Name}} -> {served, Name};
+        {[processes, {pid, Domain, _, _}], {ok, _Owner}, none} when Domain =/= Self -> {agent, Domain};
+        {[domains, Domain], {ok, _Owner}, none} when Domain =/= Self -> {agent, Domain};
+        {[domains, Domain, Object], {ok, _Owner}, none} when Domain =/= Self, Object =:= group orelse Object =:= budget ->
             {root_object, Domain, Object};
         _ -> local
     end.
@@ -281,9 +291,37 @@ remote(Path, Options, Domain, #{domains := Domains, known := Known} = Context) -
             asked(Path, {Domain, Service}, checked(Query, Domain, ask(Agent, Domain, Query, Context)), Context)
     end.
 
-%% An agent's answer for Path of Of, a domain and the service's report of it.
-asked(_Path, {Domain, _} = Of, {answer, {ok, Record}}, Context) ->
-    {ok, scoped(given(Record, Of), Domain, Context)};
+%% The record of Path, which the configured domain Name serves, from the agent
+%% of its living incarnation (docs/design-live.md, "A path a configured domain
+%% serves"). That incarnation is found in the whole machine's view whatever
+%% the scope, since the path's visibility has already decided that the reader
+%% reaches it; a domain of that name started on request or as a session is
+%% never asked. With no living incarnation each runtime attribute is
+%% unavailable; with no agent yet, or the view unknown, unknown.
+served(Path, Options, Name, #{view := View} = Context) ->
+    case serving(Name, View(all)) of
+        unknown -> standin(Path, {none, served}, unknown, Context);
+        none -> standin(Path, {none, served}, {error, unavailable}, Context);
+        {Domain, none} -> standin(Path, {Domain, served}, unknown, Context);
+        {Domain, Agent} ->
+            Query = {inspect, Path, maps:with([offset], Options)},
+            asked(Path, {Domain, served}, checked(Query, Domain, ask(Agent, Domain, Query, Context)), Context)
+    end.
+
+%% The living incarnation of the configured domain Name in the view, with its
+%% agent or none; a configured row runs one domain at a time.
+serving(Name, {ok, View}) ->
+    case [{Id, Agent} || {Id, Agent, #{name := Named, configured := true}} <- View, Named =:= Name] of
+        [Living | _] -> Living;
+        [] -> none
+    end;
+serving(_Name, unavailable) ->
+    unknown.
+
+%% An agent's answer for Path of Of, a domain and the service's report of it,
+%% or `served` for a path the domain serves.
+asked(_Path, Of, {answer, {ok, Record}}, Context) ->
+    {ok, of_scoped(given(Record, Of), Of, Context)};
 asked(_Path, _Of, {answer, {error, Reason}}, _Context) when Reason =:= scope; Reason =:= unsupported ->
     {error, Reason};
 asked(Path, Of, {answer, {error, failed}}, Context) ->
@@ -294,17 +332,25 @@ asked(Path, Of, invalid, Context) ->
     standin(Path, Of, {error, invalid}, Context).
 
 %% The record of Path with each runtime attribute Status, as when its agent
-%% did not answer.
-standin(Path, {Domain, _} = Of, Status, Context) ->
+%% did not answer: its literal children the schema's, and a variable child's
+%% values none it could list, so partial.
+standin(Path, Of, Status, Context) ->
     {ok, #{kind := Kind, children := Children}} = erx_schema:resolve(Path),
     {ok, Keys} = erx_schema:attributes(Kind),
     Runtime = maps:from_list([{Key, {runtime, Status}} || Key <- Keys, runtime_reports(Kind, Key)]),
     Record = #{schema => erx_schema:schema(), path => Path, kind => Kind, id => lists:last(Path),
-               attrs => Runtime, children => literals(Children)},
-    {ok, scoped(given(Record, Of), Domain, Context)}.
+               attrs => Runtime, children => standin_children(Children)},
+    {ok, of_scoped(given(Record, Of), Of, Context)}.
 
-literals({literals, Literals}) -> Literals;
-literals(_Children) -> [].
+standin_children({literals, Literals}) -> Literals;
+standin_children({variable, _Descriptor}) -> {partial, []}.
+
+%% Record as the scope sees it: a served path is a top-level path, which the
+%% machine owns, and any other is its domain's.
+of_scoped(Record, {_Domain, served}, #{scope := Scope}) ->
+    erx_inspector:scoped(Record, machine, Scope);
+of_scoped(Record, {Domain, _Service}, Context) ->
+    scoped(Record, Domain, Context).
 
 %% The system domain's own record as this runtime's core collected it, with
 %% the name, principal and state of the domain service's report of it

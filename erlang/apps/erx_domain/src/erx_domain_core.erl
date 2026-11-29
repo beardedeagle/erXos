@@ -92,10 +92,12 @@ state is a bug of the caller and fails with a badmatch.
 %% Every domain, or the domains of one principal (inspect_scope/3).
 -type inspect_scope() :: all | {principal, pos_integer()}.
 %% A domain of the inspect view (inspect_view/2): its id, its inspection
-%% agent, and this service's report of it, none for a domain that ended.
+%% agent, and this service's report of it, none for a domain that ended;
+%% configured holds for a domain of a configured row alone, so a path such a
+%% domain serves is never asked of one started on request or as a session.
 -type inspect_entry() :: {pos_integer(), pid() | none | ended,
                           #{name := binary(), principal := pos_integer(),
-                            state := booting | running | ending} | none}.
+                            state := booting | running | ending, configured := boolean()} | none}.
 %% The plan of an app's session (app_session/4): the app's entry and principal, the
 %% prefix of the session's name, the session's own memory and the app template's
 %% facet rows the session holds, each as the caller gave it but the ble row, whose
@@ -570,8 +572,9 @@ query.
 -spec inspect_view(inspect_scope(), state()) -> [inspect_entry()].
 inspect_view(Scope, #{domains := Domains, deaths := Deaths}) ->
     Living = [{Id, Agent, #{name => erx_ident:to_binary(Name), principal => Principal,
-                            state => inspect_state(Life)}}
-              || Id := #{principal := Principal, inspect := Agent, name := Name, state := Life} <- Domains,
+                            state => inspect_state(Life), configured => configured(Origin)}}
+              || Id := #{principal := Principal, inspect := Agent, name := Name, state := Life,
+                         origin := Origin} <- Domains,
                  covers(Scope, Principal)],
     Ended = [{Id, ended, none} || Principal := Kept <- Deaths, covers(Scope, Principal),
                                   #{id := Id} <- Kept, not is_map_key(Id, Domains)],
@@ -599,6 +602,10 @@ system_report(Principal, Node, Init) ->
         [Name, _Host] when Node =/= nonode@nohost -> Report#{name => Name};
         _NotAlive -> Report
     end.
+
+%% Whether a domain of Origin is one the system manifest configures.
+configured({configured, _Row}) -> true;
+configured(_Origin) -> false.
 
 %% A domain's life as the inspection schema's domain_state names it: booting
 %% until its init reports ready, and ending once it is stopping.

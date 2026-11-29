@@ -20,7 +20,10 @@ only this runtime knows, its processes and the paths below them.
   no inspection record shows the count yet.
 * It answers only what its own domain owns (owns/2): `[domains, Self |
   _]`, and `[processes, P | _]` for a `P` of its own domain, every path
-  the schema declares below a process included; and the listing
+  the schema declares below a process included; a path the schema marks
+  as served by a configured domain of its domain's name, its node's name
+  before the `@` (docs/design-live.md, "A path a configured domain
+  serves"), with every path below it; and the listing
   `{entries, [processes]}`, its own processes. Every other question is
   `{error, scope}`: a runtime describes only itself. Within that, the
   answer is its collectors' record at scope `all`, with only the
@@ -36,11 +39,14 @@ only this runtime knows, its processes and the paths below them.
   starts it `temporary`, and a domain whose agent ended has none.
 """.
 
--export([start_link/0, start_link/2, answer/2, handle/3, owns/2]).
+-export([start_link/0, start_link/2, answer/2, handle/3, owns/2, node_name/1]).
+-export_type([self/0]).
 -export([init/2]).
 
 -type query() :: {inspect, [erx_schema:segment()], map()} | {entries, [erx_schema:segment()]}.
 -type answer() :: erx_inspector:answer() | erx_inspector:entries().
+%% The domain the agent's runtime is: its id and its name.
+-type self() :: {non_neg_integer(), binary()}.
 
 -doc """
 Starts the agent of the domain this runtime is, which asks only the
@@ -52,7 +58,8 @@ start_link() ->
     case erlang:system_info(os_type) of
         {unix, erxos} ->
             case erx_dist:boot() of
-                {Self, {SystemId, _SystemNode, DomainPid}} when is_pid(DomainPid) -> start_link(Self, SystemId);
+                {Self, {SystemId, _SystemNode, DomainPid}} when is_pid(DomainPid) ->
+                    start_link({Self, node_name(node())}, SystemId);
                 _ -> ignore
             end;
         _ ->
@@ -60,10 +67,10 @@ start_link() ->
     end.
 
 -doc """
-Starts the agent of domain Self, which takes questions only in domain
-SystemId's envelope, registered as erx_inspect_agent.
+Starts the agent of domain Self, its id and name, which takes questions
+only in domain SystemId's envelope, registered as erx_inspect_agent.
 """.
--spec start_link(non_neg_integer(), non_neg_integer()) -> {ok, pid()} | {error, term()}.
+-spec start_link(self(), non_neg_integer()) -> {ok, pid()} | {error, term()}.
 start_link(Self, SystemId) ->
     proc_lib:start_link(?MODULE, init, [Self, SystemId]).
 
@@ -90,7 +97,7 @@ loop(Self, SystemId) ->
 What the agent of domain Self does with Message: answer a question the
 system domain, SystemId, asked, to its alias; drop anything else.
 """.
--spec handle(term(), non_neg_integer(), non_neg_integer()) -> {reply, reference(), answer()} | drop.
+-spec handle(term(), self(), non_neg_integer()) -> {reply, reference(), answer()} | drop.
 handle({erx_origin, SystemId, {erx_inspect_ask, Alias, Query}}, Self, SystemId) when is_reference(Alias) ->
     Answer = try reported(answer(Query, Self)) catch _:_ -> {error, failed} end,
     {reply, Alias, Answer};
@@ -101,11 +108,11 @@ handle(_Message, _Self, _SystemId) ->
 The answer of domain Self's runtime to Query: its collectors' record or
 listing for a path Self owns, `{error, scope}` for any other question.
 """.
--spec answer(query() | term(), non_neg_integer()) -> answer().
+-spec answer(query() | term(), self()) -> answer().
 answer({entries, [processes]}, _Self) ->
     erx_inspector:entries([processes], all);
-answer({inspect, [domains, Self], Options}, Self) when is_map(Options) ->
-    erx_runtime_records:domain(Self);
+answer({inspect, [domains, Id], Options}, {Id, _Name}) when is_map(Options) ->
+    erx_runtime_records:domain(Id);
 answer({inspect, Path, Options}, Self) when is_map(Options) ->
     case owns(Path, Self) of
         true -> erx_inspector:inspect(Path, all, Options);
@@ -133,15 +140,22 @@ runtime_only(#{kind := Kind, attrs := Attrs} = Record) ->
                                  end, Attrs)}.
 
 -doc """
-Whether domain Self owns Path: its own domain's paths, and a process of
-its own domain with every path below it. This is the bound on what the
+Whether domain Self owns Path: its own domain's paths, a process of its
+own domain with every path below it, and a path the schema marks as
+served by a configured domain of Self's name. This is the bound on what the
 agent answers, not a promise of an answer: below `[domains, Self]`,
 erx_inspector collects a domain's paths only in the system domain
 (erx_inspector:collects_domain/2), so such a path is still `{error,
 scope}`, which is why answer/2 takes `[domains, Self]` itself from
 erx_runtime_records.
 """.
--spec owns(term(), non_neg_integer()) -> boolean().
-owns([domains, Self | _], Self) -> true;
-owns([processes, {pid, Self, _Number, _Serial} | _], Self) -> true;
-owns(_Path, _Self) -> false.
+-spec owns(term(), self()) -> boolean().
+owns([domains, Id | _], {Id, _Name}) -> true;
+owns([processes, {pid, Id, _Number, _Serial} | _], {Id, _Name}) -> true;
+owns(Path, {_Id, Name}) -> erx_schema:served_by(Path) =:= {ok, Name}.
+
+-doc "A domain's name as its node Node spells it: the node's name before the `@`.".
+-spec node_name(node()) -> binary().
+node_name(Node) ->
+    [Name | _] = binary:split(atom_to_binary(Node), <<"@">>),
+    Name.

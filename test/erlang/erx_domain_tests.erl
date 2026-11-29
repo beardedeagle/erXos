@@ -1756,20 +1756,26 @@ inspect_agent_of_another_incarnation_test() ->
 %% The inspect view (erx_domain_core:inspect_view/2): scope `all` gives every
 %% living domain with its agent or `none` and the service's name, principal
 %% and state, and every kept death `ended`; a principal's gives its own only;
-%% a kept death of an id that lives again is listed living, never ended.
+%% a kept death of an id that lives again is listed living, never ended. A domain
+%% the manifest configures is marked configured, and one started on request or as a
+%% session is not, whatever its name (docs/design-live.md, "A path a configured
+%% domain serves").
 inspect_view_test() ->
     Agent = self(),
-    Domain = fun(Principal, Inspect, Name, Life) ->
-                     #{principal => Principal, inspect => Inspect, name => erx_ident:new(Name), state => Life}
+    Domain = fun(Principal, Inspect, Name, Life, Origin) ->
+                     #{principal => Principal, inspect => Inspect, name => erx_ident:new(Name), state => Life,
+                       origin => Origin}
              end,
-    State = #{domains => #{9 => Domain(1, Agent, <<"web">>, ready),
-                           11 => Domain(2, none, <<"tty">>, built)},
+    State = #{domains => #{9 => Domain(1, Agent, <<"web">>, ready, {configured, 3}),
+                           11 => Domain(2, none, <<"tty">>, built, request),
+                           12 => Domain(2, none, <<"bt">>, built, {session, 1})},
               deaths => #{1 => [#{id => 8}, #{id => 9}], 2 => [#{id => 10}]}},
-    Nine = {9, Agent, #{name => <<"web">>, principal => 1, state => running}},
-    Eleven = {11, none, #{name => <<"tty">>, principal => 2, state => booting}},
-    ?assertEqual([{8, ended, none}, Nine, {10, ended, none}, Eleven], erx_domain_core:inspect_view(all, State)),
+    Nine = {9, Agent, #{name => <<"web">>, principal => 1, state => running, configured => true}},
+    Eleven = {11, none, #{name => <<"tty">>, principal => 2, state => booting, configured => false}},
+    Twelve = {12, none, #{name => <<"bt">>, principal => 2, state => booting, configured => false}},
+    ?assertEqual([{8, ended, none}, Nine, {10, ended, none}, Eleven, Twelve], erx_domain_core:inspect_view(all, State)),
     ?assertEqual([{8, ended, none}, Nine], erx_domain_core:inspect_view({principal, 1}, State)),
-    ?assertEqual([{10, ended, none}, Eleven], erx_domain_core:inspect_view({principal, 2}, State)),
+    ?assertEqual([{10, ended, none}, Eleven, Twelve], erx_domain_core:inspect_view({principal, 2}, State)),
     ?assertEqual([], erx_domain_core:inspect_view({principal, 3}, State)).
 
 %% The service's report of the system domain, which is not in its view: the
@@ -1791,7 +1797,7 @@ system_report_test() ->
 inspect_view_states_test() ->
     Of = fun(Life) ->
                  State = #{domains => #{9 => #{principal => 1, inspect => none, name => erx_ident:new(<<"d">>),
-                                               state => Life}}, deaths => #{}},
+                                               state => Life, origin => request}}, deaths => #{}},
                  [{9, none, #{state := Seen}}] = erx_domain_core:inspect_view(all, State),
                  Seen
          end,
