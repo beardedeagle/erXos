@@ -24,7 +24,9 @@
 %% * a reset in progress waits for an event the world can still send, so it ends;
 %% * a reset answers ok only with a fresh driver and an empty buffer, and eio only with
 %%   the line broken with none;
-%% * each timer waits the power line's own off or on time.
+%% * each timer waits the power line's own off or on time, or the line's write deadline;
+%% * a write handed to the driver ends: its deadline is still to fire, or has ended the
+%%   driver, whose end answers it.
 -module(erx_line_core_tests).
 
 -include_lib("eunit/include/eunit.hrl").
@@ -143,6 +145,10 @@ perform([{start, Flow} | Rest], W) ->
 perform([{notify, Phase} | Rest], W) ->
     {Pid, Made} = fresh(W),
     [Done || Next <- step({notifying, Phase, Pid}, add(Pid, notifier, Made)), Done <- perform(Rest, Next)];
+perform([{timer, Ms, {write, _Written} = Token} | Rest], #world{timers = Timers} = W) ->
+    %% Each write handed to a driver waits at most the line's write deadline.
+    ?assertEqual(?ERX_LINE_WRITE_TIMEOUT_MS, Ms),
+    perform(Rest, W#world{timers = [Token | Timers]});
 perform([{timer, Ms, {_Wait, Phase} = Token} | Rest], #world{timers = Timers, power = Power} = W) ->
     %% Each wait is the power line's own off or on time.
     ?assertEqual(maps:get(Phase, Power), Ms),
@@ -153,7 +159,9 @@ perform([{output, Driver, Token, _Bytes} | Rest], #world{core = Core, procs = Pr
     ?assertMatch({Driver, {driver, grant}, live}, lists:keyfind(Driver, 1, Procs)),
     perform(Rest, W#world{owed = [{Driver, Token} | Owed]});
 perform([{kill, Pid} | Rest], #world{procs = Procs} = W) ->
-    {Pid, Kind, live} = lists:keyfind(Pid, 1, Procs),
+    %% Only a process not yet ended is killed; a reset kills again the driver an expired
+    %% write's deadline killed.
+    {Pid, Kind, _State} = lists:keyfind(Pid, 1, Procs),
     perform(Rest, W#world{procs = lists:keystore(Pid, 1, Procs, {Pid, Kind, killed})}).
 
 %% The core answers through erx_fs_waits, which sends each answer as it is made, so a
@@ -176,10 +184,21 @@ add(Pid, Kind, #world{procs = Procs} = W) ->
 %% The invariants -------------------------------------------------------------
 
 check(#world{core = Core, procs = Procs, timers = Timers} = W) ->
-    #{driver := Driver, reset := Reset} = erx_line_core:facts(Core),
+    #{driver := Driver, reset := Reset, writing := Writing} = erx_line_core:facts(Core),
     Holding = [Pid || {Pid, {driver, none}, _} <- Procs],
     Grants = [Pid || {Pid, {driver, grant}, live} <- Procs],
-    ?assertEqual([D || D <- [Driver], D =/= none], Grants),
+    Ending = [Pid || {Pid, {driver, grant}, killed} <- Procs, Pid =:= Driver],
+    %% The core's driver is the one grant driver alive, or the one a write's deadline ended,
+    %% whose end it awaits.
+    ?assertEqual([D || D <- [Driver], D =/= none], Grants ++ Ending),
+    %% A write the driver holds ends: its deadline is still to fire, or has ended the
+    %% driver, which only an expired write's deadline ends while the core holds it.
+    case Writing of
+        {expired, _Wait, _Written} -> ?assertEqual([Driver], Ending);
+        {Token, _Wait, _Written} -> ?assert(lists:member({write, Token}, Timers)),
+                                    ?assertEqual([], Ending);
+        none -> ?assertEqual([], Ending)
+    end,
     case Reset of
         none ->
             ?assertEqual([], Holding);
@@ -237,3 +256,64 @@ rename(Map, Names) when is_map(Map) ->
     {maps:from_list(List), Renamed};
 rename(Other, Names) ->
     {Other, Names}.
+
+%% Requests the tree does not make --------------------------------------------
+
+%% The core with its first driver started.
+started(Driver) ->
+    {Core, [{start, grant}]} = erx_line_core:new(none),
+    {Started, []} = erx_line_core:step({started, grant, {ok, Driver}}, Core),
+    Started.
+
+%% A request of no kind of erx_line:request(), whether a shape the tree never sends or a
+%% known kind with a field of the wrong type, is answered einval in the step that takes
+%% it and leaves nothing held; the line goes on.
+an_unknown_request_is_refused_test() ->
+    Core = started(self()),
+    Unknown = [frob, {frob}, {read, 0}, {read, -1}, {read, many}, {write, -1, <<"w">>},
+               {write, 0, "w"}, {write, 0, <<"w">>, extra}, {reset, 0, 0}, {reset, x, 5}],
+    lists:foreach(fun(Request) ->
+                          Alias = alias(),
+                          {Next, []} = erx_line_core:step({info, ?ERX_FS_WAIT({self(), Alias}, Request)}, Core),
+                          ?assertEqual([{Alias, {error, einval}}], answers()),
+                          ?assertMatch(#{requests := [], driver := Driver, broken := false}
+                                         when Driver =:= self(), erx_line_core:facts(Next))
+                  end, Unknown).
+
+%% A wait message whose wait is not a grant's pid and alias names no one to answer, and is
+%% dropped as any other message the core does not know.
+a_wait_that_names_no_grant_is_dropped_test() ->
+    Core = started(self()),
+    {Next, []} = erx_line_core:step({info, ?ERX_FS_WAIT(nobody, {read, 1})}, Core),
+    ?assertMatch(#{requests := []}, erx_line_core:facts(Next)),
+    ?assertEqual([], answers()).
+
+%% A held write's deadline -----------------------------------------------------
+
+%% A write handed to the driver starts its deadline. One the driver still holds when the
+%% deadline passes, as a controller holding CTS off holds it, ends the driver, and its end
+%% leaves the line broken with no driver and answers the write eio, as any driver's end
+%% outside a reset does.
+a_held_write_ends_at_its_deadline_test() ->
+    Driver = spawn(fun() -> ok end),
+    Alias = alias(),
+    {Writing, Actions} = erx_line_core:step({info, ?ERX_FS_WAIT({self(), Alias}, {write, 0, <<"w">>})},
+                                            started(Driver)),
+    ?assertEqual([{output, Driver, 0, <<"w">>}, {timer, ?ERX_LINE_WRITE_TIMEOUT_MS, {write, 0}}], Actions),
+    {Ending, [{kill, Driver}]} = erx_line_core:step({info, {timeout, make_ref(), {write, 0}}}, Writing),
+    ?assertEqual([], answers()),
+    {Ended, []} = erx_line_core:step({info, {'EXIT', Driver, killed}}, Ending),
+    ?assertEqual([{Alias, {error, eio}}], answers()),
+    ?assertMatch(#{driver := none, broken := true, writing := none}, erx_line_core:facts(Ended)).
+
+%% A write the driver has written is answered, and its deadline then names no write: the
+%% next write's deadline is its own.
+a_written_write_s_deadline_is_stale_test() ->
+    Driver = spawn(fun() -> ok end),
+    Alias = alias(),
+    {Writing, _} = erx_line_core:step({info, ?ERX_FS_WAIT({self(), Alias}, {write, 0, <<"w">>})},
+                                      started(Driver)),
+    {Written, []} = erx_line_core:step({info, {erx_console_written, 0}}, Writing),
+    ?assertEqual([{Alias, {ok, 1, 0}}], answers()),
+    {Next, []} = erx_line_core:step({info, {timeout, make_ref(), {write, 0}}}, Written),
+    ?assertMatch(#{driver := Driver, broken := false}, erx_line_core:facts(Next)).

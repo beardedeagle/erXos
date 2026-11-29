@@ -31,9 +31,16 @@ answers each once through it:
   waiting are served in the order they arrived as bytes come.
 * `{write, Offset, Bytes}`, a write of `data`: begun when it is handed to
   the driver, one write at a time, and answered with its count once the
-  driver has written it.
+  driver has written it. One the driver has not written within
+  `line_write_timeout_ms` (abi/services/line.txt), as a controller holding
+  CTS off under `rts_cts` flow holds it, ends the driver, whose end leaves
+  the line broken with no driver and answers the write `eio`.
 * `{reset, Offset, Count}`, a `reset` written to `ctl`: begun at its first
   step and answered when its last is done.
+
+A request of no kind above, or of one with a field of the wrong type, is
+answered `einval` at once, and a wait that names no grant is dropped, so no
+message a process of the system domain sends ends the line.
 
 A reset begins as soon as it arrives, unless another runs, ahead of every
 write: its first step, ending the driver, is what ends a write the device

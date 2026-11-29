@@ -9,6 +9,7 @@
 
 -include_lib("eunit/include/eunit.hrl").
 -include("generated/erx_abi.hrl").
+-include("erx_fs_waits.hrl").
 
 -define(NOFID, 16#ffffffff).
 -define(O_RDONLY, 0).
@@ -506,6 +507,22 @@ ctl_takes_reset_alone_test() ->
     ?assertEqual({error, einval}, call(Grant, {write, 4, 0, <<"reset\n\n">>})),
     {ok, _} = call(Grant, {walk, 1, 6, [<<"ctl">>]}),
     ?assertEqual({error, eacces}, call(Grant, {lopen, 6, ?O_RDONLY})),
+    stop(Line).
+
+%% A request of no kind the tree sends, handed to the keeper by any process of the system
+%% domain, is answered einval, and a wait that names no grant is dropped; the keeper lives
+%% on and serves the tree as before.
+an_unknown_request_is_refused_and_the_line_lives_on_test() ->
+    #{grant := Grant, line := Keeper, driver := Driver} = Line = line(),
+    Alias = alias(),
+    Keeper ! ?ERX_FS_WAIT({self(), Alias}, {erase, everything}),
+    ?assertEqual({error, einval}, receive ?ERX_FS_ANSWER(Alias, Result) -> Result after 1000 -> none end),
+    Keeper ! ?ERX_FS_WAIT(nobody, {read, 1}),
+    _ = sys:get_state(Keeper),
+    Write = send(Grant, {write, 3, 0, <<"cmd">>}),
+    {Ref, <<"cmd">>} = output(Driver, 1000),
+    Driver ! {written, Ref},
+    ?assertEqual({ok, 3, 0}, reply_within(Write, 1000)),
     stop(Line).
 
 %% Input past line_rx_max breaks the line: what was buffered is dropped and reads

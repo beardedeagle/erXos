@@ -26,7 +26,9 @@ it takes another message: `{started, Flow, Result}`, what the driver's start ans
 * `{kill, Pid}`: end a driver, whose end arrives as its `'EXIT'`.
 
 A write's token is the core's count of the writes it has handed out, so a late answer of a
-driver a reset ended matches no later write; a timer's is the reset's wait and its phase.
+driver a reset ended matches no later write; a timer's is the reset's wait and its phase,
+or `{write, Token}`, the deadline of the write handed out with Token, which a written
+write leaves matching nothing.
 
 Every wait for a process's end is an event: no step blocks, so the keeper answers flushes,
 clunks and reads while a driver ends.
@@ -48,7 +50,7 @@ clunks and reads while a driver ends.
                | {notifying, phase(), pid()}.
 -type action() :: {start, flow()}
                 | {notify, phase()}
-                | {timer, pos_integer(), {erx_fs_waits:wait(), phase()}}
+                | {timer, pos_integer(), {erx_fs_waits:wait(), phase()} | {write, non_neg_integer()}}
                 | {output, pid(), non_neg_integer(), binary()}
                 | {kill, pid()}.
 
@@ -77,9 +79,10 @@ clunks and reads while a driver ends.
                driver = none :: pid() | none,
                rx = <<>> :: binary(),
                broken = false :: boolean(),
-               %% The write handed to the driver: its token, its wait, and the
-               %% answer it then gets; and the next write's token.
-               writing = none :: none | {non_neg_integer(), erx_fs_waits:wait(), term()},
+               %% The write handed to the driver: its token, or expired once its
+               %% deadline has ended the driver, its wait, and the answer it then
+               %% gets; and the next write's token.
+               writing = none :: none | {non_neg_integer() | expired, erx_fs_waits:wait(), term()},
                writes = 0 :: non_neg_integer(),
                reset = none :: none | #reset{},
                waits = erx_fs_waits:new() :: erx_fs_waits:waits()}).
@@ -118,7 +121,7 @@ facts(#core{rx = Rx, broken = Broken, driver = Driver, writing = Writing, reset 
 
 %% Events --------------------------------------------------------------------
 
-event({info, ?ERX_FS_WAIT(Wait, Request)}, C) ->
+event({info, ?ERX_FS_WAIT({Grant, Alias} = Wait, Request)}, C) when is_pid(Grant), is_reference(Alias) ->
     {take(Wait, Request, C), []};
 event({info, {erx_console_input, Bytes}}, C) when is_binary(Bytes) ->
     {input(Bytes, C), []};
@@ -134,6 +137,8 @@ event({info, {'EXIT', Old, _}}, #core{reset = #reset{step = {stopping, Old}}} = 
     stopped(C);
 event({info, {'EXIT', Notifier, Answer}}, #core{reset = #reset{step = {notifying, Phase, Notifier}}} = C) ->
     notified(Phase, Answer, C);
+event({info, {timeout, _Ref, {write, Token}}}, #core{writing = {Token, _Wait, _Written}} = C) ->
+    expired(C);
 event({info, {timeout, _Ref, {Wait, Phase}}}, #core{reset = #reset{wait = Wait, step = {waiting, Phase}}} = C) ->
     waited(Phase, C);
 event({info, {'EXIT', Holding, _}}, #core{reset = #reset{holding = Holding} = R} = C) ->
@@ -154,15 +159,22 @@ event({info, Message}, #core{waits = Waits} = C) ->
 
 %% Waiting requests ----------------------------------------------------------
 
+%% A request of no kind of erx_line:request(), a shape the tree never sends or a known kind
+%% with a field of the wrong type, is refused, so no message a process of the system domain
+%% sends the keeper ends it.
+take(Wait, {read, Count} = Read, C) when not is_integer(Count); Count < 1 ->
+    refuse(Wait, Read, {error, einval}, C);
 take(Wait, {read, _Count} = Read, #core{reset = Reset, broken = Broken} = C)
   when Reset =/= none; Broken ->
     refuse(Wait, Read, {error, eio}, C);
 take(Wait, {read, _Count} = Read, C) ->
     serve(hold(Wait, Read, C));
-take(Wait, {write, _Offset, _Bytes} = Write, C) ->
+take(Wait, {write, Offset, Bytes} = Write, C) when is_integer(Offset), Offset >= 0, is_binary(Bytes) ->
     hold(Wait, Write, C);
-take(Wait, {reset, _Offset, _Count} = Reset, C) ->
-    hold(Wait, Reset, C).
+take(Wait, {reset, Offset, Count} = Reset, C) when is_integer(Offset), Offset >= 0, is_integer(Count), Count >= 1 ->
+    hold(Wait, Reset, C);
+take(Wait, Unknown, C) ->
+    refuse(Wait, Unknown, {error, einval}, C).
 
 hold(Wait, Request, #core{waits = Waits} = C) ->
     C#core{waits = erx_fs_waits:hold(?ERX_FS_WAIT(Wait, Request), Waits)}.
@@ -226,12 +238,20 @@ begin_write(#core{writing = none, driver = Driver, writes = Token, waits = Waits
         [{Wait, Offset, Bytes} | _] ->
             {C#core{writing = {Token, Wait, {ok, byte_size(Bytes), Offset}}, writes = Token + 1,
                     waits = erx_fs_waits:began(Wait, Waits)},
-             [{output, Driver, Token, Bytes}]};
+             [{output, Driver, Token, Bytes}, {timer, ?ERX_LINE_WRITE_TIMEOUT_MS, {write, Token}}]};
         [] ->
             {C, []}
     end;
 begin_write(C) ->
     {C, []}.
+
+%% A write the driver has not written by its deadline, as one a controller holding CTS off
+%% under rts_cts flow is not: the driver is ended, and the write is marked expired, so no
+%% late answer of the driver settles it and no other write begins. The driver's end then
+%% leaves the line broken with no driver and answers the write eio (no_driver/1), as any
+%% driver's end outside a reset does; a reset that begins first ends it as its own.
+expired(#core{driver = Driver, writing = {_Token, Wait, Written}} = C) ->
+    {C#core{writing = {expired, Wait, Written}}, [{kill, Driver}]}.
 
 %% Step 1: the driver ends. Every write sent before the reset answers eio, the one
 %% the driver holds and those still waiting, since no byte of the last bring-up

@@ -38,11 +38,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   QEMU runs, then failed as expected when rerun alone, so the case depends on timing.
   The step that depends on timing has not been found; fix it so the seed fails on any host.
 
-* [Medium] Bluetooth line, held `data` writes (design-bluetooth.md, "The controller's line"): a write the line has
-  handed `erx_pl011` while the controller holds CTS off under `rts_cts` flow waits on the device with no deadline, so its
-  flush, its fid's clunk and the drain of a grant whose Bluetooth domain ended wait until the line's next `reset`, which
-  an idle domain, or one ended past its restart intensity, never sends. Give the driver's write a deadline that ends the
-  driver and answers `eio`, or bound it by the controller's 5 s command deadline.
 * [Low] bluetooth, one line keeper by construction (`erlang/apps/erx_uart/src/erx_uart_sup.erl` `members/0`):
   `erx_facet:serve/2` replaces an earlier name, so two line keepers would silently leave `line` to the last started. `members/0`
   refuses two line records of one peripheral but takes a pl011 and a virtio_mmio line record together; only `check_line_grants`'
@@ -86,10 +81,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   uses, a link using a service from its first request that reaches one of the service's attributes (a read, a
   write, a subscription), with `connected` and the MTU replayed to that handler then, so a handler hears only the
   phones that talk to it.
-* [Medium] bluetooth, the line's request clauses (`erlang/apps/erx_uart/src/erx_line.erl`, `take/3`;
-  design-bluetooth.md, "The controller's line"): a request of no known kind is a `function_clause`
-  crash of the line, whose reason carries the state raw. Fix: a refusal in `take/3` of a request of
-  no known kind.
 * [Medium] bluetooth, ACL packets on the line at a disconnection (`erlang/apps/erx_bt/src/erx_bt_hci_core.erl`,
   the Disconnection Complete clause of `event/2`; docs/design-bluetooth.md "Commands and data credits"): a
   Disconnection Complete drops the handle's packets still waiting for the writer and its disconnect, but the packet

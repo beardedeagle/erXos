@@ -980,7 +980,8 @@ stopping the driver already changes the line, and is answered when its
 last step is done; a `data` write is begun once its bytes are handed to
 the driver, and is answered with its count when the driver has taken
 them. Each step of a reset waits on a timer of the line's or on a
-process it monitors, so a reset ends; a data write may not
+process it monitors, so a reset ends, and a data write ends by its
+deadline
 ([design-files.md](design-files.md#serving-the-erx_fs-behaviour),
 "Waiting requests", rule 4):
 
@@ -991,23 +992,37 @@ process it monitors, so a reset ends; a data write may not
   driver's end; each fresh start of the driver programs its registers
   without waiting; a notification that fails or times out ends the
   reset as a failed one ([A reset](#a-reset), "A reset that fails");
-* a `data` write waits for the driver, which may hold bytes for as long
-  as a controller holds CTS off under `rts_cts` flow. Such a write ends
-  at the line's next `reset`, whose first step ends the driver and
-  answers the write `eio`, and the controller's side writes one at
-  every restart: the controller group's, which a command left
-  unanswered for 5 s forces ([Failure handling](#failure-handling)),
-  and a restarted Bluetooth domain's bring-up, whose first step it is
-  ([The bring-up](#the-bring-up)). So a write a controller holds delays
-  its fid's clunk, and the end of a grant whose domain has ended, until
-  that reset.
+* a `data` write waits for the driver, which holds bytes for as long
+  as a controller holds CTS off under `rts_cts` flow, and at most
+  `line_write_timeout_ms`, 11 s, from the moment it is handed to the
+  driver: the longest write, `line_rx_max` bytes, takes 5.7 s at
+  115200 baud, ten bits a byte, and the deadline adds
+  `bt_command_timeout_ms`, the 5 s the Bluetooth domain allows any
+  command, so it ends no write sooner than its bytes take plus that
+  time. A write the driver still holds then ends the driver, and its
+  end leaves the line broken with no driver and answers the write
+  `eio`, as any driver's end outside a reset does; no late answer of
+  the driver settles that write and no other write begins before the
+  driver's end. The line's next `reset` ends such a write sooner when
+  it comes first, and the controller's side writes one at every
+  restart: the controller group's, which a command left unanswered for
+  5 s forces ([Failure handling](#failure-handling)), and a restarted
+  Bluetooth domain's bring-up, whose first step it is
+  ([The bring-up](#the-bring-up)). The deadline is what ends a write
+  no reset follows, as on the line of an idle domain or of one ended
+  past its restart intensity, so a write a controller holds delays its
+  fid's clunk, and the end of a grant whose domain has ended, by at
+  most `line_write_timeout_ms`.
 
 A read waiting for bytes, and a write waiting behind a
 `reset`, have begun nothing, and a flush or a clunk answers them `eintr`
 at once. The line keeps them in one `erx_fs_waits` set, at most the
 grant's 64 requests in flight, each a read's count or a write's bytes
 of at most 64 KiB, beside its receive buffer, and its process's heap
-bound covers both.
+bound covers both. A request of no kind the tree hands it, or of a
+known kind with a field of the wrong type, is answered `einval` in the
+step that takes it, and a wait that names no grant is dropped, so no
+message a process of the system domain sends the line ends it.
 
 #### A reset
 

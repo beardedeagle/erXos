@@ -156,7 +156,10 @@ between the files and the UART driver, `erx_pl011`, parsing only
 `ctl`'s single word, which has a fuzz target. A waiting read is held
 by the keeper and holds up no write. If the controller overruns the 64 KiB receive buffer, the line
 is **broken**: the buffer is dropped and every read answers `eio`
-until the next `reset`. The tree and its keeper are **Built**, with
+until the next `reset`. So is a line whose controller holds a write
+off with its flow control for 11 s, the time the longest write takes
+plus the 5 s the Bluetooth domain allows a command: the driver ends
+and the write answers `eio`. The tree and its keeper are **Built**, with
 host tests. The keeper serves its trees as the system domain's `line`
 service, and a **file grant** of the `line` interface
 ([chapter 11](11-security.md#1171-a-namespace-of-grants)) hands one

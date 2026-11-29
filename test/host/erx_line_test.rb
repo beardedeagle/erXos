@@ -31,7 +31,8 @@ class ErxLineTest < Minitest::Test
   SEEDS = [
     Seed.new(fault: "the keeper's wait clause removed, so no request it is handed is answered",
              module_path: CORE,
-             anchor: "event({info, ?ERX_FS_WAIT(Wait, Request)}, C) ->\n    {take(Wait, Request, C), []};\n",
+             anchor: "event({info, ?ERX_FS_WAIT({Grant, Alias} = Wait, Request)}, C) when is_pid(Grant), is_reference(Alias) ->\n" \
+                     "    {take(Wait, Request, C), []};\n",
              replacement: '',
              catching_case: 'a_waiting_read_blocks_no_other_request_test'),
     Seed.new(fault: 'a keeper that never answers a flush',
@@ -123,7 +124,18 @@ class ErxLineTest < Minitest::Test
              module_path: CORE,
              anchor: "released(#core{reset = #reset{step = failing}} = C) ->\n    {failed_end(C), []};\n",
              replacement: '',
-             catching_case: 'explore_with_a_power_line_test_')
+             catching_case: 'explore_with_a_power_line_test_'),
+    Seed.new(fault: 'a request of no known kind not refused, so it crashes the line',
+             module_path: CORE,
+             anchor: "    hold(Wait, Reset, C);\ntake(Wait, Unknown, C) ->\n    refuse(Wait, Unknown, {error, einval}, C).\n",
+             replacement: "    hold(Wait, Reset, C).\n",
+             catching_case: 'an_unknown_request_is_refused_test'),
+    Seed.new(fault: "a held write's deadline that ends no driver, so a write a controller holds never ends",
+             module_path: CORE,
+             anchor: "expired(#core{driver = Driver, writing = {_Token, Wait, Written}} = C) ->\n" \
+                     "    {C#core{writing = {expired, Wait, Written}}, [{kill, Driver}]}.\n",
+             replacement: "expired(C) ->\n    {C, []}.\n",
+             catching_case: 'explore_without_a_power_line_test_')
   ].freeze
 
   def test_the_cases_pass
