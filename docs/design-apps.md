@@ -1061,6 +1061,11 @@ The keepers' branch also holds what the table must not forget. Each
 kept row's supervisor is a transient child, which OTP keeps as a spec
 with no pid once it ends at its intensity: the spec holds what the
 row's session is kept with, and its missing pid is a row that is down.
+Only the table stops a row's supervisor or a keeper started once, so
+when the table is asked for a row, its reads of the row's supervisor,
+for the keeper and the ends, wait on no stop another process began;
+only the keepers' branch's own end, which ends the table next, stops a
+row the table did not.
 The rest is held by one plain process in the branch, the records
 process (`erx_starter_records`): each row's record, the row as the
 boot or its own last command applied it, with its refusal if it was
@@ -1387,7 +1392,11 @@ bounds and names a row.
 * only `erx_console`, the web login and `erx_starter_keeper` call
   `start_session/2` (AP2);
 * only `erx_starter_rc` writes, creates or renames a file on the `etc`
-  grant, and only to carry out `enable` and `disable`.
+  grant, and only to carry out `enable` and `disable`;
+* only `erx_starter` stops a row: only it, `erx_starter_sup` and the
+  application module `erx_starter_app` name the start service's tree,
+  `erx_starter_sup`, whose calls stop, start and clear rows, or its
+  keepers' branch, `erx_starter_keepers`.
 
 ## Performance
 

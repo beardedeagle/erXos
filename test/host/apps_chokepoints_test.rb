@@ -8,7 +8,8 @@ require_relative 'chokepoints_helper'
 # erx_domain only through start_session/2, stop/2 and the handle's accessors, and calls
 # nothing through a variable module or apply; only erx_console and erx_starter_keeper call
 # start_session/2; only erx_starter names display or default_display beside a start;
-# only erx_starter_keeper calls start_app/2 (docs/design-packaging.md, PK7).
+# only erx_starter_keeper calls start_app/2 (docs/design-packaging.md, PK7); only erx_starter
+# stops a row.
 class AppsChokepointsTest < Minitest::Test
   include ChokepointsHelper
 
@@ -20,7 +21,10 @@ class AppsChokepointsTest < Minitest::Test
 
   APP_START = "s(P) -> erx_domain:start_app(P, \#{}).\n"
 
-  RULES = %w[starter-reach start-callers start-display app-starters].freeze
+  SUP = 'erlang/apps/erx_starter/src/erx_starter_sup.erl'
+  STOP = "s(N) -> erx_starter_sup:stop(N).\n"
+
+  RULES = %w[starter-reach start-callers start-display app-starters start-tree-reach].freeze
 
   def found(files) = erlang_found(RULES, files)
 
@@ -120,6 +124,35 @@ class AppsChokepointsTest < Minitest::Test
     assert_equal [['app-starters', CONSOLE, 1]],
                  found(CONSOLE => "s(P, S) -> gen_server:call(erx_domain_srv, {start_app, P, S}).\n")
     assert_empty found(CONSOLE => "s() -> \"erx_domain:start_app\".\n")
+  end
+
+  # The table alone stops a row: the tree's own modules name it, and any other module
+  # that names the tree or its keepers' branch as an atom, by any route to a row, is
+  # refused. A test may stop a row, and a doc string and an unrelated stop/1 through a
+  # variable module pass.
+  def test_only_the_table_stops_a_row
+    assert_empty found(STARTER => STOP + "r(N) -> erx_starter_sup:stop_row(N).\n")
+    assert_empty found(SUP => "-define(KEEPERS, erx_starter_keepers).\n")
+    assert_empty found('erlang/apps/erx_starter/src/erx_starter_app.erl' => "s() -> erx_starter_sup:start_link().\n")
+    assert_equal [['start-tree-reach', KEEPER, 1]], found(KEEPER => STOP)
+    ['f() -> lists:foreach(fun erx_starter_sup:stop/1, []).',
+     'c(N) -> erx_starter_sup:clear(N).',
+     'h() -> erx_starter_sup:held().',
+     't() -> supervisor:terminate_child(erx_starter_sup, keepers).',
+     "t(N) -> supervisor:terminate_child('erx_starter_keepers', {row, N}).",
+     "s(N) -> apply('erx_starter_sup', stop, [N]).",
+     '-import(erx_starter_sup, [stop/1]).'].each do |source|
+      assert_equal [['start-tree-reach', OTHER, 1]], found(OTHER => "#{source}\n"), source
+    end
+    # Each spelling that names the module; one through a macro of the function alone
+    # needs a variable module, which only the tree's name can fill.
+    ErlangCallSpellings.all('erx_starter_sup', 'stop_row').select { |spelling| spelling.source.include?('erx_starter_sup') }
+                       .each do |spelling|
+      assert_equal [['start-tree-reach', OTHER, spelling.line]], found(OTHER => spelling.source), spelling.form
+    end
+    assert_empty found(OTHER => "s(M, P) -> M:stop(P).\nk() -> erx_starter_supervisor.\n" \
+                                "-doc \"Read by erx_starter_sup:held/0.\".\n")
+    assert_empty found('test/erlang/seeded_tests.erl' => STOP)
   end
 
   # The source check runs the rules over the files git lists.

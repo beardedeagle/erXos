@@ -323,13 +323,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   supervisor when the table is asked, and a row whose supervisor ended at its intensity has none, so `/proc/apps`
   shows its `ends` as `unknown`, never the count that took it down (more than its `restarts`). Keeping it needs a
   record of the supervisor's end, such as the exit reason the keepers' branch sees.
-* [Medium] apps, `erx_starter_row:session/1`: the table's two reads of a row's supervisor (`which_child/2`,
-  `restarts/1`) are calls without a bound, prompt only because the table alone stops rows; `erx_starter_sup:stop/1`
-  and `stop_row/1` are exported, so nothing but that rule keeps another caller from stopping a row, whose
-  supervisor then waits for its session's domain to end and holds the table, and every `service` command, until it
-  has. The one case reachable is the keepers' branch shutting down after `held/0` returned, which ends the table
-  next. Making the stop calls private to the table, or bounding the reads with a timeout shown as `unknown`
-  (never `down`), would close it.
 * [Low] `erx_starter_rc:read/1` treats `enoent` as a machine with no `rc.conf`. If a storage domain that is down
   answers `enoent` under `/data` rather than another error, the boot's read finds no settings and starts each row
   at its manifest `enable` rather than at its published default, as a failed read would, and `/proc/apps` shows

@@ -113,7 +113,9 @@ start_once(Name, Principal, Start) ->
 -doc """
 Stops what keeps row Name's sessions, its supervisor and a keeper started
 once, ends them, and drops the row's supervisor spec. A stopped mark
-stays: only clear/1 clears it.
+stays: only clear/1 clears it. The table alone calls it and stop_row/1
+(the start-tree-reach source check), so no stop holds a row's supervisor
+while the table reads it (erx_starter_row:session/1).
 """.
 -spec stop(binary()) -> ok.
 stop(Name) ->
