@@ -896,7 +896,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   introduce's `system_limit` refusal run on the host only (`erx_domain_tests`). Both need a
   third domain created at run time, which the suite cannot make cheaply: its two configured
   domains, 160 MiB each (`MediumBoot::DOMAIN_MEMORY`), fill the medium machine
-  (`MediumBoot::MACHINE`, 768 MiB, room for two), and init sends its report before any `-eval`
+  (`MediumBoot.machine`, 768 MiB, room for two), and init sends its report before any `-eval`
   (edit 65), so nothing delays it. Grow the machine or shrink the domains, give the suite an
   `erx_domain:create/1` of a third domain, and give the delayed case a way to hold the report.
 * [Medium] Runtime, `erx_connections.erl` `records/3`: the agent serves every record in

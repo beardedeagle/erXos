@@ -542,6 +542,11 @@ design does not have, to be deleted so no side-by-side table can show it under s
   (`erx_cmd_newfs_msdos_test.rb` lacked `erx_fault_plan` once `erx_ram_window` called it). The list is a
   derived fact: compute each runner's modules from the calls of the modules it tests, or from one
   table the runners share.
+* [Low] Test machines sized by hand, `tools/lib/erx/medium_boot.rb` (`MediumBoot.machine`, 768 MiB) and
+  `tools/lib/erx/system_domain.rb` (`SystemDomain.machine`, 896 MiB): each RAM is a fixed number, not the development
+  machine's RAM plus the room its manifest needs (as `PosixBench.machine` derives its own), so a growth of QEMU virt's
+  record can make a "larger" machine equal or smaller than the development one; on 768 MiB the medium machine equals it.
+  Derive each from `Machine.development(platform)` and the medium manifest's need, checking the raspi4b callers.
 * [Medium] Board principals sized by hand, `config/manifest/raspi4b-development.txt` (`principal ntpd`,
   `principal bleuart`): each principal's memory is written as one session of `limits session` and 1 MiB more,
   a derived fact declared by hand, so any change that grows `limits session` (development.txt, or a harness's

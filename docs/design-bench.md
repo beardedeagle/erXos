@@ -4304,8 +4304,8 @@ such session each (`config/manifest/raspi4b-development.txt`,
 principal's memory, which admits the session, and the machine's
 `root_memory`, which holds the principal's
 (`config/manifest/qemu-virt-development.txt:268`, `:303`); QEMU's RAM
-grows by as much (`PosixBench.machine`, 832 MiB on QEMU `virt`, whose
-own is 704 MiB, `config/platforms/qemu-virt.json:7`). A board's RAM is
+grows by as much (`PosixBench.machine`, 896 MiB on QEMU `virt`, whose
+own is 768 MiB, `config/platforms/qemu-virt.json:7`). A board's RAM is
 its hardware's: on the Raspberry Pi 4 it ends where the firmware's
 framebuffer window starts (`config/platforms/raspi4b.json`, `ram_bytes`
 and the `framebuffer` unit's `base`), which the manifest's check keeps
