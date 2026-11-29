@@ -199,7 +199,7 @@ seconds(Ns) ->
 %%% Effects
 
 carry_out({show, _Which}, Ctx) ->
-    fail(Ctx, <<"/svc/ntpd/status is not served yet">>);
+    fail(Ctx, <<"ntpd serves no status file yet">>);
 carry_out({step, ntpd}, Ctx) ->
     App = erx_inspector:inspect([apps, <<"ntpd">>]),
     Time = erx_inspector:inspect([time]),
