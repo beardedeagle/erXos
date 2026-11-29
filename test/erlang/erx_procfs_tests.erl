@@ -91,7 +91,7 @@ a_literal_listing_asks_one_question_test() ->
 
 root_lists_what_the_scope_reaches_test() ->
     ?assertEqual([<<"status">>, <<"cpus">>, <<"groups">>, <<"budgets">>, <<"domains">>, <<"processes">>,
-                  <<"apps">>, <<"time">>, <<"ntp">>, <<"kernel">>],
+                  <<"apps">>, <<"time">>, <<"bt">>, <<"kernel">>],
                  names(erx_procfs_core:listing([], none, fun every/1))),
     ?assertEqual([<<"status">>, <<"processes">>], names(erx_procfs_core:listing([], none, fun processes_only/1))).
 
@@ -330,7 +330,7 @@ the_root_listing_gathers_no_record_test() ->
     ?assertMatch({ok, {dir, [processes]}, _}, Walked),
     {ok, Entries} = erx_procfs:readdir(Handle, 0, 256, Fs),
     ?assertEqual([<<"status">>, <<"cpus">>, <<"groups">>, <<"budgets">>, <<"domains">>, <<"processes">>,
-                  <<"apps">>, <<"time">>, <<"ntp">>, <<"kernel">>],
+                  <<"apps">>, <<"time">>, <<"bt">>, <<"kernel">>],
                  [Name || {_, _, _, Name} <- Entries]),
     ?assertEqual([], [Call || {trace, _Pid, call, _} = Call <- flush()]).
 

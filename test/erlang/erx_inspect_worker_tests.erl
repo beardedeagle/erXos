@@ -60,7 +60,7 @@ entry({_D, _Agent, _Service} = Entry) -> Entry.
 
 %% A living domain D as the domain service's view gives it.
 living(D, Agent) ->
-    {D, Agent, #{name => <<"web">>, principal => 7, state => running}}.
+    {D, Agent, #{name => <<"web">>, principal => 7, state => running, configured => false}}.
 
 %% An agent of domain D that answers [domains, D] with its runtime's counters,
 %% as erx_inspect_agent does: the runtime attributes alone.

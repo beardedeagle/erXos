@@ -30,13 +30,13 @@ the sample's age:
     ntpctl: stepped +1234.567 s from ntpd's sample of 192.0.2.7 (refused as panic, 12 s old)
 
 `-s status` and `-s peers` are to write ntpd's own words from its tree,
-`/svc/ntpd/status` (docs/design-app-trees.md), which ntpd does not serve
-yet; until it does they say so and exit 1, and never make a value up.
+`/svc/ntpd/status` (docs/design-app-trees.md); while no ntpd serves that
+file they say so and exit 1, and never make a value up.
 
 A reply is network input that anyone on the path can forge: erx_ntp_wire
 decodes it within its bounds, the nonce and the connected socket keep an
 off-path host out, and every name and address written passes the field
-escape (erx_text:escape_field/1). parse/1, ntpd_sample/3, stepped/2 and
+escape (erx_text:escape_field/1). parse/1, ntpd_sample/3 and stepped/2
 are the pure decisions; run/2 reads the inspector, asks the servers,
 sets and writes.
 """.

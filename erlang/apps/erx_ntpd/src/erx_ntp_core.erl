@@ -41,8 +41,7 @@ remove the address for the rest of the run, `RATE` doubles the interval,
 and any other kiss is discarded.
 
 The run remembers at most 32 denied addresses (denied_max/0). Once that
-list is
-full, only an address the run has polled, which no denial has removed, is
+list is full, only an address the run has polled, which no denial has removed, is
 admitted, so a denial past the bound needs no record: no denied address
 is polled again, and the state stays bounded.
 """.

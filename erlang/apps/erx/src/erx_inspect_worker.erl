@@ -225,10 +225,11 @@ answer({literals, Path}, #{scope := Scope} = Context) ->
 %% where the query would answer it, decided before anything is collected:
 %% a domain's group or budget while the view holds the domain living
 %% (root_object/3), every other path as the core decides it
-%% (erx_inspector:collects/1). route/2 sends an agent only a process's or a
-%% domain's own record, neither a literal path; one would be the agent's
-%% domain's while the view holds it living. A served path always names
-%% something: its record, a stand-in's while no agent answers (served/4).
+%% (erx_inspector:collects/1). route/2 sends a domain's agent only a
+%% process's or a domain's own record, neither a literal path; one would be
+%% the agent's domain's while the view holds it living. A served path always
+%% names something: its record, or a stand-in's while no agent answers
+%% (served/4).
 exists(Path, Context) ->
     case route(Path, Context) of
         {root_object, Domain, _Object} -> living(Domain, Context);
@@ -237,8 +238,8 @@ exists(Path, Context) ->
         local -> erx_inspector:collects(Path)
     end.
 
-%% Where Path of another domain than this runtime's, within the scope, is
-%% answered:
+%% Where Path, within the scope, is answered when another runtime than this
+%% one knows it:
 %% * {agent, D}: a process or a domain's record, its runtime attributes
 %%   from D's agent (remote/4);
 %% * {root_object, D, Object}: a domain's group or budget, the root's
@@ -332,8 +333,8 @@ asked(Path, Of, invalid, Context) ->
     standin(Path, Of, {error, invalid}, Context).
 
 %% The record of Path with each runtime attribute Status, as when its agent
-%% did not answer: its literal children the schema's, and a variable child's
-%% values none it could list, so partial.
+%% did not answer. Its children are the literals the schema declares, or,
+%% where its child is a variable segment, `{partial, []}`: no value of it known.
 standin(Path, Of, Status, Context) ->
     {ok, #{kind := Kind, children := Children}} = erx_schema:resolve(Path),
     {ok, Keys} = erx_schema:attributes(Kind),

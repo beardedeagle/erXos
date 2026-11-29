@@ -301,7 +301,9 @@ class AbiInspectionTest < Minitest::Test
 
   def test_served_by_on_a_deeper_path_is_refused
     deeper = SERVED.sub("    served_by bt\n", '').sub("*index\n", "*index\n    served_by bt\n")
-    assert_refused(deeper, /served_by marks a top-level path alone/)
+    assert_refused(deeper, /served_by marks a top-level literal path alone/)
+    variable = "inspection 1\n  integer index 0 9\n  path listing\n  path listing *index\n    served_by bt\n"
+    assert_refused(variable, /served_by marks a top-level literal path alone/)
   end
 
   def test_a_served_path_holds_runtime_attributes_alone

@@ -511,7 +511,7 @@ module Erx
           segments = words.drop(2).map { |word| segment(word, line, types) }
           line.fail!("a path has at most #{MAX_SEGMENTS} segments") if segments.size > MAX_SEGMENTS
           marks = path_marks(children, types)
-          line.fail!('served_by marks a top-level path alone') if marks[:served_by] && segments.size != 1
+          line.fail!('served_by marks a top-level literal path alone') if marks[:served_by] && (segments.size != 1 || segments.first.variable?)
           [line, InspectionPath.new(kind: kind, segments: segments, entries: marks[:entries],
                                     append_only: marks[:append_only], present: marks[:present],
                                     visibility: marks[:visible], served_by: marks[:served_by])]

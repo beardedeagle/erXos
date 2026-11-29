@@ -28,6 +28,24 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Medium] inspection, served paths (`erlang/apps/erx/src/erx_inspect_worker.erl` served/4,
+  [design-live.md](design-live.md#the-proc-tree), "A path a configured domain serves"): a served path is
+  listed and reads `{error, unavailable}` on a board whose manifest configures no domain of its name, as
+  `/proc/bt` on QEMU virt, the same as while the domain restarts; the view lists living domains only, so the
+  worker cannot tell the two apart. The design should say what such a path reads (`unsupported`, or absent),
+  and the build should check that every `served_by NAME` names a configured domain of the boards whose image
+  carries the serving application, or derive the mark from the manifest.
+* [Medium] inspection schema, AT1's reach (`tools/lib/erx/abi_inspection.rb` check_served,
+  [design-app-trees.md](design-app-trees.md) AT1, design-live.md "What a runtime reports"): the generator
+  refuses a kind `runtime` reports only at a top-level path without `served_by`, while AT1 and design-live.md
+  say it refuses one at any machine path outside a domain id, a process id or a served path; the Paths
+  table's `[devices, Name, registers]`, reported by the driver's domain's runtime, already conflicts with
+  the wider rule. Settle which rule holds and make the check and the text agree, with a seeded sample at
+  depth two.
+* [Low] inspection, a served listing's entries (`erx_inspect_worker.erl` answer/2, `erx_inspect_agent.erl`
+  answer/2): `{entries, Path}` below a served path is answered locally, `{error, unsupported}`, while the
+  agent would answer it; and an agent whose runtime has no collector for its served path answers the whole
+  record `{error, unsupported}`, where design-live.md says each attribute reads `{error, unavailable}`.
 * [Medium] tracing, `erx:trace/1` outside the system domain (`erlang/apps/erx/src/erx.erl`, `-define(TRACE_SCOPE, all)`;
   `erlang/apps/erx/src/erx_trace.erl`, `domains/0` and `domain_of/1`): the trace scope is the constant `all` and
   the traceable domains the constant `[?SYSTEM_DOMAIN]`, on the premise that every shell runs in the system

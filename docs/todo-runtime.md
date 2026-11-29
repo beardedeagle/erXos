@@ -1047,8 +1047,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   core is a one-action loop, not the events and `next_deadline/1` shape "Who does what" describes; `step_from` names every `set` `root`, which
   holds only while root's template alone holds the clock's `set` (derive the kind from the grant row or name the
   check); the net_device suite's ntpd rows (`NetDevice::NTPD`) copy raspi4b-development.txt's (derive them
-  through Manifest::Edit); erx_ntp_records and erx_time_records each map a missed answer to schema statuses
-  their own way (one helper).
+  through Manifest::Edit).
 * [Low] time, ntpd's schedule (`erlang/apps/erx_ntpd/src/erx_ntp_core.erl`,
   [design-time.md](design-time.md#schedule)): a run whose servers are IPv4 literals, or names the
   hosts file holds, polls before the network has an address, so its quick rounds end and a network that

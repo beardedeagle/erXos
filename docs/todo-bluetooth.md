@@ -235,15 +235,17 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Low] bluetooth, `bleuart` (`erx_bleuart_core`, the `ble` facet): after a loss of input or the shell's end the phone
   stays connected to no tty until it disconnects; a handler's `{disconnect, Conn}` on the `ble` facet would let
   `bleuart` drop the link.
-* [Medium] bluetooth, inspection (docs/design-bluetooth.md, "Inspection"): `/proc/bt` (the controller, each
-  connection, each bond with no key, and the counters) is not declared in `abi/inspection.txt`, and the domain
-  serves none of it; declare the path and serve it from the domain's agent, with `unknown` for a value the
-  domain does not know, as design-live.md ("A path a configured domain serves") and design-bluetooth.md
-  ("Inspection") give it: `path bt bt` marked `served_by bt`, the worker's routing and the agent's bound from
-  `erx_schema:served_by/1`, the domain's `counters` array made by `erx_bt_sup`, and each never-fabricate status
-  tested.
+* [Medium] bluetooth, inspection (docs/design-bluetooth.md, "Inspection"): `abi/inspection.txt` declares
+  `/proc/bt`, its connections and bonds, marked `served_by bt`, and the query worker routes them to the
+  domain's agent, but the domain serves none of it: no collector in `erx_bt` answers the paths, and the `bt`
+  kind has no counters yet (framing errors, dropped events and frames, refused PDUs, failed pairings by
+  reason). Add the counters to the kind, the domain's `counters` array made by `erx_bt_sup`, each counter
+  saturating as `{partial, 2^63 - 1}` with a test at the bound, and the collector, with `unknown` for a value
+  the domain does not know.
 * [Medium] line service, inspection (docs/design-bluetooth.md, "Inspection"): the line service's line at the
-  system domain's `/proc` (bytes each way, breaks, resets) is not declared in `abi/inspection.txt`; declare it,
+  system domain's `/proc` (bytes each way, breaks, resets, `since` in monotonic seconds) is not declared in
+  `abi/inspection.txt`; declare it with its prefixes `[devices]` and `[devices, Name]`, whose device record no
+  collector gives yet,
   and move counters the line drivers write to the log, such as `erx_mini_uart`'s receive overruns
   (todo-drivers.md), onto it, at `[devices, Name, line]` as design-live.md's Paths table gives it.
 * [Medium] bluetooth, the Pi 4's patch (docs/design-bluetooth.md "The bring-up", step 4, and "Decisions", 4):
