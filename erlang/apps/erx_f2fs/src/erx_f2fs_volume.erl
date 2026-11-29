@@ -108,6 +108,10 @@ counter that can draw no more fails the mount, or refuses the step, eio.
 -export([start_link/2, call/2, checkpoint/2, unmount/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
+-ifdef(TEST).
+-export([read_only_from/2]).
+-endif.
+
 -include("generated/erx_abi.hrl").
 
 -define(BLOCK_SIZE, (1 bsl ?ERX_F2FS_LOG_BLOCK_SIZE)).
@@ -253,16 +257,26 @@ mounted(#{volume := Volume} = State, true, Blocks) ->
             {error, refused(Failed)}
     end.
 
-%% The read-only volume of a mount that found no room to free its orphans:
-%% the mounted volume, State, when the cleaning that tried to make room
-%% committed nothing, as the medium then still holds that checkpoint
-%% whole; else the frozen view of Freed's last commit, since that commit
-%% may have freed sections the mounted checkpoint names and the moves
-%% after it written over them.
-left_read_only(#{volume := #{checkpoint := Mounted}} = State, #{core := Core} = Freed) ->
+%% The read-only volume of a mount that found no room to free its orphans,
+%% from State, the mounted volume, and Freed, the state its reaping and
+%% cleaning left: State itself, or, when read_only_from/2 answers freeze,
+%% the read-only volume of a freezing checkpoint written from Freed.
+left_read_only(State, Freed) ->
+    case read_only_from(State, Freed) of
+        {ok, _Mounted} = Served -> Served;
+        {freeze, Last} -> frozen(ticked(Last))
+    end.
+
+%% Which state that read-only volume serves: the mounted one, {ok, State},
+%% when the cleaning that tried to make room committed nothing, as the
+%% medium then still holds that checkpoint whole; else {freeze, Freed}, a
+%% freezing checkpoint of what Freed's last commit and the moves after it
+%% hold, since that commit may have freed sections the mounted checkpoint
+%% names and those moves written over them.
+read_only_from(#{volume := #{checkpoint := Mounted}} = State, #{core := Core} = Freed) ->
     case erx_f2fs_core:view(Core) of
         #{checkpoint := Mounted} -> {ok, State};
-        #{} -> frozen(ticked(Freed))
+        #{} -> {freeze, Freed}
     end.
 
 %% Why a mount failed, logged once.

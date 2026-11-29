@@ -244,7 +244,10 @@ class ErxF2fsVolumeTest < Minitest::Test
     Seed.new(fault: 'an inline file truncated in place, left inline', source: REQUEST,
              anchor: "rewrites(\#{inline_data := _}, _Block, _Kept, _Reader, _Blocks) ->\n    true;",
              replacement: "rewrites(\#{inline_data := _}, _Block, _Kept, _Reader, _Blocks) ->\n    false;",
-             caught_by: 'inline_files_convert_to_blocks_at_their_first_change_test_')
+             caught_by: 'inline_files_convert_to_blocks_at_their_first_change_test_'),
+    Seed.new(fault: 'a mount left with orphans serving the checkpoint it mounted after its cleaning committed',
+             source: VOLUME, anchor: '#{} -> {freeze, Freed}', replacement: '#{} -> {ok, State}',
+             caught_by: 'read_only_from_freezes_once_the_header_moved_test')
   ].freeze
 
   def test_eunit_cases_pass
@@ -268,10 +271,14 @@ class ErxF2fsVolumeTest < Minitest::Test
   # erx_blk and erx_f2fs with the given sources replaced; the output and status. The 300 s
   # deadline is the bound on one run, below the longer timeouts some cases give EUnit, so a
   # hung case is killed without its verdict and fails the assertion on the output.
+  # The volume is always compiled again with TEST, which exports read_only_from/2 to the
+  # cases; replaced may seed it. That copy takes the replaced modules' flags, without
+  # -Werror, while the applications' own build of the same file keeps -Werror.
   def eunit(replaced, only: nil)
     Dir.mktmpdir('erx-f2fs-volume-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx erx_files erx_blk erx_f2fs], tests: TESTS,
-                                replaced: replaced)
+                                replaced: { VOLUME => File.read(File.join(ROOT, VOLUME)) }.merge(replaced),
+                                defines: %w[TEST])
       ErlangBuild.capture_eunit({ 'ERX_F2FS_CORPUS' => CORPUS, 'ERX_DEPS_LOCK' => LOCK }, 'gtimeout', '-k', '10', '300',
                                 ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval', ErlangBuild.eunit_eval(ErlangBuild.eunit_spec([VOLUME_TESTS], only)),
                                 chdir: work, stdin_data: '')

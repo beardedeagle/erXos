@@ -994,6 +994,36 @@ on_medium(Medium, Step, Given) ->
             Answer
     end.
 
+%% A read-write mount whose orphans cleaning left no room to free mounts
+%% read-only (docs/design-f2fs.md, "Orphan cleanup"), from the state
+%% erx_f2fs_volume:read_only_from/2 chooses. Once that cleaning committed a
+%% checkpoint, the core's header is no longer the mounted one, and the
+%% choice is to freeze what the cleaning left: the mounted checkpoint's
+%% sections may since have been freed and written over.
+read_only_from_freezes_once_the_header_moved_test() ->
+    Medium = fresh(),
+    {Mounted, Core} = mounted_core(Medium),
+    {ok, _Plan, Committed} =
+        on_medium(Medium, fun(Blocks) -> erx_f2fs_plan:checkpoint(Core, ordinary, Blocks) end, #{}),
+    #{checkpoint := #{checkpoint_ver := Before}} = Mounted,
+    #{checkpoint := #{checkpoint_ver := After}} = erx_f2fs_core:view(Committed),
+    ?assert(After > Before),
+    Freed = #{core => Committed},
+    ?assertEqual({freeze, Freed}, erx_f2fs_volume:read_only_from(#{volume => Mounted}, Freed)).
+
+%% With the mounted header still the core's, the choice is the volume it
+%% mounted, whole on the medium still.
+read_only_from_keeps_the_mount_while_the_header_holds_test() ->
+    {Mounted, Core} = mounted_core(fresh()),
+    State = #{volume => Mounted},
+    ?assertEqual({ok, State}, erx_f2fs_volume:read_only_from(State, #{core => Core})).
+
+%% Medium's mount and the core state built from it.
+mounted_core(Medium) ->
+    Mounted = mount_of(Medium),
+    {ok, Core} = on_medium(Medium, fun(Blocks) -> erx_f2fs_core:state(Mounted, Blocks) end, #{}),
+    {Mounted, Core}.
+
 %% A freezing checkpoint (docs/design-f2fs.md, "Freezing") commits what the
 %% epoch holds as an unmount checkpoint, and from its commit the volume
 %% answers every mutation erofs, serves reads, writes nothing on its ticks,
