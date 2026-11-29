@@ -179,7 +179,8 @@ class ErxUsbBusTest < Minitest::Test
     SEEDS.each do |seed|
       source = File.binread(File.join(ErlangBuild::ROOT, seed.module_path))
       assert_equal 1, source.scan(seed.anchor).size, "seed anchor for #{seed.fault} is not unique"
-      output, status = run_cases({ seed.module_path => source.sub(seed.anchor) { seed.replacement } })
+      output, status = run_cases({ seed.module_path => source.sub(seed.anchor) { seed.replacement } },
+                                 only: seed.catching_case)
       refute status.success?, "#{seed.fault}: the cases passed"
       assert_match(/#{Regexp.escape(seed.catching_case)}[^\n]*\*(failed|timed out)\*/, output, seed.fault)
     end
@@ -189,13 +190,17 @@ class ErxUsbBusTest < Minitest::Test
 
   # The cases run with the logger off, so the crashes the cases cause keep each case's
   # verdict on its line, and with EUnit's per-case timeout scaled from 5 s to 60 s, above
-  # the cases' own waits (WAIT_MS), so a loaded host fails no case that would pass.
-  def run_cases(replaced)
+  # the cases' own waits (WAIT_MS), so a loaded host fails no case that would pass. All
+  # of them run, or with only: the one case named, which a seeded fault must fail, so a
+  # seed's run does not spend the whole file's minute and a half on the cases it cannot
+  # fail.
+  def run_cases(replaced, only: nil)
+    spec = only ? ErlangBuild.eunit_spec(TESTS, only) : 'erx_usb_bus_tests'
     Dir.mktmpdir('erx-usb-bus-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
       ErlangBuild.capture_eunit('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell',
                                 '-kernel', 'logger_level', 'none', '-pa', work, *DRIVE_RECORDS,
-                                '-eval', ErlangBuild.eunit_eval('erx_usb_bus_tests', scale_timeouts: TIMEOUT_SCALE),
+                                '-eval', ErlangBuild.eunit_eval(spec, scale_timeouts: TIMEOUT_SCALE),
                                 chdir: work, stdin_data: '')
     end
   end
