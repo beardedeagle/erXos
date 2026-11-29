@@ -334,6 +334,157 @@ a_transport_crash_ends_only_its_medium_test() ->
         ?assertEqual([Function], functions(erx_usb_bot))
     end).
 
+%% An interface of another shape ends its function unusable (docs/design-usb.md, "The
+%% BOT engine", "An interface of another shape"): a unit whose INQUIRY names another
+%% peripheral type, or whose READ CAPACITY names blocks of other than 512 bytes, is
+%% refused, and once every unit is, the function ends with the bus core's final end,
+%% never restarted nor its port reset.
+an_interface_of_another_shape_ends_unusable_test_() ->
+    {timeout, 10,
+     [fun() -> ends_unusable([#{type => 5}], {not_direct_access, 5}) end,
+      fun() -> ends_unusable([#{block_length => 2048}], {block_length, 2048}) end,
+      fun() -> ends_unusable([#{type => 5}, #{block_length => 4096}], {block_length, 4096}) end]}.
+
+ends_unusable(Shapes, Why) ->
+    with_bus(#{[1] => {stick, Shapes}}, fun() ->
+        configured([1]),
+        [Function] = functions(erx_usb_bot),
+        Monitor = monitor(process, Function),
+        receive {'DOWN', Monitor, process, Function, Reason} -> ?assertEqual({shutdown, {unusable, Why}}, Reason)
+        after ?WAIT_MS -> error(not_ended)
+        end,
+        settled(),
+        ?assertEqual([], functions(erx_usb_bot)),
+        ?assertEqual(1, length(references([1], log()))),
+        ?assertEqual([], transports())
+    end).
+
+%% A card reader's unit of another type is refused alone: the unit it can serve is
+%% served, and the function runs on for it.
+a_card_reader_serves_the_unit_it_can_test() ->
+    with_bus(#{[1] => {stick, [#{type => 5}, #{}]}}, fun() ->
+        configured([1]),
+        [Function] = functions(erx_usb_bot),
+        Transport = transport(),
+        settled(),
+        ?assertEqual([Function], functions(erx_usb_bot)),
+        ?assertEqual([Transport], transports()),
+        ?assertEqual({ok, binary:copy(<<0>>, 512)}, erx_blk:read(Transport, 0, 1))
+    end).
+
+%% A removable unit whose medium is swapped reports UNIT ATTENTION at its next poll, which
+%% ends the old medium, its transport and window with it, and the unit's readiness
+%% sequence serves the new one under a fresh transport (docs/design-usb.md, "Media and
+%% drives"); nothing written to the old medium reaches the new.
+a_medium_swapped_ends_by_unit_attention_test() ->
+    with_bus(#{[1] => {stick, [#{removable => true}]}}, fun() ->
+        configured([1]),
+        Old = transport(),
+        Window = window(Old),
+        ok = erx_blk:write(Old, 1, binary:copy(<<16#a5>>, 512)),
+        ok = erx_usb_fake_xhci:swap_medium(?FAKE, [1]),
+        New = next_transport(Old),
+        ?assertNot(is_process_alive(Old)),
+        ?assertNot(is_process_alive(Window)),
+        ?assertEqual({ok, binary:copy(<<16#ee>>, 512)}, erx_blk:read(New, 1, 1))
+    end).
+
+%% A unit logs its first medium as it becomes ready and as it ends, and no later one: two
+%% more swaps add no line (docs/design-usb.md, "A unit's medium lines", R6).
+a_unit_logs_its_first_medium_alone_test() ->
+    with_bus(#{[1] => {stick, [#{removable => true}]}}, fun() ->
+        {ok, Lines} = erx_pcie_log_capture:logged(fun() ->
+            configured([1]),
+            First = transport(),
+            ok = erx_usb_fake_xhci:swap_medium(?FAKE, [1]),
+            Second = next_transport(First),
+            ok = erx_usb_fake_xhci:swap_medium(?FAKE, [1]),
+            _Third = next_transport(Second),
+            ok
+        end),
+        ?assertEqual(["erx_usb_bot: medium LUN 0 ready: 128 blocks of 512 bytes as disk0",
+                      "erx_usb_bot: medium LUN 0 ended: device"], Lines)
+    end).
+
+%% A stick silent in a read's data phase keeps its mount (docs/design-usb.md, "Recovery",
+%% "Retry"): the attempt's deadline cancels the transfer, reset recovery readies the
+%% device, the read is sent again and succeeds, and the medium's transport and its clean
+%% window run on.
+a_stick_silent_mid_read_keeps_its_mount_test_() ->
+    {timeout, 10, fun() ->
+        with_bus(#{[1] => stick}, fun() ->
+            configured([1]),
+            Transport = transport(),
+            Window = window(Transport),
+            Resets = class_resets(),
+            ok = erx_usb_fake_xhci:stick_fault(?FAKE, [1], {data_in, silent}),
+            ?assertEqual({ok, binary:copy(<<0>>, 512)}, erx_blk_window:read(Window, 0, 1)),
+            ?assertEqual(Resets + 1, class_resets()),
+            ?assert(is_process_alive(Window)),
+            ?assertEqual([Transport], transports())
+        end)
+    end}.
+
+%% A reset recovery is a break (docs/design-recovery.md, "Promises across a break"): a
+%% window clean at it runs on; one holding a write no flush has covered ends with
+%% `{shutdown, break}`, its request answered eio, its transport and medium with it, and
+%% the unit's readiness sequence serves the medium again under a fresh transport. A flush
+%% whose own recovery is the break ends the window too, though its retry answers ok:
+%% the window takes the break, sent before that answer, first.
+a_reset_recovery_is_a_break_test_() ->
+    Short = {csw, {wrong_once, fun({ok, Csw}) -> {ok, binary_part(Csw, 0, 12)} end}},
+    Data = binary:copy(<<16#5a>>, 512),
+    {timeout, 10,
+     [fun() -> with_bus(#{[1] => stick}, fun() ->
+          configured([1]),
+          Transport = transport(),
+          Window = window(Transport),
+          ok = erx_blk_window:write(Window, 2, Data),
+          ok = erx_blk_window:flush(Window),
+          ok = erx_usb_fake_xhci:stick_fault(?FAKE, [1], Short),
+          ?assertEqual({ok, Data}, erx_blk_window:read(Window, 2, 1)),
+          ?assert(is_process_alive(Window)),
+          ?assertEqual([Transport], transports())
+      end) end,
+      fun() -> with_bus(#{[1] => stick}, fun() ->
+          configured([1]),
+          Transport = transport(),
+          Window = window(Transport),
+          Monitor = monitor(process, Window),
+          ok = erx_blk_window:write(Window, 2, Data),
+          ok = erx_usb_fake_xhci:stick_fault(?FAKE, [1], Short),
+          ?assertEqual({error, eio}, erx_blk_window:read(Window, 2, 1)),
+          receive {'DOWN', Monitor, process, Window, Reason} -> ?assertEqual({shutdown, break}, Reason)
+          after ?WAIT_MS -> error(window_not_ended)
+          end,
+          ?assertEqual({ok, Data}, erx_blk:read(next_transport(Transport), 2, 1))
+      end) end,
+      fun() -> with_bus(#{[1] => stick}, fun() ->
+          configured([1]),
+          Transport = transport(),
+          Window = window(Transport),
+          Monitor = monitor(process, Window),
+          ok = erx_blk_window:write(Window, 2, Data),
+          ok = erx_usb_fake_xhci:stick_fault(?FAKE, [1], Short),
+          ?assertEqual({error, eio}, erx_blk_window:flush(Window)),
+          receive {'DOWN', Monitor, process, Window, Reason} -> ?assertEqual({shutdown, break}, Reason)
+          after ?WAIT_MS -> error(window_not_ended)
+          end
+      end) end]}.
+
+%% The medium's one window, which its transport started linked to itself.
+window(Transport) ->
+    {links, Links} = process_info(Transport, links),
+    [Window] = [L || L <- Links, is_pid(L), started_by(erx_blk_window, L)],
+    Window.
+
+%% The transport that serves the unit once Old's medium has ended, within a poll.
+next_transport(Old) ->
+    wait_until(fun() -> case transports() of [Old] -> false; [_New] -> true; _ -> false end end,
+               erlang:monotonic_time(millisecond) + ?ERX_USB_BOT_POLL_MS + ?WAIT_MS),
+    [New] = transports(),
+    New.
+
 %% A ready medium takes the lowest free drive of the domain's records (the runner names
 %% drives 0 and 1), and that drive's grant alone hands out the medium's window: the
 %% transport's own, over the whole medium.

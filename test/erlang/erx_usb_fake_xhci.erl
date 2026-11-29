@@ -10,7 +10,8 @@ controller does, over a world the test changes.
 The world maps places to things: a place is a route from the root, the
 root port first, and a thing a `keyboard`, a `composite` of two HID
 interfaces, a mass-storage `stick`, a card reader of Units such units,
-`{stick, Units}`, a stick that is the device Vendor:Product and reports a
+`{stick, Units}`, with Units a count or a list of the units' shapes
+(erx_usb_fake_stick:new/1), a stick that is the device Vendor:Product and reports a
 wrong residue in every CSW, `{residue_liar, Vendor, Product}`, or
 `{hub, Ports}`, each
 high-speed, with the descriptors erx_usb_desc_tests builds. A root port's
@@ -30,14 +31,14 @@ and puts there the thing the test asked to come back in its place, if any,
 with no connection change: a device that answers its reset as another.
 
 The test plugs and unplugs things, fails a hub's next status transfer,
-plants an erx_fault_plan rule in a stick, wedges a stick, has a thing come
+plants an erx_fault_plan rule in a stick, wedges a stick, swaps its media, has a thing come
 back as another at its next port reset, or makes a request kind fail, with
 the calls below.
 """.
 
 -include("generated/erx_abi.hrl").
 
--export([start_link/1, init/3, plug/3, unplug/2, replace/3, fail_status_transfer/2, stick_fault/3, wedge_stick/2,
+-export([start_link/1, init/3, plug/3, unplug/2, replace/3, fail_status_transfer/2, stick_fault/3, wedge_stick/2, swap_medium/2,
          swap_on_reset/3, log/1, bus/1]).
 
 %% The controller start erx_usb_bus_sup takes. The fake registers as Name before its
@@ -56,6 +57,7 @@ replace(Name, Place, Thing) -> call(Name, {replace, Place, Thing}).
 fail_status_transfer(Name, Hub) -> call(Name, {fail_status_transfer, Hub}).
 stick_fault(Name, Place, Fault) -> call(Name, {stick_fault, Place, Fault}).
 wedge_stick(Name, Place) -> call(Name, {wedge_stick, Place}).
+swap_medium(Name, Place) -> call(Name, {swap_medium, Place}).
 swap_on_reset(Name, Place, Thing) -> call(Name, {swap_on_reset, Place, Thing}).
 log(Name) -> call(Name, log).
 bus(Name) -> call(Name, bus).
@@ -118,6 +120,8 @@ test({stick_fault, Place, Fault}, S) ->
     {ok, put_stick(Place, erx_usb_fake_stick:fault(stick(Place, S), Fault), S)};
 test({wedge_stick, Place}, S) ->
     {ok, put_stick(Place, erx_usb_fake_stick:wedge(stick(Place, S)), S)};
+test({swap_medium, Place}, S) ->
+    {ok, put_stick(Place, erx_usb_fake_stick:swap(stick(Place, S)), S)};
 test({swap_on_reset, Place, Thing}, S = #{swaps := Swaps}) ->
     {ok, S#{swaps := Swaps#{Place => Thing}}};
 test(log, S = #{log := Log}) ->
@@ -364,10 +368,8 @@ stick(Place, #{sticks := Sticks, world := World}) ->
     end.
 
 made({residue_liar, _Vendor, _Product}) -> erx_usb_fake_stick:lie_about_residue(erx_usb_fake_stick:new(1));
-made(Thing) -> erx_usb_fake_stick:new(units(Thing)).
-
-units(stick) -> 1;
-units({stick, Units}) -> Units.
+made({stick, Units}) -> erx_usb_fake_stick:new(Units);
+made(stick) -> erx_usb_fake_stick:new(1).
 
 put_stick(Place, Stick, S = #{sticks := Sticks}) -> S#{sticks := Sticks#{Place => Stick}}.
 
