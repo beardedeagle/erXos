@@ -27,8 +27,17 @@ module Erx
   # * in the reader's modules, a remote call or fun M:F/A on a module outside
   #   READER_MODULES, a remote call through a variable or a macro, and a call of apply.
   #
-  # So erx_ns opens only files, never a window, and no release module opens a window
-  # unchecked.
+  # So erx_ns opens only files, never a window, and every handle has a tree.
+  #
+  # The decoder's source entry, erx_erofs:mount_source/2, is the one way to mount over
+  # blocks no tree checks (docs/design-drives.md, "EROFS, unauthenticated"), so the
+  # rule also refuses:
+  #
+  # * outside SOURCE_MOUNTERS, the decoder, whose mount/2 builds its source over
+  #   erx_verity:read/3, and the media domain's frontend, any naming of the atom
+  #   mount_source: a call, a fun of it, an apply or a quoted atom;
+  # * in the funnel, the atom unchecked, the form of open/2 that took a window with no
+  #   layout.
   #
   # Like the other text rules it catches a slip, not a call built from pieces.
   module ErofsReads
@@ -49,6 +58,9 @@ module Erx
     # A remote call or a fun M:F/A, its module a name, a variable or a macro.
     REMOTE = /(?<![A-Za-z0-9_@])(?<module>\??[A-Za-z_][A-Za-z0-9_@]*)\s*:\s*[a-z][A-Za-z0-9_@]*\s*[(\/]/
     APPLY = /(?<![A-Za-z0-9_@:])apply\s*\(/
+    SOURCE_MOUNTERS = [*READERS, 'erlang/apps/erx_media/src/erx_media_erofs.erl'].freeze
+    MOUNT_SOURCE = /(?<![A-Za-z0-9_@])mount_source(?![A-Za-z0-9_@])/
+    UNCHECKED = /(?<![A-Za-z0-9_@])unchecked(?![A-Za-z0-9_@])/
 
     Violation = Data.define(:path, :line, :detail) do
       def to_s = "chokepoint erofs-reads: #{path}:#{line}: #{detail}"
@@ -63,7 +75,7 @@ module Erx
       files.select { |path, _| covers?(path) }.flat_map do |path, text|
         code = ErlangText.code(text)
         atoms = atoms_only(code)
-        names(path, code) + reader_calls(path, atoms)
+        names(path, code) + reader_calls(path, atoms) + source_mounts(path, atoms) + unchecked(path, atoms)
       end
     end
 
@@ -94,6 +106,24 @@ module Erx
         Violation.new(path: path, line: line_of(code, Regexp.last_match.begin(0)), detail: 'the reader does not apply')
       end
       (remote + applies).sort_by(&:line)
+    end
+
+    def source_mounts(path, code)
+      return [] if SOURCE_MOUNTERS.include?(path)
+
+      atoms(code, MOUNT_SOURCE, path, "only #{SOURCE_MOUNTERS.join(' and ')} name erx_erofs:mount_source/2")
+    end
+
+    def unchecked(path, code)
+      return [] unless path == FUNNEL
+
+      atoms(code, UNCHECKED, path, 'the funnel has no unchecked form: every handle has a tree')
+    end
+
+    def atoms(code, pattern, path, detail)
+      code.to_enum(:scan, pattern).map do
+        Violation.new(path: path, line: line_of(code, Regexp.last_match.begin(0)), detail: detail)
+      end
     end
 
     def line_of(code, offset) = code[0, offset].count("\n") + 1

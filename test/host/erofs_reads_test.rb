@@ -59,7 +59,7 @@ class ErofsReadsTest < Minitest::Test
   # round, and an open of either form by the block service, the reader or any other
   # module, a fun of it and a read by a mounter fail; a mount by any module passes.
   def test_only_the_system_backend_opens_an_image
-    open = "f(W) -> erx_verity:open(W, unchecked).\n"
+    open = "f(W) -> erx_verity:open(W, T).\n"
     assert_empty lines_of(SYSTEM => "#{open}g(W) -> 'erx_verity':'open'(W, T).\n")
     assert_equal [[SYSTEM, 1], [SYSTEM, 2]],
                  lines_of(SYSTEM => "f(I) -> erx_verity:read(I, 0, 1).\ng() -> fun erx_verity:open/2.\n")
@@ -68,7 +68,7 @@ class ErofsReadsTest < Minitest::Test
     assert_empty lines_of(NS => "#{open_file}g(G, F, L) -> 'erx_verity':'open_file'(G, F, L).\n")
     [SERVICE, SYSTEM, BLOCK, READER].each { |path| assert_equal [[path, 1]], lines_of(path => open_file) }
     assert_equal [[NS, 1]], lines_of(NS => "g() -> fun erx_verity:open_file/3.\n")
-    text = "#{open}g(W) -> 'erx_verity':'open'(W, unchecked).\nh() -> fun erx_verity:open/2.\n" \
+    text = "#{open}g(W) -> 'erx_verity':'open'(W, T).\nh() -> fun erx_verity:open/2.\n" \
            "-type t() :: erx_verity:tree().\n"
     assert_equal [[READER, 1], [READER, 2], [READER, 3], [READER, 4]], lines_of(READER => text)
     assert_empty lines_of(SERVICE => "f(I) -> erx_erofs:mount(I, fun log/1).\ng() -> fun erx_erofs:mount/2.\n")
@@ -77,6 +77,27 @@ class ErofsReadsTest < Minitest::Test
   def test_the_funnel_itself_and_files_outside_the_scope_pass
     call = "f(I) -> persistent_term:get(I), erx_verity:read(I, 0, 1).\n"
     assert_empty lines_of('otp/erts/preloaded/src/erx_verity.erl' => call, 'test/erlang/seeded_tests.erl' => call)
+  end
+
+  # Only the decoder and the media domain's frontend name the decoder's source entry,
+  # however it is reached: erx_ns calling it fails, and so does a fun of it, an apply
+  # with literal names and a quoted atom, in any module but those two.
+  def test_only_the_decoder_and_the_frontend_mount_a_source
+    text = "f(S) -> erx_erofs:mount_source(S, fun log/1).\ng() -> fun erx_erofs:mount_source/2.\n" \
+           "h(S) -> apply(erx_erofs, mount_source, [S, fun log/1]).\ni() -> 'mount_source'.\n"
+    [NS, SERVICE, SYSTEM].each { |path| assert_equal (1..4).map { |line| [path, line] }, lines_of(path => text) }
+    frontend = 'erlang/apps/erx_media/src/erx_media_erofs.erl'
+    assert_empty lines_of(frontend => "f(S) -> erx_erofs:mount_source(S, fun log/1).\n")
+    assert_empty lines_of(READER => "mount(I, L) -> mount_source(fun(F, C) -> erx_verity:read(I, F, C) end, L).\n")
+    assert_empty lines_of(NS => "%% erx_erofs:mount_source/2\nf() -> \"mount_source\".\n")
+  end
+
+  # The funnel has no unchecked form: restoring it fails the check.
+  def test_an_unchecked_form_in_the_funnel_fails
+    funnel = 'otp/erts/preloaded/src/erx_verity.erl'
+    text = "opened(S, B, unchecked) -> ok.\n-type tree() :: layout() | 'unchecked'.\n"
+    assert_equal [[funnel, 1], [funnel, 2]], lines_of(funnel => text)
+    assert_empty lines_of(funnel => "%% unchecked\nf() -> \"unchecked\".\n")
   end
 
   # The source check runs the rule over the files git lists, OTP's included.

@@ -28,6 +28,7 @@ class ErxProgHandlerTest < Minitest::Test
              test/erlang/stand_in/erx_pipe_nif.erl test/erlang/stand_in/erx_file_description.erl
              test/erlang/host_bytes/erx_bytes.erl
              test/erlang/erx_erofs_tests.erl
+             erlang/apps/erx_media/src/erx_media_blocks.erl erlang/apps/erx_media/src/erx_media_table.erl
              test/erlang/erx_prog_handler_core_tests.erl test/erlang/erx_prog_handler_tests.erl].freeze
   SUITES = %w[erx_prog_handler_core_tests erx_prog_handler_tests].freeze
   # The reader's fixture images, which the core's resolve cases mount at /app.

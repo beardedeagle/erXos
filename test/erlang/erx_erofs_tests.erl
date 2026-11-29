@@ -8,7 +8,7 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("generated/erx_abi.hrl").
 
--export([fixture/1, window/1, window/2, open/1, open/2, expected/0, contents/2, owner/1, agrees/2]).
+-export([fixture/1, window/1, window/2, source/1, source/2, expected/0, contents/2, owner/1, agrees/2]).
 
 -include_lib("kernel/include/file.hrl").
 
@@ -44,10 +44,17 @@ serve(Bytes, Serve) ->
     end,
     serve(Bytes, Serve).
 
-%% The funnel open on a RAM window over Bytes.
-open(Bytes) -> erx_verity:open(window(Bytes), unchecked).
+%% The block source of a drive's volume (erx_media_blocks) over a RAM medium that holds
+%% Bytes from its sector 0, each read of whole blocks answered with what
+%% Serve(FirstBlock, Blocks, Part) makes of the blocks asked for, each read of the
+%% medium at most ?ERX_VERITY_READ_BLOCKS_MAX blocks.
+source(Bytes) -> source(Bytes, fun(_, _, Part) -> {ok, Part} end).
 
-open(Bytes, Serve) -> erx_verity:open(window(Bytes, Serve), unchecked).
+source(Bytes, Serve) ->
+    Per = ?BLOCK div ?SECTOR,
+    Read = fun(Lba, Count) -> Serve(Lba div Per, Count div Per, binary:part(Bytes, Lba * ?SECTOR, Count * ?SECTOR)) end,
+    erx_media_blocks:source(Read, #{first => 0, length => byte_size(Bytes) div ?SECTOR},
+                            ?ERX_VERITY_READ_BLOCKS_MAX * Per).
 
 expected() ->
     {ok, Terms} = file:consult(filename:join(os:getenv("ERX_EROFS_FIXTURES"), "tree.terms")),
@@ -56,8 +63,7 @@ expected() ->
 contents(Size, Seed) -> << <<((I * 7 + Seed) band 255)>> || I <- lists:seq(0, Size - 1) >>.
 
 mount(Name) ->
-    {ok, Image} = open(fixture(Name)),
-    {ok, Fs} = erx_erofs:mount(Image, fun(Line) -> self() ! {log, Line} end),
+    {ok, Fs} = erx_erofs:mount_source(source(fixture(Name)), fun(Line) -> self() ! {log, Line} end),
     Fs.
 
 logged() ->
@@ -120,12 +126,10 @@ walks_end_as_the_resolver_reads_them_test() ->
 %% Refusals at mount, each with its diagnostic.
 
 refused(Bytes) ->
-    {ok, Image} = open(Bytes),
-    erx_erofs:mount(Image, fun(_) -> ok end).
+    erx_erofs:mount_source(source(Bytes), fun(_) -> ok end).
 
-compression_is_refused_naming_its_bits_test() ->
-    ?assertEqual({error, enotsup, <<"erofs: block 0: incompatible feature bits 0x1 are not implemented">>},
-                 refused(fixture("lz4"))).
+compression_is_refused_by_name_test() ->
+    ?assertEqual({error, enotsup, <<"erofs: compressed images are not supported">>}, refused(fixture("lz4"))).
 
 superblock_test_() ->
     Image = fixture("compact"),
@@ -143,81 +147,151 @@ superblock_test_() ->
 malformed_blocks_fail_the_operation_test() ->
     Bytes = fixture("compact"),
     Gate = atomics:new(1, []),
-    {ok, Image} = open(Bytes, fun(_, Count, Part) ->
-                                         case atomics:get(Gate, 1) of
-                                             0 -> {ok, Part};
-                                             _ -> {ok, binary:copy(<<255>>, Count * ?BLOCK)}
-                                         end
-                                 end),
-    {ok, Fs} = erx_erofs:mount(Image, fun(Line) -> self() ! {log, Line} end),
+    Source = source(Bytes, fun(_, Count, Part) ->
+                                   case atomics:get(Gate, 1) of
+                                       0 -> {ok, Part};
+                                       _ -> {ok, binary:copy(<<255>>, Count * ?BLOCK)}
+                                   end
+                           end),
+    {ok, Fs} = erx_erofs:mount_source(Source, fun(Line) -> self() ! {log, Line} end),
     atomics:put(Gate, 1, 1),
     ?assertEqual({error, eio}, erx_erofs:read_file(Fs, [<<"small">>])),
     <<"erofs: inode 36: unknown format bits 0xFFFF">> = logged(),
     ?assertEqual({[], {error, eio}}, erx_erofs:walk(Fs, [<<"a">>])),
     true = is_binary(logged()).
 
-%% The funnel.
+%% A compressed inode in an image that declares no compression answers enotsup when
+%% it is reached, its diagnostic naming compression: inode 36, `small`, given each
+%% compressed layout. The source serves the patched inode only after the mount,
+%% since the fixture's inodes may share block 0, whose CRC-32C the mount checks.
+compressed_inode_is_refused_by_name_test_() ->
+    [{integer_to_list(Layout), fun() -> compressed_inode(Layout) end}
+     || Layout <- [?ERX_EROFS_INODE_COMPRESSED_FULL, ?ERX_EROFS_INODE_COMPRESSED_COMPACT]].
 
-funnel_refuses_what_it_cannot_serve_test() ->
+compressed_inode(Layout) ->
+    Bytes = fixture("compact"),
+    <<_:(?ERX_EROFS_SUPER_OFFSET + ?ERX_EROFS_SUPER_BLOCK_OFF_META_BLKADDR)/binary, Meta:32/little, _/binary>> = Bytes,
+    At = Meta * ?BLOCK + (36 bsl ?ERX_EROFS_INODE_SLOT_BITS) + ?ERX_EROFS_INODE_COMPACT_OFF_I_FORMAT,
+    <<Before:At/binary, Format:16/little, After/binary>> = Bytes,
+    Mask = ?ERX_EROFS_I_DATALAYOUT_MASK bsl ?ERX_EROFS_I_DATALAYOUT_SHIFT,
+    Relaid = (Format band bnot Mask) bor (Layout bsl ?ERX_EROFS_I_DATALAYOUT_SHIFT),
+    Patched = <<Before/binary, Relaid:16/little, After/binary>>,
+    Gate = atomics:new(1, []),
+    Source = source(Bytes, fun(First, Count, Part) ->
+                                   case atomics:get(Gate, 1) of
+                                       0 -> {ok, Part};
+                                       _ -> {ok, binary:part(Patched, First * ?BLOCK, Count * ?BLOCK)}
+                                   end
+                           end),
+    {ok, Fs} = erx_erofs:mount_source(Source, fun(Line) -> self() ! {log, Line} end),
+    atomics:put(Gate, 1, 1),
+    ?assertEqual({error, enotsup}, erx_erofs:read_file(Fs, [<<"small">>])),
+    ?assertEqual(<<"erofs: inode 36: compressed data is not supported">>, logged()).
+
+%% The block source of a drive's volume -----------------------------------------------
+
+%% An image at a partition's start, the medium holding other bytes before and after it:
+%% the source reads the image's tree, and nothing past the volume's last sector.
+media_blocks_read_only_their_volume_test() ->
+    Image = fixture("compact"),
+    Blocks = byte_size(Image) div ?BLOCK,
+    Medium = <<(binary:copy(<<16#ee>>, 16 * ?SECTOR))/binary, Image/binary, (binary:copy(<<16#aa>>, ?BLOCK))/binary>>,
+    Asked = atomics:new(1, []),
+    Read = fun(Lba, Count) when Lba >= 16, (Lba + Count) * ?SECTOR =< 16 * ?SECTOR + byte_size(Image) ->
+                   atomics:put(Asked, 1, max(atomics:get(Asked, 1), Count)),
+                   {ok, binary:part(Medium, Lba * ?SECTOR, Count * ?SECTOR)}
+           end,
+    Volume = #{first => 16, length => byte_size(Image) div ?SECTOR},
+    Source = erx_media_blocks:source(Read, Volume, 3),
+    {ok, Fs} = erx_erofs:mount_source(Source, fun(_) -> ok end),
+    agrees(Fs, 0),
+    ?assertEqual(3, atomics:get(Asked, 1)),
+    ?assertEqual(Image, iolist_to_binary([Got || B <- lists:seq(0, Blocks - 1), {ok, [Got]} <- [Source(B, 1)]])),
+    ?assertEqual({error, eio}, Source(Blocks, 1)),
+    ?assertEqual({error, eio}, Source(Blocks - 1, 2)).
+
+%% The hash-checking reader's per-call bound and answer handling, with no hash.
+media_blocks_refuse_what_they_cannot_serve_test() ->
     Bytes = fixture("compact"),
     Blocks = byte_size(Bytes) div ?BLOCK,
-    {ok, Image} = open(Bytes),
-    {ok, [Block0]} = erx_verity:read(Image, 0, 1),
+    Source = source(Bytes),
+    {ok, [Block0]} = Source(0, 1),
     ?assertEqual(binary:part(Bytes, 0, ?BLOCK), Block0),
-    {ok, All} = erx_verity:read(Image, 0, Blocks),
-    ?assertEqual(Bytes, iolist_to_binary(All)),
-    {ok, Large} = open(binary:copy(<<0>>, 20 * ?BLOCK)),
-    {ok, Sixteen} = erx_verity:read(Large, 4, 16),
+    Large = source(binary:copy(<<0>>, 20 * ?BLOCK)),
+    {ok, Sixteen} = Large(4, 16),
     16 = length(Sixteen),
-    ?assertEqual({error, eio}, erx_verity:read(Large, 0, 17)),
-    ?assertEqual({error, eio}, erx_verity:read(Image, 0, 0)),
-    ?assertEqual({error, eio}, erx_verity:read(Image, Blocks, 1)),
-    ?assertEqual({error, eio}, erx_verity:read(Image, -1, 1)),
-    {ok, Short} = open(Bytes, fun(_, _, Part) -> {ok, binary:part(Part, 0, 100)} end),
+    [?assertEqual({error, eio}, Large(First, Count)) || {First, Count} <- [{0, 17}, {0, 0}, {-1, 1}, {20, 1}, {a, 1}]],
+    ?assertEqual({error, eio}, Source(Blocks, 1)),
+    Short = source(Bytes, fun(_, _, Part) -> {ok, binary:part(Part, 0, 100)} end),
+    ?assertEqual({error, eio}, Short(0, 1)),
+    Failing = source(Bytes, fun(_, _, _) -> {error, timeout} end),
+    ?assertEqual({error, eio}, Failing(0, 1)),
+    %% A volume of 20 blocks and 7 sectors is 20 blocks long.
+    Odd = source(binary:copy(<<1>>, 20 * ?BLOCK + 7 * ?SECTOR)),
+    {ok, _} = Odd(19, 1),
+    ?assertEqual({error, eio}, Odd(20, 1)),
+    ?assertEqual({error, eio, <<"erofs: blocks 0+1 failed to read">>}, refused(<<>>)).
+
+%% The funnel, over a layout.
+
+funnel_refuses_what_it_cannot_serve_test() ->
+    {Bytes, Layout} = verity_case("levels"),
+    Blocks = maps:get(image_length, Layout) div ?BLOCK,
+    Start = maps:get(image_offset, Layout),
+    {ok, Image} = erx_verity:open(window(Bytes), Layout),
+    {ok, [Block0]} = erx_verity:read(Image, 0, 1),
+    ?assertEqual(binary:part(Bytes, Start, ?BLOCK), Block0),
+    {ok, Sixteen} = erx_verity:read(Image, 4, 16),
+    16 = length(Sixteen),
+    [?assertEqual({error, eio}, erx_verity:read(Image, First, Count))
+     || {First, Count} <- [{0, 17}, {0, 0}, {Blocks, 1}, {-1, 1}]],
+    {ok, Short} = erx_verity:open(window(Bytes, fun(_, _, Part) -> {ok, binary:part(Part, 0, 100)} end), Layout),
     ?assertEqual({error, eio}, erx_verity:read(Short, 0, 1)),
-    {ok, Failing} = open(Bytes, fun(_, _, _) -> {error, timeout} end),
+    {ok, Failing} = erx_verity:open(window(Bytes, fun(_, _, _) -> {error, timeout} end), Layout),
     ?assertEqual({error, eio}, erx_verity:read(Failing, 0, 1)),
-    {ok, Exiting} = open(Bytes, fun(_, _, _) -> exit(window_down) end),
+    {ok, Exiting} = erx_verity:open(window(Bytes, fun(_, _, _) -> exit(window_down) end), Layout),
     ?assertEqual({error, eio}, erx_verity:read(Exiting, 0, 1)),
     ?assertEqual({error, eio}, erx_verity:read(Exiting, 0, 1)).
 
-%% The funnel opens only a window that answers its length, and only unchecked.
+%% The funnel opens only a window that answers its length, under a layout that fits it.
 
 funnel_opens_only_a_window_test() ->
+    {Bytes, Layout} = verity_case("levels"),
     {Gone, Ref} = spawn_monitor(fun() -> ok end),
     receive {'DOWN', Ref, process, Gone, _} -> ok end,
-    ?assertEqual({error, eio}, erx_verity:open(Gone, unchecked)),
+    ?assertEqual({error, eio}, erx_verity:open(Gone, Layout)),
     ?assertEqual({error, eio}, erx_verity:open(window(<<>>), {root, <<0:256>>})),
-    ?assertEqual({error, eio}, erx_verity:open(not_a_pid, unchecked)),
+    ?assertEqual({error, eio}, erx_verity:open(window(Bytes), unchecked)),
+    ?assertEqual({error, eio}, erx_verity:open(not_a_pid, Layout)),
     Wrong = spawn(fun() -> receive {'$gen_call', From, info} -> gen:reply(From, {ok, #{}}) end end),
-    ?assertEqual({error, eio}, erx_verity:open(Wrong, unchecked)),
+    ?assertEqual({error, eio}, erx_verity:open(Wrong, Layout)),
+    %% A window 7 sectors short of its tree's last block is a block too short for it.
+    ?assertEqual({error, eio}, erx_verity:open(window(binary:part(Bytes, 0, byte_size(Bytes) - 7 * ?SECTOR)), Layout)),
     %% The reader mounts only an image the funnel opened: a window or its bytes fail
     %% at the first read.
     Compact = fixture("compact"),
     [?assertEqual({error, eio, <<"erofs: blocks 0+1 failed to read">>}, erx_erofs:mount(NotOpened, fun(_) -> ok end))
      || NotOpened <- [window(Compact), Compact]],
-    %% A window of 20 blocks and 7 sectors is 20 blocks long.
-    {ok, Odd} = open(binary:copy(<<1>>, 20 * ?BLOCK + 7 * ?SECTOR)),
-    {ok, _} = erx_verity:read(Odd, 19, 1),
-    ?assertEqual({error, eio}, erx_verity:read(Odd, 20, 1)),
     %% The funnel's calls leave nothing in the caller's mailbox.
     ?assertEqual({messages, []}, process_info(self(), messages)).
 
 %% Each block is matched to its request whatever order the window answers in.
 
 funnel_matches_answers_to_requests_test() ->
-    Bytes = <<(binary:copy(<<1>>, ?BLOCK))/binary, (binary:copy(<<2>>, ?BLOCK))/binary>>,
-    Reversed = spawn(fun() -> reversed(Bytes) end),
-    {ok, Image} = erx_verity:open(Reversed, unchecked),
-    ?assertEqual({ok, [binary:part(Bytes, 0, ?BLOCK), binary:part(Bytes, ?BLOCK, ?BLOCK)]},
+    {Bytes, Layout} = verity_case("levels"),
+    Start = maps:get(image_offset, Layout),
+    %% A read of blocks 0 and 1 asks for them and for one block of each tree level.
+    Reads = 2 + length(erx_verity_tree:levels(maps:get(image_length, Layout) div ?BLOCK)),
+    {ok, Image} = erx_verity:open(spawn(fun() -> reversed(Bytes, Reads) end), Layout),
+    ?assertEqual({ok, [binary:part(Bytes, Start, ?BLOCK), binary:part(Bytes, Start + ?BLOCK, ?BLOCK)]},
                  erx_verity:read(Image, 0, 2)).
 
-%% A window that answers info, then takes two reads and answers the second first.
-reversed(Bytes) ->
+%% A window that answers info, then takes the Count reads of one call, the data
+%% blocks and their path through the tree, and answers them last first.
+reversed(Bytes, Count) ->
     receive {'$gen_call', Info, info} -> gen:reply(Info, {ok, #{sectors => byte_size(Bytes) div ?SECTOR}}) end,
-    [{First, S1}, {Second, S2}] = [receive {'$gen_call', From, {read, S, 8}} -> {From, S} end || _ <- [1, 2]],
-    gen:reply(Second, {ok, binary:part(Bytes, S2 * ?SECTOR, ?BLOCK)}),
-    gen:reply(First, {ok, binary:part(Bytes, S1 * ?SECTOR, ?BLOCK)}).
+    Reads = [receive {'$gen_call', From, {read, S, 8}} -> {From, S} end || _ <- lists:seq(1, Count)],
+    [gen:reply(From, {ok, binary:part(Bytes, S * ?SECTOR, ?BLOCK)}) || {From, S} <- lists:reverse(Reads)].
 
 %% An open file of an image: what file does with it.
 

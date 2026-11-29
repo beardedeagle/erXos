@@ -1564,7 +1564,9 @@ parallel.
    the shell's `mount` of a file of `/apps`, from the header the `apps`
    tree served. The reader reads block 0 through it. It checks the superblock's magic, its
    4 KiB block size, and its incompatible feature bits, and refuses an
-   image with a feature it does not implement, naming the bits; with the
+   image that declares compression as `compressed images are not
+   supported` and one with another feature it does not implement, naming
+   the bits; with the
    superblock-checksum feature it checks the CRC-32C with the primitive.
    It implements compact and extended inodes, the plain and inline data
    layouts, directories, symbolic links and no compression, the layouts

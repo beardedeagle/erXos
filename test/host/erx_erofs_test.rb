@@ -24,7 +24,8 @@ class ErxErofsTest < Minitest::Test
   SOURCES = %w[otp/erts/preloaded/src/erx_verity.erl otp/erts/preloaded/src/erx_verity_tree.erl
                otp/erts/preloaded/src/erx_erofs.erl test/erlang/host_bytes/erx_bytes.erl
                otp/erts/preloaded/src/erx_erofs_file.erl otp/erts/preloaded/src/erx_file_remote.erl
-               build/gen/otp/erts/preloaded/src/erx_9p_grammar.erl test/erlang/erx_erofs_tests.erl].map { |path| File.join(ROOT, path) }.freeze
+               build/gen/otp/erts/preloaded/src/erx_9p_grammar.erl test/erlang/erx_erofs_tests.erl
+               erlang/apps/erx_media/src/erx_media_blocks.erl erlang/apps/erx_media/src/erx_media_table.erl].map { |path| File.join(ROOT, path) }.freeze
   INCLUDES = %w[build/gen/erlang/apps/erx/include otp/lib/kernel/include].flat_map { |dir| ['-I', File.join(ROOT, dir)] }.freeze
   FIXTURES = File.join(ROOT, 'test/fixtures/erofs')
 

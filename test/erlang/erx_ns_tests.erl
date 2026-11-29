@@ -293,7 +293,7 @@ an_app_mount_of_a_changed_package_answers_eio() ->
 app_mount_refusals() ->
     {Bytes, Layout} = package(),
     _ = app_package(Bytes),
-    {ok, Image} = erx_erofs_tests:open(erx_erofs_tests:fixture("compact")),
+    {ok, Image} = erx_verity:open(erx_erofs_tests:window(Bytes), Layout),
     [?assertEqual({error, Reason}, erx_ns:mount(Source, To, Options))
      || {Reason, Source, To, Options} <-
             [{einval, {erofs, Image}, <<"/x">>, []},

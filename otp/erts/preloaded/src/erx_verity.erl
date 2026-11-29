@@ -25,7 +25,7 @@ file's length, which a `getattr` gives. The image's blocks are then the
 file's 4 KiB blocks, read by positioned reads on the fid. It is the EROFS
 file mount's open: `erx_ns`'s process walks the file the app's record
 names to a fid it owns and opens it with the record's layout, so its
-handle always has a tree; there is no unchecked file.
+handle always has a tree.
 
 Nothing in the handle's value stops a module from taking the window or
 the fid out of it; what keeps every other module off them is the build
@@ -59,14 +59,14 @@ ended and a block that does not match its hash included, answers
 the answers or the server's end, with no deadline of its own. A call to a
 window waits at most `ANSWER_WAIT` for each request; its aliases end with
 it, so an answer that arrives later is dropped by the runtime, and one
-that arrived as it ended is taken out of the mailbox. Like the reader, it
-calls only BIFs and preloaded modules, the SHA-256 built-ins of
+that arrived as it ended is taken out of the mailbox. Like the reader over
+it, it calls only BIFs and preloaded modules, the SHA-256 built-ins of
 `erx_bytes` and `erx_verity_tree` and the 9P client `erx_file_remote`, since it runs in whatever process reads
 a path, the code server included.
 
-The tree `unchecked` opens a window that has no layout, which no module of
-a release does: only the tests mount images that way, whose blocks pass
-through unchecked.
+Every handle has a tree: a drive's volume, which nothing authenticates, is read
+through the media domain's own block source, `erx_media_blocks`, never through
+this module.
 """.
 
 -export([open/2, open_file/3, read/3]).
@@ -86,14 +86,14 @@ through unchecked.
 -define(ANSWER_WAIT, 40000).
 
 %% An open image: its source, the source block that is the image's block 0, the image's
-%% size in blocks, and how its blocks are checked: unchecked, or against the tree's salt
+%% size in blocks, and how its blocks are checked: against the tree's salt
 %% (kept as the SHA-256 state after it, made once at open and continued by every block's
 %% hash, since a state is a value), its root hash and the window block where each level
 %% of the tree starts, the lowest first.
 -record(erx_verity, {source :: source(),
                  base :: non_neg_integer(),
                  blocks :: non_neg_integer(),
-                 tree :: unchecked | checking()}).
+                 tree :: checking()}).
 
 %% Where an image's blocks come from: the block service's window on it, or a fid open
 %% for reading on a file server's grant, whose blocks are the file's 4 KiB blocks.
@@ -104,12 +104,6 @@ through unchecked.
 
 -doc "An open image: its window or file, which only this module reads through.".
 -opaque image() :: #erx_verity{}.
-
--doc """
-How the image's blocks are checked: against the tree a layout places, or
-`unchecked`, for a window that has no layout.
-""".
--type tree() :: erx_verity_tree:layout() | unchecked.
 
 %% Blocks First to Last of one level of a read, counted from the level's block 0, which
 %% is window block Base. The image's own blocks are the level below the tree's lowest.
@@ -122,23 +116,21 @@ How the image's blocks are checked: against the tree a layout places, or
 -type level() :: {First :: non_neg_integer(), Blocks :: [binary()]}.
 
 -doc """
-Opens the image the window `Window` holds under `Tree`, or answers
+Opens the image the window `Window` holds under `Layout`, or answers
 `{error, eio}` when the window does not say its length or the layout does
 not fit it.
 """.
--spec open(pid(), tree()) -> {ok, image()} | {error, eio}.
-open(Window, Tree) when is_pid(Window) ->
+-spec open(pid(), erx_verity_tree:layout()) -> {ok, image()} | {error, eio}.
+open(Window, Layout) when is_pid(Window) ->
     case call(Window, [info]) of
         {ok, [{ok, #{sectors := Sectors}}]} when is_integer(Sectors), Sectors >= 0 ->
-            opened({window, Window}, Sectors div ?SECTORS, Tree);
+            opened({window, Window}, Sectors div ?SECTORS, Layout);
         _ ->
             {error, eio}
     end;
 open(_, _) ->
     {error, eio}.
 
-opened(Source, WindowBlocks, unchecked) ->
-    {ok, #erx_verity{source = Source, base = 0, blocks = WindowBlocks, tree = unchecked}};
 opened(Source, WindowBlocks, #{image_offset := Offset, image_length := Length, tree_offset := TreeOffset,
                             tree_length := TreeLength, salt := Salt, root_hash := <<_:256>> = Root} = Layout)
   when map_size(Layout) =:= 6, is_integer(Offset), Offset >= 0, Offset rem ?BLOCK =:= 0,
@@ -165,8 +157,8 @@ opened(_, _, _) ->
 Opens the image the file `Fid` holds under `Layout`, a fid open for reading
 on the grant `Grant` (`erx_file_remote:grant()`): the EROFS file mount's,
 which `erx_ns`'s process walked and owns. The file's length, by a
-`getattr`, bounds the layout as a window's does; every block is checked, so
-there is no unchecked file. `{error, eio}` when the server does not say the
+`getattr`, bounds the layout as a window's does, and every block is checked.
+`{error, eio}` when the server does not say the
 length or the layout does not fit the file.
 """.
 -spec open_file({pid(), binary(), ro | rw | rx}, non_neg_integer(), erx_verity_tree:layout()) ->
@@ -217,10 +209,8 @@ fetched({file, Grant, Fid}, Ats) ->
 window_blocks({Base, First, Last}) -> indexes(Base + Last, Base + First, []).
 
 %% The spans of the tree blocks that hold the hashes of blocks First to Last of the level
-%% below, on each level, the lowest first. An unchecked image needs none.
--spec path(unchecked | checking(), non_neg_integer(), non_neg_integer()) -> [span()].
-path(unchecked, _First, _Last) ->
-    [];
+%% below, on each level, the lowest first.
+-spec path(checking(), non_neg_integer(), non_neg_integer()) -> [span()].
 path(#{starts := Starts}, First, Last) ->
     path(Starts, First, Last, []).
 
@@ -229,16 +219,13 @@ path([], _First, _Last, Spans) ->
 path([Start | Starts], First, Last, Spans) ->
     path(Starts, First div ?HASHES, Last div ?HASHES, [{Start, First, Last} | Spans]).
 
-%% The data blocks, once every answer is a whole block and, over a tree, every block
-%% matched its hash.
--spec checked(unchecked | checking(), [span(), ...], [term()]) -> {ok, [binary()]} | {error, eio}.
+%% The data blocks, once every answer is a whole block and every block matched its
+%% hash.
+-spec checked(checking(), [span(), ...], [term()]) -> {ok, [binary()]} | {error, eio}.
 checked(Tree, Spans, Answers) ->
     case whole(Answers, []) of
         {ok, Read} ->
-            case {Tree, levels(Spans, Read, [])} of
-                {unchecked, [{_, Data}]} -> {ok, Data};
-                {#{}, Levels} -> check(Tree, Levels)
-            end;
+            check(Tree, levels(Spans, Read, []));
         error ->
             {error, eio}
     end.

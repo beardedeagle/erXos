@@ -815,8 +815,7 @@ running_after_holder() ->
     run(C0, [{holder, ok}]).
 
 mounted() ->
-    {ok, Image} = erx_erofs_tests:open(erx_erofs_tests:fixture("compact")),
-    {ok, Fs} = erx_erofs:mount(Image, fun(_Line) -> ok end),
+    {ok, Fs} = erx_erofs:mount_source(erx_erofs_tests:source(erx_erofs_tests:fixture("compact")), fun(_Line) -> ok end),
     Fs.
 
 resolve(Path, Table) ->

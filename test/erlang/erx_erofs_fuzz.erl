@@ -50,15 +50,14 @@ clean(Name, Bytes) ->
     %% Every fixture asks for its superblock checksum, so the fixer must leave
     %% each one as it is, whatever cases the seed draws.
     fix_crc(Bytes) =:= Bytes orelse fail(crc_fixer, Name),
-    {ok, Image} = erx_erofs_tests:open(Bytes),
     try
-        {ok, Fs} = erx_erofs:mount(Image, fun(Line) -> self() ! {log, Line} end),
+        {ok, Fs} = erx_erofs:mount_source(erx_erofs_tests:source(Bytes), fun(Line) -> self() ! {log, Line} end),
         erx_erofs_tests:agrees(Fs, erx_erofs_tests:owner(Name))
     catch
         Class:Reason -> fail(mismatch, {Name, Class, Reason})
     end.
 
-%% One case: a mutated image, mounted and read through a counting window.
+%% One case: a mutated image, mounted and read through a counting source.
 mutated(Images, Names) ->
     {Name, Clean} = lists:nth(rand:uniform(length(Images)), Images),
     Mutations = [mutation(byte_size(Clean)) || _ <- lists:seq(1, rand:uniform(8))],
@@ -70,7 +69,7 @@ mutated(Images, Names) ->
             end,
     %% Blocks read by the current operation, and whether it went past the bound.
     Reads = atomics:new(2, []),
-    {ok, Image} = erx_erofs_tests:open(Bytes, fun(_, Count, Part) ->
+    Source = erx_erofs_tests:source(Bytes, fun(_, Count, Part) ->
                                                          case atomics:add_get(Reads, 1, Count) of
                                                              N when N > ?READS_MAX ->
                                                                  atomics:put(Reads, 2, 1),
@@ -80,7 +79,7 @@ mutated(Images, Names) ->
                                                  end),
     Case = {Name, Mutations, Fixed},
     try
-        case guarded(Case, fun() -> erx_erofs:mount(Image, fun(Line) -> self() ! {log, Line} end) end) of
+        case guarded(Case, fun() -> erx_erofs:mount_source(Source, fun(Line) -> self() ! {log, Line} end) end) of
             {ok, Fs} ->
                 checksummed(Bytes) andalso superblock_changed(Clean, Bytes) andalso not Fixed
                     andalso fail(crc, Case),

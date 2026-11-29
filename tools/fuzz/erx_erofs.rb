@@ -23,6 +23,7 @@ module ErxErofsFuzz
   PRELOADED = File.join(ROOT, 'otp/erts/preloaded/src')
   READER = File.join(PRELOADED, 'erx_erofs.erl')
   SOURCES = [File.join(PRELOADED, 'erx_verity.erl'),
+             *%w[erx_media_blocks erx_media_table].map { |name| File.join(ROOT, "erlang/apps/erx_media/src/#{name}.erl") },
              *%w[erx_erofs_tests erx_erofs_fuzz].map { |name| File.join(ROOT, "test/erlang/#{name}.erl") }].freeze
   INCLUDE = File.join(ROOT, 'build/gen/erlang/apps/erx/include')
   # file.hrl, for the reader's #file_info{}.

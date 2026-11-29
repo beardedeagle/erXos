@@ -11,14 +11,18 @@ It implements what the packer's fsimg options write, and more: 4 KiB blocks,
 compact and extended inodes, the plain and inline data layouts, regular
 files, directories and symbolic links, no compression. It steps over an
 inode's inline extended attributes and serves none. `mount/2` refuses an
-image with an incompatible feature bit, naming the bits, an extended
+image that declares a compression feature, as `compressed images are not
+supported`, any other incompatible feature bit, naming the bits, an extended
 superblock, another block or directory block size, or a bad superblock
-CRC-32C; an inode with another data layout (compressed or chunked) or of
-another file type answers `enotsup` when it is reached.
+CRC-32C; a compressed inode, as `compressed data is not supported`, an inode
+with another data layout (chunked) or of another file type answers
+`enotsup` when it is reached.
 
-Every block comes from `erx_verity:read/3`, the one funnel, and nothing
-else reads the image. Every field is checked before it is used: an inode
-number, an offset or a size that points outside the image, a directory
+Every block comes from its mount's source, a function from a block range
+to the blocks or `{error, eio}`, and nothing else reads the image: over
+`erx_verity:read/3`, the one funnel, for an image a hash tree checks, or
+over a drive's volume, whose bytes nothing authenticates. Every field is
+checked before it is used: an inode number, an offset or a size that points outside the image, a directory
 entry whose name runs past its block, a name of 0 or over
 `ERX_EROFS_NAME_MAX` bytes, or entries out of order fail the operation with
 `{error, eio}` after a diagnostic, an ASCII line of numbers and fixed text,
@@ -30,20 +34,23 @@ resolver, `erx_path`, hands them: every name but the last a directory. A
 walk takes at most `ERX_NS_NAMES_MAX` names, and a lookup in a directory of
 b blocks reads O(log b) of them, so the work of every operation is bounded
 by its names and the image's size; nothing recurses on the image's data.
-It calls only BIFs, since it runs in whatever process reads a path, the
-code server included.
+It calls only BIFs and its source, since it runs in whatever process reads
+a path, the code server included; `mount/2`'s source is the funnel's read.
 
-`mount/2` takes an image the funnel opened, which in a release only
-`erx_storage_system` opens: `erx_ns` mounts an image its caller opened in the
-namespace,
-where `prim_file` calls the operations below on the names `erx_path`
+`mount/2` takes an image the funnel opened and mounts over its reads; it is
+the decoder's one caller in the system's runtimes. `mount_source/2` mounts
+over any source, and only `mount/2` and the media domain's frontend,
+`erx_media_erofs`, over `erx_media_blocks`, call it (the build check
+`Erx::ErofsReads`; docs/design-drives.md, "EROFS, unauthenticated"). In a
+release only `erx_storage_system` opens a window: `erx_ns` mounts an image
+its caller opened in the namespace, where `prim_file` calls the operations below on the names `erx_path`
 resolves and an open file of the image is `erx_erofs_file`'s, and
 `erx_storage_system` serves it as the `system` tree.
 """.
 
--export([mount/2, walk/2, read_link/2, read_file_info/2, file_info/2,
+-export([mount/2, mount_source/2, walk/2, read_link/2, read_file_info/2, file_info/2,
          list_dir/2, read_file/2, pread/4]).
--export_type([fs/0, kind/0, info/0]).
+-export_type([fs/0, source/0, kind/0, info/0]).
 
 -include("file.hrl").
 -include("generated/erx_abi.hrl").
@@ -52,7 +59,7 @@ resolves and an open file of the image is `erx_erofs_file`'s, and
 -define(SLOT, (1 bsl ?ERX_EROFS_INODE_SLOT_BITS)).
 -define(LINK_MAX, (?ERX_PATH_MAX - 1)).
 
--record(fs, {image :: erx_verity:image(),
+-record(fs, {source :: source(),
              log :: log(),
              blocks :: non_neg_integer(),
              meta :: non_neg_integer(),
@@ -78,6 +85,12 @@ resolves and an open file of the image is `erx_erofs_file`'s, and
 
 -opaque fs() :: #fs{}.
 -type log() :: fun((binary()) -> term()).
+-doc """
+Where a mount's blocks come from: `Count` blocks from block `First`, 1 to
+`ERX_VERITY_READ_BLOCKS_MAX` of them, each `ERX_EROFS_BLOCK_SIZE` bytes, or
+`{error, eio}`.
+""".
+-type source() :: fun((non_neg_integer(), pos_integer()) -> {ok, [binary()]} | {error, eio}).
 -type name() :: binary().
 -type posix() :: eio | enotsup | enoent | enotdir | eisdir | einval | enametoolong.
 -doc "What `erx_path` takes from a walk: the kind of each name passed.".
@@ -92,15 +105,22 @@ resolves and an open file of the image is `erx_erofs_file`'s, and
 -define(FAIL(Posix, Text, Args), throw({?MODULE, Posix, Text, Args})).
 
 -doc """
-Mounts `Image`, which the funnel opened: reads block 0 through
-the funnel, checks the superblock and the root directory, and returns the
-mount, or the error and its diagnostic. Anything but an open image fails
-at that first read. `Log` receives the diagnostic of every later failed
-operation.
+Mounts `Image`, which the funnel opened, over its reads: `mount_source/2`
+over `erx_verity:read/3`. Anything but an open image fails at the first
+read.
 """.
 -spec mount(erx_verity:image(), log()) -> {ok, fs()} | {error, posix(), binary()}.
-mount(Image, Log) when is_function(Log, 1) ->
-    Probe = #fs{image = Image, log = Log, blocks = 1, meta = 0, root = 0,
+mount(Image, Log) ->
+    mount_source(fun(First, Count) -> erx_verity:read(Image, First, Count) end, Log).
+
+-doc """
+Mounts the image `Source` reads: reads block 0, checks the superblock and
+the root directory, and returns the mount, or the error and its
+diagnostic. `Log` receives the diagnostic of every later failed operation.
+""".
+-spec mount_source(source(), log()) -> {ok, fs()} | {error, posix(), binary()}.
+mount_source(Source, Log) when is_function(Source, 2), is_function(Log, 1) ->
+    Probe = #fs{source = Source, log = Log, blocks = 1, meta = 0, root = 0,
                 epoch = 0, nsec = 0, compact_mtime = false},
     try
         Fs = superblock(Probe, block(Probe, 0)),
@@ -378,6 +398,8 @@ inode(#fs{meta = Meta} = Fs, Nid) ->
     Format band bnot ?ERX_EROFS_I_ALL =:= 0
         orelse ?FAIL(eio, "inode ~b: unknown format bits 0x~.16b", [Nid, Format]),
     Layout = (Format bsr ?ERX_EROFS_I_DATALAYOUT_SHIFT) band ?ERX_EROFS_I_DATALAYOUT_MASK,
+    Layout =/= ?ERX_EROFS_INODE_COMPRESSED_FULL andalso Layout =/= ?ERX_EROFS_INODE_COMPRESSED_COMPACT
+        orelse ?FAIL(enotsup, "inode ~b: compressed data is not supported", [Nid]),
     Layout =:= ?ERX_EROFS_INODE_FLAT_PLAIN orelse Layout =:= ?ERX_EROFS_INODE_FLAT_INLINE
         orelse ?FAIL(enotsup, "inode ~b: data layout ~b is not implemented", [Nid, Layout]),
     {Size, Fields} =
@@ -458,7 +480,7 @@ data(Fs, #inode{nid = Nid, start = Start, full = Full, tail = Tail}, Offset, Len
              end,
     <<Head/binary, InTail/binary>>.
 
-%% Length bytes of the image from byte At, read through the funnel at most
+%% Length bytes of the image from byte At, read through the source at most
 %% ERX_VERITY_READ_BLOCKS_MAX blocks a call, all of them inside the image.
 bytes(#fs{blocks = Blocks}, At, Length, Nid) when At + Length > Blocks * ?BLOCK ->
     ?FAIL(eio, "inode ~b: bytes ~b+~b outside the image", [Nid, At, Length]);
@@ -476,8 +498,8 @@ blocks(Fs, First, Count) ->
 
 block(Fs, Block) -> iolist_to_binary(read(Fs, Block, 1)).
 
-read(#fs{image = Image}, First, Count) ->
-    case erx_verity:read(Image, First, Count) of
+read(#fs{source = Source}, First, Count) ->
+    case Source(First, Count) of
         {ok, Blocks} -> Blocks;
         {error, eio} -> ?FAIL(eio, "blocks ~b+~b failed to read", [First, Count])
     end.
@@ -492,6 +514,8 @@ superblock(Fs, Block0) ->
     Bits =:= ?ERX_EROFS_BLOCK_BITS
         orelse ?FAIL(enotsup, "block 0: block size 2^~b, not 2^~b", [Bits, ?ERX_EROFS_BLOCK_BITS]),
     Incompat = u32(Sb, ?ERX_EROFS_SUPER_BLOCK_OFF_FEATURE_INCOMPAT),
+    Incompat band ?ERX_EROFS_INCOMPAT_COMPRESSION =:= 0
+        orelse ?FAIL(enotsup, "compressed images are not supported", []),
     Incompat =:= 0
         orelse ?FAIL(enotsup, "block 0: incompatible feature bits 0x~.16b are not implemented", [Incompat]),
     u8(Sb, ?ERX_EROFS_SUPER_BLOCK_OFF_SB_EXTSLOTS) =:= 0
