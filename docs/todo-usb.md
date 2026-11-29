@@ -165,24 +165,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Medium] USB, the BOT function's test gaps (`erx_usb_bot`, [design-usb.md](design-usb.md#the-bot-engine)): `unit/2` has no host
   test of its own, and the model stick covers no removable medium change, UNIT ATTENTION, READ CAPACITY(16), ILLEGAL REQUEST
   readiness or READ(16).
-* [Medium] USB, the controller's hold covers one child of the bus group (`erlang/apps/erx_usb/src/erx_usb_bus_sup.erl`,
-  `erx_driver_hold:starts_within/2`): the group is `one_for_all` and its intensity (61 in 60 s) assumes only the
-  controller ends it, at least one hold after its start. A crash of the bus process or the functions' supervisor that
-  recurs at every start (a root-port operation answered `{error, halted}` reaching `fail_hub(root, ...)`) has the
-  supervisor kill the controller unheld, so the group restarts back to back until the domain ends. No device input
-  is known to reach it. Make the hold the group's: route the bus core's root failure through the controller as a
-  `{fail, _}`, or derive the intensity for the bus process's ends too.
 * [Medium] USB, the window rule's home (`erlang/apps/erx_usb/src/erx_usb_pace.erl`; design-recovery.md, "One
   implementation of climbing"): the design puts `admit/4` beside the ladder in the `erx` application so every stack
   paces the same way; the code has it in the USB-only `erx_usb_pace`, which design-usb.md names. Move it into the
   `erx` application under the design's name when the ladder module is built, or before a second stack paces.
-* [Medium] USB, the real controller's hold is untested (`erlang/apps/erx_usb/src/erx_xhci.erl`, `terminate/2` and
-  `handle_continue({open, Spec}, C)`): the bus tests and the `starts_within` seed run against
-  `test/erlang/erx_usb_fake_xhci.erl`, which restates the wait; deleting `erx_xhci:terminate/2` or moving the open
-  back into `init/1` fails no test. Drive the real `erx_xhci` under a stub device, or seed its `terminate/2`.
-* [Low] USB, `erx_xhci:terminate(shutdown, _)` (`erlang/apps/erx_usb/src/erx_xhci.erl`): the process does not trap
-  exits, so the supervisor's stop never reaches `terminate/2`; the clause only skips the hold for an end whose reason
-  is `shutdown`, which no path produces. Delete it, and say in the moduledoc why the stop is never held.
 * [Low] USB, `erx_driver_hold:started/0` is taken at the top of `init/1`, not when the start returned as its doc and
   `erx_net_driver`'s record comment say; the spacing still holds. Correct the wording.
 * [Low] USB, a held restart not yet due when a sibling resets the port (`erx_usb_bus_core`, `next_run/2`, `take/7`):
@@ -196,31 +182,17 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Planned features
 
-* [Medium] USB, restarting a controller through its `/dev` `ctl`
-  ([design-usb.md](design-usb.md#restarting-a-controller)), the implementation package; each change below is one the
-  design rests on and the code does not yet make:
-  * the bus groups `permanent` under `erx_usb`, not `transient` (`erx_usb/src/erx_usb.erl:82`), each with its
-    unit's name, `xhci`, as its child id, so the `usb_ctl` units map `#{xhci => {erx_usb, xhci}}` names it;
-  * the controller process traps exits, so the supervisor's shutdown runs its `terminate/2` and the hold's wait;
-    its `shutdown` derived from `usb_controller_hold_ms`, longer than it, never `brutal_kill`; and
-    `erx_usb_bus_sup`'s intensity derived from the hold over `usb_bus_restart_window_ms`
-    (`erx_usb/src/erx_usb_bus_sup.erl:49-50`);
-  * `erx_xhci:init/1` returns before anything fallible: the `pci` facet's `open`, `erx_device:open/1` and
-    `erx_irq_line:attach/2` (`erx_usb/src/erx_xhci.erl:64-70`) move into the controller's loop, where a failure
-    ends the process through its hold;
-  * the command abort: a command past its 5 s deadline writes `CA` and costs only its slot, and only a ring that
-    does not stop fails the controller, in place of ending the controller on every timed-out command
-    (`erx_usb/src/erx_xhci_core.erl:535-536`);
-  * `erx_driver_ctl`: after a `{error, failed}` answer the facet ends its holder's top supervisor, for every
-    holder ([design-system.md](design-system.md#the-holders-driver-control-facet));
-  * the `usb_ctl` mint, `erx_driver_ctl:start_mint/2`, a permanent child of `erx_usb` started before init's ready
-    report, and the `service usb_ctl` and `facet usb_ctl` rows in both board parts of the development manifest;
-  * `erx_devfs_core:shown/1` (`erx_domain/src/erx_devfs_core.erl:45-46`) shows every catalogued device, not only
-    `block` ones, so the controller has its `/dev` directory and `ctl`;
-  * the tests the design names: `usb_ctl` over stand-in controllers, the hold across a reset, a reset while the
-    `pci` facet answers `unavailable` and then returns, the command abort beside a running device, and the QEMU
-    suite's `reset` mid-typing.
-
+* [Medium] USB, the command abort of [design-usb.md](design-usb.md#restarting-a-controller), "Commands": a
+  command past its 5 s deadline still fails the controller (`erlang/apps/erx_usb/src/erx_xhci_core.erl`,
+  `command_expired/2`), so a slot command the controller never answers ends every device on it, not only that
+  slot. The abort needs the device NIF: `CRCR` is the NIF's whole (`hw/svd/xhci/xhci.svd`), so the process cannot
+  write `CA`, and the TRB form refuses a Command Ring Stopped completion, which names no held TRB
+  (`otp/erts/emulator/nifs/erxos/erx_device_trb_form.c`, `command_event`); design-device-dma.md names neither an
+  abort call nor that report. Design both there first, then the core's abort and the host test row of a slot
+  command never completed beside a running second device.
+* [Medium] USB, the QEMU suite's controller `reset` mid-typing (`tools/lib/erx/usb_boot.rb`;
+  [design-usb.md](design-usb.md#restarting-a-controller)): a `reset` written to the controller's `ctl` while a
+  key is held, its `release`, and the keyboard's return.
 * [Low] USB mass storage, quirks the table cannot hold ([design-usb.md](design-usb.md#device-quirks)): the
   SCSI-layer quirk tables of FreeBSD (`scsi_da.c`), NetBSD and OpenBSD (`scsiconf.c`, OpenBSD's under a
   four-clause license) name devices by INQUIRY strings, and among them are devices that stall on SYNCHRONIZE

@@ -40,12 +40,12 @@ round_of() ->
     found(Name, Devices, Found) + commanded(Write, Command).
 
 found(Name, Devices, {ok, Device}) ->
-    lists:member(Device, erx_devfs_core:shown(Devices)) orelse error({not_shown, Name, Device}),
+    lists:member(Device, Devices) orelse error({not_shown, Name, Device}),
     erx_devfs_core:name(Device) =:= Name orelse error({second_spelling, Name, Device}),
     1;
 found(Name, Devices, error) ->
     [error({name_refused, Name, Device})
-     || Device <- erx_devfs_core:shown(Devices), erx_devfs_core:name(Device) =:= Name],
+     || Device <- Devices, erx_devfs_core:name(Device) =:= Name],
     0.
 
 commanded(Write, Command) ->

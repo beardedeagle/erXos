@@ -453,6 +453,12 @@ unit pcie
 # the domain's max_frame meets, and in_flight 16, above the eight reads the display's
 # follower keeps outstanding, one for each file (input_tree_files_max). The grant takes a
 # connection from each domain's quota and one from max_connections.
+#
+# The driver-control service (docs/design-usb.md, "Restarting a controller"): usb_ctl,
+# through which the device service's /dev tree stops, starts and restarts the xhci unit's
+# bus group, granted to the system domain alone (property 8) and shaped as storage_ctl's;
+# like every facet the system domain holds of a configured domain, it travels on that
+# domain's system connection, so it takes no connection from either quota.
 runtime_limits usb
   max_frame 131072
   max_message_heap 131072
@@ -521,6 +527,18 @@ facet usb_input
   reductions 100000
   period_ns 1000000000
   max_heap_size 262144
+service usb_ctl
+  server @domain.usb
+  interface driver_control
+facet usb_ctl
+  grantee system
+  service @service.usb_ctl
+  operations none
+  max_request 256
+  in_flight 1
+  reductions 100000
+  period_ns 1000000000
+  max_heap_size 65536
 # The media domain's rows (docs/design-drives.md, "Manifest rows"): the configured domain
 # that serves the service media, and the holder of the USB domain's drive disk0, the one
 # drive on the xhci controller's row, so a stick put in takes disk0

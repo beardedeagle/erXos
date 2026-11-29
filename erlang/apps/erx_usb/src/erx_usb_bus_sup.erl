@@ -17,7 +17,13 @@ restarts (erx_usb_bus_core). An instance is killed when stopped: what it
 held lives in the controller and the places, which see it end.
 
 The controller process is the group's driver and lives at least its hold,
-`usb_controller_hold_ms` (erx_xhci), so a controller that fails at every
+`usb_controller_hold_ms` (erx_xhci), whatever ends it, this supervisor's stop
+included: its shutdown is the hold and SHUTDOWN_MARGIN_MS more, so the stop
+lets the controller's wait finish: a kill comes only after the hold, for a
+controller still blocked in a call then. A sibling's
+end therefore restarts the group no sooner than the controller's hold, and so
+does an operator's `reset` through erx_usb's terminate_child and
+restart_child. So a controller that fails at every
 reset, a host controller error that comes back after each, restarts the
 group at most once per hold, for as long as the domain runs. The group's
 intensity is the most such starts that fit in `usb_bus_restart_window_ms`
@@ -32,6 +38,10 @@ under erx_usb, ends the domain, whose restart is the fresh try
 
 -export([start_link/2, start_function/2]).
 -export([init/1]).
+
+%% How much longer than the controller's hold its stop may take: the wait's end and
+%% terminate/2's return.
+-define(SHUTDOWN_MARGIN_MS, 1000).
 
 -doc """
 Starts the bus group, serving the domain's places Places, of the
@@ -54,7 +64,8 @@ init({group, Places, Controller}) ->
     Flags = #{strategy => one_for_all,
               intensity => erx_driver_hold:starts_within(Period, ?ERX_USB_CONTROLLER_HOLD_MS),
               period => Period},
-    {ok, {Flags, [#{id => controller, start => Controller},
+    {ok, {Flags, [#{id => controller, start => Controller,
+                    shutdown => ?ERX_USB_CONTROLLER_HOLD_MS + ?SHUTDOWN_MARGIN_MS},
                   #{id => bus, start => {erx_usb_bus, start_link, [self(), Places]}},
                   #{id => functions, start => {supervisor, start_link, [?MODULE, functions]},
                     type => supervisor}]}};

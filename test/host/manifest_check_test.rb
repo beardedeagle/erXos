@@ -249,8 +249,8 @@ class ManifestCheckTest < Minitest::Test
     view = @codec.open('manifest', admit(@source + SERVICE).bytes)
     # The development manifest's own, clock, code_objects, data, display, durability, home, inspect, install, line,
     # log, login, login_keys, machine, media, media_raw, net, network_ctl, packages, pci, pci_bus, pcie, start, storage_ctl,
-    # system, usb_input and web, and this one.
-    assert_equal %w[clock code_objects data display durability home inspect install line log login login_keys machine media media_raw net network_ctl packages pci pci_bus pcie probe start storage_ctl system usb_input web], view.count('services').times.map { |index| view.string(view.fetch('services', index).fetch('name')) }
+    # system, usb_ctl, usb_input and web, and this one.
+    assert_equal %w[clock code_objects data display durability home inspect install line log login login_keys machine media media_raw net network_ctl packages pci pci_bus pcie probe start storage_ctl system usb_ctl usb_input web], view.count('services').times.map { |index| view.string(view.fetch('services', index).fetch('name')) }
     assert_equal 0, view.count('liveness')
   end
 
@@ -580,14 +580,16 @@ class ManifestCheckTest < Minitest::Test
   end
 
   # The media domain of these manifests (docs/design-drives.md, "Manifest rows"): the
-  # development manifest's usb domain, renamed media, without its usb_input service and
-  # that service's facet (usb_source has taken its unit and its pci facet already), so it
-  # holds nothing and serves the media service alone.
+  # development manifest's usb domain, renamed media, without its usb_input and usb_ctl
+  # services and their facets (usb_source has taken its unit and its pci facet already), so
+  # it holds nothing and serves the media service alone.
   MEDIA_RAW_SERVICE = "service media_raw\n  server @domain.media\n  interface media\n"
   MEDIA_SERVICE = "service media\n  server @domain.media\n  interface media\n#{MEDIA_RAW_SERVICE}"
 
   def media_source(holders = USB_HOLDERS)
-    bare = usb_source(holders).sub(/^service usb_input\n(?:  .*\n)*/, '').sub(/^facet usb_input\n(?:  .*\n)*/, '')
+    bare = %w[usb_input usb_ctl].reduce(usb_source(holders)) do |source, name|
+      source.sub(/^service #{name}\n(?:  .*\n)*/, '').sub(/^facet #{name}\n(?:  .*\n)*/, '')
+    end
     changed(bare.sub("domain usb\n", "domain media\n").gsub('@domain.usb', '@domain.media')) + MEDIA_SERVICE
   end
 

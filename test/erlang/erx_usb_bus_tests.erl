@@ -689,7 +689,7 @@ a_controller_failing_at_every_reset_is_restarted_once_per_hold_test() ->
         Starts = fake_starts(0),
         ?assert(Starts >= Holds - 1 andalso Starts =< Holds + 1),
         ?assert(is_process_alive(Sup)),
-        ?assertMatch({{controller, 0}, _, supervisor, _}, lists:keyfind({controller, 0}, 1, supervisor:which_children(Sup))),
+        ?assertMatch({xhci, _, supervisor, _}, lists:keyfind(xhci, 1, supervisor:which_children(Sup))),
         ?assertMatch({places, Places, _, _}, lists:keyfind(places, 1, supervisor:which_children(Sup))),
         ?assert(is_process_alive(Places))
     after
@@ -722,8 +722,8 @@ the_application_runs_one_bus_group_per_controller_test() ->
     {ok, Top} = erx_usb:start_link(),
     try
         ok = erx_usb:start_controllers([{erx_usb_fake_xhci, start_link, [{?FAKE, 2, #{[1] => keyboard}}]}]),
-        [places, {controller, 0}] = lists:sort([Id || {Id, _, supervisor, _} <- supervisor:which_children(Top)]),
-        {{controller, 0}, Group, _, _} = lists:keyfind({controller, 0}, 1, supervisor:which_children(Top)),
+        [places, usb_ctl, xhci] = lists:sort([Id || {Id, _, _, _} <- supervisor:which_children(Top)]),
+        {xhci, Group, _, _} = lists:keyfind(xhci, 1, supervisor:which_children(Top)),
         _ = configured([1]),
         ?assertMatch({hid_started, _, #{run := 1}}, next_hid()),
         exit(Group, kill),
@@ -748,7 +748,9 @@ the_mint_provides_before_the_report_and_the_controllers_start_after_test() ->
         Children = supervisor:which_children(Places),
         [Mint] = [Pid || {mint, Pid, _, _} <- Children],
         [DriveMint] = [Pid || {drive_mint, Pid, _, _} <- Children],
-        ?assertEqual(#{usb_input => Mint, drive => DriveMint}, persistent_term:get({erx, provides})),
+        {usb_ctl, CtlMint, worker, _} = lists:keyfind(usb_ctl, 1, supervisor:which_children(Top)),
+        ?assertEqual(#{usb_input => Mint, drive => DriveMint, usb_ctl => CtlMint},
+                     persistent_term:get({erx, provides})),
         persistent_term:put({erx, provides}, reported),
         ok = erx_usb:start_controllers([{erx_usb_fake_xhci, start_link, [{?FAKE, 2, #{[1] => keyboard}}]}]),
         _ = configured([1]),
@@ -757,6 +759,51 @@ the_mint_provides_before_the_report_and_the_controllers_start_after_test() ->
         persistent_term:erase({erx, provides}),
         stop(Top)
     end.
+
+%% usb_ctl's operations on the unit xhci (docs/design-usb.md, "Restarting a
+%% controller"), through the units map erx_usb gives its mint: a restart replaces the
+%% bus group, its controller, bus and every function, and keeps the places and their
+%% children; a stop leaves nothing of the group running until a start, whose new group
+%% enumerates the keyboard again; a start of a running group answers {error, running},
+%% and the unit usb, which the domain does not name, {error, badarg}. No answer is a
+%% failure, so the mint's stand-in runs on.
+usb_ctl_acts_on_the_bus_group_test() ->
+    with_bus(#{[1] => keyboard}, fun() ->
+        {ok, {_Flags, Children}} = erx_usb:init([]),
+        [Units] = [Units || #{id := usb_ctl, start := {erx_driver_ctl, start_mint, [usb_ctl, Units]}} <- Children],
+        Mint = spawn(fun() -> receive after infinity -> ok end end),
+        Ctl = fun(Request) ->
+                      case erx_driver_ctl:admit(Request, self(), {Units, Mint}) of
+                          {reply, Answer, _} -> Answer;
+                          {refuse, Reason, _} -> {error, Reason}
+                      end
+              end,
+        {places, Places, _, _} = lists:keyfind(places, 1, supervisor:which_children(erx_usb)),
+        Kept = supervisor:which_children(Places),
+        _ = configured([1]),
+        {hid_started, Hid, #{run := 1}} = next_hid(),
+        Group = group(),
+        ?assertEqual(ok, Ctl({restart, xhci})),
+        ?assertNot(is_process_alive(Group)),
+        ?assertNot(is_process_alive(Hid)),
+        ?assert(is_pid(group()) andalso group() =/= Group),
+        ?assertMatch({hid_started, _, #{run := 1}}, next_hid()),
+        ?assertEqual(ok, Ctl({stop, xhci})),
+        ?assertEqual(undefined, group()),
+        ?assertEqual(none, next_hid(?WAIT_MS div 10)),
+        ?assertEqual(ok, Ctl({start, xhci})),
+        ?assertMatch({hid_started, _, #{run := 1}}, next_hid()),
+        ?assertEqual({error, running}, Ctl({start, xhci})),
+        ?assertEqual({error, badarg}, Ctl({restart, usb})),
+        ?assertEqual(Kept, supervisor:which_children(Places)),
+        ?assert(is_process_alive(Mint)),
+        exit(Mint, kill)
+    end).
+
+%% The bus group under erx_usb, or undefined while it is stopped.
+group() ->
+    {xhci, Group, supervisor, _} = lists:keyfind(xhci, 1, supervisor:which_children(erx_usb)),
+    Group.
 
 %% ---------------------------------------------------------------------------
 %% The fixture

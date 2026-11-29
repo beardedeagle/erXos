@@ -34,15 +34,22 @@ as it requires, and no interrupt or request between a call and its answer. `{fai
 alone, ends the process with Reason; its supervisor's restart resets the
 controller, and the exit unbinds the interrupt line, which masks it.
 
-**The hold** (docs/design-usb.md, "The process tree"). Once its start has
-returned, the process lives at least `usb_controller_hold_ms`, whatever ends it
-but its supervisor's stop: an end sooner, a `{fail, Reason}` or a crash, waits
-out the rest in `terminate/2` (erx_driver_hold). Its start only notes the time:
-the PCI function's and the device's open and the interrupt's attach run in
-`handle_continue/2`, so one that fails is an end like any other, held and
-restarted, never a failed start that would end the domain. A controller that
-fails again after every reset or open therefore restarts its bus group at most
-once per hold, and erx_usb_bus_sup derives its intensity from the hold.
+**The hold** (docs/design-usb.md, "The process tree", "Restarting a
+controller"). Once its start has returned, the process lives at least
+`usb_controller_hold_ms`, whatever ends it: an end sooner, a `{fail, Reason}`,
+a crash or its supervisor's stop, the stop of an operator's `reset` or of a
+sibling's end among them, waits out the rest in `terminate/2`
+(erx_driver_hold). The process traps exits so that the supervisor's stop
+reaches `terminate/2`, and erx_usb_bus_sup gives it a shutdown longer than the
+hold. Its start only notes the time: the PCI function's and the device's open
+and the interrupt's attach run in `handle_continue/2`, so one that fails, a
+`pci` facet that answers `{error, unavailable}` while the PCIe domain recovers
+among them, is an end like any other, held and restarted, never a failed start
+that would end the domain. A controller that fails again after every reset or
+open therefore restarts its bus group at most once per hold, and
+erx_usb_bus_sup derives its intensity from the hold. An exit signal from a
+linked process other than the supervisor ends the process with its reason, as
+it would without the trap.
 
 **The device NIF.** Every call this process makes on the device is in the
 section "The device NIF's TRB ring form" below, so a change of the NIF's
@@ -79,13 +86,12 @@ start_link(Spec) ->
 
 -doc false.
 init(Spec) ->
+    process_flag(trap_exit, true),
     {ok, #controller{place = place(Spec), started = erx_driver_hold:started()}, {continue, {open, Spec}}}.
 
-%% An end before the process has lived its hold waits out the rest here; the
-%% supervisor's stop ends it at once.
+%% Every end before the process has lived its hold, its supervisor's stop included,
+%% waits out the rest here.
 -doc false.
-terminate(shutdown, _C) ->
-    ok;
 terminate(_Reason, #controller{started = Started}) ->
     erx_driver_hold:wait(Started, ?ERX_USB_CONTROLLER_HOLD_MS).
 
@@ -110,6 +116,8 @@ handle_cast(_Request, C) ->
     {noreply, C}.
 
 -doc false.
+handle_info({'EXIT', _Linked, Reason}, C) ->
+    {stop, Reason, C};
 handle_info(Message, C) ->
     case event(Message, C) of
         {Event, Received} -> {noreply, run([Event], Received)};

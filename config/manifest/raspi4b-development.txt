@@ -401,6 +401,18 @@ facet usb_input
   reductions 100000
   period_ns 1000000000
   max_heap_size 262144
+service usb_ctl
+  server @domain.usb
+  interface driver_control
+facet usb_ctl
+  grantee system
+  service @service.usb_ctl
+  operations none
+  max_request 256
+  in_flight 1
+  reductions 100000
+  period_ns 1000000000
+  max_heap_size 65536
 # The media domain's rows, QEMU virt's row for row (config/manifest/qemu-virt-development.txt,
 # whose comment explains their figures; docs/design-drives.md, "Manifest rows"): the
 # configured domain that serves the service media, and the holder of the USB domain's

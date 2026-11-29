@@ -17,7 +17,7 @@
 -define(HOLDER, 6).
 -define(ROW, 1).
 -define(BLOCK, block()).
-%% Devices the tree does not show: a network device on the system domain and a UART.
+%% Devices a domain does not hold: a network device on the system domain and a UART.
 -define(NET, #{index => 13, unit => 1, unit_name => <<"net">>, row => system, role => net,
                compatible => <<"virtio,mmio">>, registers => {16#a003c00, 512},
                ranges => [{16#a003000, 4096}], lines => [78], confined => false,
@@ -37,9 +37,13 @@ block() ->
 %% The core
 %% ---------------------------------------------------------------------------
 
-only_the_block_device_is_shown_by_index_and_compatible_test() ->
+%% Every device of the catalogue is shown, whatever its role, so a PCIe function such as
+%% the USB domain's xHCI controller has its directory and ctl (docs/design-usb.md,
+%% "Restarting a controller").
+every_device_is_shown_by_index_and_compatible_test() ->
     Devices = [?UART, ?BLOCK, ?NET],
-    ?assertEqual([?BLOCK], erx_devfs_core:shown(Devices)),
+    ?assertEqual([{ok, Device} || Device <- Devices],
+                 [erx_devfs_core:find(erx_devfs_core:name(Device), Devices) || Device <- Devices]),
     ?assertEqual(<<"12-virtio,mmio">>, erx_devfs_core:name(?BLOCK)),
     ?assertEqual(<<"7-a%2Fb%0A">>, erx_devfs_core:name((?BLOCK)#{index => 7, compatible => <<"a/b\n">>})),
     ?assertEqual(<<"7">>, erx_devfs_core:name((?BLOCK)#{index => 7, compatible => none})).
@@ -47,8 +51,10 @@ only_the_block_device_is_shown_by_index_and_compatible_test() ->
 a_name_names_a_shown_device_only_in_its_one_spelling_test() ->
     Devices = [?UART, ?BLOCK, ?NET],
     ?assertEqual({ok, ?BLOCK}, erx_devfs_core:find(<<"12-virtio,mmio">>, Devices)),
+    ?assertEqual({ok, ?NET}, erx_devfs_core:find(<<"13-virtio,mmio">>, Devices)),
+    ?assertEqual({ok, ?UART}, erx_devfs_core:find(<<"0">>, Devices)),
     [?assertEqual(error, erx_devfs_core:find(Name, Devices))
-     || Name <- [<<"13-virtio,mmio">>, <<"0">>, <<"12">>, <<"12-virtio%2Cmmio">>, <<"012-virtio,mmio">>,
+     || Name <- [<<"14-virtio,mmio">>, <<"0-">>, <<"12">>, <<"12-virtio%2Cmmio">>, <<"012-virtio,mmio">>,
                  <<"12-virtio,mmio/">>, <<>>, <<"..">>]].
 
 status_lines_test() ->
@@ -140,12 +146,13 @@ read_all(Fs, Names) ->
     {ok, Bytes} = erx_devfs:read(Handle, 0, 65536, Fs),
     Bytes.
 
-both_trees_list_the_block_device_and_its_status_test() ->
+both_trees_list_every_device_and_its_status_test() ->
     [begin
          Fs = tree(Rights, undefined),
-         ?assertEqual([<<"12-virtio,mmio">>], listing(Fs, [])),
+         ?assertEqual([<<"0">>, <<"12-virtio,mmio">>, <<"13-virtio,mmio">>], listing(Fs, [])),
          ?assertEqual(erx_devfs_core:status(?BLOCK), read_all(Fs, [<<"12-virtio,mmio">>, <<"status">>])),
-         ?assertEqual({error, enoent}, walk_path(Fs, [<<"13-virtio,mmio">>])),
+         ?assertEqual(erx_devfs_core:status(?NET), read_all(Fs, [<<"13-virtio,mmio">>, <<"status">>])),
+         ?assertEqual({error, enoent}, walk_path(Fs, [<<"14-virtio,mmio">>])),
          {ok, Status} = walk_path(Fs, [<<"12-virtio,mmio">>, <<"status">>]),
          ?assertEqual({error, erofs}, erx_devfs:open(Status, ?ERX_P9_O_WRONLY, Fs))
      end || Rights <- [ro, rw]],

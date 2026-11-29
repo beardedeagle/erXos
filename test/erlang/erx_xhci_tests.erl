@@ -11,6 +11,14 @@
 -module(erx_xhci_tests).
 
 -include_lib("eunit/include/eunit.hrl").
+-include("generated/erx_abi.hrl").
+
+%% The supervisor of a controller alone, under its bus group's flags and child specification.
+-export([init/1, failing_sibling/0]).
+
+%% How close two starts a hold apart may seem: the start's first call comes a little
+%% after the start itself.
+-define(HELD_MS, ?ERX_USB_CONTROLLER_HOLD_MS * 9 div 10).
 
 -define(IRQ_LINE, 0).
 -define(SUCCESS, 1).
@@ -203,6 +211,109 @@ a_failure_ends_the_process_with_its_reason_test() ->
     ?assertEqual({complete, broken}, receive {'DOWN', Monitor, process, Controller, Reason} -> Reason
                                      after 2000 -> error(no_exit) end),
     ?assertEqual(none, receive {erx_device, _, Call} -> Call after 100 -> none end).
+
+%% The hold across an operator's stop (docs/design-usb.md, "Restarting a controller"): a
+%% stop of the controller by its bus group's supervisor, at once after its start
+%% returned, answers no sooner than usb_controller_hold_ms after that start, since the
+%% controller traps exits and its child specification's shutdown lets terminate/2 wait
+%% the rest of its hold out.
+an_operators_stop_waits_out_the_hold_test() ->
+    flush(),
+    Before = erlang:monotonic_time(millisecond),
+    Sup = held(#{stand_in => self()}),
+    started(),
+    ok = supervisor:terminate_child(Sup, controller),
+    ?assert(erlang:monotonic_time(millisecond) - Before >= ?ERX_USB_CONTROLLER_HOLD_MS),
+    ended(Sup).
+
+%% A start asks nothing of a peer (docs/design-usb.md, "Restarting a controller"): while
+%% the device service's pci facet answers {error, unavailable}, as it does while the
+%% PCIe domain recovers, the controller's start still returns, the controller ends
+%% after its hold and its supervisor, under the bus group's flags, starts it again, so
+%% it asks once per hold without exhausting the supervisor; from the fourth open on the
+%% facet answers ok and the controller opens its device and starts.
+a_pci_facet_that_is_unavailable_is_asked_once_per_hold_test() ->
+    flush(),
+    Self = self(),
+    Place = {0, 0, 2, 0},
+    Facet = spawn(fun() -> unavailable_facet(Self, 3) end),
+    persistent_term:put({erx, pci}, Facet),
+    Sup = held(#{stand_in => Self, place => Place}),
+    Opens = [receive {opened, Place, At} -> At after 3 * ?ERX_USB_CONTROLLER_HOLD_MS -> error(no_open) end
+             || _ <- lists:seq(1, 4)],
+    ?assert(apart(Opens)),
+    started(),
+    ?assert(is_process_alive(Sup)),
+    ended(Sup),
+    persistent_term:erase({erx, pci}),
+    exit(Facet, kill).
+
+%% A sibling of the controller that ends at every start, as a bus process whose root-port
+%% operation fails would, restarts the group no sooner than the controller's hold: the
+%% supervisor's stop of the controller waits the hold out, so the group's starts are a
+%% hold apart and never exhaust its intensity.
+a_sibling_failing_at_every_start_restarts_the_group_once_per_hold_test() ->
+    flush(),
+    Sup = held(#{stand_in => self()}, [#{id => sibling, start => {?MODULE, failing_sibling, []}}]),
+    Starts = [started() || _ <- lists:seq(1, 4)],
+    ?assert(apart(Starts)),
+    ?assert(is_process_alive(Sup)),
+    ended(Sup).
+
+failing_sibling() ->
+    {ok, spawn_link(fun() -> timer:sleep(10), exit(failed) end)}.
+
+%% Whether each of the times Ats is at least a hold after the one before it.
+apart(Ats) ->
+    lists:all(fun({A, B}) -> B - A >= ?HELD_MS end, lists:zip(lists:droplast(Ats), tl(Ats))).
+
+%% A pci facet that answers the first Unavailable opens {error, unavailable} and every
+%% request after them ok, telling the player each open and when it came.
+unavailable_facet(Player, Unavailable) ->
+    receive
+        {'$gen_call', From, Request = {Operation, Place}} ->
+            [Player ! {opened, Place, erlang:monotonic_time(millisecond)} || Operation =:= open],
+            Answer = case Request of
+                         {open, _} when Unavailable > 0 -> {error, unavailable};
+                         _ -> ok
+                     end,
+            gen_server:reply(From, Answer),
+            unavailable_facet(Player, Unavailable - length([open || Operation =:= open]))
+    end.
+
+%% A supervisor, unlinked from the test even when its start fails, of one controller over the device record Spec,
+%% with erx_usb_bus_sup's flags and that group's child specification of its controller,
+%% followed by Siblings.
+held(Spec) -> held(Spec, []).
+
+held(Spec, Siblings) ->
+    Trapped = process_flag(trap_exit, true),
+    Started = supervisor:start_link(?MODULE, {held, Spec, Siblings}),
+    [unlink(Sup) || {ok, Sup} <- [Started]],
+    receive {'EXIT', _, _} -> ok after 0 -> ok end,
+    process_flag(trap_exit, Trapped),
+    {ok, Sup} = Started,
+    Sup.
+
+init({held, Spec, Siblings}) ->
+    {ok, {Flags, [Controller = #{id := controller} | _]}} =
+        erx_usb_bus_sup:init({group, self(), {erx_xhci, start_link, [Spec]}}),
+    {ok, {Flags, [Controller | Siblings]}}.
+
+%% The start's calls of a controller that is no PCIe function, answered until it runs;
+%% when its first call came.
+started() ->
+    {elements, bios_owned} = play(0),
+    At = erlang:monotonic_time(millisecond),
+    {elements, revision} = play(2),
+    [{read, Register} = play(Word) || {Register, Word} <- ?CAPABILITIES],
+    {negotiate, 0} = play({ok, 0}),
+    At.
+
+ended(Sup) ->
+    Monitor = monitor(process, Sup),
+    exit(Sup, shutdown),
+    receive {'DOWN', Monitor, process, Sup, _} -> ok after 5000 -> error(not_ended) end.
 
 %% A controller started over a device the test plays, unlinked so that its failure does
 %% not end the test, after what an earlier case's controller left in the mailbox.

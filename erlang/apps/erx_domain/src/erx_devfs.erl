@@ -134,7 +134,7 @@ open(Node, Flags, Fs) ->
 
 snapshot(root, Devices, _Fs) ->
     {ok, listing([{erx_devfs_core:name(Device), {device, Index}}
-                  || #{index := Index} = Device <- erx_devfs_core:shown(Devices)])};
+                  || #{index := Index} = Device <- Devices])};
 snapshot({device, Index}, Devices, #{rights := Rights}) ->
     case device(Index, Devices) of
         {ok, _Device} -> {ok, listing(files(Rights, Index))};
@@ -240,7 +240,7 @@ catalogue(#{catalogue := Catalogue}) ->
     end.
 
 device(Index, Devices) ->
-    case [Device || #{index := At} = Device <- erx_devfs_core:shown(Devices), At =:= Index] of
+    case [Device || #{index := At} = Device <- Devices, At =:= Index] of
         [Device] -> {ok, Device};
         _None -> error
     end.

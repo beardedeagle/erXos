@@ -985,7 +985,7 @@ class DomPlannerTest < Minitest::Test
                 %w[network_ctl 2 driver_control],
                 %w[packages 4 files], %w[pci none pci], %w[pci_bus none pci_bus], %w[pcie 3 pcie],
                 %w[start none svc], %w[storage_ctl 4 driver_control],
-                %w[system 4 files], %w[usb_input 5 input], %w[web 6 web]]
+                %w[system 4 files], %w[usb_ctl 5 driver_control], %w[usb_input 5 input], %w[web 6 web]]
     assert_equal services.each_with_index.map { |(name, server, kind), index|
                    "service #{index} name=#{name} server=#{server} interface=#{interface.call(kind)}"
                  },

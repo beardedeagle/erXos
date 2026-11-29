@@ -10,7 +10,8 @@ it, and what the facet's answer reads as at the file. erx_devfs reads the
 catalogue and the manifest's services and hands them in, so every decision
 is tested with made-up catalogues.
 
-* **Devices.** The tree shows the catalogue's block devices.
+* **Devices.** The tree shows every device of the catalogue, whatever its
+  role or holder: each has its `status`, and in the control tree its `ctl`.
 * **Names.** A device's directory is its catalogue index and its kind's
   compatible string, `12-virtio,mmio`, the compatible string encoded as
   `/proc` encodes text (erx_schema:segment_text/1); a device without one is
@@ -35,15 +36,10 @@ is tested with made-up catalogues.
 
 -include("generated/erx_abi.hrl").
 
--export([shown/1, name/1, find/2, status/1, command/1, facet/2, answer/1]).
+-export([name/1, find/2, status/1, command/1, facet/2, answer/1]).
 
 %% The longest write ctl reads (design-system.md, The /dev tree).
 -define(MAX_CTL, 16).
-
--doc "The devices the tree shows, in the catalogue's order.".
--spec shown([erx_domain_lib:device()]) -> [erx_domain_lib:device()].
-shown(Devices) ->
-    [Device || #{role := block} = Device <- Devices].
 
 -doc "The directory name of Device.".
 -spec name(erx_domain_lib:device()) -> binary().
@@ -52,10 +48,10 @@ name(#{index := Index, compatible := none}) ->
 name(#{index := Index, compatible := Compatible}) ->
     <<(integer_to_binary(Index))/binary, $-, (erx_schema:segment_text(Compatible))/binary>>.
 
--doc "The shown device that Name, a walk's untrusted name, names, or error.".
+-doc "The device of Devices that Name, a walk's untrusted name, names, or error.".
 -spec find(binary(), [erx_domain_lib:device()]) -> {ok, erx_domain_lib:device()} | error.
 find(Name, Devices) when is_binary(Name) ->
-    case [Device || Device <- shown(Devices), name(Device) =:= Name] of
+    case [Device || Device <- Devices, name(Device) =:= Name] of
         [Device] -> {ok, Device};
         _None -> error
     end.

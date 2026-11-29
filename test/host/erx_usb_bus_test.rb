@@ -41,6 +41,7 @@ class ErxUsbBusTest < Minitest::Test
   HOLD = 'erlang/apps/erx/src/erx_driver_hold.erl'
   CORE = 'erlang/apps/erx_usb/src/erx_usb_bus_core.erl'
   BUS_SUP = 'erlang/apps/erx_usb/src/erx_usb_bus_sup.erl'
+  TOP = 'erlang/apps/erx_usb/src/erx_usb.erl'
   BOT = 'erlang/apps/erx_usb/src/erx_usb_bot.erl'
   BOT_CORE = 'erlang/apps/erx_usb/src/erx_usb_bot_core.erl'
   PIPE = 'erlang/apps/erx_usb/src/erx_usb_pipe.erl'
@@ -87,6 +88,11 @@ class ErxUsbBusTest < Minitest::Test
              anchor: 'start_failure({error, Reason}) -> Reason;',
              replacement: 'start_failure({error, _Reason}) -> crashed;',
              catching_case: 'an_unusable_start_is_final_test'),
+    Seed.new(fault: "the bus group's child id kept apart from its unit's name, so usb_ctl's units name no group",
+         module_path: TOP,
+         anchor: 'supervisor:start_child(?MODULE, #{id => ?UNIT,',
+         replacement: 'supervisor:start_child(?MODULE, #{id => {controller, 0},',
+         catching_case: 'usb_ctl_acts_on_the_bus_group_test'),
     Seed.new(fault: "a bus group's intensity a count of restarts, not derived from the controller's hold",
              module_path: BUS_SUP,
              anchor: 'intensity => erx_driver_hold:starts_within(Period, ?ERX_USB_CONTROLLER_HOLD_MS),',
