@@ -146,19 +146,57 @@ reset_pipe_asks_for_the_queue_state_test() ->
     ?assertMatch({_, [{bus, {pipe_reset, ?NEW_REF, 0, ?BULK_ADDRESS, {error, gone}}}]},
                  erx_xhci_core:step({bus, {reset_pipe, ?NEW_REF, 0, ?BULK_ADDRESS}}, 0, S0)).
 
-%% A request that halts EP0 is answered only once EP0 is reset; a request posted
-%% meanwhile is refused `resetting`, and one waiting behind the halted one is answered
-%% the same when the reset begins.
+%% A request that halts EP0 is answered only once EP0 is reset. The requests waiting on
+%% EP0 keep their place through its reset, one waiting when it begins and one posted
+%% while it runs, and the first of them is posted when EP0 opens again; a detach answers
+%% those still waiting, and the halted request, gone. A step of EP0's reset that fails
+%% fails the controller, so EP0 is never left halted.
 ep0_is_reset_before_its_halted_request_is_answered_test() ->
     {S0, _} = addressed(lists:last(devices())),
     {S1, [{transfer, ?DEV_EP0, T1, _}]} = step({post, first, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S0),
     {S2, []} = step({post, second, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S1),
-    {S3, [{reply, second, {error, resetting}}, {command, T2, {reset_endpoint, ?DEV, 1}}]} =
-        step({complete, T1, ?STALL, <<>>}, S2),
-    {S4, [{reply, third, {error, resetting}}]} = step({post, third, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S3),
+    {S3, [{command, T2, {reset_endpoint, ?DEV, 1}}]} = step({complete, T1, ?STALL, <<>>}, S2),
+    {S4, []} = step({post, third, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S3),
     {S5, [{command, T3, {set_tr_dequeue, ?DEV, 1}}]} = step({complete, T2, ?SUCCESS, none}, S4),
-    {S6, [{reply, first, {error, stall}}]} = step({complete, T3, ?SUCCESS, none}, S5),
-    ?assertMatch({_, [{transfer, ?DEV_EP0, _, _}]}, step({post, fourth, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S6)).
+    {S6, [{transfer, ?DEV_EP0, T4, _}, {reply, first, {error, stall}}]} = step({complete, T3, ?SUCCESS, none}, S5),
+    ?assertMatch({_, [{transfer, ?DEV_EP0, _, _}, {reply, second, {ok, <<1, 0>>}}]},
+                 step({complete, T4, ?SUCCESS, <<1, 0>>}, S6)),
+    {_, Detached} = step({bus, {detach, ?DEV_REF}}, S4),
+    ?assertEqual([{reply, second, {error, gone}}, {reply, third, {error, gone}}, {reply, first, {error, gone}}],
+                 [Reply || Reply = {reply, _, _} <- Detached]),
+    ?assertMatch({_, [{fail, {ep0_reset_failed, ?DEV_EP0, trb_error}}]}, step({complete, T2, ?TRB_ERROR, none}, S4)),
+    ?assertMatch({_, [{fail, {ep0_reset_failed, ?DEV_EP0, trb_error}}]}, step({complete, T3, ?TRB_ERROR, none}, S5)).
+
+%% A bulk pipe's reset whose CLEAR_FEATURE(ENDPOINT_HALT) waits on EP0 behind another
+%% function's request keeps its place when that request stalls, and the bulk reset
+%% succeeds once EP0's own reset is done.
+a_stall_on_ep0_fails_no_request_waiting_behind_it_test() ->
+    {S0, _} = addressed(lists:last(devices())),
+    {S1, [{transfer, ?DEV_EP0, T1, _}]} = step({post, other, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S0),
+    {S2, [{command, T2, {reset_endpoint, ?DEV, 5}}]} = step({reset_pipe, me, ?BULK, halted}, S1),
+    {S3, []} = step({complete, T2, ?SUCCESS, none}, S2),
+    {S4, [{command, T3, {reset_endpoint, ?DEV, 1}}]} = step({complete, T1, ?STALL, <<>>}, S3),
+    {S5, [{command, T4, {set_tr_dequeue, ?DEV, 1}}]} = step({complete, T3, ?SUCCESS, none}, S4),
+    {S6, [{transfer, ?DEV_EP0, T5, {control, <<16#02, 1, 0:16, ?BULK_ADDRESS:16/little, 0:16>>, none}},
+          {reply, other, {error, stall}}]} = step({complete, T4, ?SUCCESS, none}, S5),
+    {S7, [{command, T6, {set_tr_dequeue, ?DEV, 5}}]} = step({complete, T5, ?SUCCESS, <<>>}, S6),
+    ?assertMatch({_, [{reply, me, ok}]}, step({complete, T6, ?SUCCESS, none}, S7)).
+
+%% A translator's clear for a device's EP0 reset, posted while the hub's EP0 is in its
+%% own reset after a stall, waits for the hub's EP0 to open and is then posted, and the
+%% device's reset goes on.
+a_clear_waits_for_its_hubs_ep0_test() ->
+    {S0, _} = addressed(hd(devices())),
+    {S1, [{transfer, ?DEV_EP0, D1, _}]} = step({post, dev, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S0),
+    {S2, [{transfer, ?HUB_EP0, H1, _}]} = step({post, hub, ?HUB_EP0, {control, ?GET_STATUS, {in, 2}}}, S1),
+    {S3, [{command, C1, {reset_endpoint, ?HUB, 1}}]} = step({complete, H1, ?STALL, <<>>}, S2),
+    {S4, []} = step({complete, D1, ?STALL, <<>>}, S3),
+    {S5, [{command, C2, {reset_endpoint, ?DEV, 1}}]} = step({complete, C1, ?SUCCESS, none}, S4),
+    {S6, [{command, C3, {set_tr_dequeue, ?HUB, 1}}]} = step({complete, C2, ?SUCCESS, none}, S5),
+    {S7, [{transfer, ?HUB_EP0, T1, {control, <<16#23, 8, _/binary>>, none}}, {reply, hub, {error, stall}}]} =
+        step({complete, C3, ?SUCCESS, none}, S6),
+    {S8, [{command, C4, {set_tr_dequeue, ?DEV, 1}}]} = step({complete, T1, ?SUCCESS, <<>>}, S7),
+    ?assertMatch({_, [{reply, dev, {error, stall}}]}, step({complete, C4, ?SUCCESS, none}, S8)).
 
 %% EP0 carries one request at a time: the second waits for the first's completion.
 ep0_carries_one_request_at_a_time_test() ->
@@ -195,7 +233,9 @@ requests_are_answered_in_their_modules_messages_test() ->
                  erx_xhci_core:step({bus, {control, ?NEW_REF, t, ?GET_STATUS, {in, 2}}}, 0, S0)).
 
 %% Bus commands run one at a time, each answered as the request it came in; a refused
-%% transfer is answered with the NIF's reason. Address Device is posted with the NIF's
+%% transfer is answered `full` when its queue has no free buffer, and any other refusal
+%% fails the controller, since the core's pipe states and the NIF's queue states then
+%% disagree. Address Device is posted with the NIF's
 %% parameters for the slot the reference is bound to: the route string four bits a tier,
 %% the first lowest (xHCI 6.2.2, p. 444); the port speed ID; EP0's packet size of the
 %% speed (4.3, p. 85).
@@ -211,6 +251,8 @@ bus_commands_run_one_at_a_time_test() ->
     {S4, [{reply, addressing, {ok, 9}}]} = step({complete, T2, ?SUCCESS, 9}, S3),
     {S5, [{transfer, ?DEV_EP0, T3, _}]} = step({post, me, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S4),
     ?assertMatch({_, [{reply, me, {error, full}}]}, step({refused, T3, full}, S5)),
+    ?assertMatch({_, [{fail, {transfer_refused, ?DEV_EP0, halted}}]}, step({refused, T3, halted}, S5)),
+    ?assertMatch({_, [{fail, {transfer_refused, ?DEV_EP0, broken}}]}, step({refused, T3, broken}, S5)),
     {S6, [{command, T4, {evaluate_context, ?DEV, #{ep0_packet := 64}}}]} =
         step({bus, {evaluate_context, ?DEV_REF, ep0_packet, #{ep0_packet => 64}}}, S4),
     ?assertMatch({_, [{reply, ep0_packet, ok}]}, step({complete, T4, ?SUCCESS, none}, S6)),
@@ -399,10 +441,10 @@ the_configuration_is_explored_to_a_fixed_point_test_() ->
 
 %% Aborting a control request
 
-%% A control request not answered in 5 s is aborted: EP0 resets, so requests meanwhile
-%% answer resetting; Stop Endpoint, then Set TR Dequeue Pointer past it; its own stopped
-%% completion is dropped; and only at the last step's success is it answered timeout and
-%% the next request posted. A stop that finds EP0 halted takes the halted row, behind a
+%% A control request not answered in 5 s is aborted: EP0 resets, and requests meanwhile
+%% wait; Stop Endpoint, then Set TR Dequeue Pointer past it; its own stopped completion
+%% is dropped; and only at the last step's success is it answered timeout and the next
+%% request posted. A stop that finds EP0 halted takes the halted row, behind a
 %% translator its clear included; a step that fails fails the controller.
 an_unanswered_control_request_is_aborted_test() ->
     [Full, _Low, High] = devices(),
@@ -412,12 +454,12 @@ an_unanswered_control_request_is_aborted_test() ->
     ?assertEqual(?CONTROL_DEADLINE, erx_xhci_core:next_deadline(S2)),
     ?assertMatch({_, []}, erx_xhci_core:step(expired, ?CONTROL_DEADLINE - 1, S2)),
     {S3, [{command, T2, {stop_endpoint, ?DEV, 1}}]} = erx_xhci_core:step(expired, ?CONTROL_DEADLINE, S2),
-    {S4, [{reply, c, {error, resetting}}]} = step({post, c, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S3),
+    {S4, []} = step({post, c, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S3),
     {S5, [{command, T3, {set_tr_dequeue, ?DEV, 1}}]} = step({complete, T2, ?SUCCESS, none}, S4),
     {S6, []} = step({complete, T1, ?STOPPED, <<>>}, S5),
-    {S7, [{reply, a, {error, timeout}}]} = step({complete, T3, ?SUCCESS, none}, S6),
-    ?assertMatch({_, [{transfer, ?DEV_EP0, _, _}]}, step({post, d, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S7)),
-    ?assertMatch({_, [{fail, {abort_failed, ?DEV_EP0, trb_error}}]}, step({complete, T3, ?TRB_ERROR, none}, S6)),
+    {S7, [{transfer, ?DEV_EP0, _, _}, {reply, a, {error, timeout}}]} = step({complete, T3, ?SUCCESS, none}, S6),
+    ?assertMatch({_, []}, step({post, d, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, S7)),
+    ?assertMatch({_, [{fail, {ep0_reset_failed, ?DEV_EP0, trb_error}}]}, step({complete, T3, ?TRB_ERROR, none}, S6)),
     %% Behind a translator, a stop that finds EP0 halted: Reset Endpoint, the clear, Set
     %% TR Dequeue Pointer.
     {F0, _} = addressed(Full),
@@ -431,7 +473,7 @@ an_unanswered_control_request_is_aborted_test() ->
     %% controller.
     {F10, [{command, F11, {reset_endpoint, ?HUB, 1}}]} = step({complete, F7, ?STALL, <<>>}, F6),
     {F12, [{command, F13, {set_tr_dequeue, ?HUB, 1}}]} = step({complete, F11, ?SUCCESS, none}, F10),
-    ?assertMatch({_, [{fail, {abort_failed, ?DEV_EP0, stall}}]}, step({complete, F13, ?SUCCESS, none}, F12)).
+    ?assertMatch({_, [{fail, {ep0_reset_failed, ?DEV_EP0, stall}}]}, step({complete, F13, ?SUCCESS, none}, F12)).
 
 %% The start's answer to the bus process waits for both the bus's attach and the
 %% controller's start, whichever comes last, and a root port's event before then is
@@ -581,13 +623,15 @@ trace(M, Seen, Events) ->
         #{M := {Parent, Event}} -> trace(Parent, Seen, [Event | Events])
     end.
 
-%% The state Event leads to from M; or `ended`, when an abort's request to a hub whose
-%% EP0 is halted or in its own reset fails and so fails the controller, as the design
-%% has it, whose restart is the rest of that world.
+%% The state Event leads to from M; or `ended`, when a step of EP0's reset fails with
+%% an answer the model gave it, which fails the controller, as the design has it, whose
+%% restart is the rest of that world. A step refused by the core itself, `halted`,
+%% `resetting` or `gone`, is a fault: a request to an EP0 in its own reset waits.
 follow(Event, M) ->
     try {ok, apply_event(Event, M)}
     catch
-        throw:{failed, {abort_failed, _Pipe, Reason}} when Reason =:= halted; Reason =:= resetting -> ended;
+        throw:{failed, {ep0_reset_failed, _Pipe, Reason}}
+          when Reason =/= halted, Reason =/= resetting, Reason =/= gone -> ended;
         throw:Why -> {error, {Event, Why}}
     end.
 
@@ -880,7 +924,9 @@ endpoint_dci(EpAddress) -> 2 * (EpAddress band 16#f) + (EpAddress bsr 7).
 %% A reset answered ok left the queue open; a bulk pipe's reset reset both toggles; and
 %% one that met a halt cleared the translator's buffer for an endpoint behind one. An
 %% aborted request is answered timeout only with its EP0 open again, the translator's
-%% buffer cleared when the abort met a halt.
+%% buffer cleared when the abort met a halt. EP0 never refuses a post as halted or
+%% resetting: its requests wait through its own reset, and a failed one fails the
+%% controller.
 answered({reset, Pipe}, ok, M = #{done := Done}) ->
     Needed = [host_toggle || Pipe =:= ?BULK] ++ [device_toggle || Pipe =:= ?BULK] ++ tt_needed(Pipe, M),
     settled(Pipe, Needed, maps:get(Pipe, Done), M#{done := maps:remove(Pipe, Done)});
@@ -889,6 +935,8 @@ answered({reset, Pipe}, _Failed, M = #{done := Done}) ->
 answered({post, Pipe}, {error, timeout}, M = #{aborts := Aborts}) ->
     #{Pipe := Facts} = Aborts,
     settled(Pipe, tt_needed(Pipe, Facts, M), Facts, M);
+answered({post, Pipe = {_Slot, 1}}, {error, Refused}, _M) when Refused =:= halted; Refused =:= resetting ->
+    throw({ep0_refused_a_post, Pipe, Refused});
 answered({post, _Pipe}, _Answer, M) ->
     M.
 

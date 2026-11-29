@@ -196,13 +196,15 @@ a slot not enabled error, which an enabled slot cannot get (4.6.9, p.
 `halted`, which answers them `{error, halted}`; `{resetting, Reset}`,
 which answers them `{error, resetting}`; `{draining, Activity}`, which
 answers them `{error, gone}` until its slot is freed. set_pipe/3 is the one
-writer of a pipe's state, so a pipe that leaves `open` answers its waiting
-requests as it would a post, and one that returns to it posts the next. A
-control pipe, EP0, carries one request at a time, so its posts wait in
-order. A transfer that completes with a code that halts the endpoint
-(every code but success, short packet and the stop codes) halts its pipe;
-EP0 is never left halted: the core resets it as `reset_pipe` would before
-it answers the request that halted it.
+writer of a pipe's state, so a pipe that stops taking posts answers its
+waiting requests as it would a post, and one that returns to `open` posts
+the next. A control pipe, EP0, carries one request at a time, so its posts
+wait in order, and they keep waiting through EP0's own reset, which no
+request on EP0 is answered for. A transfer that completes with a code that
+halts the endpoint (every code but success, short packet and the stop
+codes) halts its pipe; EP0 is never halted: the core resets it as
+`reset_pipe` would before it answers the request that halted it, and a
+reset of EP0 that fails fails the controller.
 
 **reset_pipe** first asks the NIF for the queue's state, `idle`, `busy`,
 `stopped` or `halted`, and chooses its steps from the answer by plan/3,
@@ -515,9 +517,10 @@ event({complete, Tag, Code, Extra}, _Now, {S = #{inflight := Inflight}, A}) ->
 event({refused, Tag, Reason}, _Now, Acc = {#{command := {Tag, _, Command, _}}, _}) ->
     emit({fail, {refused, Command, Reason}}, Acc);
 event({refused, Tag, Reason}, _Now, {S = #{inflight := Inflight}, A}) ->
-    case maps:take(Tag, Inflight) of
-        {{Pipe, Requester, _At}, Rest} -> answer(Requester, {error, Reason}, post_waiting(Pipe, {S#{inflight := Rest}, A}));
-        error -> emit({fail, {unknown_tag, Tag}}, {S, A})
+    case {maps:take(Tag, Inflight), Reason} of
+        {{{Pipe, Requester, _At}, Rest}, full} -> answer(Requester, {error, full}, post_waiting(Pipe, {S#{inflight := Rest}, A}));
+        {{{Pipe, _Requester, _At}, _Rest}, _Disagreeing} -> emit({fail, {transfer_refused, Pipe, Reason}}, {S, A});
+        {error, _} -> emit({fail, {unknown_tag, Tag}}, {S, A})
     end;
 event({start, Bound}, _Now, {S = #{phase := stopped}, A}) ->
     emit({read, [hcsparams1, hcsparams2, hccparams1, pagesize | protocol_registers(Bound)]},
@@ -1133,18 +1136,27 @@ then({answer_address, Requester, Failed, Tt}, Acc) ->
 %% Transfers
 
 %% Posts Transfer on Pipe for Requester, or answers it as the pipe's state
-%% answers posts. A control pipe's posts wait their turn.
+%% answers posts. EP0's posts wait their turn, through its own reset too.
 post(Pipe, Requester, Transfer, Acc = {S = #{pipes := Pipes}, A}) ->
     case Pipes of
-        #{Pipe := Record = #{state := open, endpoint := #{type := control}, waiting := Waiting}} ->
-            post_waiting(Pipe, {S#{pipes := Pipes#{Pipe := Record#{waiting := Waiting ++ [{Requester, Transfer}]}}}, A});
-        #{Pipe := #{state := open}} ->
-            send(Pipe, Requester, Transfer, Acc);
-        #{Pipe := #{state := PipeState}} ->
-            answer(Requester, {error, refusal(PipeState)}, Acc);
+        #{Pipe := Record = #{state := PipeState, waiting := Waiting}} ->
+            case {queues(Record), PipeState} of
+                {true, _} ->
+                    post_waiting(Pipe, {S#{pipes := Pipes#{Pipe := Record#{waiting := Waiting ++ [{Requester, Transfer}]}}}, A});
+                {false, open} ->
+                    send(Pipe, Requester, Transfer, Acc);
+                {false, _Refusing} ->
+                    answer(Requester, {error, refusal(PipeState)}, Acc)
+            end;
         #{} ->
             answer(Requester, {error, gone}, Acc)
     end.
+
+%% Whether a pipe keeps the posts that come to it waiting in order: EP0,
+%% while it is open or in its own reset (design-usb.md, "EP0").
+queues(#{endpoint := #{type := control}, state := open}) -> true;
+queues(#{endpoint := #{type := control}, state := {resetting, _}}) -> true;
+queues(#{}) -> false.
 
 %% Posts the first request waiting on an open control pipe with none in flight.
 post_waiting(Pipe, Acc = {S = #{pipes := Pipes, inflight := Inflight}, A}) ->
@@ -1218,17 +1230,23 @@ abort(Tag, {S = #{inflight := Inflight, pipes := Pipes}, A}) ->
 
 %% Pipe states
 
-%% The one writer of a pipe's state: a pipe that leaves open answers what
-%% waits on it as its new state answers posts, and one that opens posts the
-%% next.
+%% The one writer of a pipe's state: a pipe that no longer keeps its posts
+%% waiting answers what waits on it as its new state answers posts, and one
+%% that opens posts the next.
 set_pipe(Pipe, open, {S = #{pipes := Pipes}, A}) ->
     #{Pipe := Record} = Pipes,
     post_waiting(Pipe, {S#{pipes := Pipes#{Pipe := Record#{state := open}}}, A});
 set_pipe(Pipe, PipeState, {S = #{pipes := Pipes}, A}) ->
     #{Pipe := Record = #{waiting := Waiting}} = Pipes,
-    Left = {S#{pipes := Pipes#{Pipe := Record#{state := PipeState, waiting := []}}}, A},
-    lists:foldl(fun({Requester, _Transfer}, Acc) -> answer(Requester, {error, refusal(PipeState)}, Acc) end,
-                Left, Waiting).
+    Set = Record#{state := PipeState},
+    case queues(Set) of
+        true ->
+            {S#{pipes := Pipes#{Pipe := Set}}, A};
+        false ->
+            Left = {S#{pipes := Pipes#{Pipe := Set#{waiting := []}}}, A},
+            lists:foldl(fun({Requester, _Transfer}, Acc) -> answer(Requester, {error, refusal(PipeState)}, Acc) end,
+                        Left, Waiting)
+    end.
 
 refusal(halted) -> halted;
 refusal({resetting, _}) -> resetting;
@@ -1333,21 +1351,18 @@ step_answered(Pipe, Answer, Acc = {#{pipes := Pipes}, _}) ->
             Acc
     end.
 
-%% Ends a reset: success opens the pipe, failure halts it. A reset begun by
-%% a halt answers the request that halted with that request's own result; an
-%% abort's success answers the aborted request `timeout`, and its failure
-%% fails the controller.
+%% Ends a reset: success opens the pipe, and failure halts it, but EP0's
+%% fails the controller, so EP0 is never halted. A reset begun by a halt
+%% answers the request that halted with that request's own result, and an
+%% abort's answers the aborted request `timeout`.
 finish(Pipe, Outcome, Acc = {#{pipes := Pipes}, _}) ->
-    #{Pipe := #{state := {resetting, #{requester := Requester}}}} = Pipes,
-    Settled = case Outcome of
-                  ok -> open;
-                  {error, _} -> halted
-              end,
-    case {Requester, Outcome} of
-        {{abort, _Aborted}, {error, Reason}} -> emit({fail, {abort_failed, Pipe, Reason}}, Acc);
-        {{abort, Aborted}, ok} -> answer(Aborted, {error, timeout}, set_pipe(Pipe, open, Acc));
-        {{halt, Halted, Result}, _} -> answer(Halted, Result, set_pipe(Pipe, Settled, Acc));
-        {_, _} -> answer(Requester, Outcome, set_pipe(Pipe, Settled, Acc))
+    #{Pipe := #{state := {resetting, #{requester := Requester}}, endpoint := Endpoint}} = Pipes,
+    case {control(Endpoint), Requester, Outcome} of
+        {true, _, {error, Reason}} -> emit({fail, {ep0_reset_failed, Pipe, Reason}}, Acc);
+        {false, _, {error, _}} -> answer(Requester, Outcome, set_pipe(Pipe, halted, Acc));
+        {_, {abort, Aborted}, ok} -> answer(Aborted, {error, timeout}, set_pipe(Pipe, open, Acc));
+        {_, {halt, Halted, Result}, ok} -> answer(Halted, Result, set_pipe(Pipe, open, Acc));
+        {_, _, ok} -> answer(Requester, ok, set_pipe(Pipe, open, Acc))
     end.
 
 %% CLEAR_TT_BUFFER to the translator's hub, for the endpoint by its number,

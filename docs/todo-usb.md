@@ -102,31 +102,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   function ends with the unusable shape, the core counts it, restarts it three times and gives up the
   whole device, a composite device's other functions with it. Say in the BOT section which of its stops end
   unusable (`max_lun`, `not direct access`, `block length`) and end the function so when it is built.
-* [Medium] USB, the controller core's EP0 rules (`erx_xhci_core`, [design-usb.md](design-usb.md#the-controller-process)):
-  three choices the design does not name. EP0's control requests wait in order in the core, one posted at a time, and
-  a pipe that leaves `open` answers what waits on it as a post (`set_pipe/3`), so one function's STALL on a composite
-  device answers another's queued request, a pipe reset's CLEAR_FEATURE included, `{error, resetting}`, and that
-  reset fails; keeping the queue across EP0's own reset would avoid it. When EP0's reset after a halt fails, the halted
-  request is answered with its own result and EP0 stays `halted`, against "never a reason the pipe stays unusable"; the
-  abort's rule (fail the controller) may fit better. A NIF refusal of a transfer reaches the caller raw as
-  `{error, full}`, an answer `erx_usb_pipe` does not list. Decide each in the design and pin it in the cases.
 * [Medium] USB, the controller core's exploration (`test/erlang/erx_xhci_core_tests.erl`): at most one caller's post
   per pipe, so a second bulk transfer left on a halted ring is never explored; the `stopped` answers of a restarted
   ring always precede the command's completion, an order the design does not fix; answer contents are not checked
-  against what the model delivered; no invariant catches EP0 left halted after a stall (only the trace case does);
-  and bus commands never share the command queue with resets.
-* [Medium] USB, a queue's state for `reset_pipe` (`erx_xhci_core`, the device NIF;
-  [design-usb.md](design-usb.md#the-controller-process)): the core plans a reset from the queue's state as the
-  NIF reports it, asking with the action `{queue_state, Pipe}` and taking the answer `{queue_state, Pipe, Report}`
-  (`idle`, `busy`, `stopped` or `halted`), but the NIF's interface names no call that reports a queue's state. Add
-  one to the device NIF, or derive the state in the core from what it posted and what completed, and say which in
-  the design.
-* [Medium] USB, a request to a hub's EP0 that is in its own reset (`erx_xhci_core`,
-  [design-usb.md](design-usb.md#the-controller-process)): an internal request is posted as any other and
-  answered `{error, resetting}` or `{error, halted}` at once, so an abort's CLEAR_TT_BUFFER behind a hub whose EP0 is
-  being reset after a stall fails the controller, and a failed address is answered `{error, {tt_clear, resetting}}`,
-  which detaches the hub. Waiting for the hub's EP0 to open, within the request's deadline, would avoid both; decide
-  it with the EP0 rules above.
+  against what the model delivered; and bus commands never share the command queue with resets.
 * [Medium] USB, the controller core's exploration of slot reuse (`erx_xhci_core`, `test/erlang/erx_xhci_core_tests.erl`):
   the pipe world explores one device and the address world one failed address, neither enabling a freed slot
   again nor detaching the hub, so the interleavings where a slot's old answers meet its next device are covered
@@ -341,10 +320,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the same way. The paths must show each controller's state, each port's connect and link state, and each
   device's enumeration result and units, so `cat /proc/usb/...` tells those cases apart.
 * [Medium] USB, `docs/design-usb.md` ([The TRB ring form](design-usb.md#the-trb-ring-form)): the design names
-  no Erlang call for a queue's state, which `reset_pipe` and `erx_xhci_core` need, nor `complete/2`'s second
-  argument or `negotiate/2`'s wanted value and answer for the TRB form. `erx_xhci` assumes
-  `erx_device:queue_state(Dev, {Slot, Dci})` answering `idle`, `busy`, `stopped` or `halted`,
-  `complete(Dev, events)` and `negotiate(Dev, 0)` answering `{ok, _}`, all in its section "The device NIF's TRB
+  neither `complete/2`'s second argument nor `negotiate/2`'s wanted value and answer for the TRB form. `erx_xhci`
+  assumes `complete(Dev, events)` and `negotiate(Dev, 0)` answering `{ok, _}`, all in its section "The device NIF's TRB
   ring form"; state the NIF's shapes in the design and make that section match. Neither design document states
   that a register array's `{Name, Index}` counts from 0, which `erx_xhci`'s register mapping assumes.
 * [Low] USB, `test/erlang/erx_xhci_tests.erl`: a case that runs past 1 s after its controller's install meets the

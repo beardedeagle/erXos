@@ -11,7 +11,9 @@ require_relative '../fixtures/erlang_build'
 # own so these runs have their own deadline. Each case passes unseeded when run alone, and
 # each seeded fault, applied to a copy of the module, must fail the case named for it:
 # Reset Endpoint issued on a stopped queue; a stopped EP0 dropped and added; the
-# translator's buffer left uncleared after a halt; a reset whose Stop Endpoint still waits
+# translator's buffer left uncleared after a halt; EP0's waiting requests answered at its own
+# reset; a failed reset of EP0 leaving it halted; a transfer's refusal other than full
+# answered to its caller; a reset whose Stop Endpoint still waits
 # keeping it when the endpoint halts, so the stop goes to a halted queue; a pipe that leaves
 # open dropping the requests waiting on it unanswered; Disable Slot posted while a queue
 # runs a transfer, or before the stops; a halt on a draining queue left running; a detach
@@ -65,9 +67,22 @@ class ErxXhciCoreSeedsTest < Minitest::Test
              anchor: 'false -> replan(Pipe, Reset, halted, Acc)',
              replacement: 'false -> replan(Pipe, Reset, busy, Acc)',
              catching_case: EXPLORED),
+    Seed.new(fault: "EP0's waiting requests answered resetting when its own reset begins",
+             anchor: 'queues(#{endpoint := #{type := control}, state := {resetting, _}}) -> true;',
+             replacement: 'queues(#{endpoint := #{type := control}, state := {resetting, _}}) -> false;',
+             catching_case: EXPLORED),
+    Seed.new(fault: 'a failed reset of EP0 leaving EP0 halted',
+             anchor: '{true, _, {error, Reason}} -> emit({fail, {ep0_reset_failed, Pipe, Reason}}, Acc);',
+             replacement: '{true, _, {error, _Reason}} -> set_pipe(Pipe, halted, Acc);',
+             catching_case: EXPLORED),
+    Seed.new(fault: "a transfer's refusal other than full answered to its caller",
+             anchor: '{{{Pipe, _Requester, _At}, _Rest}, _Disagreeing} -> emit({fail, {transfer_refused, Pipe, Reason}}, {S, A});',
+             replacement: '{{{Pipe, Requester, _At}, Rest}, _Disagreeing} -> ' \
+                          'answer(Requester, {error, Reason}, post_waiting(Pipe, {S#{inflight := Rest}, A}));',
+             catching_case: 'bus_commands_run_one_at_a_time_test'),
     Seed.new(fault: 'the requests waiting on a pipe that leaves open dropped',
-             anchor: 'Left, Waiting).',
-             replacement: 'Left, []).',
+             anchor: 'Left, Waiting)',
+             replacement: 'Left, [])',
              catching_case: 'ep0_is_reset_before_its_halted_request_is_answered_test'),
     Seed.new(fault: 'Disable Slot posted while a queue of the slot runs a posted transfer',
              anchor: 'activity(Pipe, open, Acc) -> running_if_posted(Pipe, Acc);',

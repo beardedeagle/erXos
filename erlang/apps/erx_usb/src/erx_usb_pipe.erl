@@ -14,8 +14,9 @@ control/3 sends one request on a device's EP0 and waits for its answer,
 end first. interrupt_in/3 posts one interrupt-IN transfer; its completion arrives as
 the message `{usb, Pipe, Tag, Result}`, Result `{ok, Bytes}` or `{error,
 Reason}`, so a function keeps its transfers posted and waits in its own
-receive. bulk_in/3 and bulk_out/3 post one bulk transfer the same way,
-each completion carrying what the controller reports moved: the bytes
+receive, its Result `{error, full}` when four are already posted on the
+pipe. bulk_in/3 and bulk_out/3 post one bulk transfer the same way, `full`
+when two are already posted, each completion carrying what the controller reports moved: the bytes
 read, or the count written. reset_pipe/1 brings both sides of a pipe back
 to the start of its data toggle, as one operation of the controller, and
 waits for its answer, `ok` or the error that ended it. post_control/3
