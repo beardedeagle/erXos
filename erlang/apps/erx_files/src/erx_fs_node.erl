@@ -37,15 +37,16 @@ functions of what it hands them.
                         bor ?ERX_P9_GETATTR_MASK_BLOCKS)).
 
 -doc """
-The attributes of the node whose qid is Qid, a directory, a file or a
-character device with permission bits Mode.
+The attributes of the node whose qid is Qid, a directory, a file, a
+character device or a symbolic link with permission bits Mode.
 """.
--spec attr(erx_fs:qid(), dir | file | char, 0..8#7777) -> {ok, erx_fs:attr()}.
+-spec attr(erx_fs:qid(), dir | file | char | link, 0..8#7777) -> {ok, erx_fs:attr()}.
 attr(Qid, Kind, Mode) ->
     {Type, Nlink} = case Kind of
                         dir -> {?ERX_P9_S_IFDIR, 2};
                         file -> {?ERX_P9_S_IFREG, 1};
-                        char -> {?ERX_P9_S_IFCHR, 1}
+                        char -> {?ERX_P9_S_IFCHR, 1};
+                        link -> {?ERX_P9_S_IFLNK, 1}
                     end,
     {ok, #{valid => ?GETATTR_VALID, qid => Qid, mode => Type bor Mode,
            uid => 0, gid => 0, nlink => Nlink, rdev => 0, size => 0,

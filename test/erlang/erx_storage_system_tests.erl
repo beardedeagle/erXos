@@ -2,7 +2,7 @@
 %% SPDX-License-Identifier: BSD-2-Clause
 
 %% EUnit cases of the `system` tree's backend, erx_storage_system, through erx_fs grants
-%% over a RAM window (erx_erofs_tests:window/1) on the partitions
+%% of erx_erofs_tree over a RAM window (erx_erofs_tests:window/1) on the partitions
 %% test/host/erx_storage_system_test.rb writes in ERX_SYSTEM_CASES, each opened with the
 %% record words written beside it.
 -module(erx_storage_system_tests).
@@ -45,7 +45,7 @@ open(Bytes, Records) ->
 
 %% An attached grant with Rights on Tree, fid 1 at its root.
 grant(Tree, Rights) ->
-    {ok, Grant, _} = erx_fs:start_link(erx_storage_system, Tree, Rights),
+    {ok, Grant, _} = erx_fs:start_link(erx_erofs_tree, Tree, Rights),
     unlink(Grant),
     {ok, _} = call(Grant, {attach, 1, ?NOFID, <<"user">>, ?TREE, 0}),
     Grant.
@@ -217,7 +217,7 @@ changed_partition_under_the_original_root_answers_eio_test() ->
 
 %% The service's mint over the mounted tree names itself the mint of `system`.
 the_mint_names_itself_system_s_mint_test() ->
-    {ok, Mint} = erx_fs_mint:start_link(system, erx_storage_system, fun() -> open("good") end),
+    {ok, Mint} = erx_fs_mint:start_link(system, erx_erofs_tree, fun() -> open("good") end),
     unlink(Mint),
     ?assertMatch(#{system := Mint}, persistent_term:get({erx, provides})),
     exit(Mint, kill).
@@ -229,7 +229,7 @@ the_mint_names_itself_system_s_mint_test() ->
 the_mint_starts_before_it_mounts_its_tree_test() ->
     Self = self(),
     Mount = fun() -> Self ! {mounting, self()}, receive go -> open("good") end end,
-    Starter = spawn(fun() -> Self ! {started, erx_fs_mint:start_link(system, erx_storage_system, Mount)},
+    Starter = spawn(fun() -> Self ! {started, erx_fs_mint:start_link(system, erx_erofs_tree, Mount)},
                              receive after infinity -> ok end end),
     Started = receive {started, Answer} -> Answer after 2000 -> no_answer end,
     ?assertMatch({ok, _}, Started),
@@ -267,7 +267,7 @@ minted_grants_of_no_tree_answer_eio_test() ->
 %% The system domain's grant of Tree with Rights, as the mint makes it: under the mint's
 %% grants supervisor, bound to the system domain, exported through export/3.
 minted(Tree, Rights) ->
-    {ok, Grants} = erx_fs_grants:start_link(erx_storage_system, Tree),
+    {ok, Grants} = erx_fs_grants:start_link(erx_erofs_tree, Tree),
     unlink(Grants),
     {ok, Grant, _Tree} = erx_fs_mint:grant(Grants, ?SYSTEM, ?SYSTEM, <<"system">>, #{rights => Rights}, ?MODULE),
     Grant.
