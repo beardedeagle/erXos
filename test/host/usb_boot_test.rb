@@ -133,8 +133,8 @@ class UsbBootTest < Minitest::Test
     assert_equal ['logged_served'], Erx::UsbBoot.host_passed(image: STICK.image(volume_bytes), console: ENDED + SERVED, checked: UNCHECKED)
   end
 
-  # A layout volume as Stick.write makes it, holding files, each path with its bytes.
-  def fat_volume(files, layout: STICK::FAT32)
+  # A volume as Stick.write makes it, holding files, each path with its bytes.
+  def fat_volume(files)
     tree = File.join(@directory, 'tree')
     files.each do |name, bytes|
       FileUtils.mkdir_p(File.dirname(File.join(tree, name)))
@@ -142,29 +142,26 @@ class UsbBootTest < Minitest::Test
     end
     volume = File.join(@directory, 'volume.img')
     runner = Erx::Runner.new(owner_root: @directory, log_dir: File.join(@directory, 'logs'))
-    runner.run([Erx::Fsimg.checked(root: ROOT, runner: runner), *STICK.format_arguments(volume, layout: layout), '-C', tree, '.'],
+    runner.run([Erx::Fsimg.checked(root: ROOT, runner: runner), *STICK.format_arguments(volume), '-C', tree, '.'],
                name: 'usb-test-volume', deadline: 60)
     File.binread(volume)
   end
 
-  # image with the clean bit of the layout volume's FAT copy cleared: the bit is in the
-  # last byte of FAT entry 1, whose FAT's size is the FAT32 BPB's 32-bit count.
-  def dirtied(image, copy:, layout: STICK::FAT32)
+  # image with the clean bit of the volume's FAT copy cleared: the bit is in the last byte
+  # of FAT entry 1, whose FAT's size is the FAT32 BPB's 32-bit count.
+  def dirtied(image, copy:)
     start = STICK::VOLUME_START * 512
     reserved, fat_sectors = image.unpack("@#{start + 14}v @#{start + 36}V")
-    width = layout.entry_bytes
-    entry = start + ((reserved + (copy * fat_sectors)) * 512) + width + width - 1
-    image.dup.tap { |bytes| bytes.setbyte(entry, bytes.getbyte(entry) & ~(layout.clean_bit >> (8 * (width - 1)))) }
+    entry = start + ((reserved + (copy * fat_sectors)) * 512) + 7
+    image.dup.tap { |bytes| bytes.setbyte(entry, bytes.getbyte(entry) & ~(STICK::CLEAN_BIT >> 24)) }
   end
 
-  # Seeded: the off boot's host stages over a FAT32 stick holding OFF_TREE, its MBR entry
-  # the FAT32 type: each passes only with its own evidence, the end logged as root's
-  # power-off with no crash frame, the durability facet's freeze logged, the clean bit,
-  # bit 27, in every FAT copy, fsimg's word and OFF_TREE exactly.
+  # Seeded: the off boot's host stages over the stick holding OFF_TREE: each passes only
+  # with its own evidence, the end logged as root's power-off with no crash frame, the
+  # durability facet's freeze logged, the clean bit, bit 27, in every FAT copy, fsimg's
+  # word and OFF_TREE exactly.
   def test_the_off_stages_need_the_end_the_freeze_and_a_clean_fat32_volume
-    layout = Erx::UsbBoot::OFF_STICK
-    image = STICK.image(fat_volume(Erx::UsbBoot::OFF_TREE, layout: layout), layout: layout)
-    assert_equal [0x0c, STICK::VOLUME_START, layout.sectors], image.byteslice(446 + 4, 12).unpack('Cx3V2')
+    image = STICK.image(fat_volume(Erx::UsbBoot::OFF_TREE))
     console = "1.0 notice domain 4 principal 1 system: durability froze\r\n2.0 critical powered off by root\r\nerx: end off\r\n"
     after = { verified: true, tree: Erx::UsbBoot::OFF_TREE }
     passed = ->(bytes, text, checked) { Erx::UsbBoot.off_host_passed(image: bytes, console: text, checked: checked) }
@@ -173,7 +170,7 @@ class UsbBootTest < Minitest::Test
                  passed.call(image, console.sub('powered off', 'rebooted'), after)
     assert_equal %w[off_ended off_clean off_verified off_extracted],
                  passed.call(image, console.sub('durability froze', 'durability did not freeze: eio'), after)
-    assert_equal %w[off_ended off_froze off_verified off_extracted], passed.call(dirtied(image, copy: 1, layout: layout), console, after)
+    assert_equal %w[off_ended off_froze off_verified off_extracted], passed.call(dirtied(image, copy: 1), console, after)
     assert_equal %w[off_ended off_froze off_clean off_verified],
                  passed.call(image, console, after.merge(tree: { STICK::FILE => STICK::FILE_TEXT.b }))
     assert_equal %w[off_ended off_froze off_clean], passed.call(image, console, UNCHECKED)
