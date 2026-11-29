@@ -304,16 +304,19 @@ module Erx
       # The outcome's longest verify: the pairing, the reads, the peer's end and exit, and
       # the next row's peer connecting.
       OUTCOME_SECONDS = (2 * STEP_SECONDS) + (2 * WINDOW_SECONDS) + EXIT_SECONDS
+      # The reconnection's longest check: its connection, its encryption, its reads, its end
+      # and exit.
+      RECONNECT_SECONDS = (2 * STEP_SECONDS) + (2 * WINDOW_SECONDS) + EXIT_SECONDS
 
       module_function
 
-      # The pairing rows' checkpoints, appended to the last of points, the command shell,
-      # which types nothing yet: the first row's peer connects there and its window is
-      # typed; each row's window then runs (window), and its outcome hands over to the
-      # next row, whose peer connects before its window is typed.
+      # The pairing rows' checkpoints, appended to the last of points, the command shell the
+      # windows are typed at, which types nothing yet: the first row's peer connects there
+      # and its window is typed; each row's window then runs (window), and its outcome hands
+      # over to the next row, whose peer connects before its window is typed.
       def pairing(points, peers:, rows:, bonds:)
-        raise Error, 'the production checkpoints do not end at the shell' unless points.last.fetch(:name) == 'release-shell'
-        raise Error, 'the production checkpoints type at the shell' if points.last.key?(:type)
+        raise Error, 'the checkpoints type at the shell the windows are typed at' if points.last.key?(:type)
+        raise Error, 'the shell the windows are typed at already checks a line' if points.last.key?(:verify)
 
         first = rows.first
         [*points[0...-1],

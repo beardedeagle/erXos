@@ -28,8 +28,11 @@ harness passes so both sides take it from one place.
                                  disconnected CODE
                                  passed | failed REASON
 
-The peer scans for the advertiser listing nus or bondcheck, connects and discovers
-bondcheck. Pairing (--io): it reads bondcheck's three values, each of which must answer
+The peer scans for the first connectable advertiser, connects and discovers bondcheck,
+which fails on any device but erXos. On Bumble's local link erXos's controller is the
+only other device; neither a service UUID nor the name would do, since bondcheck runs
+no handler and so is never advertised, and Bumble's controller sends no scan response,
+where erXos puts its name. Pairing (--io): it reads bondcheck's three values, each of which must answer
 Insufficient Authentication, says `ready`, and waits for `pair`; it then pairs with
 Secure Connections and bonding, MITM under keyboard, taking the passkey from the
 harness's `passkey` line, and once the link is encrypted says `paired LEVEL`.
@@ -56,7 +59,7 @@ import os
 import re
 import sys
 
-from bumble.core import UUID, AdvertisingData, BaseBumbleError, ProtocolError
+from bumble.core import UUID, BaseBumbleError, ProtocolError
 from bumble.device import Device, Peer
 from bumble.hci import Address, OwnAddressType
 from bumble.keys import JsonKeyStore
@@ -202,7 +205,7 @@ class Link:
 
 
 async def advertiser(device):
-    """The address of the first advertiser among MAX_REPORTS that lists nus or bondcheck."""
+    """The address of the first connectable advertiser among MAX_REPORTS."""
     found = asyncio.get_running_loop().create_future()
     seen = 0
 
@@ -211,19 +214,17 @@ async def advertiser(device):
         if found.done():
             return
         seen += 1
-        uuids = [*(advertisement.data.get(AdvertisingData.COMPLETE_LIST_OF_128_BIT_SERVICE_CLASS_UUIDS) or []),
-                 *(advertisement.data.get(AdvertisingData.INCOMPLETE_LIST_OF_128_BIT_SERVICE_CLASS_UUIDS) or [])]
-        if NUS in uuids or BONDCHECK in uuids:
+        if advertisement.is_connectable:
             found.set_result(advertisement.address)
         elif seen >= MAX_REPORTS:
-            found.set_exception(Failed(f'no advertiser lists nus or bondcheck in {seen} reports'))
+            found.set_exception(Failed(f'no connectable advertiser in {seen} reports'))
 
     device.on('advertisement', report)
     await device.start_scanning(active=False, filter_duplicates=True)
     try:
         return await asyncio.wait_for(found, SCAN_SECONDS)
     except asyncio.TimeoutError:
-        raise Failed(f'no advertiser lists nus or bondcheck within {SCAN_SECONDS} s') from None
+        raise Failed(f'no connectable advertiser within {SCAN_SECONDS} s') from None
     finally:
         await device.stop_scanning()
 
@@ -385,7 +386,7 @@ def arguments(argv):
     parser.add_argument('--address-type', required=True, choices=('random',))
     parser.add_argument('--keystore', required=True)
     parser.add_argument('--subscribe', action='store_true')
-    parser.add_argument('--line-max', required=True, type=int, choices=range(32, 4097), metavar='OCTETS')
+    parser.add_argument('--line-max', required=True, type=int, choices=range(32, 513), metavar='OCTETS')
     parser.add_argument('transport')
     args = parser.parse_args(argv[1:])
     if not re.fullmatch(r'(?:[0-9A-F]{2}:){5}[0-9A-F]{2}', args.address) or int(args.address[:2], 16) & 0xC0 != 0xC0:

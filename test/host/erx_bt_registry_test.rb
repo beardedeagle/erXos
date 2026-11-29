@@ -19,6 +19,12 @@ class ErxBtRegistryTest < Minitest::Test
   CORE = 'erlang/apps/erx_bt/src/erx_gatt_registry.erl'
   SRV = 'erlang/apps/erx_bt/src/erx_gatt_srv.erl'
   SUP = 'erlang/apps/erx_bt/src/erx_bt_sup.erl'
+  # erx_bt_sup's registry and store children as its source spells them, for the seed
+  # that swaps them.
+  REGISTRY_SPEC = '#{id => erx_gatt_srv, start => {erx_gatt_srv, start_link, [gap(), served()]}, ' \
+                  "restart => temporary,\n             significant => true}"
+  STORE_SPEC = '#{id => erx_bt_store, start => {erx_bt_store, start_link, []}, restart => temporary, ' \
+               'significant => true}'
 
   Seed = Data.define(:fault, :path, :anchor, :replacement, :catching_case)
 
@@ -71,7 +77,15 @@ class ErxBtRegistryTest < Minitest::Test
     Seed.new(fault: 'every declaration served again, whatever the ble rows name',
              path: SUP, anchor: 'served({ok, Names}) when is_list(Names) -> [erx_gatt_decl:service(Name) || Name <- Names];',
              replacement: 'served({ok, Names}) when is_list(Names) -> [erx_gatt_decl:service(Name) || Name <- erx_gatt_decl:names()];',
-             catching_case: 'served_from_the_key')
+             catching_case: 'served_from_the_key'),
+    Seed.new(fault: 'the controller group restarted by erx_bt_sup under OTP\'s default intensity',
+             path: SUP, anchor: "             restart => temporary, significant => true}]}}.",
+             replacement: "             restart => permanent}]}}.",
+             catching_case: 'a_group_that_gave_up_ends_the_stack'),
+    Seed.new(fault: "the store started first again, so an attach waits on the store's start",
+             path: SUP, anchor: "[#{REGISTRY_SPEC},\n           #{STORE_SPEC},",
+             replacement: "[#{STORE_SPEC},\n           #{REGISTRY_SPEC},",
+             catching_case: 'the_registry_answers_while_the_store_waits')
   ].freeze
 
   def test_registry_cases_pass_under_eunit

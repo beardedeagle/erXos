@@ -586,17 +586,24 @@ finding, and stays read-only for `fsck_fat`.
 | a command or the line | the command's deadline, then the line's reset ([design-bluetooth.md](design-bluetooth.md#failure-handling)) | everything above the controller group |
 | the controller | the group's restart, a power cycle between two starts, held | bonds and subscriptions in the store; GATT handlers attach again through `erx_gatt`; links end, since a controller reset ends every radio link, and bonded phones reconnect by themselves |
 | a controller that dies while idle | a probe: when nothing has been outstanding for a probe interval, a command that only reads, with its deadline; its failure is a failure of the line | as above |
-| the bond store | `unknown` because storage was unavailable at its start (`store_unavailable`): it takes its next start, and the controller group's with it, when the storage facet's successor answers | bonded phones are refused only while storage is down |
+| the bond store | the start waits for the `bt_state` grant within `bt_store_timeout_ms`, one deadline over the wait and the read; still `unknown` because storage did not answer (`store_unavailable`), it reads again at each installation of a grant, a storage restart's re-grant included, and paced, `bt_store_retry_ms` doubled to `bt_store_retry_max_ms`, one bounded read at a time; the first read storage answers ends the store and with it the domain, whose restart reads the state | bonded phones are refused only while storage is down |
 
 The store stays `unknown` for its whole start for a reason: the identity
 address it made for that start is not the one a stored state may name,
 so a read in the middle would give bonds an address they were never
 advertised under ([design-bluetooth.md](design-bluetooth.md)). The model
-keeps that rule and moves the next start earlier: following the storage
-facet's successor, the store ends itself and the controller group, and
-their restart reads the state and programs its address in one bring-up.
-A blob that does not decode (`store_unreadable`) would not decode again
-and waits for `forget all`, as it does.
+keeps that rule and moves the next start earlier: once storage answers a
+read, the store ends, and since the store is a `significant` child of
+`erx_bt_sup`, its end ends the domain; the domain's restart reads the
+state and programs its address in one bring-up. The store waits on no
+storage process for this: it holds one `erx_facets:changed/1` request
+([design-system.md](design-system.md#waiting-for-a-grant)) and reads at
+each installation, and reads on a paced timer for storage that answers
+again under the grant it holds, as the SSH import tries `eagain` again
+([design-ssh.md](design-ssh.md)). A read error is `store_unavailable`,
+never a blob; only bytes that do not decode are `store_unreadable`,
+which would not decode again and waits for `forget all`, which also
+ends a recovery, so no later read brings back a state it forgot.
 
 ### Networking
 
@@ -703,8 +710,10 @@ The gaps between the code and this model, by stack:
   ([design-stopgap.md](design-stopgap.md)).
 * **Bluetooth.** Deadlines are in state (`erx_bt_hci_core.erl:14-30`);
   the controller group restarts with a power cycle, 5 in 60 s
-  (`erx_bt_host_sup.erl:36`); the store read at start stays `unknown` for
-  the incarnation (`erx_bt_store.erl:28-30`). No idle probe: the core's
+  (`erx_bt_host_sup.erl:36`); the store waits for its grant at start and,
+  `unknown` because storage did not answer, reads again at each
+  installation and paced, and ends the domain at the first answer
+  (`erx_bt_store.erl`, `recover/2`). No idle probe: the core's
   `idle` slot has no deadline (`erx_bt_hci_core.erl:22`).
 * **Networking.** As the model, except two points: no transmit watchdog
   in `erx_genet.erl` or `erx_genet_core.erl`, and a transport whose
@@ -963,7 +972,7 @@ The cases this layer must hold, each with its seed:
 | the GPU stand-in never answers a frame; the driver restarts after its hold and every window repaints | remove the frame's deadline: the case's own deadline fires |
 | an input device fails its bring-up at every attempt; it restarts once per hold, and the GPU driver and the display domain stay up | put input drivers back under the display driver's supervisor: the display domain ends |
 | the Bluetooth line goes silent while only advertising; the probe notices within its interval and the group restarts | remove the probe |
-| storage is down when the Bluetooth domain starts; at the storage facet's successor the store and the controller group start again, read the state, and a bonded peer is admitted | the store does not follow the storage facet |
+| storage is down when the Bluetooth domain starts; at the storage facet's successor the store reads, ends the domain, and the domain's restart reads the state and admits a bonded peer | the store does not follow the storage facet |
 | the network medium's far end goes silent with a connection open; no driver failure is seen, the link does not restart, and TCP's own timers decide the connection | treat a silent peer as a driver failure: the link restarts |
 | a transmit descriptor never completes while frames wait; the watchdog ends the link, which restarts within its hold, and the connection survives | remove the watchdog: the link never restarts and the connection stalls |
 | a network medium fails its bring-up at every attempt; the link restarts once per hold and the interfaces supervisor never gives up | hold of zero: the interfaces supervisor gives up |

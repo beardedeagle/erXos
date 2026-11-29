@@ -149,10 +149,14 @@ state_file_test() ->
     ?assertEqual({error, unavailable}, erx_bt_state_file:put(Dir, 9, <<"nine">>)),
     ?assertEqual({ok, <<"other">>}, file:read_file(filename:join(Dir, "bonds.9.new"))),
     ?assertEqual({ok, 9, <<"eight">>}, erx_bt_state_file:get(Dir)),
-    %% A newest file that cannot be read answers as a blob that does not decode.
+    %% A newest file that cannot be read is unavailable, as an I/O error says nothing of
+    %% its bytes; an empty one is a blob that does not decode.
     ok = file:make_dir(filename:join(Dir, "bonds.11")),
-    ?assertEqual({ok, 11, <<>>}, erx_bt_state_file:get(Dir)),
+    ?assertEqual({error, unavailable}, erx_bt_state_file:get(Dir)),
     ok = file:del_dir(filename:join(Dir, "bonds.11")),
+    ok = file:write_file(filename:join(Dir, "bonds.11"), <<>>),
+    ?assertEqual({ok, 11, <<>>}, erx_bt_state_file:get(Dir)),
+    ok = file:delete(filename:join(Dir, "bonds.11")),
     ok = file:write_file(filename:join(Dir, "bonds.10"), binary:copy(<<0>>, 2 * ?ERX_BT_STATE_MAX)),
     {ok, 10, Big} = erx_bt_state_file:get(Dir),
     ?assertEqual(?ERX_BT_STATE_MAX + 1, byte_size(Big)),
@@ -268,12 +272,16 @@ start(Medium, Gets, Puts, Timeout, Options) ->
 
 start_backend(Backend, Timeout) -> start_backend(Backend, Timeout, #{}).
 
+%% A start begins with the test's mailbox empty, so what it counts is its own.
 start_backend(Backend, Timeout, Options) ->
+    flush(),
     Test = self(),
-    is_pid(whereis(erx_bt_fs)) andalso exit(whereis(erx_bt_fs), kill),
-    wait_unregistered(erx_bt_fs),
+    [begin exit(whereis(Name), kill), wait_unregistered(Name) end || Name <- [erx_bt_fs, erx_bt_store], is_pid(whereis(Name))],
     register(erx_bt_fs, spawn(fun() -> forward(Test, window) end)),
-    {ok, Store} = erx_bt_store:start_link(Options#{backend => Backend, timeout => Timeout}),
+    %% A recovery waits a minute unless the case paces it, so no case ends by a pause it
+    %% does not test, however slow the host.
+    Paced = maps:merge(#{pace => {60000, 60000}}, Options),
+    {ok, Store} = erx_bt_store:start_link(Paced#{backend => Backend, timeout => Timeout, facet => bt_state}),
     unlink(Store),
     Store.
 
@@ -598,6 +606,137 @@ no_key_in_status_or_crash_test() ->
     ?assertMatch({shutdown, {raised, error, #{store := read}}}, Reason),
     [?assertEqual(nomatch, binary:match(term_to_binary(Reason), Key)) || Key <- Keys],
     flush().
+
+%% ---------------------------------------------------------------- recovery
+
+%% Runs Case over a registry of facets as erx_facets keeps it before any install and,
+%% with `agent`, a stand-in for the connection agent, which answers a changed/1 request
+%% once an installation has followed the generation it names; the registry, the agent
+%% and the store are undone whatever the case does.
+registry(Agent, Case) ->
+    persistent_term:put({erx, facets}, erx_facets:value(0, #{})),
+    Agent =:= agent andalso register(erx_connections, spawn(fun connection_agent/0)),
+    try
+        Case()
+    after
+        [begin exit(whereis(Name), kill), wait_unregistered(Name) end
+         || Name <- [erx_connections, erx_bt_store], is_pid(whereis(Name))],
+        persistent_term:erase({erx, facets}),
+        flush()
+    end.
+
+connection_agent() ->
+    receive
+        {'$gen_call', From, {changed, Generation}} ->
+            spawn(fun() -> changed_after(From, Generation) end),
+            connection_agent()
+    end.
+
+changed_after(From, Generation) ->
+    case erx_facets:generation() > Generation of
+        true -> gen:reply(From, ok);
+        false -> timer:sleep(5), changed_after(From, Generation)
+    end.
+
+%% The storage domain's bt_state grant installed, as the system domain's connection
+%% agent installs it, a first grant or a storage restart's re-grant.
+grant() ->
+    erx_facets:install(#{bt_state => {?ERX_SERVICE_FILES, erx_facets:files(self(), <<>>, rw)}}).
+
+%% The scripted backend behind the grant: until the registry holds bt_state its files
+%% answer nothing, as a facet entry with no installed grant answers eio; and each get is
+%% told to the test with the time it was made.
+granted(Script) ->
+    Test = self(),
+    #{get => fun() ->
+                     Test ! {get, erlang:monotonic_time(millisecond)},
+                     case erx_facets:find(bt_state) of
+                         undefined -> {error, unavailable};
+                         _ -> ask(Script, {get, self()})
+                     end
+             end,
+      put => fun(Generation, Blob) -> ask(Script, {put, Generation, Blob, self()}) end}.
+
+gets() -> receive {get, At} -> [At | gets()] after 0 -> [] end.
+
+ended(Store, Within) ->
+    Monitor = monitor(process, Store),
+    receive {'DOWN', Monitor, process, Store, Why} -> Why after Within -> demonitor(Monitor, [flush]), running end.
+
+%% The start waits for the bt_state grant within bt_store_timeout_ms, one deadline over
+%% the wait and the read, and reads once it is installed: a grant installed after the
+%% domain's start has begun is no store unavailable.
+start_waits_for_the_grant_test() ->
+    registry(agent, fun() ->
+        Script = script(blob([bond(1)]), [], []),
+        spawn(fun() -> timer:sleep(200), grant() end),
+        T0 = erlang:monotonic_time(millisecond),
+        _Store = start_backend(granted(Script), 1000),
+        ?assertMatch(#{store := read, reason := none, address := ?ADDRESS}, erx_bt_store:facts()),
+        ?assert(erlang:monotonic_time(millisecond) - T0 < 1000)
+    end).
+
+%% A start whose wait passes with no grant is unknown since its start, and the grant's
+%% installation makes it read again, not its next pause, a minute away: the read answers, so
+%% the store ends, and the domain's restart reads the state and makes its address in one
+%% bring-up.
+unavailable_start_reads_at_an_installation_test() ->
+    registry(agent, fun() ->
+        Script = script(blob([bond(1)]), [], []),
+        Store = start_backend(granted(Script), 200),
+        ?assertMatch(#{store := unknown, reason := store_unavailable}, erx_bt_store:facts()),
+        grant(),
+        ?assertEqual({shutdown, store_recovered}, ended(Store, 5000))
+    end).
+
+%% With the grant installed and its reads unavailable, the store reads again, paced: the
+%% pause doubles from the first to the cap and stays there, each read under the per-read
+%% deadline, one at a time, and the store answers between them. The first read the
+%% backend answers ends the store.
+installed_but_stalled_reads_retry_paced_test_() ->
+    {timeout, 30, fun() ->
+        registry(no_agent, fun() ->
+            Script = script(blob([bond(1)]), [unavailable, unavailable, unavailable, hang, unavailable], []),
+            grant(),
+            Store = start_backend(granted(Script), 150, #{pace => {100, 400}}),
+            ?assertMatch(#{store := unknown, reason := store_unavailable}, erx_bt_store:facts()),
+            ?assertEqual({shutdown, store_recovered}, ended(Store, 10000)),
+            [Start, R1, R2, R3, R4, R5] = gets(),
+            Pauses = [R1 - Start, R2 - R1, R3 - R2, R4 - R3, R5 - R4],
+            [?assert(Pause >= Least) || {Pause, Least} <- lists:zip(Pauses, [100, 200, 400, 150 + 400, 400])],
+            ?assert(R5 - R4 < 800)
+        end)
+    end}.
+
+%% A start whose blob does not decode waits for `forget all` and never reads again on its
+%% own, so no recovery reads past corruption or ends the store for it.
+corrupt_start_never_reads_again_test() ->
+    registry(agent, fun() ->
+        Script = script(blob([bond(1)]), [garbage], []),
+        grant(),
+        Store = start_backend(granted(Script), 150, #{pace => {50, 50}}),
+        grant(),
+        ?assertEqual(running, ended(Store, 400)),
+        ?assertEqual(1, length(gets())),
+        ?assertMatch(#{store := unknown, reason := store_unreadable}, erx_bt_store:facts())
+    end).
+
+%% `forget all` during the recovery makes the store read, and neither a pause nor an
+%% installation after it reads again or ends the store, so nothing brings back the state
+%% it forgot.
+forget_all_during_recovery_test() ->
+    registry(agent, fun() ->
+        Script = script(blob([bond(1)]), [unavailable], []),
+        grant(),
+        Store = start_backend(granted(Script), 150, #{pace => {300, 300}}),
+        ?assertMatch(#{store := unknown, reason := store_unavailable}, erx_bt_store:facts()),
+        ?assertEqual(ok, erx_bt_store:forget(all)),
+        grant(),
+        ?assertEqual(running, ended(Store, 800)),
+        ?assertEqual(2, length(gets())),
+        ?assertMatch(#{store := read, bonds := []}, erx_bt_store:facts()),
+        ?assertMatch(#{bonds := []}, medium(Script))
+    end).
 
 %% The store's table, explored: every start state, request, put answer and read answer.
 %% After each request the answer is the model's, and a read store's bonds are the

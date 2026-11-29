@@ -4,16 +4,20 @@
 -module(erx_bt_sup).
 -moduledoc """
 The stack below `erx_bt_top` (docs/design-bluetooth.md, "Concurrency"): `rest_for_one`, the
-registry first, so that the `ble` facet finds it registered while the store still reads its
-state, which may take `bt_store_timeout_ms`; then the store, then the file service `erx_bt_fs`
-with the pairing window, then the controller group. The store, the registry and the file
-service are temporary, `significant` children and the supervisor's `auto_shutdown` is `any_significant`, so the
-end of any of them ends `erx_bt_sup` and so the domain, and every facet and every grant
-of the control tree with the mints: no handler stays attached to a registry that has
-forgotten it, no grant serves from a window process that has ended, and none needs
-telling. A group's restart, the one a radio peer's traffic can cause beyond its own
-link, leaves the store, its address, the handlers' attachments and the pairing wait
-alone.
+registry first, then the store, then the file service `erx_bt_fs` with the pairing window,
+then the controller group. The registry uses nothing of the store and starts at once, so a
+handler that attaches while the store's start still waits for its grant is answered; the
+store starts before the window, which takes its known state, and before the group, which
+asks it for the address. Every child is temporary and `significant` and the supervisor's
+`auto_shutdown` is `any_significant`, so the end of any of them ends `erx_bt_sup` and so
+the domain, and every facet and every grant of the control tree with the mints: no
+handler stays attached to a registry that has forgotten it, no grant serves from a
+window process that has ended, and none needs telling. The group restarts itself, at
+most 5 times in 60 s; a group that gives up ends the domain, which the domain service
+restarts within its row's intensity, and is never restarted here under OTP's default
+intensity. A group's own restart, the one a radio peer's traffic can cause beyond its
+own link, leaves the store, its address, the handlers' attachments and the pairing
+wait alone.
 
 The registry is given the services it serves, read here once from `erx_bt`'s `services`
 key, which the build derives from the manifest's `ble` rows, and GAP's values, the name
@@ -41,7 +45,8 @@ init([]) ->
            #{id => erx_bt_store, start => {erx_bt_store, start_link, []}, restart => temporary, significant => true},
            #{id => erx_bt_fs, start => {erx_bt_fs, start_link, []}, restart => temporary,
              significant => true},
-           #{id => erx_bt_host_sup, start => {erx_bt_host_sup, start_link, []}, type => supervisor}]}}.
+           #{id => erx_bt_host_sup, start => {erx_bt_host_sup, start_link, []}, type => supervisor,
+             restart => temporary, significant => true}]}}.
 
 served() ->
     served(application:get_env(erx_bt, services)).

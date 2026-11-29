@@ -191,5 +191,71 @@ class BtDomainTest < Minitest::Test
     assert_equal [*gatt.values_at(:scan, :dump, :exchange), :serial], ran
     reset.fetch(:verify).call(%(6> {bt_reset,"\#{ready => 1}"}\r\n))
     assert_equal gatt.fetch(:rescan), ran.last
+  # The pairing cell's manifest (stage 4's display, nodisplay and reconnection rows):
+  # root's session template and its grant of the control tree, so btpair runs at root's
+  # shell; the apps row offering ble with gatt bondcheck alone, so the Bluetooth domain
+  # serves the bond check with no app; no echo domain and no bleuart; and the Bluetooth
+  # domain restarted once, with room for its successor beside what its end leaves: one
+  # more domain of its memory, its bt_state and root's grant made again, and the storage
+  # domain's quota for root's data connection and both incarnations' bt_state.
+  def test_the_pairing_manifest_restarts_the_domain_once_and_offers_the_bond_check
+    board = Erx::Platform.load(root: ROOT, name: Erx::BtDomain::BLEUART_PLATFORM).manifest_source(ROOT)
+    source = Erx::BtDomain.pair_manifest(PLATFORM.manifest_source(ROOT), platform: PLATFORM, board: board)
+    domain = source[source.index("domain bt\n")..][/\Adomain bt\n(?:  [^\n]*\n)+/]
+    assert_includes domain, "  restarts 1\n"
+    assert_includes source, "session system\n"
+    grant = source[source.index("facet bluetooth_root\n")..][/\Afacet bluetooth_root\n(?:  [^\n]*\n)+/]
+    assert_includes grant, "  grantee @session.system\n  service @service.bluetooth\n"
+    apps = source[source.index("\napps\n")..][/\A\napps\n(?:  [^\n]*\n)+/]
+    assert_includes apps, "  gatt bondcheck\n"
+    ["domain echo\n", "facet ble\n", "start bleuart\n", "domain media\n"].each { |text| refute_includes source, text }
+    plain = Erx::BtDomain.app_manifest(PLATFORM.manifest_source(ROOT), platform: PLATFORM)
+    value = ->(text, record, field) { Erx::Manifest::Edit.value(text, record: record, field: field) }
+    assert_equal value.call(plain, 'machine', 'max_domains') + 1, value.call(source, 'machine', 'max_domains')
+    assert_equal value.call(plain, 'machine', 'max_connections') + Erx::BtDomain::ROOT_BLUETOOTH_CONNECTIONS +
+                 Erx::BtDomain::SUCCESSOR_CONNECTIONS, value.call(source, 'machine', 'max_connections')
+    assert_equal value.call(plain, 'limits storage', 'connections') + Erx::BtDomain::STORAGE_CONNECTIONS +
+                 Erx::BtDomain::SUCCESSOR_STORAGE_CONNECTIONS,
+                 value.call(source, 'limits storage', 'connections')
+    echo = Erx::BtDomain.manifest(PLATFORM.manifest_source(ROOT), platform: PLATFORM)
+    assert_includes echo[echo.index("domain bt\n")..][/\Adomain bt\n(?:  [^\n]*\n)+/], "  restarts 0\n"
+  end
+
+  # The restart passes only when the domain's next incarnation answers its bring-up's
+  # facts; no successor, no domain or a timeout is refused with what came.
+  def test_the_restart_case_wants_the_successor_s_facts
+    Erx::BtDomain.check_restart(%(7> {bt_restart,"\#{core => \#{free => 8}}"}\r\n))
+    ['{bt_restart,{no_successor,[]}}', '{bt_restart,{no_domain,[]}}', '{bt_restart,{timeout,none}}'].each do |answer|
+      error = assert_raises(Erx::Error) { Erx::BtDomain.check_restart(answer) }
+      assert_includes error.message, answer
+    end
+    line = Erx::BtDomain.restart_line
+    assert line.end_with?(".\r")
+    assert_includes line, 'erlang:exit(erlang:whereis(erx_bt_fs),kill)'
+  end
+
+  # The pairing cell's checkpoints: the display and nodisplay windows at root's shell,
+  # once root_1 has the line; then Ctrl-G, the menu's system shell and its Erlang shell,
+  # where the restart line is typed, and at its answer the reconnection runs. Each row's
+  # peer has its own address and key store in the cell's directory.
+  def test_the_pairing_checkpoints_pair_twice_then_restart_then_reconnect
+    shell = { name: 'release-shell', pattern: /\A# /n, seconds: 60 }.freeze
+    points = Erx::BtDomain.pair_checkpoints([shell], peers: :peers, directory: '/cell')
+    assert_equal %w[release-shell root_1-shell display-waiting display-passkey display-bonded nodisplay-waiting
+                    nodisplay-bonded menu system-shell erlang-shell bt-restarted], points.map { |point| point.fetch(:name) }
+    assert_equal "btpair display\r", points[1].fetch(:type)
+    assert_equal Erx::ProductionImage::Run::CTRL_G, points[6].fetch(:type)
+    assert_equal Erx::BtDomain.restart_line, points[9].fetch(:type)
+    assert points.last.key?(:verify)
+    rows = Erx::BtDomain.pair_rows('/cell')
+    assert_equal %w[authenticated unauthenticated], rows.map(&:level)
+    refute_equal rows.first.identity.address, rows.last.identity.address
+    refute_equal rows.first.identity.keystore, rows.last.identity.keystore
+    assert(rows.all? { |row| row.identity.keystore.start_with?('/cell/') })
+  end
+
+  # The suite names its pairing cell after the others.
+  def test_the_suite_names_the_pairing_cell
+    assert_equal "#{Erx::QemuCells::LOCAL_ACCELERATOR}-1cpu-pair", Erx::BtDomain::Run.cells.last
   end
 end

@@ -190,7 +190,7 @@ stack(Volume) ->
     Window = [Spec || #{id := Id} = Spec <- Children, Id =:= erx_bt_store orelse Id =:= erx_bt_fs],
     ?assertMatch([#{id := erx_bt_store}, #{id := erx_bt_fs}], Window),
     ?assertMatch(#{strategy := rest_for_one}, Flags),
-    Backend = #{backend => erx_bt_state_file:backend(Volume)},
+    Backend = #{backend => erx_bt_state_file:backend(Volume), facet => bt_state},
     {Flags, [case Spec of
                  #{id := erx_bt_store, start := {erx_bt_store, start_link, []}} ->
                      Spec#{start := {erx_bt_store, start_link, [Backend]}};

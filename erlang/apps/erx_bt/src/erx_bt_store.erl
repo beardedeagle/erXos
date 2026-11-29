@@ -5,8 +5,8 @@
 -moduledoc """
 The Bluetooth domain's store (docs/design-bluetooth.md, "The identity address" and "Bonds
 and the store"): the one owner of erXos's identity address on the air and of the bonds.
-It sits first in `erx_bt_sup`, so it outlives every link, the window and the controller
-group.
+It starts in `erx_bt_sup` after the registry and before the rest, so it outlives every link,
+the window and the controller group.
 
 **One seam, every call under a deadline.** It keeps the whole state, encoded by
 `erx_bt_state`, through a backend of two calls, `get() -> {ok, Generation, Blob | none}
@@ -26,15 +26,27 @@ reads that generation first, since it may follow a start that could not.
 
 **It changes only a state it has read.** The store is in one of three states: `read`;
 `unknown` since its start; or `unknown` since a `put` it could not confirm. At its start
-it reads: `none` is an empty state under an address made now; a blob that decodes is the
-state; anything else leaves it `unknown` with an address made for this start only, and
-then every change is refused until `forget all` or the next start. After an unconfirmed
+it waits for the `bt_state` grant's installation and reads, one `bt_store_timeout_ms`
+over both: `none` is an empty state under an address made now; a blob that decodes is
+the state; anything else leaves it `unknown` with an address made for this start only,
+and then every change is refused until `forget all` or the next start. After an unconfirmed
 `put` it keeps what it had and reads before the next change, which goes on only if that
 read gives a state. Every change
 but `forget all`, a pairing's `keep`, a bonded link's `subscriptions` and `served`, and
 `forget` of one bond, goes through `change/2`: the state last read, the edit, one `put` of the
 whole result, and the new bonds only at `ok`. After every confirmed change and every
 read, each link it monitors whose bond is gone is sent `forgotten` (`adopt/2`).
+
+**Storage that did not answer brings the next start.** A start whose read storage left
+unanswered (`store_unavailable`) reads again, one bounded read at a time, at each
+installation of a grant (`erx_facets:changed/1`, one request held), a storage restart's
+re-grant included, and paced, `bt_store_retry_ms` doubled to `bt_store_retry_max_ms`,
+for storage that answers again under the grant it has. The first read storage answers
+ends the store, `{shutdown, store_recovered}`, which ends the domain, and the domain's
+restart reads that state and makes its address in one bring-up
+(docs/design-recovery.md, "Bluetooth"). A start whose blob does not decode does not
+recover, since the blob would not decode again: it waits for `forget all`, whose
+confirmed put also ends a recovery.
 
 **A bond's id is drawn.** A pairing's `keep` draws the bond's id, 16 octets of
 `crypto:strong_rand_bytes/1`, in the edit that admits it, against the bonds that edit
@@ -87,6 +99,9 @@ all`; or `unknown` since a put it could not confirm, which reads before the next
     generation = 0 :: generation(),                        % the highest read or put, confirmed or not
     backend :: backend(),
     timeout :: pos_integer(),
+    pace :: {pos_integer(), pos_integer()},                % the recovery's first pause and its cap
+    changed = none :: none | gen:request_id(),             % the one erx_facets:changed/1 request held
+    retry = none :: none | {reference(), pos_integer()},   % the recovery's timer and the pause it runs
     id_source :: fun(() -> <<_:128>>)                     % crypto:strong_rand_bytes(16) unless a test gives one
 }).
 
@@ -99,13 +114,16 @@ list, so its store reads `unavailable`, never a store without bonds.
 -spec start_link() -> gen_server:start_ret().
 start_link() ->
     {Dir, _Options} = erx_ns:place(bt_state),
-    start_link(#{backend => erx_bt_state_file:backend(Dir)}).
+    start_link(#{backend => erx_bt_state_file:backend(Dir), facet => bt_state}).
 
 -doc """
-Starts the store over `backend`; `timeout` is `bt_store_timeout_ms` unless given, and
-`id_source`, which draws a bond's id, is `crypto:strong_rand_bytes(16)` unless given.
+Starts the store over `backend`, which reads through the grant `facet`; `timeout` is
+`bt_store_timeout_ms` unless given, `pace`, the recovery's first pause and its cap,
+`{bt_store_retry_ms, bt_store_retry_max_ms}`, and `id_source`, which draws a bond's id,
+`crypto:strong_rand_bytes(16)`.
 """.
--spec start_link(#{backend := backend(), timeout => pos_integer(), id_source => fun(() -> <<_:128>>)}) ->
+-spec start_link(#{backend := backend(), facet := atom(), timeout => pos_integer(),
+                   pace => {pos_integer(), pos_integer()}, id_source => fun(() -> <<_:128>>)}) ->
           gen_server:start_ret().
 start_link(Options) ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, Options, []).
@@ -172,15 +190,23 @@ static_address(<<_:2, Random:46>>) ->
         false -> retry
     end.
 
-%% The start's read (docs/design-bluetooth.md, "Bonds and the store", its table).
-init(#{backend := Backend} = Options) ->
-    Store = #store{address = make_address(), known = {unknown, start}, backend = Backend,
-                   timeout = maps:get(timeout, Options, ?ERX_BT_STORE_TIMEOUT_MS),
+%% The start's read (docs/design-bluetooth.md, "Bonds and the store", its table), after
+%% the wait for the grant it reads through, one deadline over both, so a grant the
+%% storage domain installs after the domain's start has begun is no store unavailable.
+init(#{backend := Backend, facet := Facet} = Options) ->
+    Timeout = maps:get(timeout, Options, ?ERX_BT_STORE_TIMEOUT_MS),
+    Deadline = erlang:monotonic_time(millisecond) + Timeout,
+    _InstalledOrNot = erx_facets:await(Facet, none, {abs, Deadline}),
+    Store = #store{address = make_address(), known = {unknown, start}, backend = Backend, timeout = Timeout,
+                   pace = maps:get(pace, Options, {?ERX_BT_STORE_RETRY_MS, ?ERX_BT_STORE_RETRY_MAX_MS}),
                    id_source = maps:get(id_source, Options, fun() -> crypto:strong_rand_bytes(16) end)},
-    {ok, case read(Store) of
+    Generation = erx_facets:generation(),
+    {ok, case read(Deadline, Store) of
              {{ok, none}, Read} -> Read#store{known = read};
              {{ok, #{address := Address, bonds := Bonds}}, Read} -> Read#store{known = read, address = Address, bonds = Bonds};
-             {{error, Reason}, Read} -> Read#store{reason = Reason}
+             {{error, store_unreadable}, Read} -> Read#store{reason = store_unreadable};
+             {{error, store_unavailable}, #store{pace = {First, _}} = Read} ->
+                 unanswered(Generation, First, Read#store{reason = store_unavailable})
          end}.
 
 make_address() ->
@@ -196,12 +222,12 @@ handle_cast(_Message, Store) ->
     {noreply, Store}.
 
 handle_info(Message, Store) ->
-    guarded(fun() -> info(Message, Store) end, Store).
+    guarded(fun() -> heard(Message, Store) end, Store).
 
 %% A raise ends the store with the facts alone: the raise's terms and the message queue,
 %% which a crash report would show, may hold a bond's keys. `{shutdown, _}` keeps
 %% proc_lib's crash report, which lists the queue, from being written, and the
-%% supervisor still restarts the store and ends what follows it.
+%% store still ends, and with it erx_bt_sup and the domain.
 guarded(Fun, Store) ->
     try
         Fun()
@@ -287,7 +313,56 @@ info({erx_bt_link, Link, {served, <<_:256>> = Hash}}, Store) ->
         {error, _, Failed} -> {noreply, Failed}
     end;
 info({'DOWN', Monitor, process, _Link, _Reason}, #store{links = Links} = Store) when is_map_key(Monitor, Links) ->
-    {noreply, Store#store{links = maps:remove(Monitor, Links)}}.
+    {noreply, Store#store{links = maps:remove(Monitor, Links)}};
+info({timeout, Timer, recover}, #store{retry = {Timer, Pause}, pace = {_, Cap}} = Store) ->
+    recover(min(2 * Pause, Cap), Store#store{retry = none});
+%% A pause cancelled by an installation's read, its message already queued.
+info({timeout, _Cancelled, recover}, Store) ->
+    {noreply, Store}.
+
+%% The answer to the one changed/1 request the store holds, while it holds one, or a
+%% message for info/2. An installation reads at once, and the pace starts again from
+%% its first pause, as a storage restart's re-grant may meet a reader not yet ready.
+heard(Message, #store{changed = none} = Store) ->
+    info(Message, Store);
+heard(Message, #store{changed = Request, retry = Retry, pace = {First, _}} = Store) ->
+    case gen_server:check_response(Message, Request) of
+        no_reply -> info(Message, Store);
+        {reply, ok} -> recover(First, Store#store{changed = none, retry = cancelled(Retry)});
+        {error, _AgentEnded} -> {noreply, Store#store{changed = none}}
+    end.
+
+%% The recovery's one read, while the store is unknown since a start storage left
+%% unanswered: if storage answers, whatever it holds, the store ends and the domain's
+%% restart reads it; otherwise it waits again. `forget all` or a blob that does not
+%% decode ends the recovery, so a pause or an installation after it reads nothing.
+recover(Pause, #store{known = {unknown, start}} = Store) ->
+    Generation = erx_facets:generation(),
+    case read(Store) of
+        {{error, store_unavailable}, Read} ->
+            {noreply, unanswered(Generation, Pause, Read)};
+        {_Answered, Read} ->
+            ?LOG_NOTICE(#{what => bt_state_answered}),
+            {stop, {shutdown, store_recovered}, Read}
+    end;
+recover(_Pause, Store) ->
+    {noreply, Store}.
+
+%% Storage left the read unanswered: the store holds one changed/1 request past the
+%% generation it read before the read, so no installation after that read is missed,
+%% and its next pause. A runtime that is no node has no agent, so it paces alone.
+unanswered(Generation, Pause, #store{changed = Held} = Store) ->
+    Changed = case Held of
+                  none -> held(erx_facets:changed(Generation));
+                  _ -> Held
+              end,
+    Store#store{changed = Changed, retry = {erlang:start_timer(Pause, self(), recover), Pause}}.
+
+held({error, noproc}) -> none;
+held(Request) -> Request.
+
+cancelled(none) -> none;
+cancelled({Timer, _Pause}) -> _ = erlang:cancel_timer(Timer), none.
 
 %% The pairing's bond joins the bonds unless its identity is already kept or the bonds
 %% are full (docs/design-bluetooth.md, "Pairing never replaces a bond").
@@ -364,7 +439,7 @@ encoded({error, _TooLargeOrDuplicateId}, Store) -> {error, failure(unavailable),
 %% since an unconfirmed put may yet land.
 write(Blob, #store{backend = #{put := Put}, generation = Previous} = Store) ->
     Generation = Previous + 1,
-    Answer = case backend(fun() -> Put(Generation, Blob) end, Store) of
+    Answer = case backend(fun() -> Put(Generation, Blob) end, deadline(Store)) of
                  ok -> ok;
                  _Unconfirmed -> unconfirmed
              end,
@@ -423,11 +498,15 @@ watch(Link, Id, #store{links = Links} = Store) ->
 
 %% The backend's state, `{ok, none}`, `{ok, State}` or the reason /proc/bt shows, and the
 %% store with the generation the backend named, when it answered, counted.
-read(#store{backend = #{get := Get}, generation = Generation} = Store) ->
-    case backend(Get, Store) of
+read(Store) ->
+    read(deadline(Store), Store).
+
+read(Deadline, #store{backend = #{get := Get}, generation = Generation} = Store) ->
+    case backend(Get, Deadline) of
         {ok, Seen, Kept} when is_integer(Seen), Seen >= 0, Kept =:= none orelse is_binary(Kept) ->
             {decoded(Kept), Store#store{generation = max(Seen, Generation)}};
         _Unavailable ->
+            ?LOG_WARNING(#{what => bt_state_unavailable}),
             {{error, store_unavailable}, Store}
     end.
 
@@ -444,12 +523,15 @@ decoded(Blob) ->
             {error, store_unreadable}
     end.
 
+deadline(#store{timeout = Timeout}) ->
+    erlang:monotonic_time(millisecond) + Timeout.
+
 %% One call of the backend, in a process of its own, linked so that it ends with the
-%% store, and killed at the deadline. It sends its answer under a fresh tag and exits
+%% store, and killed at the deadline, in erlang:monotonic_time(millisecond). It sends its answer under a fresh tag and exits
 %% normally; an answer that races the kill is flushed after the 'DOWN', which follows
 %% every message of the process. A raise inside the call is caught there and answers
 %% `unavailable`, so its terms, which may hold the blob, reach no error report.
-backend(Call, #store{timeout = Timeout}) ->
+backend(Call, Deadline) ->
     Store = self(),
     Tag = make_ref(),
     {Pid, Monitor} = spawn_opt(fun() -> Store ! {Tag, try Call() catch _:_ -> {error, unavailable} end} end,
@@ -457,7 +539,7 @@ backend(Call, #store{timeout = Timeout}) ->
     receive
         {Tag, Answer} ->
             receive {'DOWN', Monitor, process, Pid, _} -> unlink(Pid), Answer end
-    after Timeout ->
+    after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
         unlink(Pid),
         exit(Pid, kill),
         receive {'DOWN', Monitor, process, Pid, _} -> ok end,

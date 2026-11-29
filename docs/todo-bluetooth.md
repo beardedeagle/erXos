@@ -19,6 +19,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   exit, not through `erx_facets:await(ble, Facet, infinity)`; if `await` then answers the dead facet, restarts can
   spin to the supervisor's intensity (inferred from the code, not run). Fix: on the call's exit, take the
   monitor's `DOWN` and wait for the successor as `handle_info` does, with a host case whose facet ends mid-wait.
+* [Medium] Bluetooth client, `erx_gatt_service` (`erlang/apps/erx_bt_client/src/erx_gatt_service.erl`
+  `handle_continue/2`): an attach the facet answers `{error, unavailable}`, as `erx_ble_facet` does while
+  the domain has no registry (`forward/4`), stops the handler, and its supervisor's restarts, each
+  refused the same way within milliseconds, spend its intensity and end the app. That is a give-up under
+  docs/design-recovery.md ("Every reset is paced, never counted to a give-up"): `erx_bt_sup` starts the
+  registry first, so a running stack answers, but a facet asked before `erx_bt_sup` starts, or after
+  its registry ends and before the domain does, still answers `unavailable`.
+  Retry an `unavailable` attach, paced, until the facet's end.
 * [Medium] Bluetooth, `erx_bt_line_tx` and `erx_bt_host_sup` (`erlang/apps/erx_bt/src/`): the line's
   writer ends at its first failed write of `data` or `ctl` within milliseconds of its start, and nothing
   holds it, so a controller that never answers, as on QEMU's `raspi4b` model, which has no Bluetooth chip
@@ -71,6 +79,20 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `send/2` answering what it left unsent.
 * [Medium] bluetooth, a handler started while its session holds a dead `ble` facet (`erx_gatt_service`):
   `erx_facets:await(ble, none, infinity)` answers the dead facet at once, and the attach fails `noproc`.
+* [Medium] bluetooth, `forget all` over a newest file that cannot be opened or read (`erx_bt_state_file:get/1`,
+  `erx_bt_store` `forget_all/1`): `get` answers `unavailable`, so `forget all` answers `eio` and the store
+  recovers, paced, for as long as the file fails; a file that fails for good (a bad block, a planted
+  directory) leaves pairing refused until the file is removed by hand. `get` could carry the listing's
+  generation with `unavailable` so `forget all` writes above it.
+* [Medium] bluetooth, the store's recovery reads run in the store process (`erx_bt_store` `recover/2`):
+  against storage that is installed but silent each paced read holds the store up to `bt_store_timeout_ms`,
+  so a link that starts then may meet `resolve/1`'s 5 s and end (the phone reconnects), and a request
+  queued behind it waits that read too. Take the recovery read's answer in `handle_info` instead.
+* [Low] bluetooth, every unanswered recovery read logs `bt_state_unavailable` (`erx_bt_store` `read/2`):
+  at the 30 s cap about 2,900 records a day while storage is down. Log at the start of a recovery and at
+  its end only.
+* [Low] bluetooth, the release store's grant name (`erx_bt_store:start_link/0`): the store awaits the
+  `bt_state` facet; the release store over the vault's `{state, "bt"}` facet needs the name it awaits.
 
 
 ## Security residuals
@@ -165,15 +187,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Planned features
 
-* [Medium] bluetooth suite, the stage 4 pairing cells (docs/design-bluetooth.md, "On QEMU against Bumble", the
-  display, nodisplay and reconnection rows): the peer (`test/bt/peer/pair_peer.py`), its protocol's harness side and
-  the rows' console steps (`Erx::BtPairPeer`, `BtPairPeer::Cells.pairing` and `.reconnect`) exist, but no cell runs
-  them. `btpair` opens `/svc/bluetooth/pair`, which every domain's `/svc` entry reaches (docs/design-app-trees.md,
-  "Order of work", step 4), so what is left is `BtDomain::Run` gaining the cells: a test image carrying
-  the echo release composed with a writable medium (`ProductionImage.release_medium`), kept across the Bluetooth
-  domain's restart; the suite manifest's `service bluetooth` row with a finite restart allowance; the restart typed
-  from the system's Erlang shell, killing `erx_bt_fs` in `bt@erxos` (as `system_domain_regrant.rb` reaches the
-  system shell); each peer's identity and key store in the cell's directory; and `Run.cells` naming them.
 * [Medium] bluetooth, the suite's peers copy one another (`test/bt/peer/{serial,bleuart,gatt}_peer.py`): `Failed`,
   `advertiser` and `Stream` are copied, and `serial_peer.py` hard-codes nus's UUIDs that `gatt_peer.py` takes from
   abi/gatt through the harness. `Bumble::Environment#argv` runs each peer with `-I`, so no shared module under
@@ -185,6 +198,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   docs/design-bluetooth.md, "The exchange check"): the stage 2 row's one seeded fault is the queued second request.
   Seed `erx_bt_link_core` answering an indication's caller before the phone's confirmation, with a peer that
   withholds the confirmation for the hold, and confirm the write's answer then fails the stage.
+* [Medium] bluetooth suite, the stage 4 rows no cell runs (docs/design-bluetooth.md, "On QEMU against Bumble"): the
+  pairing cell runs the display, nodisplay and reconnection rows, and the rest of stage 4 waits on it: the bond's
+  name row (`erx_gatt_echo_test` logging each `connected`, the peer after its pairing, after the domain's restart,
+  and a copier with the first peer's address and an empty key store); `forget BOND` while the peer is connected;
+  a bonded peer's subscription restored after the domain is killed at its Write Response; a copier writing Service
+  Changed's configuration, refused with Insufficient Encryption; and the refusal rows over
+  Bumble's `apps/pair.py` (Secure Connections off, no window open, already bonded, a wrong passkey then Repeated
+  Attempts). Each runs in the pairing cell's boot, after its rows, with its seeded fault.
 * [Medium] bluetooth, `bleuart`, root's shell over Nordic's UART service (docs/design-bluetooth.md, "The console";
   docs/design-login.md, build order 7): the `bleuart` release and `erx_bleuart` with its relay test, the login facet's
   `root_line`, `bleuart`'s holder row, the release-manifest refusal and `ble_grant`'s admission of a `start` row's

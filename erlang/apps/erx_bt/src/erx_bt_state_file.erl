@@ -24,10 +24,10 @@ The answers are the seam's:
 
 - `get/1`: `{ok, Generation, Blob}`, at most one octet past `bt_state_max` read, so an
   oversized file reaches `erx_bt_state` as a blob it refuses; `{ok, Generation, none}`
-  when the directory lists and holds no `bonds.N`; `{ok, Generation, <<>>}`, which does
-  not decode, when the newest file cannot be read; `{error, unavailable}` when the
-  directory cannot be listed, so a grant not mounted is never read as a store without
-  bonds;
+  when the directory lists and holds no `bonds.N`; `{error, unavailable}` when the
+  directory cannot be listed or the newest file cannot be opened or read, so a grant not
+  mounted is never read as a store without bonds and an I/O error never as a blob that
+  does not decode;
 - `put/3`: `ok` once `bonds.N` is in place and the directory synced; `{error,
   unavailable}` when any step fails, any `.new` file of its generation then deleted.
 
@@ -67,20 +67,22 @@ get(Dir) ->
             {error, unavailable}
     end.
 
-%% A newest file that cannot be opened or read answers as an empty blob, which does not
-%% decode: the store then runs unreadable, and `forget all` gets past it under the
-%% generation the listing gave.
+%% The newest file's bytes, an empty file's included, which the store decodes: only
+%% bytes are a blob it may refuse as corrupt and leave for `forget all`. A file that
+%% cannot be opened or read is unavailable, as a listing that fails is, since an I/O
+%% error says nothing of what the medium holds, and the store reads again.
 newest(Path, Highest) ->
-    case file:open(Path, [read, binary]) of
-        {ok, Device} ->
-            Read = file:read(Device, ?ERX_BT_STATE_MAX + 1),
-            _ = file:close(Device),
-            case Read of
-                {ok, Blob} -> {ok, Highest, Blob};
-                _EofOrError -> {ok, Highest, <<>>}
-            end;
-        {error, _} ->
-            {ok, Highest, <<>>}
+    maybe
+        {ok, Device} ?= file:open(Path, [read, binary]),
+        Read = file:read(Device, ?ERX_BT_STATE_MAX + 1),
+        _ = file:close(Device),
+        case Read of
+            {ok, Blob} -> {ok, Highest, Blob};
+            eof -> {ok, Highest, <<>>};
+            {error, _} -> {error, unavailable}
+        end
+    else
+        {error, _} -> {error, unavailable}
     end.
 
 -doc "Keeps `Blob` in `Dir` as generation `Generation`, above every lower one.".

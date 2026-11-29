@@ -13,7 +13,7 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
--export([init/1]).
+-export([init/1, group_stand_in/0]).
 
 -define(WAIT_MS, 2000).
 -define(GAP, #{name => <<"erxos">>, appearance => 16#03C1}).
@@ -431,6 +431,25 @@ the_registrys_end_ends_the_stack_test() ->
     after ?WAIT_MS -> stop(Sup), error(registry_restarted)
     end.
 
+%% The controller group is a significant child too: a group that has given up, past its
+%% own intensity, ends erx_bt_sup and so the domain, which the domain service restarts
+%% within its row's intensity, rather than erx_bt_sup restarting it under OTP's default
+%% intensity (docs/design-bluetooth.md, "Concurrency"). The group is a stand-in that
+%% ends as a group that gives up does.
+a_group_that_gave_up_ends_the_stack_test() ->
+    ok = application:set_env(erx_bt, services, [nus]),
+    {ok, {Flags, Children}} = erx_bt_sup:init([]),
+    ok = application:unset_env(erx_bt, services),
+    [Group] = [Spec || #{id := erx_bt_host_sup} = Spec <- Children],
+    {ok, Sup} = supervisor:start_link(?MODULE, {Flags, [Group#{start := {?MODULE, group_stand_in, []}}]}),
+    unlink(Sup),
+    Down = monitor(process, Sup),
+    [{erx_bt_host_sup, Stand, _, _}] = supervisor:which_children(Sup),
+    exit(Stand, shutdown),
+    receive {'DOWN', Down, process, Sup, Reason} -> ?assertEqual(shutdown, Reason)
+    after ?WAIT_MS -> stop(Sup), error(group_restarted)
+    end.
+
 %% The registry registers before the store reads (docs/design-bluetooth.md,
 %% "Concurrency"): under erx_bt_sup's own flags and order, erx_gatt_srv is registered
 %% while the store's read still waits on its backend, so the facet answers `unavailable`
@@ -460,6 +479,10 @@ the_registry_registers_before_the_store_reads_test() ->
     stop(Sup),
     [stop(Child) || Child <- [whereis(erx_gatt_srv), whereis(erx_bt_store)], is_pid(Child)],
     ?assert(is_pid(Registry)).
+
+-doc false.
+group_stand_in() ->
+    {ok, spawn_link(fun() -> receive after infinity -> ok end end)}.
 
 -doc false.
 init(Spec) ->

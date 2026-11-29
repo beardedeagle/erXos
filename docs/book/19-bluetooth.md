@@ -457,13 +457,17 @@ The supervision tree in `erlang/apps/erx_bt` is **Built**:
 
 `erx_bt_sup`, the top, is `rest_for_one` with four children in order:
 the registry of GATT services, the store, the file service with the
-pairing window, and the controller group. The registry comes first so
-that an app's handler finds it while the store still reads its state.
-A restart of the group leaves the store, its address, the handlers'
-attachments and a pairing wait alone. The end of the registry, the
-store or the file service ends the whole domain, so that every handler
-in an app's session stops with its facet and attaches again, rather
-than staying attached to a registry that has forgotten it. The
+pairing window, and the controller group. The registry needs nothing
+of the store, so it comes first and answers an app's handler even
+while the store still waits for its storage grant; the store comes
+before the window, which starts from what the store knows, and
+before the group, which advertises the store's address. A restart of the group
+leaves the store, its address, the handlers' attachments and a
+pairing wait alone. Every child is `significant`, so the end of any
+of them, a group that has given up included, ends `erx_bt_sup` and the
+whole domain, and every handler in an app's session stops
+with its facet and attaches again, rather than staying attached to a
+registry that has forgotten it. The
 group, `erx_bt_host_sup`, is
 `one_for_all`, at most five restarts in 60 seconds, over the link
 supervisor, the line's reader and writer, and the controller process,
@@ -475,7 +479,8 @@ children, never restarted: a link that ends is a disconnection.
 | a malformed or unanswered exchange with the controller, or a failed read, write or `reset` of the line | the controller group | the line reset, the controller reset, a fresh bring-up |
 | a link process crashes | that link | the core disconnects its handle with reason Remote User Terminated Connection; the phone may reconnect |
 | a late request from a link that has gone | nothing | the core ignores it |
-| more than five group restarts in 60 seconds | the group, so `erx_bt_sup` restarts it | OTP's default intensity applies: a second such failure within five seconds stops `erx_bt_sup` and the `erx_bt` application |
+| storage that did not answer the store's start, which waited for its grant up to five seconds | nothing at first: the store runs without bonds and refuses pairing | the store reads again at each installation of a grant and on a paced timer, from half a second doubling to 30 seconds; the first read storage answers ends the store and so the domain, whose restart reads the bonds and the address in one bring-up |
+| more than five group restarts in 60 seconds | the group, and with it `erx_bt_sup` and the domain | the domain service restarts the domain within its row's intensity |
 
 A restart costs one bring-up without advertising, and every
 connection. The alternative is a case for each half-finished state a

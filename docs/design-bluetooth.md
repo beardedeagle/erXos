@@ -787,8 +787,8 @@ starts and answers `Pid`, the argument every grant of the tree serves
 from, linked to the mint, so the window process's end ends the mint
 whatever the supervisors restart. A mint request that arrives first waits in the mint's queue, as
 it does in the storage domain's. The wait ends when the stack has
-started, whose one wait is the store's first read, bounded by
-`bt_store_timeout_ms`, 5 s, inside the domain service's 10 s deadline
+started, whose one wait is the store's wait for its `bt_state` grant
+and its first read, one deadline of `bt_store_timeout_ms`, 5 s, over both, inside the domain service's 10 s deadline
 for a mint ([design-system.md](design-system.md#facets-a-configured-domain-serves));
 a grant whose mint misses that deadline fails and is logged, as any
 mint's does, and the domain's next incarnation mints it again.
@@ -2614,7 +2614,7 @@ that `link_down` gives, a raise in `step/3` and the controller group's
 restart all reach every owner that holds the pid, and the link traps no
 exits and has no `terminate/2`. An alias would not do: no process can
 monitor one, and the pid already dies with the link. A link monitors no
-owner: the store, the registry and `erx_bt_fs` start before the
+owner: the registry, the store and `erx_bt_fs` start before the
 controller group under `erx_bt_sup`, `rest_for_one`, so each outlives
 every link, and the end of one ends the group after it
 ([Concurrency](#concurrency)).
@@ -3351,10 +3351,12 @@ stores behind the seam answer with exactly these results:
   on the medium before the put answers and before any deletion, then deletes every
   name of a lower generation; `get`
   answers `bonds.N` of the highest `N` and the highest `N` any name
-  carries, `.new` included, `none` when the directory lists and holds no `bonds.N`, an empty blob, which does not
-  decode, when the newest file cannot be read, so `forget all` still
-  learns the generation, and `unavailable` when the directory cannot be
-  listed; a put answers
+  carries, `.new` included, `none` when the directory lists and holds no `bonds.N`, and
+  `unavailable` when the directory cannot be listed or the newest file
+  cannot be opened or read: an I/O error says nothing of the bytes, so
+  it is never a blob that does not decode, which only bytes are, and the
+  store reads again rather than leave a transient failure for `forget
+  all`; a put answers
   `unavailable` when any step fails. A put renames only once its
   `.new` name has answered, so every put that may still land is
   counted by every listing made after its process ended. That rests on
@@ -3402,7 +3404,12 @@ phone reconnects.
 holds the store in one of three states: `read`, the state last read or
 confirmed; `unknown` since its start, whose read gave no state; or
 `unknown` since a put it could not confirm. At the start of the
-Bluetooth domain it starts `unknown` and calls `get`:
+Bluetooth domain it starts `unknown`, waits for the installation of
+the `bt_state` grant it reads through (`erx_facets:await/3`,
+[design-system.md](design-system.md#waiting-for-a-grant)), so a grant
+the storage domain installs after the domain's start has begun is no
+store unavailable, and calls `get`, one `bt_store_timeout_ms` over the
+wait and the call:
 
 | `get` answers | The store | The bonds | The identity address | Reason at `/proc/bt` and in the log |
 | --- | --- | --- | --- | --- |
@@ -3413,8 +3420,15 @@ Bluetooth domain it starts `unknown` and calls `get`:
 
 A store that is `unknown` after the start's read refuses every change
 until `forget all`, below, or the next start, which reads again (a store
-`unknown` because storage was unavailable takes that start, with the
-controller group's, when the storage facet's successor answers:
+`unknown` because storage did not answer reads again, one bounded read
+at a time, at each installation of a grant, a storage restart's re-grant
+included, holding one `erx_facets:changed/1` request, and paced,
+`bt_store_retry_ms`, 0.5 s, doubled to `bt_store_retry_max_ms`, 30 s,
+for storage that answers again under the grant it holds; the first read
+storage answers, whatever it holds, ends the store and so the domain,
+whose restart reads the state and makes its address in one bring-up,
+and a confirmed `forget all` ends the recovery, so no later read brings
+back a state it forgot:
 [design-recovery.md](design-recovery.md#bluetooth)): the
 domain runs without bonds and refuses pairing, as it did before stage 4,
 and the address made for this start is not the one a stored state may
@@ -3976,13 +3990,17 @@ its line at the system domain's `/proc`: bytes each way, breaks, resets.
   stack's start and answers `unavailable` for none of that read, which
   could otherwise outlast a handler's `bt_attach_wait_ms`.
 * **No facet outlives the registry, and no grant of the control tree
-  outlives its server.** The store, the registry and the window process
-  are temporary, `significant` children of `erx_bt_sup`, whose
+  outlives its server.** The store, the registry, the window process
+  and the controller group are temporary, `significant` children of
+  `erx_bt_sup`, whose
   `auto_shutdown` is `any_significant`, so the end of any of them ends
   `erx_bt_sup` and so the domain, and every facet and every grant of
   the tree ends with its mint: no handler stays attached to a registry
   that has forgotten it, no grant of the tree serves from a window
-  process that has ended, and none needs telling. Each facet finds the
+  process that has ended, and none needs telling. The group restarts
+  itself, at most 5 times in 60 s, and one that gives up ends the domain
+  in the same way, so the domain service's intensity, not OTP's
+  default, bounds what follows. Each facet finds the
   registry by name at each request,
   and one made while the domain stops is refused `{error,
   unavailable}`. A facet never
@@ -4058,8 +4076,8 @@ erx_bt_top                      one_for_all, intensity 0
   erx_ble_facet                 the mint of ble, from the boot script; the ble facets
   erx_bt_tree_mint              erx_fs_mint of bluetooth, from the boot script; the tree's grants
   erx_bt_sup                    rest_for_one, from the row's -eval
-    erx_bt_store                the identity address and the bonds
     erx_gatt_srv                the table, handlers, Conn map, advertising state
+    erx_bt_store                the identity address and the bonds
     erx_bt_fs                   the control tree's server and the window
     erx_bt_host_sup             one_for_all, at most 5 restarts in 60 s
       erx_bt_link_sup           a temporary link per connection
@@ -4082,6 +4100,15 @@ children of the tree: each `ble` facet is a process the mint started
 with `erx_facet:start/3`, and each grant of the control tree a child of
 the `erx_fs_grants` its mint links to itself; each ends with its mint.
 
+`erx_bt_sup` starts its children in that order. The registry uses
+nothing of the store and comes first, so a handler that attaches
+through its `ble` facet is answered as soon as `erx_bt_sup` starts, even
+while the store's start still waits for its `bt_state` grant
+([Bonds and the store](#bonds-and-the-store)); a facet that found no
+registry would refuse it `unavailable`. The store comes before the
+window, which takes the store's known state at its start, and before
+the controller group, which asks it for the address it advertises.
+
 The controller group starts in that order, so the controller process
 finds its siblings running and registered when it starts
 ([The controller process's effects](#the-controller-processs-effects)),
@@ -4099,7 +4126,7 @@ and stops in the reverse order, the controller process first.
 | the registry's end, or the store's | `erx_bt_sup`, which shuts down at either | the domain, as the mint's end does: every facet, attachment and link | the domain service restarts the domain within its intensity; every handler stops at its facet's end, and its supervisor's restart attaches through the facet the new incarnation mints ([The client](#the-client)) |
 | the end of either mint, or of the window process | `erx_bt_top`; for the window process, `erx_bt_sup`, which shuts down at it | the domain: every facet and every grant of the control tree ends with its mint | the domain service restarts the domain within its intensity, and its mints mint every grant anew |
 | a handler that ends | the registry's monitor | the handler's attachment: its services' values return to the declared ones, the writes handed to it are left to the links' deadlines, and what phones sent under it reaches no one | the app's supervisor restarts the handler, which attaches again through `erx_gatt`'s retry and sets its values ([The client](#the-client)) |
-| the store answers `unavailable`, returns a blob that does not decode, or leaves a `put` unconfirmed, a backend call past `bt_store_timeout_ms` included | the store | the pairing; at start, the bonds: the domain runs without them and refuses pairing; the configuration write; `forget` | `/proc/bt` and the log say `store_unavailable` or `store_unreadable`; the store is `unknown`; after an unconfirmed `put` a change reads first and fails unless the read succeeds; after the start's read the next start reads again; `forget all` alone replaces a blob that does not decode ([Bonds and the store](#bonds-and-the-store)) |
+| the store answers `unavailable`, returns a blob that does not decode, or leaves a `put` unconfirmed, a backend call past `bt_store_timeout_ms` included | the store | the pairing; at start, the bonds: the domain runs without them and refuses pairing; the configuration write; `forget` | `/proc/bt` and the log say `store_unavailable` or `store_unreadable`; the store is `unknown`; after an unconfirmed `put` a change reads first and fails unless the read succeeds; after a start's read that storage did not answer, the store reads again at each installation of a grant and paced, and the first answer ends the domain, whose restart reads it; `forget all` alone replaces a blob that does not decode ([Bonds and the store](#bonds-and-the-store)) |
 | a broken line, its driver's start failed included | the line service | reads of `data`; with no driver, writes too | the controller group's restart writes `reset`, which starts the driver again |
 | a line tree or the host link ends, or line 153's owner | its line group's supervisor | for a service, that service alone: a tree's fids or the host link's session; for the owner, the group after it, on the Pi 4 the tree's fids and the host link's session | the service restarts once it has lived its hold, `uart_service_hold_ms`, within an intensity the holds never exhaust; the owner's end restarts the group, its owner first; the console, in no group, is untouched. The Bluetooth domain's `line` grant ended with the tree, and a grant of a system domain's service comes only in a ready answer, so `/dev/line` answers `eio` to the controller group's restarts until the domain ends at its intensity; the domain service restarts it, and its ready answer brings a grant of the new tree |
 | a power notification that fails | `reset`'s answer, `eio` | the bring-up; the line, left broken with no driver, the holding one ended | the group's restart retries within its intensity; after an unanswered request every later notification of the boot fails at once, the VL805's included, so the Bluetooth domain ends at its intensity, and its log records and the line service's `/proc` show why |
@@ -4211,6 +4238,7 @@ Each core's test is paired with the seeded faults it must catch.
 | the link's backlog through the controller group, a link held at its start by a store that does not answer while the model line delivers 40 ACL packets for its handle | `HCI_Disconnect` with `0x14` is written after the 32nd; the link's mailbox never holds more than 32 of the controller's messages | the bound removed (all 40 delivered) |
 | a pairing's outcome, with the link, the window process and the store running | a window closed after the link's `keeping` leaves the bond kept, the window process logging `bonded` and counting no failure; a window closed before it fails the pairing `withdrawn`, and the store gets no `keep`; a link killed after `keeping` leaves the store's outcome as the pairing's; a window opened before that outcome answers `ebusy` | the window's monitor kept past `keeping` (the killed link counted `disconnected` while its bond is kept); the store's outcome sent to the link alone (the window waits) |
 | the store against a backend that never answers | a `put` is unconfirmed at `bt_store_timeout_ms`: the pairing fails `unavailable`, the window gets that outcome, a configuration write answers Unlikely Error, and the store is `unknown`; a `get` at the start leaves the store `unknown` at the same deadline | the backend called with no deadline (the test's own deadline passes with `keep` unanswered) |
+| the store's recovery, against a scripted backend behind a stand-in registry of facets and connection agent, and the development file over a directory of its own | a start waits for a grant installed after it began and reads it; a start whose wait passes with no grant is `unknown`, and the grant's installation reads at once and ends the store `{shutdown, store_recovered}`; with the grant installed and reads unavailable, the pauses double from the first to the cap and stay there, each read under its deadline; a start whose blob does not decode never reads again; after a confirmed `forget all` neither a pause nor an installation reads; a newest file that cannot be opened or read is `unavailable`, an empty one a blob that does not decode | the start's wait removed; an installation's answer dropped; the pause never doubled; the pause doubled past its cap; recovery from a blob that does not decode; the recovery read after `forget all`; an I/O error read as an empty blob |
 | an app's `ble` grant, through the session plan (`erx_domain_core:app_session/4`) over a template `ble` row whose `services` is `nus` and `nusb` | an app whose record holds `gatt nus` gets a `ble` row whose `services` is `[nus]`, and one whose record holds no `gatt` gets no `ble` row; the install refusals are admission's ([design-packaging.md](design-packaging.md#verification-and-testing)) | the row's `services` passed whole (the session's facet admits `nusb`, which the app did not declare) |
 | the registry's core (`erx_gatt_registry`), a service's owner, over a core serving `nus` and `nusb` with two joined links, handler `A` attached to `nus` and `nusb` | a `set` of `nus` from another caller is `{error, not_attached}` and changes no value; at `A`'s `down` every link gets `{handler, nus, none}` and `{handler, nusb, none}`, a later join answers `nus`'s declared values, and `A`'s `set` and `notify` stepped after that `down`, as a facet's late forwards, are `{error, not_attached}`; `B` then attaches `nus` and every link gets `{handler, nus, B}` before `B`'s first `set` reaches it; a write carrying `A` stepped after `B`'s attach is answered Unlikely Error and `B` hears nothing, and one carrying `B` reaches `B` | the caller check dropped from `set` (`A`'s late `set` reaches the value `B` owns); the write's handler compared with nothing (the write carrying `A` is handed to `B`); the values kept at a handler's `down` (the later join answers `A`'s value); `{handler, ...}` sent after the attach's own answer rather than in the same step (a `set` of `B` stepped at once reaches a link before the change) |
 | the link's core (`erx_bt_link_core`), a change of owner, with `nus` handled by `A` | a Prepare Write of `rx` under `A`, then `{handler, nus, none}` and `{handler, nus, B}`, then a second part and Execute Write: the write sent carries `A`; a Write Request after the change carries `B`; after `{handler, nus, none}` a Read of a readable characteristic of `nus` that `A` set, in the test's own declaration of `nus`, answers its declared value, and of two notifications queued for credits, one of `nus` and one of `nusb`, only `nusb`'s is sent | the handler taken at Execute Write rather than at the first Prepare Write (the prepared bytes carry `B`); the values kept at the change (the read answers `A`'s value); every queued notification dropped, or none (`nusb`'s lost, or `nus`'s sent) |
@@ -4348,7 +4376,7 @@ peers:
 | 3 | decision 7's echo package, `examples/echo`, declaring `gatt nus`, in the system partition of a medium whose `apps` row offers `ble` and `gatt nus` in place of the echo domain's grant, enabled, so it starts at boot; once it logs that it echoes, `serial_peer.py` | every byte comes back through the app | the session's `ble` row narrowed to no service (`erx_domain_core:granted/4`): the echo's serial handler stops `not_granted`, its session ends, and the cell fails at the echo's attach |
 | 3 | an app's grant, in a cell whose manifest offers `ble` and `gatt nus` in its `apps` row in place of the echo domain's grant: two test packages over `erx_gatt_echo_test`, `echo_a` and `echo_b`, each declaring `gatt nus`; `cp echo_a.app /apps/`, `service echo_a start`, then `serial_peer.py`; `cp echo_b.app /apps/`; `rm /apps/echo_a.app`, `cp echo_b.app /apps/`, `service echo_b start`, then `serial_peer.py` again | the bytes come back through `echo_a`; `echo_b`'s first copy fails with `EEXIST` and `/apps` holds no `echo_b.app`; after the removal its copy succeeds and the bytes come back through it | admission's check of the other apps' services removed: `echo_b`'s first copy succeeds |
 | 3 | the same cell, owners changing while a phone stays connected: with `echo_a` running, `test/bt/peer/gatt_peer.py` sends a Prepare Write of `rx` and waits for the harness; the harness runs `rm /apps/echo_a.app`, `cp echo_b.app /apps/` and `service echo_b start`; the peer then sends Execute Write and, after it, `serial_peer.py`'s stream; then `service echo_b restart` and the stream again | Execute Write is answered Unlikely Error and none of the prepared bytes comes back on `tx`; `echo_b`'s start attaches within `bt_attach_wait_ms`, after the removal and after the restart, and each stream comes back through `echo_b` whole | the link's write carrying the handler at Execute Write (the prepared bytes come back through `echo_b`); the registry ignoring a handler's end (`echo_b`'s start fails `{attached, nus}` at the deadline, and the stream gets Unlikely Error) |
-| 4 | `test/bt/peer/pair_peer.py --io keyboard`, with a fixed address and a Bumble key store `K` (`"keystore": "JsonKeyStore:K"`, `bumble/keys.py:198-206`, `:272-285`): it reads `bondcheck`'s three values, then pairs with Secure Connections, MITM and bonding once the harness has seen `btpair display`'s `waiting` line and writes `pair` to the peer, taking the passkey `btpair` prints as the peer's keyboard, then, once `btpair` has printed `bonded` (the store has kept the bond), reads the three again; the harness writes `pair`, the passkey and the cue to read to a control pipe it owns and reads the peer's events from a second, the peer's standard input closed (the protocol is `pair_peer.py`'s) | before the pairing each read answers Insufficient Authentication; `btpair` prints `bonded BOND ... authenticated` and ends; after it all three read their values | the gate allowing a read on a link with no key: the reads before the pairing return values |
+| 4 | `test/bt/peer/pair_peer.py --io keyboard`, with a fixed address and a Bumble key store `K` (`"keystore": "JsonKeyStore:K"`, `bumble/keys.py:198-206`, `:272-285`): it connects to the first connectable advertiser it hears and takes it for erXos only when discovery finds `bondcheck`'s service there, as every `pair_peer.py` run does (on Bumble's local link erXos's controller is the only other device; neither the name nor a service UUID identifies it, since `bondcheck` has no handler and so is not advertised, leaving the advertising data only its flags, and Bumble's controller sends no scan response, which carries the name); it reads `bondcheck`'s three values, then pairs with Secure Connections, MITM and bonding once the harness has seen `btpair display`'s `waiting` line and writes `pair` to the peer, taking the passkey `btpair` prints as the peer's keyboard, then, once `btpair` has printed `bonded` (the store has kept the bond), reads the three again; the harness writes `pair`, the passkey and the cue to read to a control pipe it owns and reads the peer's events from a second, the peer's standard input closed (the protocol is `pair_peer.py`'s) | before the pairing each read answers Insufficient Authentication; `btpair` prints `bonded BOND ... authenticated` and ends; after it all three read their values | the gate allowing a read on a link with no key: the reads before the pairing return values |
 | 4 | `pair_peer.py --reconnect` with the same address and `K`, after the Bluetooth domain restarts | the link encrypts with the kept key and `bonded` reads its value, with no Pairing Request sent and no window open | the LTK reply sending a key of the wrong bond: encryption fails |
 | 4 | `pair_peer.py --io none`, with a second address and key store, while the harness runs `btpair nodisplay` | `bonded BOND ... unauthenticated`; `encrypted` reads its value; `authenticated` and `bonded` answer Insufficient Authentication | the Just Works key recorded as `authenticated` in the link's `key`: `authenticated` reads its value |
 | 4 | the bond's name: `erx_gatt_echo_test`, the handler of `nus`, logs every `connected` it hears; the first peer above connects after its pairing and again after the Bluetooth domain restarts, and then a peer with the first's address and an empty key store connects | the id `btpair` printed is in `cat /svc/bluetooth/bonds` and is the `bond` the echo logs for the first peer, both times; the echo logs `none` for the peer with the copied address; no `connected` it logs holds an address | the bond's id given to the link at `resolve`: the echo logs the first peer's id for the peer with the copied address |

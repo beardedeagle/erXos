@@ -7,6 +7,7 @@ require 'json'
 require 'socket'
 require_relative 'abi'
 require_relative 'boot_record'
+require_relative 'bt_pair_peer'
 require_relative 'bumble'
 require_relative 'display_domain'
 require_relative 'error'
@@ -22,6 +23,7 @@ require_relative 'production_image'
 require_relative 'qemu'
 require_relative 'qemu_cells'
 require_relative 'runner'
+require_relative 'session_domain'
 
 module Erx
   # QEMU virt's Bluetooth suite (docs/design-bluetooth.md, "On QEMU against Bumble"). Its
@@ -63,8 +65,9 @@ module Erx
     # domain's connections quota of 5 holds its bt_state grant, the one client of ble each
     # cell has, the echo domain, the app or bleuart, with bleuart's successor while the
     # bleuart cell's stop and start overlap, and in that cell root's session's grant of
-    # bluetooth and its replacement's (BLEUART_ROOT_RECORDS). The suite's restarts are 0,
-    # so no successor of the domain itself needs room.
+    # bluetooth and its replacement's (BLEUART_ROOT_RECORDS). The rows' restarts are 0, so
+    # no successor of the domain itself needs room, except in the pairing cell, which
+    # restarts it (pair_manifest) and makes the room.
     ROWS = <<~ROWS.freeze
       runtime_limits #{DOMAIN}
         max_frame 131072
@@ -221,7 +224,7 @@ module Erx
     # the shell the line is typed at runs on the console, and the room one more domain
     # gives the principal makes no more sessions that the display's grants would have to
     # fit in its outer budget. The restarts are 0, so a failed bring-up that ends a domain
-    # stays ended.
+    # stays ended, unless a cell sets them (pair_manifest).
     def self.medium(source, platform:)
       units = platform.record.fetch('units')
       lined = Manifest::Edit.with_unit(Manifest::Edit.without_domain(source, 'media', units: units), LINE_UNIT,
@@ -275,8 +278,8 @@ module Erx
     # it adds to max_connections, root's session's connection and its replacement's.
     # STORAGE_CONNECTIONS is what the storage domain's quota grows by in that cell, the
     # Bluetooth domain's bt_state beside root's session's data connection, its
-    # replacement's and the four apps' packages, which take the quota's six; the suite's
-    # restarts are 0, so the Bluetooth domain has no successor to make room for.
+    # replacement's and the four apps' packages, which take the quota's six; that cell does
+    # not restart the Bluetooth domain, so it has no successor to make room for.
     BLEUART_ROOT_RECORDS = [%w[facet bluetooth_root]].freeze
     ROOT_BLUETOOTH_CONNECTIONS = 2
     STORAGE_CONNECTIONS = 1
@@ -322,8 +325,8 @@ module Erx
     # erx_foreign_reason; then BtReady(Last, K), which runs BtFacts every 100 ms at most
     # K times until it answers a string, and answers it, or {timeout, Last}, the last
     # answer. Every variable of its own starts with Bt, which nothing else the shell runs
-    # binds.
-    def self.line = [
+    # binds. BRING_UP is the line without its answer, which the restart line shares.
+    BRING_UP = [
       *PcieDomain::WAIT,
       "BtDom=PcWait(#{NODE},1200)",
       # BtFacts(): run at the domain, the bring-up's facts as a string, or none.
@@ -331,7 +334,10 @@ module Erx
       '#{ready:=BtM}->lists:flatten(io_lib:format("~0p",[BtM])) end end',
       # BtReady(Last, K): BtFacts every 100 ms, each call given 1 s, at most K times.
       "BtReady=fun BtR(BtA,0)->{timeout,BtA};BtR(_,BtK)->case catch erpc:call(#{NODE},BtFacts,1000) of " \
-      '[$#|_]=BtF->BtF;BtO->timer:sleep(100),BtR(BtO,BtK-1) end end',
+      '[$#|_]=BtF->BtF;BtO->timer:sleep(100),BtR(BtO,BtK-1) end end'
+    ].freeze
+    def self.line = [
+      *BRING_UP,
       # The answer: the facts, or why none came.
       "io:format(\"~0kp~n\",[{bt_ready,case BtDom of timeout->{no_domain,PcFind(#{NODE})};_->BtReady(none,600) end}])"
     ].join(',').concat(".\r").freeze
@@ -379,6 +385,71 @@ module Erx
     # 100 ms), its boot, and the bring-up's 600 polls of at most 1.1 s; a bring-up that
     # needs them all fails the checkpoint without the line's own timeout answer.
     READY_SECONDS = 240
+
+    # The pairing cell (docs/design-bluetooth.md, "On QEMU against Bumble", stage 4's
+    # display, nodisplay and reconnection rows): on a medium, whose data volume holds the
+    # store's bt_state, so the bonds the windows make outlive the Bluetooth domain's
+    # restart, root's session runs `btpair display` and then `btpair nodisplay` as an
+    # administrator would, each window answered by its own pairing peer
+    # (BtPairPeer::Cells.pairing); the system's Erlang shell then ends the domain
+    # (restart_line), whose one restart (PAIR_RESTARTS) brings up its successor, and the
+    # display row's peer reconnects with its kept key (BtPairPeer::Cells.reconnect). The
+    # apps row offers ble with PAIR_GATT, the bond check, so the domain serves it with no
+    # app installed ("The bond check").
+    PAIR_CELL = '-pair'
+    PAIR_GATT = %w[bondcheck].freeze
+    PAIR_RESTARTS = 1
+    # The successor's connections beside what its predecessor's end may still leave: its
+    # bt_state and a spare, as SystemDomain::Regrant's (root's grant made again to the
+    # successor is ROOT_BLUETOOTH_CONNECTIONS' replacement, since root's session is not
+    # replaced in this cell); and the storage domain's for the successor's bt_state.
+    SUCCESSOR_CONNECTIONS = 2
+    SUCCESSOR_STORAGE_CONNECTIONS = 1
+    # The rows' peers, each a static random address of its own and a key store in the
+    # cell's directory; the reconnection reuses the display row's.
+    PAIR_PEERS = { 'display' => 'F0:E0:B1:00:00:01', 'nodisplay' => 'F0:E0:B1:00:00:02' }.freeze
+    RECONNECT = 'reconnect'
+
+    # The pairing cell's manifest from the development manifest's text, source, on
+    # platform, and the Pi 4's, board: the cells' medium manifest (medium) with the
+    # Bluetooth domain's PAIR_RESTARTS, the system principal's session templates back, so
+    # the console logs root in, root's grant of the control tree from board
+    # (BLEUART_ROOT_RECORDS), the apps row offering ble with PAIR_GATT, and room for root's
+    # grant and its replacement, the successor's (ROOT_BLUETOOTH_CONNECTIONS), for the
+    # domain's successor (one more domain of MEMORY and SUCCESSOR_CONNECTIONS) and for the
+    # storage domain's connections to root's session (STORAGE_CONNECTIONS, as the bleuart
+    # cell's) and to the successor (SUCCESSOR_STORAGE_CONNECTIONS).
+    def self.pair_manifest(source, platform:, board:)
+      restarted = Manifest::Edit.set(medium(source, platform: platform), { ["domain #{DOMAIN}", 'restarts'] => PAIR_RESTARTS })
+      text = restarted + ProductionImage.sessions(source) +
+             Manifest::Frontend.records_text(named_records(board, BLEUART_ROOT_RECORDS))
+      offered = Manifest::Edit.offering(text, service: 'ble', gatt: PAIR_GATT)
+      grown = MediumBoot.grown(offered, memory: MEMORY + MediumBoot::DOMAIN_OUTER, domains: 1,
+                                        connections: ROOT_BLUETOOTH_CONNECTIONS + SUCCESSOR_CONNECTIONS)
+      Manifest::Edit.grow(grown, { ['limits storage', 'connections'] => STORAGE_CONNECTIONS + SUCCESSOR_STORAGE_CONNECTIONS })
+    end
+
+    # The line typed at the system's Erlang shell to restart the Bluetooth domain, one
+    # expression per element: the waits (PcieDomain::WAIT), BtFacts and BtReady as line has
+    # them, then BtNext(Id, K), which polls every 100 ms at most K times until the domain's
+    # node has one ready domain whose id is not Id, and answers it or timeout. The answer:
+    # the running domain found, erx_bt_fs killed there, whose end ends erx_bt_sup and so
+    # the domain (erx_bt_sup's moduledoc), then the successor's bring-up facts, or why none
+    # came. The kill's own answer is not waited on: the domain may end before it replies.
+    def self.restart_line = [
+      *BRING_UP,
+      "BtNext=fun BtN(_,0)->timeout;BtN(BtI,BtK)->case PcFind(#{NODE}) of [\#{id:=BtJ}=BtD] when BtJ=/=BtI->BtD;" \
+      '_->timer:sleep(100),BtN(BtI,BtK-1) end end',
+      "io:format(\"~0kp~n\",[{bt_restart,case BtDom of \#{id:=BtWas}->" \
+      "catch erpc:call(#{NODE},fun()->erlang:exit(erlang:whereis(erx_bt_fs),kill) end,1000)," \
+      "case BtNext(BtWas,1200) of timeout->{no_successor,PcFind(#{NODE})};_->BtReady(none,600) end;" \
+      "_->{no_domain,PcFind(#{NODE})} end}])"
+    ].join(',').concat(".\r").freeze
+
+    RESTART_ANSWER = /\A#{PcieDomain::PROMPT}\{bt_restart,/n
+    # The restart's longest answer: the successor's wait (1,200 polls of 100 ms), its boot
+    # and its bring-up, as READY_SECONDS bounds the first incarnation's.
+    RESTART_SECONDS = READY_SECONDS
 
     module_function
 
@@ -466,6 +537,55 @@ module Erx
          verify: ->(_text) { peer.call(Serial::BLEUART_ABSENT) }, type: START_BLEUART }.freeze,
        { name: 'bleuart-started', pattern: STARTED, seconds: STOP_SECONDS, verify_seconds: Serial::BOUND_SECONDS,
          verify: ->(_text) { peer.call(Serial::BLEUART_PRESENT) } }.freeze].freeze
+    end
+
+    # The restart case: the answer, its prompt removed, is {bt_restart, Facts} with Facts
+    # the successor's bring-up facts, a map printed at the Bluetooth domain as a string, or
+    # Error naming what came.
+    RESTART_LINE_ANSWER = /\A\{bt_restart,"#\{.*\}"\}\z/n
+    def check_restart(text)
+      line = text.b.sub(/\A#{PcieDomain::PROMPT}/n, '').strip
+      raise Error, "the Bluetooth domain's restart answered #{line.inspect}, not its successor's facts" unless
+        RESTART_LINE_ANSWER.match?(line)
+    end
+
+    # The pairing rows, display then nodisplay, each with its peer's identity
+    # (PAIR_PEERS) and a key store of its own in directory.
+    def pair_rows(directory)
+      [%w[display keyboard authenticated], %w[nodisplay none unauthenticated]].map do |window, mode, level|
+        identity = BtPairPeer::Identity.new(address: PAIR_PEERS.fetch(window), address_type: 'random',
+                                            keystore: File.join(directory, "#{window}.keys.json"))
+        BtPairPeer::Cells::Row.new(name: window, mode: mode.to_sym, identity: identity, window: window, level: level)
+      end
+    end
+
+    # The pairing cell's checkpoints: the production checkpoints, the last at the command
+    # shell, then root_1's shell, which root's login gives the line, where the display and
+    # nodisplay windows run (BtPairPeer::Cells.pairing) with the peers that peers starts;
+    # the last window's outcome types Ctrl-G, whose menu's system shell runs the Erlang
+    # shell and the restart line, and at its answer, the successor's facts, the display
+    # row's peer reconnects (BtPairPeer::Cells.reconnect). points must end at the command
+    # shell and type nothing there, since root_1 takes the line next.
+    def pair_checkpoints(points, peers:, directory:)
+      raise Error, 'the production checkpoints do not end at the shell' unless points.last.fetch(:name) == 'release-shell'
+      raise Error, 'the production checkpoints type at the shell' if points.last.key?(:type)
+
+      rows = pair_rows(directory)
+      bonds = BtPairPeer::Cells::Bonds.new
+      root = { name: 'root_1-shell', pattern: SessionDomain.line(SessionDomain::SESSION_SHELL_BANNER),
+               seconds: SessionDomain::SESSION_SECONDS }.freeze
+      paired = BtPairPeer::Cells.pairing([*points, root], peers: peers, rows: rows, bonds: bonds)
+      reconnect = BtPairPeer::Cells.reconnect(peers, name: RECONNECT, row: rows.first, bonds: bonds)
+      [*paired[0...-1], paired.last.merge(type: ProductionImage::Run::CTRL_G).freeze,
+       { name: 'menu', pattern: ProductionImage::Run::CTRL_G_MENU, seconds: 30, type: 's' }.freeze,
+       { name: 'system-shell', pattern: ProductionImage::Run::MENU_LEFT, seconds: 30, type: ProductionImage::Run::ERL_LINE }.freeze,
+       ProductionImage::Run::ERLANG_SHELL.merge(type: BtDomain.restart_line).freeze,
+       { name: 'bt-restarted', pattern: RESTART_ANSWER, seconds: RESTART_SECONDS,
+         verify_seconds: BtPairPeer::Cells::RECONNECT_SECONDS,
+         verify: lambda { |text|
+           check_restart(text)
+           reconnect.call(text)
+         } }.freeze].freeze
     end
 
     # Bumble's apps/controllers.py, unmodified, with its two controllers joined by its local
@@ -651,10 +771,11 @@ module Erx
     end
 
     # Boots the echo domain's image, then the app cell's medium, then the bleuart cell's,
-    # each under HVF with one CPU against Bumble's controllers. Returns { "hvf-1cpu" =>
-    # 'passed', "hvf-1cpu-app" => 'passed', "hvf-1cpu-bleuart" => 'passed' }; a boot that
-    # does not reach the bring-up's facts, the echo's start, the serial row's pass, stages
-    # 1 and 2's passes (GattRows), the reset's bring-up or bleuart's raises.
+    # then the pairing cell's, each under HVF with one CPU against Bumble's controllers.
+    # Returns { "hvf-1cpu" => 'passed', "hvf-1cpu-app" => 'passed', "hvf-1cpu-bleuart" =>
+    # 'passed', "hvf-1cpu-pair" => 'passed' }; a boot that does not reach the bring-up's
+    # facts, the echo's start, the serial row's pass, stages 1 and 2's passes (GattRows), the
+    # reset's bring-up, bleuart's, or the pairings, the restart and the reconnection raises.
     class Run
       CELL_CPUS = 1
 
@@ -671,25 +792,39 @@ module Erx
         @app_manifest = BtDomain.app_manifest(platform.manifest_source(@root), platform: platform)
         board = Platform.load(root: @root, name: BLEUART_PLATFORM).manifest_source(@root)
         @bleuart_manifest = BtDomain.bleuart_manifest(platform.manifest_source(@root), platform: platform, board: board)
+        @pair_manifest = BtDomain.pair_manifest(platform.manifest_source(@root), platform: platform, board: board)
       end
 
-      # The cells' names: the echo domain's, the app cell's, then the bleuart cell's.
+      # The cells' names: the echo domain's, the app cell's, the bleuart cell's, then the
+      # pairing cell's.
       def self.cells
         cell = "#{QemuCells::LOCAL_ACCELERATOR}-#{CELL_CPUS}cpu"
-        [cell, "#{cell}#{APP_CELL}", "#{cell}#{BLEUART_CELL}"].freeze
+        [cell, "#{cell}#{APP_CELL}", "#{cell}#{BLEUART_CELL}", "#{cell}#{PAIR_CELL}"].freeze
       end
 
       # Packs the test image, which carries ECHO_BOOT, once, and boots it; then packs the
       # app cell's medium, which carries the echo package, and boots it; then the bleuart
-      # cell's, which carries bleuart's release.
+      # cell's, which carries bleuart's release; then the pairing cell's.
       def call(jobs: 4, build: true)
         fiasco = Fiasco.new(root: @root, runner: @runner, compiler: @compiler)
         fiasco.build(jobs: jobs) if build
-        echo_cell, app_cell, bleuart_cell = Run.cells
+        echo_cell, app_cell, bleuart_cell, pair_cell = Run.cells
         echo_boot(echo_cell, fiasco)
         app_boot(app_cell, fiasco)
         bleuart_boot(bleuart_cell, fiasco)
-        { echo_cell => 'passed', app_cell => 'passed', bleuart_cell => 'passed' }
+        pair_boot(pair_cell, fiasco)
+        { echo_cell => 'passed', app_cell => 'passed', bleuart_cell => 'passed', pair_cell => 'passed' }
+      end
+
+      # The pairing cell: a medium of pair_manifest with no package, booted as the app
+      # cell's is, to the command shell, where root's session takes the line for the
+      # windows and the system shell restarts the Bluetooth domain
+      # (BtDomain.pair_checkpoints). The peers' key stores lie in the cell's directory.
+      def pair_boot(cell, fiasco)
+        directory = cell_directory(cell)
+        medium_boot(directory, fiasco, manifest: @pair_manifest, apps: ImageApps.none) do |points, _log|
+          ->(_serial, peers) { BtDomain.pair_checkpoints(points, peers: peers, directory: directory) }
+        end
       end
 
       private
@@ -705,7 +840,7 @@ module Erx
         points = ProductionImage::Run.checkpoints(built, root: @root, watchdog: MediumBoot::Run::WATCHDOG, cpus: CELL_CPUS,
                                                          manifest_source: @manifest, memory_mib: @machine.memory_mib,
                                                          test_image: true)
-        served(directory, ->(serial) { BtDomain.checkpoints(points, serial: serial, gatt: GattRows.scripts(@root)) }) do |checkpoints, line|
+        served(directory, ->(serial, _peers) { BtDomain.checkpoints(points, serial: serial, gatt: GattRows.scripts(@root)) }) do |checkpoints, line|
           qemu.run(platform: @machine.platform, accel: QemuCells::LOCAL_ACCELERATOR, cpus: CELL_CPUS, image: built.single,
                    memory_mib: @machine.memory_mib, directory: directory, line: line, checkpoints: checkpoints)
         end
@@ -723,7 +858,7 @@ module Erx
                                                                                             compiler: @compiler, linker: @linker).package
         apps = ImageApps.plan([package], enable: [APP_NAME])
         medium_boot(directory, fiasco, manifest: @app_manifest, apps: apps) do |points, log|
-          ->(serial) { BtDomain.app_checkpoints(points, log: log, serial: serial) }
+          ->(serial, _peers) { BtDomain.app_checkpoints(points, log: log, serial: serial) }
         end
       end
 
@@ -732,14 +867,14 @@ module Erx
       # bleuart's rows are checked (BtDomain.bleuart_checkpoints).
       def bleuart_boot(cell, fiasco)
         medium_boot(cell_directory(cell), fiasco, manifest: @bleuart_manifest, apps: ImageApps.none) do |points, _log|
-          ->(peer) { BtDomain.bleuart_checkpoints(points, peer: peer) }
+          ->(peer, _peers) { BtDomain.bleuart_checkpoints(points, peer: peer) }
         end
       end
 
       # A medium of manifest carrying apps, in directory: the harness plays the firmware
       # (MediumBoot.firmware_tree) and boots the medium's committed slot under the
       # checkpoints the block answers, given the production checkpoints and the boot's
-      # serial log, as a lambda of the peer runner (served).
+      # serial log, as a lambda of the peer runner and the pairing peers (served).
       def medium_boot(directory, fiasco, manifest:, apps:)
         built, written = production(fiasco).build_medium(directory: File.join(directory, 'image'), manifest_source: manifest,
                                                          apps: apps)
@@ -773,23 +908,35 @@ module Erx
       # Bumble's controllers served for a boot's length, their log bumble.log in directory
       # beside the peers', and the block given the checkpoints that points_for answers for
       # the peer runner's lambda, which runs a Serial::Script (the serial row's by default),
-      # and the line to join to the first controller. Their deadline outlasts QEMU's and the
+      # and the cell's pairing peers (BtPairPeer::Peers), each a Session of pair_peer.py on
+      # the controllers' second port with its files in directory, ended with the boot; and
+      # the line to join to the first controller. Their deadline outlasts QEMU's and the
       # checkpoints' seconds, each verify's included, by their own wait to listen and a
       # minute for QEMU's start.
       def served(directory, points_for)
         Bumble.use(root: @root, runner: @runner) do |environment|
           serial = nil
-          # serial is set below, once the controllers' ports are known, before any checkpoint runs.
-          checkpoints = points_for.call(->(script = Serial::SERIAL) { serial.call(script) })
-          seconds = checkpoints.sum { |point| point.fetch(:seconds) + point.fetch(:verify_seconds, 0) } +
-                    Controllers::LISTEN_SECONDS + 60
-          Controllers.serve(environment, log: File.join(directory, 'bumble.log'), seconds: seconds,
-                                         timeout_program: @runner.timeout_program) do |ports|
-            serial = lambda do |script|
-              Serial.run(environment, root: @root, port: ports.peer, directory: directory, timeout_program: @runner.timeout_program,
-                                      script: script)
+          spawn = nil
+          # serial and spawn are set below, once the controllers' ports are known, before any
+          # checkpoint runs.
+          spawner = ->(name, **options) { spawn.call(name, **options) }
+          BtPairPeer::Peers.serve(spawner) do |peers|
+            checkpoints = points_for.call(->(script = Serial::SERIAL) { serial.call(script) }, peers)
+            seconds = checkpoints.sum { |point| point.fetch(:seconds) + point.fetch(:verify_seconds, 0) } +
+                      Controllers::LISTEN_SECONDS + 60
+            Controllers.serve(environment, log: File.join(directory, 'bumble.log'), seconds: seconds,
+                                           timeout_program: @runner.timeout_program) do |ports|
+              serial = lambda do |script|
+                Serial.run(environment, root: @root, port: ports.peer, directory: directory,
+                                        timeout_program: @runner.timeout_program, script: script)
+              end
+              spawn = lambda do |name, mode:, identity:, subscribe:|
+                argv = BtPairPeer.argv(environment, root: @root, port: ports.peer, mode: mode, identity: identity,
+                                                    subscribe: subscribe, timeout_program: @runner.timeout_program)
+                BtPairPeer::Session.spawn(argv, directory: directory, stem: name)
+              end
+              yield checkpoints, QemuPlan::Line.new(port: ports.line)
             end
-            yield checkpoints, QemuPlan::Line.new(port: ports.line)
           end
         end
       end
