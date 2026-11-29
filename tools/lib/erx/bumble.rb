@@ -33,17 +33,17 @@ module Erx
   # Bumble itself is not built: a .pth file puts its fetched tree on the
   # environment's module path, so no build backend runs and none is pinned.
   #
-  # Of Bumble's declared dependencies only those its codecs, controller, local
-  # link and TCP transports import are pinned: pyee and typing_extensions, which
-  # Bumble and pyee import. That serves the decoder comparison and the stage 1
-  # peer of the design's hosted suite; apps/pair.py, apps/gatt_dump.py and
-  # apps/scan.py import click as well, which the stage that runs them pins here.
+  # Of Bumble's declared dependencies only those the scripts the harness runs
+  # import are pinned: pyee and typing_extensions, which Bumble and pyee import,
+  # for its codecs, controller, local link and TCP transports; and click, which
+  # apps/pair.py, apps/gatt_dump.py and apps/scan.py import and which imports
+  # nothing beyond Python's own library on a POSIX host.
   # The USB, serial and WebSocket dependencies are imported only by transports
   # the harness never opens; cryptography is optional to Bumble (bumble/crypto
   # falls back to its built-in primitives).
   module Bumble
     SOURCE_ID = 'bumble'
-    WHEEL_IDS = %w[bumble-pyee bumble-typing-extensions].freeze
+    WHEEL_IDS = %w[bumble-pyee bumble-typing-extensions bumble-click].freeze
     OUTPUT = 'build/bumble'
     STAMP = 'build.json'
     PTH = 'erx-bumble.pth'
