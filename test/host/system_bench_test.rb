@@ -97,7 +97,7 @@ class SystemBenchTest < Minitest::Test
     set = Erx::BoardRecord.set(set_directory, benchmark: 'blk')
     assert_equal Erx::BlkBench.asked, set.asked
     assert_empty set.asked.pairs
-    assert_equal 12, set.asked.find('blk').cells.size
+    assert_equal Erx::BlkBench.asked.cells.size, set.asked.find('blk').cells.size
   end
 
   def test_the_walks_record_and_the_import_of_its_log_hold_the_same_cells

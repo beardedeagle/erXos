@@ -17,7 +17,7 @@ class BlkBenchTest < Minitest::Test
 
   def test_the_boot_asks_for_every_operation_at_every_size_on_the_counter
     asked = Bench.asked
-    assert_equal %w[seq-read seq-write rand-read rand-write].product([1, 8, 32]),
+    assert_equal %w[seq-read seq-write rand-read rand-write].product([1, 8, 16, 32]),
                  asked.cells.map { |_, declared| [declared.operation, declared.parameters.fetch('sectors')] }
     assert_equal 'counter', asked.clock
     assert_empty asked.pairs
@@ -27,7 +27,7 @@ class BlkBenchTest < Minitest::Test
     expensive = Erx::NativeBench::LANDING_PROFILES.fetch('expensive')
     line = Bench.run_line(Bench.asked)
     assert_includes line, "erpc:call(BlkN,erx_bench_hist,run,[[{erx_blk_bench,\#{warmup=>#{expensive.warmup}," \
-                          "samples=>#{expensive.samples},requests=>64,scratch=>32768,sizes=>[1,8,32]}}]],"
+                          "samples=>#{expensive.samples},requests=>64,scratch=>32768,sizes=>[1,8,16,32]}}]],"
   end
 
   def test_the_node_is_found_first_and_every_module_loads_there_before_the_run_line
@@ -110,6 +110,6 @@ class BlkBenchTest < Minitest::Test
   def test_a_timed_out_boot_marks_its_unreported_cells_timed_out
     serial = "#{clock}\r\n#{bench('seq-read', 1)}\r\nBENCH {\"benchmark\":"
     statuses = Bench.report(serial, context: {}, timed_out: true).fetch('cells').map { |cell| cell.fetch('status') }
-    assert_equal ['measured', *(['timed_out'] * 11)], statuses
+    assert_equal ['measured', *(['timed_out'] * (Bench.asked.cells.size - 1))], statuses
   end
 end

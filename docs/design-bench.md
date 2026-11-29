@@ -1742,7 +1742,7 @@ what its set asks, and `BenchRecord` writes
   since both are `BoardRecord.recorded`
   (`tools/lib/erx/board_record.rb`, its header): a Linux set asks
   `PeerBench.asked`, a benchmark `SystemBench` declares asks
-  `SystemBench.asked`, for `blk` `BlkBench.asked` (blk's twelve cells on
+  `SystemBench.asked`, for `blk` `BlkBench.asked` (blk's sixteen cells on
   the counter, no CPU pair), and every other erXos set
   `NativeBench.asked`. Today every erXos set is sent through
   `NativeBench.asked` (`board_record.rb:88`), which reads the
@@ -1814,7 +1814,7 @@ them is [The program rows on the board](#the-program-rows-on-the-board)'s.
 | a log line beside a 64 KiB line (host) | `erx_console`, its driver a stand-in, given a 64 KiB `BENCH` line through `write/1` while a log batch arrives: the stand-in receives the line in one message, and the log line before or after it | the line written in two calls: the log line lands between them, and the case fails |
 | the `blk` set under QEMU | the set's `kernel8.img` boots in QEMU's `raspi4b` model under TCG with the card on EMMC2's bus and an entry's command line holding a random name, as `tcg-bench-set` boots a bench set: both naming lines carry that name, the driver's start line and every `blk` cell lie between them, and the last line is `erx: end reset` | the plan generated for `seq-read` alone: the other cells are `not_run`, which shows the cells came from the image's plan; and `erx_bench_boot` built to write a fixed name: the name differs from the command line's and the test fails, which shows the name is the boot's own |
 | a boot's details (host) | a log fixture of two `blk` boots and the return, each with a start line of a different clock: each boot's details carry its own boot's clock | `BlkBench.driver` given the boot's whole slice: the second boot carries the return's clock, and the case fails |
-| what a set asks (host) | `BoardRecord` for a `blk` set: the `Asked` of blk's twelve cells with no pair, and the record of a walk and the import of its log hold the same cells | the erXos branch sent through `NativeBench.asked`: it finds no `native` landing for `blk`, and the record is refused |
+| what a set asks (host) | `BoardRecord` for a `blk` set: the `Asked` of blk's sixteen cells with no pair, and the record of a walk and the import of its log hold the same cells | the erXos branch sent through `NativeBench.asked`: it finds no `native` landing for `blk`, and the record is refused |
 | the set's refusal (host) | a `--set` whose `kernel8.img`'s archive lacks `ERX_PACK_TEST_CODE` or `ERX_PACK_DEVELOPMENT` is refused before the queue is prepared | the check dropped: `Netboot.prepare` is called on the fixture |
 | the entry's words | every entry's `cmdline.txt` ends with the two words, and the native `nullcall` set's boot under `tcg-bench-set` prints the name | the bench root reading its first `erx.arg` word: it prints `erx: bench: no boot name`, and `tcg-bench-set` fails |
 | a walk on the board, by hand | `tools/erx bench blk --env pi4-4gb-erxos --runs 2`: two boots, each `measured` in the record with the SD card's start line in its details, and the board back on its found pair | the queue made with the first entry's name in the second entry too (a test hook of `Netboot.prepare`): the walk ends with `the board booted an entry again`, which shows the names it read came from each boot's command line |
@@ -4380,7 +4380,7 @@ cells; a number of one is never read as the other's.
 bench blk`: the block driver's throughput and request rate as a client
 of the block service sees them, through the data partition's window,
 which reaches the data partition and nothing else. Its four operations,
-`seq-read`, `seq-write`, `rand-read` and `rand-write`, run at 1, 8 and 32
+`seq-read`, `seq-write`, `rand-read` and `rand-write`, run at 1, 8, 16 and 32
 sectors a request, one request outstanding, on the partition's last
 32,768 sectors, at the expensive profile: a sequential sample is 64
 requests in order, whose bytes over its ticks are the throughput, and a
