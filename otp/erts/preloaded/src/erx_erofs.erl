@@ -30,10 +30,16 @@ is handed to the mount's log function. A malformed image fails the
 operation, never its caller, and makes no atom.
 
 Operations name their file by its names from the image's root, as the path
-resolver, `erx_path`, hands them: every name but the last a directory. A
-walk takes at most `ERX_NS_NAMES_MAX` names, and a lookup in a directory of
+resolver, `erx_path`, hands them, or by `{Nid, Names}`, its names below the
+inode numbered Nid, a number an earlier answer of the same mount gave as its
+`inode`, as a tree that holds each node by its inode does (`erx_erofs_tree`):
+every name but the last a directory, and no names the inode itself. A number
+outside the image fails as any malformed inode does. A walk takes at most
+`ERX_NS_NAMES_MAX` names, and a lookup in a directory of
 b blocks reads O(log b) of them, so the work of every operation is bounded
 by its names and the image's size; nothing recurses on the image's data.
+`identity/1` answers the superblock's volume name and UUID, the image's own
+bytes.
 It calls only BIFs and its source, since it runs in whatever process reads
 a path, the code server included; `mount/2`'s source is the funnel's read.
 
@@ -48,9 +54,9 @@ resolves and an open file of the image is `erx_erofs_file`'s, and
 `erx_storage_system` serves it as the `system` tree.
 """.
 
--export([mount/2, mount_source/2, walk/2, read_link/2, read_file_info/2, file_info/2,
+-export([mount/2, mount_source/2, identity/1, walk/2, read_link/2, read_file_info/2, file_info/2,
          list_dir/2, read_file/2, pread/4]).
--export_type([fs/0, source/0, kind/0, info/0]).
+-export_type([fs/0, source/0, file/0, kind/0, info/0]).
 
 -include("file.hrl").
 -include("generated/erx_abi.hrl").
@@ -66,7 +72,9 @@ resolves and an open file of the image is `erx_erofs_file`'s, and
              root :: non_neg_integer(),
              epoch :: non_neg_integer(),
              nsec :: non_neg_integer(),
-             compact_mtime :: boolean()}).
+             compact_mtime :: boolean(),
+             label :: binary(),
+             uuid :: binary()}).
 
 %% An inode, decoded and checked: where its data lies and what stat shows.
 %% Its data is `full` whole blocks from block `start`, then for the inline
@@ -92,6 +100,8 @@ Where a mount's blocks come from: `Count` blocks from block `First`, 1 to
 """.
 -type source() :: fun((non_neg_integer(), pos_integer()) -> {ok, [binary()]} | {error, eio}).
 -type name() :: binary().
+-doc "A file: its names from the root, or `{Nid, Names}`, its names below inode Nid.".
+-type file() :: [name()] | {non_neg_integer(), [name()]}.
 -type posix() :: eio | enotsup | enoent | enotdir | eisdir | einval | enametoolong.
 -doc "What `erx_path` takes from a walk: the kind of each name passed.".
 -type kind() :: directory | link | other.
@@ -121,7 +131,7 @@ diagnostic. `Log` receives the diagnostic of every later failed operation.
 -spec mount_source(source(), log()) -> {ok, fs()} | {error, posix(), binary()}.
 mount_source(Source, Log) when is_function(Source, 2), is_function(Log, 1) ->
     Probe = #fs{source = Source, log = Log, blocks = 1, meta = 0, root = 0,
-                epoch = 0, nsec = 0, compact_mtime = false},
+                epoch = 0, nsec = 0, compact_mtime = false, label = <<>>, uuid = <<>>},
     try
         Fs = superblock(Probe, block(Probe, 0)),
         #inode{type = directory} = inode_of_type(Fs, Fs#fs.root, directory),
@@ -129,6 +139,15 @@ mount_source(Source, Log) when is_function(Source, 2), is_function(Log, 1) ->
     catch
         throw:{?MODULE, Posix, Text, Args} -> {error, Posix, diagnostic(Text, Args)}
     end.
+
+-doc """
+The superblock's volume name, its bytes up to the first NUL, and its UUID's
+16 bytes, as the image gives them: untrusted bytes, which whatever shows them
+escapes.
+""".
+-spec identity(fs()) -> #{label := binary(), uuid := <<_:128>>}.
+identity(#fs{label = Label, uuid = Uuid}) ->
+    #{label => Label, uuid => Uuid}.
 
 -doc """
 Walks `Names` from the root and answers the kind of each name passed, in
@@ -141,8 +160,8 @@ walk(Fs, Names) when length(Names) =< ?ERX_NS_NAMES_MAX ->
 walk(_, _) ->
     {[], {error, enametoolong}}.
 
--doc "Reads the text of the symbolic link `Names` names.".
--spec read_link(fs(), [name()]) -> {ok, binary()} | {error, posix()}.
+-doc "Reads the text of the symbolic link `File` names.".
+-spec read_link(fs(), file()) -> {ok, binary()} | {error, posix()}.
 read_link(Fs, Names) ->
     operation(Fs, Names, fun(#inode{type = symlink, size = Size} = Link)
                                when Size >= 1, Size =< ?LINK_MAX ->
@@ -156,8 +175,8 @@ read_link(Fs, Names) ->
                                  throw({?MODULE, einval})
                          end).
 
--doc "Answers what stat shows of the file `Names` names, links not followed.".
--spec read_file_info(fs(), [name()]) -> {ok, info()} | {error, posix()}.
+-doc "Answers what stat shows of the file `File` names, links not followed.".
+-spec read_file_info(fs(), file()) -> {ok, info()} | {error, posix()}.
 read_file_info(Fs, Names) ->
     operation(Fs, Names, fun(#inode{} = I) ->
                                  #{type => I#inode.type, size => I#inode.size,
@@ -170,7 +189,7 @@ read_file_info(Fs, Names) ->
 What `read_file_info/2` answers, as the record stock's `prim_file` NIF
 returns for a path: its times POSIX seconds, for `prim_file` to convert.
 """.
--spec file_info(fs(), [name()]) -> #file_info{} | {error, posix()}.
+-spec file_info(fs(), file()) -> #file_info{} | {error, posix()}.
 file_info(Fs, Names) ->
     case operation(Fs, Names, fun stat/1) of
         {ok, Info} -> Info;
@@ -199,8 +218,8 @@ type_bits(regular) -> 8#100000;
 type_bits(directory) -> 8#040000;
 type_bits(symlink) -> 8#120000.
 
--doc "Lists the names of the directory `Names` names, without `.` and `..`.".
--spec list_dir(fs(), [name()]) -> {ok, [name()]} | {error, posix()}.
+-doc "Lists the names of the directory `File` names, without `.` and `..`.".
+-spec list_dir(fs(), file()) -> {ok, [name()]} | {error, posix()}.
 list_dir(Fs, Names) ->
     operation(Fs, Names, fun(#inode{type = directory} = Dir) ->
                                  [Name || Index <- seq(0, dir_blocks(Dir) - 1),
@@ -210,8 +229,8 @@ list_dir(Fs, Names) ->
                                  throw({?MODULE, enotdir})
                          end).
 
--doc "Reads the whole regular file `Names` names.".
--spec read_file(fs(), [name()]) -> {ok, binary()} | {error, posix()}.
+-doc "Reads the whole regular file `File` names.".
+-spec read_file(fs(), file()) -> {ok, binary()} | {error, posix()}.
 read_file(Fs, Names) ->
     operation(Fs, Names, fun(#inode{type = regular, size = Size} = File) -> data(Fs, File, 0, Size);
                             (#inode{type = directory}) -> throw({?MODULE, eisdir});
@@ -219,10 +238,10 @@ read_file(Fs, Names) ->
                          end).
 
 -doc """
-Reads at most `Length` bytes from byte `Offset` of the regular file `Names`
+Reads at most `Length` bytes from byte `Offset` of the regular file `File`
 names, or `eof` at or past its end.
 """.
--spec pread(fs(), [name()], non_neg_integer(), non_neg_integer()) ->
+-spec pread(fs(), file(), non_neg_integer(), non_neg_integer()) ->
           {ok, binary()} | eof | {error, posix()}.
 pread(Fs, Names, Offset, Length)
   when is_integer(Offset), Offset >= 0, is_integer(Length), Length >= 0 ->
@@ -240,8 +259,10 @@ pread(_, _, _, _) ->
 
 %% Operations
 
-%% Runs Fun on the inode Names names, every name before the last a
+%% Runs Fun on the inode File names, every name before the last a
 %% directory, and answers {ok, Result} or the error it threw.
+operation(Fs, {Nid, Names}, Fun) when is_integer(Nid), Nid >= 0, length(Names) =< ?ERX_NS_NAMES_MAX ->
+    run(Fs, fun() -> {ok, Fun(resolve(Fs, inode(Fs, Nid), Names))} end, fun(Posix) -> {error, Posix} end);
 operation(Fs, Names, Fun) when length(Names) =< ?ERX_NS_NAMES_MAX ->
     run(Fs, fun() -> {ok, Fun(resolve(Fs, root(Fs), Names))} end, fun(Posix) -> {error, Posix} end);
 operation(_, _, _) ->
@@ -533,7 +554,9 @@ superblock(Fs, Block0) ->
           root = u16(Sb, ?ERX_EROFS_SUPER_BLOCK_OFF_ROOT_NID),
           epoch = u64(Sb, ?ERX_EROFS_SUPER_BLOCK_OFF_EPOCH),
           nsec = u32(Sb, ?ERX_EROFS_SUPER_BLOCK_OFF_FIXED_NSEC),
-          compact_mtime = Compat band ?ERX_EROFS_COMPAT_MTIME =/= 0}.
+          compact_mtime = Compat band ?ERX_EROFS_COMPAT_MTIME =/= 0,
+          label = hd(binary:split(binary:part(Sb, ?ERX_EROFS_SUPER_BLOCK_OFF_VOLUME_NAME, 16), <<0>>)),
+          uuid = binary:part(Sb, ?ERX_EROFS_SUPER_BLOCK_OFF_UUID, 16)}.
 
 %% erofs_fs.h's superblock checksum: the CRC-32C of the block from the
 %% superblock to its end with the checksum field zeroed, seeded with all

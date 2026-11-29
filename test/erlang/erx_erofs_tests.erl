@@ -123,6 +123,27 @@ walks_end_as_the_resolver_reads_them_test() ->
     ?assertEqual({error, enotdir}, erx_erofs:list_dir(Fs, [<<"small">>])),
     ?assertEqual({error, einval}, erx_erofs:pread(Fs, [<<"small">>], -1, 1)).
 
+%% A file named from an inode, {Nid, Names}: the names below inode Nid, as an answer
+%% gave its number, reach the file the names from the root reach, and no names the
+%% inode itself; an inode number outside the image fails as a malformed structure does.
+files_are_named_from_an_inode_test() ->
+    Fs = mount("compact"),
+    {ok, #{inode := Root, type := directory}} = erx_erofs:read_file_info(Fs, []),
+    {ok, #{inode := B, type := directory}} = erx_erofs:read_file_info(Fs, [<<"a">>, <<"b">>]),
+    Leaf = [<<"a">>, <<"b">>, <<"c">>, <<"leaf">>],
+    ?assertEqual(erx_erofs:read_file_info(Fs, Leaf), erx_erofs:read_file_info(Fs, {B, [<<"c">>, <<"leaf">>]})),
+    {ok, #{inode := LeafNid}} = erx_erofs:read_file_info(Fs, Leaf),
+    ?assertEqual({ok, contents(10, 4)}, erx_erofs:pread(Fs, {LeafNid, []}, 0, 100)),
+    ?assertEqual(erx_erofs:list_dir(Fs, []), erx_erofs:list_dir(Fs, {Root, []})),
+    ?assertEqual({ok, <<"../..">>}, erx_erofs:read_link(Fs, {B, [<<"up">>]})),
+    ?assertEqual({error, enotdir}, erx_erofs:read_file_info(Fs, {LeafNid, [<<"x">>]})),
+    ?assertEqual({error, eio}, erx_erofs:read_file_info(Fs, {1 bsl 40, []})),
+    ?assertMatch(<<"erofs: inode 1099511627776", _/binary>>, logged()).
+
+%% The superblock's volume name up to its first NUL, and its UUID's 16 bytes.
+the_superblock_names_the_image_test() ->
+    ?assertEqual(#{label => <<"FSIMG">>, uuid => <<"erxos-erofs-test">>}, erx_erofs:identity(mount("compact"))).
+
 %% Refusals at mount, each with its diagnostic.
 
 refused(Bytes) ->
