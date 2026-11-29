@@ -26,8 +26,8 @@ is refused, as is a fixed unit whose READ CAPACITY names blocks of other
 than 512 bytes, and an INQUIRY that fails leaves the unit unserved, as a
 device that fails safe. Once every unit is refused the function ends
 unusable (docs/design-usb.md, "An interface of another shape"). A
-removable unit's block length is its medium's: a medium of another one
-is unserved, the unit polled with TEST UNIT READY alone until a poll
+removable unit's block length is its medium's: a medium of other than
+512-byte blocks is unserved, the unit polled with TEST UNIT READY alone until a poll
 fails, as a medium taken out makes it fail, and then for its next medium.
 A unit logs its first medium's ready and ended lines alone and counts the
 rest, and logs its first medium of another block length alone and counts
@@ -114,8 +114,8 @@ transport's `detail`, escaped wherever it is shown.
 %% poll; polled; asked its capacity by READ CAPACITY(10) or (16); becoming ready;
 %% serving a medium through its transport and window; or, removable, holding a medium of
 %% another block length, polled until it goes. `poll` is the unit's one poll timer, which
-%% arming replaces; `media` the count of media the unit has served and `other_media` of
-%% those of another block length, of each of which only the first is logged.
+%% arming replaces; `media` counts the media the unit has served and `other_media` the
+%% media of another block length it has held; only the first of each kind is logged.
 -type unit() :: inquiring
               | {unserved, term()}
               | {refused, shape()}
@@ -485,7 +485,8 @@ first_other_medium(#{other_media := Others}) -> Others =:= 1.
 
 %% A unit still without a medium is polled for one; a removable unit's medium is polled
 %% under its reference, so the poll is answered gone, unsent, once the medium has ended;
-%% a medium of another block length, which has none, is polled until a poll fails.
+%% a medium of another block length has no reference, so it is polled under none until
+%% a poll fails.
 poll(Lun, B = #bot{units = Units}) ->
     case maps:get(Lun, Units) of
         Unit = #{state := waiting} ->

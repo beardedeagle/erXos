@@ -3581,7 +3581,7 @@ nothing: its failure is the wire's, not the device's shape.
 
 A removable unit's block length is its medium's, not the interface's,
 so it refuses nothing: a medium of other than 512-byte blocks is
-unserved, as no medium is, and the unit is polled on with TEST UNIT
+unserved, as an absent medium is, and the unit is polled on with TEST UNIT
 READY, its capacity not asked again, until a poll fails, as a medium
 taken out or changed makes it fail; the unit then polls for its next
 medium, and a 512-byte one is served. The unit logs its first such
@@ -3782,7 +3782,7 @@ response ([design-storage.md](design-storage.md#the-sd-host-controller)).
 | INQUIRY, 36 bytes | the unit's start | a direct-access device (peripheral type 0, qualifier 0) is served; a unit of another qualifier or type is not, with its qualifier or type in the inspection record; the removable bit decides polling |
 | TEST UNIT READY | until ready, and every 3 s on a removable unit, as FreeBSD polls (`scsi_da.c:3060-3065`) | whether a medium is present |
 | REQUEST SENSE, 18 bytes | after every failed command, inside that command's operation | the sense key and additional sense code, and whether the medium ends |
-| READ CAPACITY(10), and (16) when (10) answers all ones | when a medium becomes ready | capacity and block length; a block length other than 512 is not served |
+| READ CAPACITY(10), and (16) when (10) answers all ones | when a medium becomes ready | capacity and block length; a block length other than 512 is not served: a fixed unit is refused, a removable unit's medium unserved and polled until it goes |
 | SYNCHRONIZE CACHE(10) | once when a medium becomes ready, before it takes a drive; then each flush of a medium that accepted it | whether the medium can flush |
 | READ(10), WRITE(10), or READ(16), WRITE(16) past 2^32 sectors | each request | |
 

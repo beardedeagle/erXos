@@ -379,21 +379,22 @@ a_card_reader_serves_the_unit_it_can_test() ->
 %% A removable unit's block length is its medium's (docs/design-usb.md, "An interface of
 %% another shape"): a one-slot reader given a 4096-byte card leaves the card unserved,
 %% polled by TEST UNIT READY alone, the function running; a second such card is counted,
-%% not logged (R6); and the 512-byte card put in after them is served.
+%% not logged (R6); and the 512-byte card put in after them is served. The polls take
+%% about 20 s, within the runner's scaled timeout.
 a_removable_units_medium_of_another_length_is_unserved_test_() ->
-    {timeout, 10, fun() ->
+    {timeout, 30, fun() ->
         Other = #{removable => true, block_length => 4096},
         with_bus(#{[1] => {stick, [Other]}}, fun() ->
             NotServed = "erx_usb_bot: medium LUN 0 not served: blocks of 4096 bytes",
             {ok, Lines} = erx_pcie_log_capture:logged(fun() ->
                 configured([1]),
-                wait(fun() -> {messages, Queued} = process_info(self(), messages),
-                              lists:member({logged, NotServed}, Queued)
-                     end),
+                %% Two polls after the card's READ CAPACITY: the second is sent only once
+                %% the first has answered ready and the poll interval has passed, so the
+                %% unit has had its chance to ask the capacity again, and has not.
+                wait(fun() -> length(polls_after_capacity()) >= 2 end),
                 [Function] = functions(erx_usb_bot),
-                %% Past a poll that answers ready, the unit still holds the medium.
-                timer:sleep(?ERX_USB_BOT_POLL_MS + 500),
                 ?assertMatch(#{units := #{0 := other_length}, other_media := #{0 := 1}}, bot_facts(Function)),
+                ?assertEqual(1, length([Op || Op <- scsi_ops(), Op =:= ?ERX_SCSI_OP_READ_CAPACITY_10])),
                 ?assertEqual([], transports()),
                 ok = erx_usb_fake_xhci:swap_medium(?FAKE, [1], [Other]),
                 wait(fun() -> maps:get(other_media, bot_facts(Function)) =:= #{0 => 2} end),
@@ -880,6 +881,18 @@ parent(Pid) ->
 %% that ended it.
 read_or_exit(Transport) ->
     try erx_blk:read(Transport, 0, 1) catch exit:Reason -> {exit, Reason} end.
+
+%% The SCSI operation code of each command block the controller was given, oldest first.
+scsi_ops() ->
+    [Op || {bulk_out, _Pipe, _Tag, <<?ERX_USB_BOT_CBW_SIGNATURE:32/little, _TagLengthFlagsLunSize:11/binary, Op,
+                                     _/binary>>} <- log()].
+
+%% The TEST UNIT READY commands sent after the first READ CAPACITY(10).
+polls_after_capacity() ->
+    case lists:dropwhile(fun(Op) -> Op =/= ?ERX_SCSI_OP_READ_CAPACITY_10 end, scsi_ops()) of
+        [_Capacity | After] -> [Op || Op <- After, Op =:= ?ERX_SCSI_OP_TEST_UNIT_READY];
+        [] -> []
+    end.
 
 %% A BOT function's facts as its status shows them (erx_usb_bot's format_status/1).
 bot_facts(Function) ->
