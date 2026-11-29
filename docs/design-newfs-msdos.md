@@ -63,12 +63,11 @@ design and `fsck_fat` name `newfs_msdos` as one of the programs that use
 a drive's raw sectors, and nothing more. The FAT server's test images
 all come from one writer, fsimg, so a defect in fsimg's output and a
 matching blind spot in erXos's reader can hide each other. One such
-defect is known. fsimg puts FAT32's FSInfo at sector 1 and the backup
-boot sector at 6 (the section on geometry and allocation of fsimg's
-`specs/design-fat-writer.md` at commit `b6c1ea25`), and leaves sector 2 zero. FreeBSD's
-`fsck_msdosfs` reads FSInfo as two sectors and requires the last four
-bytes of both to be `00 00 55 AA` (`boot.c:206-215`), so it reports
-fsimg's FAT32 images as `Invalid signature in fsinfo block`.
+blind spot is the sector after FAT32's FSInfo. FreeBSD's `fsck_msdosfs`
+reads FSInfo as two sectors and requires the last four bytes of both to
+be `00 00 55 AA` (`boot.c:206-215`), while macOS's `fsck_msdos`, fsimg's
+verify and erXos's reader do not look there, so a writer that leaves
+sector 2 zero passes every check but FreeBSD's.
 
 FreeBSD's own `newfs_msdos` has defects of the same kind, found by
 replaying its arithmetic (`mkfs_msdos.c:457-603`) on given sizes:
@@ -742,10 +741,8 @@ is a check on the other:
   so must `erx_fat`'s listing of fsimg's images. `fsck_fat` finds
   nothing on any of them.
 * At the milestone gate, FreeBSD's `fsck_msdosfs -n` runs on all four.
-  It reports fsimg's FAT32 images because of the sector after FSInfo
-  ([The problem](#the-problem)) until fsimg writes it signed. That is a
-  finding about fsimg, recorded in `TODO.md` for fsimg's maintainer, not
-  something worked around here.
+  It finds nothing on any of them, the sector after FSInfo
+  ([The problem](#the-problem)) included.
 
 The boot medium's FAT volumes (the record partition and each slot's boot
 partition) stay fsimg's. Their files must lie at fixed sectors, which is
@@ -1053,8 +1050,8 @@ defects show up.
   the parameter block, `BPB_SecPerClus`, `BPB_FSInfo`, `BPB_BkBootSec`,
   `BPB_Media`, the FSInfo structure, the backup boot record, and FAT
   entries 0 and 1.
-* fsimg `specs/design-fat-writer.md`, at commit
-  `b6c1ea25719de5cb47c686261ecd77bd711ad50f`: its FAT32 reserved-region
+* fsimg `specs/design-fat-writer.md` and `lib/formats/fat/write-emit.c`, at
+  commit `242e11015a4a7d0c15884a6b72c944ca38347be7`: its FAT32 reserved-region
   layout.
 * macOS's `/sbin/newfs_msdos` usage message on the development host:
   no `-C`, `-T` or `-@`.

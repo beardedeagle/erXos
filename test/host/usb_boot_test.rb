@@ -210,6 +210,28 @@ class UsbBootTest < Minitest::Test
     assert_equal %w[clean], Erx::UsbBoot.host_passed(image: image, console: '', checked: UNCHECKED)
   end
 
+  # The stick's FAT32 boot record as FreeBSD's fsck_msdosfs reads it, on any host: FSInfo
+  # at sector 1 carries the lead and structure signatures, and is read as two sectors,
+  # so sectors 1 and 2 each end 00 00 55 AA (sbin/fsck_msdosfs/boot.c:206-215 at FreeBSD
+  # release/15.1.0); the backup boot record at 6 copies sectors 0 to 2, so 7 and 8 do too.
+  # The free count is the volume's free clusters: the clusters after the FATs less the
+  # root's and the file's.
+  def test_the_stick_volume_s_fsinfo_reads_as_freebsd_s_checker_wants_it
+    volume = fat_volume({ 'hello.txt' => "hello\n" })
+    sector = ->(number) { volume.byteslice(number * STICK::SECTOR, STICK::SECTOR) }
+    reserved, copies, fat_sectors, info, backup = volume.unpack('@14v C @36V @48v v')
+    assert_equal [1, 6], [info, backup]
+    clusters = STICK::VOLUME_SECTORS - reserved - (copies * fat_sectors)
+    [info, info + 1, backup + info, backup + info + 1].each do |number|
+      assert_equal "\0\0\x55\xAA".b, sector.call(number).byteslice(508, 4), "sector #{number}'s last four bytes"
+    end
+    [info, backup + info].each do |number|
+      lead, struct, free = sector.call(number).unpack('a4 @484a4 V')
+      assert_equal %w[RRaA rrAa], [lead, struct], "sector #{number}'s signatures"
+      assert_equal clusters - 2, free, "sector #{number}'s free count"
+    end
+  end
+
   # Stick.check runs fsimg over the volume inside the image: a volume holding TREE_AFTER
   # verifies and extracts as it; one whose FAT copies disagree does not verify. The host's
   # BSD checker, where it has one, finds nothing in the first and fault with the second.

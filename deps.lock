@@ -118,11 +118,11 @@
     {
       "id": "fsimg",
       "kind": "git",
-      "version": "b6c1ea25719de5cb47c686261ecd77bd711ad50f",
+      "version": "242e11015a4a7d0c15884a6b72c944ca38347be7",
       "url": "https://github.com/stass/fsimg.git",
-      "commit": "b6c1ea25719de5cb47c686261ecd77bd711ad50f",
-      "sha256": "b4fb0ecb0f6eeb1a6a20731a0a502d2b2b0da72891727c4ae5461f27df84d1ab",
-      "directory": "fsimg-b6c1ea2",
+      "commit": "242e11015a4a7d0c15884a6b72c944ca38347be7",
+      "sha256": "c42a2d6143ce0ae57e18c8bf08d7ce468e75fe748582efb7ebc163702ee5f400",
+      "directory": "fsimg-242e110",
       "license": "BSD-2-Clause",
       "status": "permanent"
     },
