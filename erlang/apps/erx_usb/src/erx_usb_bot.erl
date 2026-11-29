@@ -20,13 +20,18 @@ function's end"). Once told to go, it starts the engine, made for that
 run, whose first request is Get Max LUN; then each unit the answer names
 begins.
 
-**A unit.** Its INQUIRY decides whether it is served: a direct-access
-device (type 0, qualifier 0) is; another type is refused, as is a unit
-whose READ CAPACITY names blocks of other than 512 bytes, and an INQUIRY
-that fails leaves the unit unserved, as a device that fails safe. Once
-every unit is refused the function ends unusable (docs/design-usb.md, "An
-interface of another shape"). A unit logs its first medium's ready and
-ended lines alone and counts the rest ("A unit's medium lines"). A served unit is asked TEST UNIT
+**A unit.** Its INQUIRY decides whether it is served: a connected
+direct-access device (qualifier 0, type 0) is; another qualifier or type
+is refused, as is a fixed unit whose READ CAPACITY names blocks of other
+than 512 bytes, and an INQUIRY that fails leaves the unit unserved, as a
+device that fails safe. Once every unit is refused the function ends
+unusable (docs/design-usb.md, "An interface of another shape"). A
+removable unit's block length is its medium's: a medium of another one
+is unserved, the unit polled with TEST UNIT READY alone until a poll
+fails, as a medium taken out makes it fail, and then for its next medium.
+A unit logs its first medium's ready and ended lines alone and counts the
+rest, and logs its first medium of another block length alone and counts
+those too ("A unit's medium lines"). A served unit is asked TEST UNIT
 READY at once, then every usb_bot_poll_ms until it answers; then READ CAPACITY(10),
 and (16) when (10) answers all ones, gives the capacity, served only in
 512-byte blocks; then the readiness SYNCHRONIZE CACHE, the engine's
@@ -106,21 +111,23 @@ transport's `detail`, escaped wherever it is shown.
 -define(TRACE_STEPS, 24).
 
 %% A unit's course: asked its INQUIRY; served by none; refused by its shape; waiting to
-%% poll; polled; asked its capacity by READ CAPACITY(10) or (16); becoming ready; or
-%% serving a medium through its transport and window. `poll` is the unit's one poll timer,
-%% which arming replaces; `media` the count of media the unit has served, of which only
-%% the first is logged.
+%% poll; polled; asked its capacity by READ CAPACITY(10) or (16); becoming ready;
+%% serving a medium through its transport and window; or, removable, holding a medium of
+%% another block length, polled until it goes. `poll` is the unit's one poll timer, which
+%% arming replaces; `media` the count of media the unit has served and `other_media` of
+%% those of another block length, of each of which only the first is logged.
 -type unit() :: inquiring
               | {unserved, term()}
               | {refused, shape()}
-              | #{state := waiting | polling | capacity_10 | capacity_16 | readying | serving,
-                  removable := boolean(), detail := map(), media := non_neg_integer(), poll => reference(),
+              | #{state := waiting | polling | capacity_10 | capacity_16 | readying | serving | other_length,
+                  removable := boolean(), detail := map(), media := non_neg_integer(),
+                  other_media := non_neg_integer(), poll => reference(),
                   capacity => pos_integer(), ref => reference(), flush => boolean(),
                   transport => {pid(), reference()}, window => pid()}.
 
 %% A unit of a shape the function does not serve (docs/design-usb.md, "An interface of
 %% another shape"), named as the unusable end gives it.
--type shape() :: {not_direct_access, byte()} | {block_length, non_neg_integer()}.
+-type shape() :: {qualifier, 1..7} | {not_direct_access, 1..31} | {block_length, non_neg_integer()}.
 
 -record(bot, {interface :: byte(),
               control :: erx_usb_pipe:pipe(),
@@ -222,7 +229,8 @@ format_status(Status) ->
 
 bot_facts(#bot{interface = Interface, units = Units}) ->
     #{interface => Interface, units => maps:map(fun(_Lun, Unit) -> course(Unit) end, Units),
-      media => #{Lun => Media || Lun := #{media := Media} <- Units}};
+      media => #{Lun => Media || Lun := #{media := Media} <- Units},
+      other_media => #{Lun => Others || Lun := #{other_media := Others} <- Units}};
 bot_facts(_State) ->
     hidden.
 
@@ -361,10 +369,14 @@ act({medium_ended, Lun, Ref}, B = #bot{units = Units}) ->
 %% A unit's next state on the Reply to its last request, and what it does next: ask the
 %% engine, wait to poll, start its medium's transport, or nothing.
 -spec unit(unit(), erx_usb_bot_core:reply()) ->
-          {unit(), {ask, test_unit_ready | read_capacity_10 | read_capacity_16 | ready} | wait | serve | none}.
+          {unit(), {ask, test_unit_ready | read_capacity_10 | read_capacity_16 | ready}
+                   | {not_served, non_neg_integer()} | wait | serve | none}.
 unit(inquiring, {ok, Inquiry = #{type := 0, qualifier := 0, removable := Removable}}) ->
-    {#{state => polling, removable => Removable, detail => maps:with([vendor, product], Inquiry), media => 0},
+    {#{state => polling, removable => Removable, detail => maps:with([vendor, product], Inquiry), media => 0,
+       other_media => 0},
      {ask, test_unit_ready}};
+unit(inquiring, {ok, #{qualifier := Qualifier}}) when Qualifier =/= 0 ->
+    {{refused, {qualifier, Qualifier}}, none};
 unit(inquiring, {ok, #{type := Type}}) ->
     {{refused, {not_direct_access, Type}}, none};
 unit(inquiring, {error, Reason}) ->
@@ -376,11 +388,18 @@ unit(Unit = #{state := capacity_10}, {ok, #{last_block := 16#ffffffff}}) ->
 unit(Unit = #{state := State}, {ok, #{last_block := Last, block_length := ?ERX_SCSI_BLOCK_LENGTH}})
   when State =:= capacity_10; State =:= capacity_16 ->
     {Unit#{state := readying, capacity => Last + 1, ref => make_ref()}, {ask, ready}};
+%% A removable unit's block length is its medium's: another one leaves the medium
+%% unserved, and the unit polls on (docs/design-usb.md, "An interface of another shape").
+unit(Unit = #{state := State, removable := true, other_media := Others}, {ok, #{block_length := Length}})
+  when State =:= capacity_10; State =:= capacity_16 ->
+    {Unit#{state := other_length, other_media := Others + 1}, {not_served, Length}};
 unit(#{state := State}, {ok, #{block_length := Length}}) when State =:= capacity_10; State =:= capacity_16 ->
     {{refused, {block_length, Length}}, none};
 unit(Unit = #{state := readying}, {ok, #{flush := Flush}}) ->
     {Unit#{state := serving, flush => Flush}, serve};
 unit(Unit = #{state := serving}, _PollAnswer) ->
+    {Unit, wait};
+unit(Unit = #{state := other_length}, ok) ->
     {Unit, wait};
 unit(Unit = #{state := _OnTheWay}, _Failure) ->
     {ended(Unit), wait}.
@@ -416,6 +435,10 @@ effect(Lun, wait, B = #bot{units = Units}) ->
     _ = maps:is_key(poll, Unit) andalso erlang:cancel_timer(maps:get(poll, Unit)),
     Timer = erlang:start_timer(?ERX_USB_BOT_POLL_MS, self(), {poll, Lun}),
     {[], B#bot{units = Units#{Lun := Unit#{poll => Timer}}}};
+effect(Lun, {not_served, Length}, B = #bot{units = Units}) ->
+    first_other_medium(maps:get(Lun, Units)) andalso
+        logger:notice("erx_usb_bot: medium LUN ~b not served: blocks of ~b bytes", [Lun, Length]),
+    effect(Lun, wait, B);
 effect(Lun, {ask, ready}, B = #bot{units = Units}) ->
     #{Lun := #{ref := Ref}} = Units,
     {[own(Lun, none, {ready, Lun, Ref})], B};
@@ -457,13 +480,19 @@ log_medium_ended(Lun, Unit, Reason) ->
 %% Whether the medium a unit serves, or served last, is its first.
 first_medium(#{media := Media}) -> Media =:= 1.
 
+%% Whether the medium of another block length a unit holds is its first such.
+first_other_medium(#{other_media := Others}) -> Others =:= 1.
+
 %% A unit still without a medium is polled for one; a removable unit's medium is polled
-%% under its reference, so the poll is answered gone, unsent, once the medium has ended.
+%% under its reference, so the poll is answered gone, unsent, once the medium has ended;
+%% a medium of another block length, which has none, is polled until a poll fails.
 poll(Lun, B = #bot{units = Units}) ->
     case maps:get(Lun, Units) of
         Unit = #{state := waiting} ->
             run([own(Lun, none, {test_unit_ready, Lun})],
                 B#bot{units = Units#{Lun := Unit#{state := polling}}});
+        #{state := other_length} ->
+            run([own(Lun, none, {test_unit_ready, Lun})], B);
         #{state := serving, ref := Ref} ->
             run([own(Lun, Ref, {test_unit_ready, Lun})], B)
     end.
