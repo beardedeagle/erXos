@@ -183,9 +183,9 @@ cancel({Ref, _At}) -> erlang:cancel_timer(Ref, [{async, true}, {info, false}]).
 
 %% The device NIF's TRB ring form (docs/design-usb.md, "The TRB ring form" and
 %% "Registers at offsets the controller reports"): every call the process makes on
-%% the device. The design states post/4, complete/2, negotiate/2 and elements/2;
-%% it names neither complete/2's second argument, here the event ring, nor the
-%% query of a queue's state, here queue_state/2; negotiate/2 begins a negotiation
+%% the device. The design states post/4, complete/2, queue_state/2, negotiate/2
+%% and elements/2; it does not name complete/2's second argument, here the event
+%% ring; negotiate/2 begins a negotiation
 %% with the wanted features, none here, or carries one on with `continue`, as the
 %% core says, and its `{ok, Features}` is the core's `ok`.
 

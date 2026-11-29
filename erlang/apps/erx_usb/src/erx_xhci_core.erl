@@ -518,7 +518,8 @@ event({refused, Tag, Reason}, _Now, Acc = {#{command := {Tag, _, Command, _}}, _
     emit({fail, {refused, Command, Reason}}, Acc);
 event({refused, Tag, Reason}, _Now, {S = #{inflight := Inflight}, A}) ->
     case {maps:take(Tag, Inflight), Reason} of
-        {{{Pipe, Requester, _At}, Rest}, full} -> answer(Requester, {error, full}, post_waiting(Pipe, {S#{inflight := Rest}, A}));
+        {{{Pipe, Requester, _At}, Rest}, full} ->
+            answer(Requester, {error, full}, post_waiting(Pipe, {S#{inflight := Rest}, A}));
         {{{Pipe, _Requester, _At}, _Rest}, _Disagreeing} -> emit({fail, {transfer_refused, Pipe, Reason}}, {S, A});
         {error, _} -> emit({fail, {unknown_tag, Tag}}, {S, A})
     end;
@@ -1137,26 +1138,25 @@ then({answer_address, Requester, Failed, Tt}, Acc) ->
 
 %% Posts Transfer on Pipe for Requester, or answers it as the pipe's state
 %% answers posts. EP0's posts wait their turn, through its own reset too.
-post(Pipe, Requester, Transfer, Acc = {S = #{pipes := Pipes}, A}) ->
-    case Pipes of
-        #{Pipe := Record = #{state := PipeState, waiting := Waiting}} ->
-            case {queues(Record), PipeState} of
-                {true, _} ->
-                    post_waiting(Pipe, {S#{pipes := Pipes#{Pipe := Record#{waiting := Waiting ++ [{Requester, Transfer}]}}}, A});
-                {false, open} ->
-                    send(Pipe, Requester, Transfer, Acc);
-                {false, _Refusing} ->
-                    answer(Requester, {error, refusal(PipeState)}, Acc)
-            end;
-        #{} ->
-            answer(Requester, {error, gone}, Acc)
-    end.
+post(Pipe, Requester, Transfer, Acc = {S = #{pipes := Pipes}, A}) when is_map_key(Pipe, Pipes) ->
+    #{Pipe := Record = #{state := PipeState, waiting := Waiting}} = Pipes,
+    case {posts_wait(Record), PipeState} of
+        {true, _} ->
+            Queued = Record#{waiting := Waiting ++ [{Requester, Transfer}]},
+            post_waiting(Pipe, {S#{pipes := Pipes#{Pipe := Queued}}, A});
+        {false, open} ->
+            send(Pipe, Requester, Transfer, Acc);
+        {false, _Refusing} ->
+            answer(Requester, {error, refusal(PipeState)}, Acc)
+    end;
+post(_Pipe, Requester, _Transfer, Acc) ->
+    answer(Requester, {error, gone}, Acc).
 
-%% Whether a pipe keeps the posts that come to it waiting in order: EP0,
+%% Whether the posts that come to a pipe wait their turn in order: EP0's,
 %% while it is open or in its own reset (design-usb.md, "EP0").
-queues(#{endpoint := #{type := control}, state := open}) -> true;
-queues(#{endpoint := #{type := control}, state := {resetting, _}}) -> true;
-queues(#{}) -> false.
+posts_wait(#{endpoint := #{type := control}, state := open}) -> true;
+posts_wait(#{endpoint := #{type := control}, state := {resetting, _}}) -> true;
+posts_wait(#{}) -> false.
 
 %% Posts the first request waiting on an open control pipe with none in flight.
 post_waiting(Pipe, Acc = {S = #{pipes := Pipes, inflight := Inflight}, A}) ->
@@ -1239,7 +1239,7 @@ set_pipe(Pipe, open, {S = #{pipes := Pipes}, A}) ->
 set_pipe(Pipe, PipeState, {S = #{pipes := Pipes}, A}) ->
     #{Pipe := Record = #{waiting := Waiting}} = Pipes,
     Set = Record#{state := PipeState},
-    case queues(Set) of
+    case posts_wait(Set) of
         true ->
             {S#{pipes := Pipes#{Pipe := Set}}, A};
         false ->

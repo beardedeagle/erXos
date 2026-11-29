@@ -117,6 +117,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the address is in flight, an Enable Slot queued before the address fails) only on the new device's EP0 not yet
   existing when the clear is posted. Naming the hub by its reference, resolved when the clear is posted, would
   make it hold by construction.
+* [High] USB, a failed translator clear in a device's EP0 reset fails the controller (`erx_xhci_core`, `finish/3`;
+  [design-usb.md](design-usb.md#the-controller-process), "EP0"): a hub unplugged while a low- or full-speed device
+  behind it has a control request in flight halts the request, the CLEAR_TT_BUFFER to the gone hub fails, and
+  the controller restarts before the detaches arrive, resetting every device on it, a mounted drive included;
+  a hostile hub that refuses the clear repeats it at will. The fix keeps a failed command step failing the
+  controller and has a failed clear detach the translator's hub instead, but two parts are open: how the bus
+  core hears of it when the reset's requester is a function's request (the `{error, {tt_clear, R}}` answer
+  reaches only the requester), and what EP0's waiting requests get between the failed clear and the detach
+  (an EP0 opened at once posts the next through the uncleared translator).
 * [Medium] USB, the bus core and the controller core (`erx_usb_bus_core`, [design-usb.md](design-usb.md#ports-hubs-and-devices-the-bus-core)):
   the code differs from the design in two places. A detach while Address Device is in flight releases the
   address-zero turn, which the code derives from the port's state alone, before the controller answers the command,

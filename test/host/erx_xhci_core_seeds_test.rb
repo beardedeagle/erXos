@@ -12,7 +12,8 @@ require_relative '../fixtures/erlang_build'
 # each seeded fault, applied to a copy of the module, must fail the case named for it:
 # Reset Endpoint issued on a stopped queue; a stopped EP0 dropped and added; the
 # translator's buffer left uncleared after a halt; EP0's waiting requests answered at its own
-# reset; a failed reset of EP0 leaving it halted; a transfer's refusal other than full
+# reset; a failed reset of EP0 leaving it halted; an abort's failed step answered as its
+# timeout with EP0 open again; a transfer's refusal other than full
 # answered to its caller; a reset whose Stop Endpoint still waits
 # keeping it when the endpoint halts, so the stop goes to a halted queue; a pipe that leaves
 # open dropping the requests waiting on it unanswered; Disable Slot posted while a queue
@@ -68,12 +69,19 @@ class ErxXhciCoreSeedsTest < Minitest::Test
              replacement: 'false -> replan(Pipe, Reset, busy, Acc)',
              catching_case: EXPLORED),
     Seed.new(fault: "EP0's waiting requests answered resetting when its own reset begins",
-             anchor: 'queues(#{endpoint := #{type := control}, state := {resetting, _}}) -> true;',
-             replacement: 'queues(#{endpoint := #{type := control}, state := {resetting, _}}) -> false;',
+             anchor: 'posts_wait(#{endpoint := #{type := control}, state := {resetting, _}}) -> true;',
+             replacement: 'posts_wait(#{endpoint := #{type := control}, state := {resetting, _}}) -> false;',
              catching_case: EXPLORED),
     Seed.new(fault: 'a failed reset of EP0 leaving EP0 halted',
              anchor: '{true, _, {error, Reason}} -> emit({fail, {ep0_reset_failed, Pipe, Reason}}, Acc);',
-             replacement: '{true, _, {error, _Reason}} -> set_pipe(Pipe, halted, Acc);',
+             replacement: "{true, {abort, Aborted}, {error, _}} -> answer(Aborted, Outcome, set_pipe(Pipe, halted, Acc));\n" \
+                          "{true, {halt, Halted, _}, {error, _}} -> answer(Halted, Outcome, set_pipe(Pipe, halted, Acc));\n" \
+                          '{true, _, {error, _}} -> answer(Requester, Outcome, set_pipe(Pipe, halted, Acc));',
+             catching_case: EXPLORED),
+    Seed.new(fault: "an abort's failed step answered as its timeout, EP0 open again",
+             anchor: '{true, _, {error, Reason}} -> emit({fail, {ep0_reset_failed, Pipe, Reason}}, Acc);',
+             replacement: "{true, {abort, Aborted}, {error, _}} -> answer(Aborted, {error, timeout}, set_pipe(Pipe, open, Acc));\n" \
+                          '{true, _, {error, Reason}} -> emit({fail, {ep0_reset_failed, Pipe, Reason}}, Acc);',
              catching_case: EXPLORED),
     Seed.new(fault: "a transfer's refusal other than full answered to its caller",
              anchor: '{{{Pipe, _Requester, _At}, _Rest}, _Disagreeing} -> emit({fail, {transfer_refused, Pipe, Reason}}, {S, A});',

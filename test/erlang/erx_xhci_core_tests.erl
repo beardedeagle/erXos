@@ -429,6 +429,21 @@ a_failed_address_is_cleaned_up_before_it_is_answered_test() ->
     ?assertMatch({_, []}, step({bus, {detach, ?DEV_REF}}, H2)),
     ?assertMatch({_, [{reply, me, {error, gone}}]}, step({post, me, ?DEV_EP0, {control, ?GET_STATUS, {in, 2}}}, H0)).
 
+%% A failed address's clear to a hub whose EP0 is in its own reset after a stall waits
+%% for the hub's EP0 to open and is then posted; the Address Device is answered at the
+%% clear's success.
+a_failed_address_clear_waits_for_its_hubs_ep0_test() ->
+    {S0, [{command, T0, {disable_slot, ?DEV}}]} = failed_address(hd(devices()), ?TRANSACTION_ERROR),
+    {S1, [{transfer, ?HUB_EP0, H1, _}]} = step({post, hub, ?HUB_EP0, {control, ?GET_STATUS, {in, 2}}}, S0),
+    {S2, []} = step({complete, H1, ?STALL, <<>>}, S1),
+    {S3, [{command, C1, {reset_endpoint, ?HUB, 1}}]} = step({complete, T0, ?SUCCESS, none}, S2),
+    {S4, [{command, C2, {set_tr_dequeue, ?HUB, 1}}]} = step({complete, C1, ?SUCCESS, none}, S3),
+    {S5, [{transfer, ?HUB_EP0, T1, {control, Clear, none}}, {reply, hub, {error, stall}}]} =
+        step({complete, C2, ?SUCCESS, none}, S4),
+    ?assertEqual(setup(16#23, 8, 0, 1), Clear),
+    ?assertMatch({_, [{reply, addressing, {error, {address, transaction_error}}}]},
+                 step({complete, T1, ?SUCCESS, <<>>}, S5)).
+
 %% The failed Address Device explored, behind a single-TT hub and with no translator.
 the_failed_address_is_explored_to_a_fixed_point_test_() ->
     [{timeout, 300, ?_assertMatch({ok, _}, explore_address(Device))}
@@ -630,7 +645,7 @@ trace(M, Seen, Events) ->
 follow(Event, M) ->
     try {ok, apply_event(Event, M)}
     catch
-        throw:{failed, {ep0_reset_failed, _Pipe, Reason}}
+        throw:{failed, {ep0_reset_failed, {_Slot, 1}, Reason}}
           when Reason =/= halted, Reason =/= resetting, Reason =/= gone -> ended;
         throw:Why -> {error, {Event, Why}}
     end.
@@ -653,23 +668,20 @@ explore(Device, Features) ->
 pipe_events(M = #{posted := Posted, callers := Callers}) ->
     Posts = [{caller_post, P} || P <- [?HUB_EP0, ?DEV_EP0, ?BULK], not is_map_key({post, P}, Callers)],
     Resets = [{caller_reset, P} || P <- [?DEV_EP0, ?BULK], not is_map_key({reset, P}, Callers)],
-    Transfers = [{transfer_answer, Tag, Code} || {Tag, {P, Purpose}} <- lists:sort(maps:to_list(Posted)),
+    Transfers = [{transfer_answer, Tag, Code} || {Tag, {P, _Purpose}} <- lists:sort(maps:to_list(Posted)),
                                                  running(queue(P, M)),
-                                                 Code <- transfer_codes(Purpose, M)],
+                                                 Code <- transfer_codes()],
     Posts ++ Resets ++ Transfers ++ command_answers(M) ++ world_events(M).
 
-%% A transfer may succeed, stall or meet a transaction error, but the translator's clear
-%% an abort sends only succeeds, since its failure fails the controller.
-transfer_codes({tt_cleared, Pipe}, #{aborts := Aborts}) when is_map_key(Pipe, Aborts) -> [?SUCCESS];
-transfer_codes(_Purpose, _M) -> [?SUCCESS, ?STALL, ?TRANSACTION_ERROR].
+%% A transfer may succeed, stall or meet a transaction error.
+transfer_codes() -> [?SUCCESS, ?STALL, ?TRANSACTION_ERROR].
 
 running(Queue) -> Queue =:= open orelse Queue =:= stopping.
 
 %% The answers the command in flight may get: a stop's success, or a context state error
 %% when its queue halted; Disable Slot's and Enable Slot's success; Address Device's
 %% success with the address, a USB Transaction Error and a context state error; any
-%% other command's success or a TRB error, but a request of the abort, whose failure
-%% fails the controller, only success.
+%% other command's success or a TRB error.
 command_answers(#{command := none}) ->
     [];
 command_answers(M = #{command := {_Tag, {stop_endpoint, Slot, Dci}}}) ->
@@ -685,8 +697,6 @@ command_answers(#{command := {_Tag, {address_device, _Slot, _}}}) ->
     [{command_answer, Code, Extra} || {Code, Extra} <- [{?SUCCESS, ?DEV_ADDRESS}, {?TRANSACTION_ERROR, 0},
                                                          {?CONTEXT_STATE_ERROR, 0}]];
 command_answers(#{world := address}) ->
-    [{command_answer, ?SUCCESS, none}];
-command_answers(#{command := {_Tag, {_Kind, Slot, 1}}, aborts := Aborts}) when is_map_key({Slot, 1}, Aborts) ->
     [{command_answer, ?SUCCESS, none}];
 command_answers(_M) ->
     [{command_answer, ?SUCCESS, none}, {command_answer, ?TRB_ERROR, none}].
