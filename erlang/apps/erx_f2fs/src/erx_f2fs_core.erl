@@ -75,7 +75,7 @@ frozen volume reads frozen_view/1, the same volume with nothing to change.
 -export([nat/2, inode/3, file_ref/1, ref_nid/1, largest_ref/0, presented/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
 -export([state/2, allocate/3, set_slot/5, set_node/5, put_node/3, put_dentries/3, logs/1,
          free_sections/1, charge/1, charge_bound/0, room/2, cut_free/3, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
-         change/4, max_size/1, hold/4, release/4, release_grant/2, unheld_orphans/1]).
+         change/4, max_size/1, hold/4, release/4, release_grant/2, walked/2, unheld_orphans/1]).
 -export([closed/1, segment/3, held_node/3, value_slot/2, victim/1, put_victim/2, passed/1, pass_over/2]).
 -export([frozen_view/1]).
 -export_type([nat/0, node_ref/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, state/0, node_value/0,
@@ -2156,6 +2156,11 @@ release(#state{holds = Holds} = State, Grant, Node, Kind) ->
 -spec release_grant(state(), term()) -> state().
 release_grant(#state{holds = Holds} = State, Grant) ->
     State#state{holds = maps:filter(fun({G, _Node}, _Held) -> G =/= Grant end, Holds)}.
+
+-doc "The nodes Grant holds by a walk or a make, each released by Grant's forget.".
+-spec walked(state(), term()) -> [node_ref()].
+walked(#state{holds = Holds}, Grant) ->
+    [Node || {G, Node} := {true, _Opens} <- Holds, G =:= Grant].
 
 -doc "The orphans no grant holds, in the order they became orphans, whose freeing may run.".
 -spec unheld_orphans(state()) -> [non_neg_integer()].

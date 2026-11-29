@@ -5,11 +5,11 @@
 %% harness"): the states it makes of a phase, and the host slice's fixed
 %% workloads, each run through erx_f2fs_harness with up to four unflushed
 %% block writes enumerated whole. deep/0 runs the host runs' part: up to ten,
-%% and the generator's workloads under the fsync_chains and general profiles
-%% at the small geometry.
+%% the churn that makes the cleaner due, and the generator's workloads under
+%% the fsync_chains and general profiles at the small geometry.
 -module(erx_f2fs_harness_tests).
 
--export([deep/0]).
+-export([deep/0, churn/0]).
 
 -include_lib("eunit/include/eunit.hrl").
 
@@ -142,7 +142,7 @@ freed_section_workload() ->
 %% file is answered, and every cut state meets the crash rule (C1, C6);
 %% nothing checks from the journal which of its blocks land where the
 %% unlinked files lay. A
-%% backend that keeps its walks' holds keeps the unlinked files as
+%% backend that keeps its walk or make holds keeps the unlinked files as
 %% orphans, and the fifth file's eighth write answers enospc.
 unlinked_files_make_room_after_a_cut_test_() ->
     {timeout, 600, fun() -> report(unlinked_room, erx_f2fs_harness:run(slice_wide(), unlinked_room_workload())) end}.
@@ -170,14 +170,67 @@ report(Name, #{phases := Phases, enumerated := Enumerated, sampled := Sampled}) 
 
 -doc """
 The host runs' part of the harness: the stale-block workload with up to
-ten unflushed block writes enumerated whole, and the generator's workloads
-under the fsync_chains and general profiles at the small geometry.
+ten unflushed block writes enumerated whole, the churn (churn/0), and the
+generator's workloads under the fsync_chains and general profiles at the
+small geometry.
 """.
 -spec deep() -> ok.
 deep() ->
-    Deep = (slice())#{unflushed => 10, samples => 64, mount_samples => 2},
-    report(no_stale_block, erx_f2fs_harness:run(Deep, stale_block_workload())),
-    [report(io_lib:format("~s seed ~b", [Profile, Seed]),
-            erx_f2fs_harness:run(Deep#{seed => Seed}, erx_f2fs_workload:generate(Seed, Profile)))
-     || Profile <- [fsync_chains, general], Seed <- lists:seq(1, 4)],
-    ok.
+    shown(fun() ->
+                  Deep = (slice())#{unflushed => 10, samples => 64, mount_samples => 2},
+                  report(no_stale_block, erx_f2fs_harness:run(Deep, stale_block_workload())),
+                  churned(),
+                  [report(io_lib:format("~s seed ~b", [Profile, Seed]),
+                          erx_f2fs_harness:run(Deep#{seed => Seed}, erx_f2fs_workload:generate(Seed, Profile)))
+                   || Profile <- [fsync_chains, general], Seed <- lists:seq(1, 4)],
+                  ok
+          end).
+
+-doc """
+The host runs' volume filled until the cleaner runs: the churn workload
+through the harness at the slice's settings for large phases.
+""".
+-spec churn() -> ok.
+churn() -> shown(fun churned/0).
+
+churned() -> report(churn, erx_f2fs_harness:run(slice_wide(), churn_workload())).
+
+%% Run's answer; an error it raises is printed to a bounded depth first, as
+%% erl's own report of an -eval's error ends after about a kilobyte, inside
+%% the payload of the request that failed, before the replies that disagree.
+shown(Run) ->
+    try
+        Run()
+    catch
+        error:Reason:Stack ->
+            io:format(user, "harness failed: ~P~n", [Reason, 24]),
+            erlang:raise(error, Reason, Stack)
+    end.
+
+%% Six files written in turn in 64-block writes to 1,920 blocks, most of the
+%% 2,048 the small geometry offers, then 768 overwrites of an 8-block piece
+%% each, of a file and piece drawn from a fixed seed, 6,144 blocks, three
+%% times the offered space, and a sync. A section stays pinned while any of
+%% its 64 pieces is live, so the log runs out of sections a checkpoint can
+%% free and the cleaner must move the valid blocks of sections the
+%% overwrites emptied in part for every overwrite to be answered; a volume
+%% whose cleaner is never due answers enospc where the model answers the
+%% write. A fresh volume has 14 free sections, about 7,168 blocks: the fill
+%% and the first two thirds of the overwrites fit in them without cleaning,
+%% and the last third needs it.
+churn_workload() ->
+    Pay = fun erx_f2fs_workload:payload/3,
+    {Run, Piece} = {64 * ?BLOCK, 8 * ?BLOCK},
+    {Files, Runs} = {6, 5},
+    Pieces = Runs * Run div Piece,
+    Path = fun(I) -> [<<"c", (integer_to_binary(I))/binary>>] end,
+    {Overwrites, _} = lists:mapfoldl(fun(K, Rand0) ->
+                                             {I, Rand1} = rand:uniform_s(Files, Rand0),
+                                             {P, Rand2} = rand:uniform_s(Pieces, Rand1),
+                                             At = (P - 1) * Piece,
+                                             {{write, {c, I}, At, Pay(At, Piece, 100 + K)}, Rand2}
+                                     end, rand:seed_s(exsss, {1, 2, 3}), lists:seq(1, 768)),
+    [{create, {c, I}, Path(I), 8#644} || I <- lists:seq(1, Files)]
+    ++ [{write, {c, I}, R * Run, Pay(R * Run, Run, I)} || R <- lists:seq(0, Runs - 1), I <- lists:seq(1, Files)]
+    ++ Overwrites
+    ++ [sync].

@@ -8,8 +8,9 @@ require_relative '../fixtures/erlang_build'
 
 # The power-cut harness (docs/design-f2fs.md, "The power-cut harness" and "Where each test
 # runs"): erx_f2fs_harness_tests's cases on stock's emulator (ERX_ERL and ERX_ERLC), the host
-# slice's part, then the harness's table of seeded faults, each planted in the volume and
-# run on the case that guards it, which must fail with a state the crash rule refuses.
+# slice's part, then the harness's table of seeded faults, each planted in the volume, its
+# format, its cleaner or the harness's backend and run on the case that guards it, which must
+# fail with a state the crash rule refuses or a reply the model disagrees with.
 # ERX_F2FS_DEEP=1 also runs the host runs' part, erx_f2fs_harness_tests:deep/0, and reports
 # what it took.
 class ErxF2fsHarnessTest < Minitest::Test
@@ -28,9 +29,14 @@ class ErxF2fsHarnessTest < Minitest::Test
   BUDGET_SECONDS = 30
 
   # A seeded fault replaces passages of one module, each found exactly once; the case named
-  # in caught_by, run alone, must fail with a state the crash rule refuses, as failure matches.
+  # in caught_by, run alone, must fail as failure matches. A deep seed's caught_by names a
+  # function of the host runs' part instead, run only under ERX_F2FS_DEEP=1.
   Edit = Data.define(:anchor, :replacement)
-  Seed = Data.define(:fault, :source, :edits, :caught_by, :failure)
+  Seed = Data.define(:fault, :source, :edits, :caught_by, :failure, :deep) do
+    def initialize(deep: false, **fields) = super(deep:, **fields)
+  end
+  BACKEND = 'test/erlang/erx_f2fs_backend_volume.erl'
+  CLEAN = 'erlang/apps/erx_f2fs/src/erx_f2fs_clean.erl'
 
   # A write's state adopted before its blocks are written: the step answers with its slots
   # set and its blocks held back, and the next checkpoint sends them with its last block, past
@@ -73,7 +79,27 @@ class ErxF2fsHarnessTest < Minitest::Test
                         replacement: "writable(read_only, _Role, _Volume) ->\n    true;")
              ],
              caught_by: 'no_stale_block_after_a_cut_test_',
-             failure: /cut_failed.*failure =>\s*\{read_only_mount,/m)
+             failure: /cut_failed.*failure =>\s*\{read_only_mount,/m),
+    # The backend's request funnel forgetting nothing: every walk a request makes keeps its
+    # node, so the unlinked files stay orphans and the fifth file's writes answer enospc.
+    Seed.new(fault: 'the request funnel forgets no walk',
+             source: BACKEND,
+             edits: [
+               Edit.new(anchor: 'erx_f2fs_core:walked(Core, self())',
+                        replacement: '[N || N <- erx_f2fs_core:walked(Core, self()), N =:= none]')
+             ],
+             caught_by: 'unlinked_files_make_room_after_a_cut_test_',
+             failure: /disagreement.*\{error,\s*enospc\}/m),
+    # A cleaner never due: the churn's overwrites run the log out of free sections.
+    Seed.new(fault: 'the cleaner never due',
+             source: CLEAN,
+             edits: [
+               Edit.new(anchor: "due(State) ->\n    length(",
+                        replacement: "due(State) ->\n    State =:= never andalso length(")
+             ],
+             caught_by: 'churn',
+             failure: /harness failed: .*disagreement.*\{error,\s*enospc\}/m,
+             deep: true)
   ].freeze
 
   def test_harness_cases_pass
@@ -102,7 +128,13 @@ class ErxF2fsHarnessTest < Minitest::Test
         assert_equal 1, source.scan(edit.anchor).size, "the seed no longer applies: #{seed.fault}"
         source.sub(edit.anchor) { edit.replacement }
       end
-      output, status = eunit({ seed.source => planted }, only: seed.caught_by)
+      skip 'a seed of the host runs: set ERX_F2FS_DEEP=1' if seed.deep && ENV['ERX_F2FS_DEEP'] != '1'
+      output, status = if seed.deep
+                         eunit({ seed.source => planted }, eval: "erx_f2fs_harness_tests:#{seed.caught_by}()",
+                                                           deadline: 7200)
+                       else
+                         eunit({ seed.source => planted }, only: seed.caught_by)
+                       end
       refute status.success?, "#{seed.fault} passed:\n#{output}"
       assert_match(seed.failure, output, seed.fault)
     end
