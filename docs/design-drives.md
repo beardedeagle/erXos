@@ -48,8 +48,8 @@ Decisions every reader needs:
   a crash or an exhausted allowance ends only that volume's process and
   never costs the media domain a restart. Its end ends its medium's
   mounts, since a write it sent may still be on its way, and the next
-  walk asks the drive's grant again, which orders that write before the
-  medium's next window; a crafted table ends that medium's mounts too,
+  walk asks the drive's grant again, paced, which orders that write
+  before the medium's next window; a crafted table ends that medium's mounts too,
   and only volumes that together exhaust the media domain's memory end
   more ([Time and memory](#time-and-memory)).
 * **Written only as what it is.** A volume is written only when its
@@ -333,8 +333,9 @@ drive.
   ([Time and memory](#time-and-memory)), in Erlang; the
   medium's supervisor and the volume processes are temporary children,
   so no failure of theirs is counted against any restart intensity; a
-  volume's end other than by its finish ends its medium's mounts, which
-  mount afresh at the next walk, paced
+  volume's end other than by its finish, or a reading that ends without
+  its table, ends its medium's mounts and discards its window, and the
+  medium mounts afresh from the grant at a later walk, paced
   ([Time and memory](#time-and-memory)); and
   the drive process, which touches no byte of the medium, is the only
   process of a drive the media domain's supervisor restarts; what memory
@@ -1202,7 +1203,8 @@ built ([design-f2fs.md](design-f2fs.md)). Until then the probe names it
 and refuses it. Joining takes:
 
 * **A volume module** that runs F2FS's volume process as the volume's
-  process: a volume that fails ends its mount alone, where on the data
+  process: a mount that refuses leaves that volume unmounted, and a
+  volume process that ends ends its medium's mounts, where on the data
   partition it ends the storage domain;
 * **read-only first**, with the in-memory replay of a read-only mount
   (F2-R5), and read-write once F2-R1 to F2-R3 hold, under the writable
@@ -1453,7 +1455,7 @@ Two things finish volumes:
   cost is stated below what it holds. Its end is a writer's end other
   than by its finish, below: its medium's mounts end with it, their
   unflushed bytes and batches lost and their FAT volumes left dirty,
-  and the medium mounts again at the next walk
+  and the medium mounts again at a later walk, paced
   ([Failure handling](#failure-handling)).
 
   **A writer's end other than by its finish is its medium's end.** A
@@ -1473,53 +1475,82 @@ Two things finish volumes:
   later, is refused unissued, waits for the issued ones, and only then
   answers the medium's next window
   ([A drive and its medium](#a-drive-and-its-medium)). So the drive
-  process serves a medium's window only while none of its writers has
-  ended other than by its finish:
+  process uses a medium's window again only on its writers' own
+  answers, and otherwise asks the grant:
 
-  1. **The finish's answer is the one proof of an orderly end.** A
-     writer waits for the answer to each window request it sends, with
-     no timer of its own, and the window answers each request it takes
-     or its proxy ends, which is the medium's end
-     (`erx_media_medium:window/2`); so a writer answers its finish
-     only once every request it sent, the finish's own writes and
+  1. **A writer's own answer is the one proof that nothing it sent is
+     still on its way.** A writer waits for the answer to each window
+     request it sends, and the window answers each request it takes or
+     its proxy ends, which is the medium's end
+     (`erx_media_medium:window/2`). Each request waits at most the
+     deadline of a request through the window proxy, 40 s
+     ([design-storage.md](design-storage.md#data-model)), and a request
+     past it ends the process that sent it: no writer takes an `eio` of
+     its own making for a request it gave up on and carries on, so no
+     writer answers anything later with that request still on its way,
+     and its end is an unexpected one below. So a volume answers its
+     finish only once every request it sent, the finish's own writes and
      flush included, is answered
-     ([Finishing a volume](#finishing-a-volume)). The drive process
-     monitors every writer of the medium it serves, and drops a
+     ([Finishing a volume](#finishing-a-volume)), and the raw process
+     answers its finish, or hands the medium back, only once none of its
+     requests is unanswered ([Raw sectors](#raw-sectors)). The drive
+     process monitors every writer of the medium it serves and drops a
      writer's monitor, flushing it, once it holds that writer's own
-     answer to its finish, whatever the answer, or once it ends the
-     medium's supervisor itself. Any end of a writer it reads
-     otherwise is **unexpected**: a `normal` exit reason included,
-     since a reason proves nothing of what the process sent, and a
-     finish the drive process answers `eio` itself because its writer
-     ended first, which is no answer of the writer's.
-  2. **An unexpected end ends the medium.** The drive process ends the
-     medium's supervisor, and with it every volume, check and raw
-     process of the medium, drops its monitor of the window proxy and
-     forgets the proxy, so nothing it does later, a walk, a raw writing
-     open or a hand-back, sends on the old window; it takes a raw
-     process's messages only from the raw process of the medium it
-     serves, so a hand-back already sent by an ended one finds none.
-     The medium shows `idle failed` with the writer and why it ended
-     ([Status](#status)), its open files answer `eio`, and the next
-     walk of `diskN`, of its volumes or of its raw files asks the grant
-     again, as a restarted drive process does. So the medium's next
-     writer's first request reaches the medium after every request of
-     every writer before it, whatever ended them and whenever, by the
+     answer to its finish, whatever the answer, or the raw process's
+     hand-back of the medium. Any other end of a writer is
+     **unexpected**: a `normal` exit reason included, since a reason
+     proves nothing of what the process sent; an end the drive process
+     brings about itself, by ending the medium's supervisor, included;
+     and a finish the drive process answers `eio` itself because its
+     writer ended first, which is no answer of the writer's.
+  2. **A medium's supervisor ends keeping its window only on every
+     writer's answer.** The drive process keeps the window proxy across
+     the end of a medium's supervisor only when it holds point 1's
+     answer of every writer the supervisor holds, and three ends alone
+     collect those answers: `eject` and the ordered end, which finish
+     every volume and the raw process, and the raw process's hand-back
+     of the medium, behind the finish of every volume. The window's own
+     end leaves nothing to keep. Every other end **discards the
+     window**: one of those three that meets a writer ended before it
+     answered, a writer's unexpected end, and a reading of the table
+     that ends without its table, the reader's `{failed, Why}` and its
+     crash alike, since the reader starts the volumes before it answers
+     their pids, so the drive process holds no answer of a volume it
+     started, which may already have written at its mount. At a discard the drive process
+     ends the medium's supervisor, and with it every volume, check
+     and raw process of the medium, drops its monitor of the window
+     proxy and forgets the proxy, so nothing it does later, a walk, a
+     raw writing open or a hand-back, sends on the old window; it takes
+     a raw process's messages only from the raw process of the medium it
+     serves, so a hand-back already sent by an ended one finds none. The
+     medium shows `idle failed` with the writer, or the reading, and why
+     it ended ([Status](#status)), its open files answer `eio`, and the
+     next walk of `diskN`, of its volumes or of its raw files asks the
+     grant again, as a restarted drive process does. So the medium's
+     next writer's first request reaches the medium after every request
+     of every writer before it, whatever ended them and whenever, by the
      order the grant gives a restarted drive process. On USB the held
      ask answers `{error, no_medium}`, and the medium returns at a later
      walk, perhaps as another drive, as a stick put back does.
-  3. **Recovery is paced, and its pace outlives the medium.** The drive
-     process keeps the history of the medium ends it makes at
-     unexpected ends for its own life, outside everything such an end
-     discards, and admits each ask of the grant by the window rule over
-     that history, `erx_ladder:admit/4`
-     ([design-recovery.md](design-recovery.md#restarts-are-paced)): an
-     ask goes ahead while fewer than `media_restarts` (3) of those ends
+  3. **The ask after a discard is paced, and its pace outlives the
+     medium.** The drive process keeps, for its own life and outside
+     everything a discard drops, the times of the asks it made after
+     discards, and admits the first ask after each discard by the window
+     rule over them, `erx_ladder:admit/4`
+     ([design-recovery.md](design-recovery.md#restarts-are-paced)): the
+     ask goes ahead while fewer than `media_restarts` (3) of those asks
      fall in the last `media_restart_window_s` (60) seconds, limits of
-     `abi/formats/probe.txt`. A walk the rule refuses answers `eio`,
-     asks nothing and is not counted, so a client that keeps walking
-     does not keep the drive down; the ask waits for the first walk
-     after the oldest end leaves the window. No success clears the
+     `abi/formats/probe.txt`, and the history becomes the one `admit/4`
+     answers, which holds the new ask's time; nothing else writes it. An
+     admitted ask counts whatever the grant answers, a window,
+     `no_medium`, `busy` or `failed`, since asking is what restarts the
+     medium's block service. A walk the rule refuses answers `eio`, asks
+     nothing and leaves the history as it was, so a client that keeps
+     walking does not keep the drive down; the first walk after the
+     oldest counted ask leaves the window asks. An ask that follows no
+     discard, the first at a medium's arrival or the next after the
+     window's own end, is neither paced nor counted, so taking a stick
+     out and putting it in never meets the rule. No success clears the
      history, and no removal does, since the drive process cannot tell
      the window its own recovery brings from another medium's. The
      history belongs to the drive process's incarnation, as a driver's
@@ -1528,11 +1559,11 @@ Two things finish volumes:
      the drive process touches no byte of a medium, so no medium ends
      it; a medium that comes back as another drive meets that drive's
      history, and the manifest names a fixed number of drives. So a
-     medium whose content ends a writer at every mount costs at most
-     three mounts a minute on each drive it reaches, and stays `idle
-     failed` between them, and one that ended for a defect that does
-     not recur comes back at the next walk, never needing the stick
-     taken out.
+     medium whose content ends a writer, or its reading, at every mount
+     costs each drive it reaches at most three mounts a minute after its
+     first, and stays `idle failed` between them, and one that ended for
+     a defect that does not recur comes back at the next walk, never
+     needing the stick taken out.
 
   No order between a writer's `'DOWN'` and the drive process's other
   messages is needed. A medium's volumes lie pairwise apart, and
@@ -1574,7 +1605,13 @@ Two things finish volumes:
   (`sys/fs/msdosfs/msdosfs_denode.c:501-573` at `release/14.3.0`), and
   each of its sector
   requests by the deadline of a request through the window proxy, 40 s
-  ([design-storage.md](design-storage.md#data-model)). The tree's requests to a volume
+  ([design-storage.md](design-storage.md#data-model)): the window
+  answers it by then, or the volume ends at the deadline, which ends its
+  medium's mounts as any unexpected end of a writer does. The deadline
+  counts from the call, so a request that waits at the window behind
+  other requests, or behind the proxy's pause, spends it there too; the
+  transport bounds each request at the device under its own deadlines.
+  The tree's requests to a volume
   carry no timer of their own: they end when the volume answers or
   ends.
 
@@ -2036,11 +2073,11 @@ every drive.
 
 | Parser | Runs in | A failure ends | A memory error reaches |
 | --- | --- | --- | --- |
-| the table (MBR, GPT) | the medium's reader, Erlang | that medium's mounts: `table refused` or `medium failed`, no volume | nothing: Erlang code writes only its own heap |
-| the probe | the volume's process, Erlang | that volume | nothing |
-| FAT | the volume's process, Erlang | that volume | nothing |
-| EROFS | the volume's process, Erlang | that volume | nothing |
-| F2FS, when it joins | the volume's process, Erlang | that volume | nothing |
+| the table (MBR, GPT) | the medium's reader, Erlang | a refusal: that medium's mounts, `table refused`, no volume; the reader's end without its table: that medium's mounts, `medium idle failed`, its window discarded | nothing: Erlang code writes only its own heap |
+| the probe | the volume's process, Erlang | a finding: that volume's mount, `sN_mount none`; the process's end: its medium's mounts | nothing |
+| FAT | the volume's process, Erlang | a refused mount: that volume's mount; the process's end: its medium's mounts | nothing |
+| EROFS | the volume's process, Erlang | as FAT | nothing |
+| F2FS, when it joins | the volume's process, Erlang | as FAT | nothing |
 | whatever a program reads through `data` or `sN.data` | that program's own process: an Erlang command's in its session's domain, a native program's in its own address space | that program | for an Erlang command, nothing; for a native program, its address space and the grants its starter handed it, so a starter narrows them ([Raw sectors](#raw-sectors)) |
 
 Nothing of a medium is parsed in the USB domain or a block device's
@@ -2056,9 +2093,9 @@ it whose failure the domain's restart intensity counts.
   registry at that ask, monitors the proxy the facet answers, starts
   and ends the medium's supervisor, finishes its volumes at an eject,
   holds each volume's pid and outcome, monitors every writer of the
-  medium, whose end other than by its finish it takes as the window's,
-  and keeps the history that paces its asks after such ends
-  ([Time and memory](#time-and-memory)). Two sessions walking a new
+  medium, discards the window at every end of the medium's supervisor
+  that lacks a writer's own answer, and keeps the history that paces
+  its asks after discards ([Time and memory](#time-and-memory)). Two sessions walking a new
   medium at once both wait for the one reading, and the second finds it
   done. Its ask waits at most the grant's 60 s; any answer but
   `{ok, Proxy}`, the facet's `{error, busy}` and `{error, failed}`
@@ -2083,17 +2120,20 @@ it whose failure the domain's restart intensity counts.
   resume and the `'DOWN'` of its monitors, and its grantee's requests
   wait in its queue and then in the media domain's lane.
 * **The medium's reader** reads the table, starts the volume processes
-  and ends. Each volume process probes and mounts in its own time; a
-  walk into a volume still mounting waits for it.
+  and ends, answering their pids. Each volume process probes and mounts
+  in its own time; a walk into a volume still mounting waits for it. A
+  reader that ends without its table discards the window, since a volume
+  it started before its end may already have written at its mount.
 * **Writers** of a medium, its volume processes and its raw process,
   run concurrently and share only the drive's window proxy and its
   window, whose requests the serving domain answers one at a time in
   order. A volume's writes reach the window in the order its process
-  makes them, since the proxy forwards in the order it takes. A writer
-  that ends other than by its finish ends the medium, and the medium's
-  next mount starts only after the grant has restarted its block
-  service, which answers or refuses the ended writer's requests first
-  ([Time and memory](#time-and-memory)).
+  makes them, since the proxy forwards in the order it takes. Each
+  request ends by its answer or, at its deadline, by its writer's end. A
+  writer that ends other than by its finish ends the medium, and the
+  medium's next mount starts only after the grant has restarted its
+  block service, which answers or refuses the ended writer's requests
+  first ([Time and memory](#time-and-memory)).
 * **A finish** reaches each volume as a request behind those it holds,
   so the volume completes what it was given first and admits nothing
   after it; a request that arrives after it, or after the medium's end,
@@ -2115,11 +2155,12 @@ it whose failure the domain's restart intensity counts.
 
 | Failure | Detected by | What ends | What the user sees |
 | --- | --- | --- | --- |
-| a table refused | `erx_media_table` | nothing mounts on that medium | `medium idle table`, `table refused FINDING`; `diskN` holds `status` and `ctl` |
+| a table refused | `erx_media_table` | nothing mounts on that medium, and nothing is discarded: the reader started no volume | `medium idle table`, `table refused FINDING`; `diskN` holds `status` and `ctl`; the table stays refused, read again only for another medium or after a hand-back of `data` |
 | a format not served, or none found | the probe | that volume is not mounted | `sN NAME`, `sN_mount none format` or `none unknown`; `eio` in `sN` |
 | the selected format's mount fails: a structure check, its allowance, its geometry | the format's mount | that volume; no other format is tried | `sN_mount none failed REASON`; `eio` in `sN` |
 | a mount's flush fails | the writable rule | that volume's mount, with nothing written | `sN_mount none flush eio`; out and in again to retry |
-| a writer of the medium ends other than by its finish: a volume's process at a crash, its memory bound, a failed write or consistency check, or with no answer to its finish, whatever its exit reason; the raw process the same way | the writer's monitor in the drive process | the medium's supervisor: every volume and raw process of it, their unflushed changes lost | `medium idle failed` naming the writer and why; open files answer `eio`; the next walk asks the grant again, which answers or refuses the ended writer's requests before the medium's next window, and mounts the medium afresh, perhaps as another drive on USB; at most `media_restarts` such ends in `media_restart_window_s` admit an ask, and a walk past them answers `eio` ([Time and memory](#time-and-memory)) |
+| a writer of the medium ends other than by its finish: a volume's process at a crash, its memory bound, a failed write or consistency check, a window request past its deadline, or with no answer to its finish, whatever its exit reason; the raw process the same way | the writer's monitor in the drive process | the medium's supervisor: every volume and raw process of it, their unflushed changes lost; the window, discarded | `medium idle failed` naming the writer and why; open files answer `eio`; the next walk asks the grant again, which answers or refuses the ended writer's requests before the medium's next window, and mounts the medium afresh, perhaps as another drive on USB; the ask after a discard goes ahead only while fewer than `media_restarts` such asks fall in the last `media_restart_window_s`, and a walk refused meanwhile answers `eio` ([Time and memory](#time-and-memory)) |
+| the medium's reading ends without its table: a capacity or a sector the window did not answer, a volume it could not start, its memory bound, a crash | the reader's answer, or its end | the medium's supervisor, with every volume the reader started; the window, discarded | `medium idle failed` with why; then as for a writer's end |
 | the medium removed, changed or failing | the window's end ([design-usb.md](design-usb.md#media-and-drives)) | the medium's supervisor: every volume of it | open files answer `eio`; `diskN` empty but for `status` and `ctl`; the next medium mounts at the next walk |
 | a finish whose writes or flush fail | its answer | the medium, as an eject ends it | `eject` answers `eio`; FAT volumes show `dirty` at the next mount |
 | a write on a trial boot | the write path (U4) | that write, `erofs` | a FAT write answers `erofs` |
@@ -2147,7 +2188,7 @@ it whose failure the domain's restart intensity counts.
 | `erx_media_table:read/2` | `{refused, Finding}`: `gpt header`, `gpt array`, `gpt metadata`, `past the end`, `overlap`, `backwards`, `before the first usable sector` | the scheme's checks; each finding names the copy or the entries |
 | `erx_media_table:place/3` | `{error, erange}` | a request that reaches past its volume |
 | a walk into `sN` | `eio` | the volume's outcome is `none`, or it is finished or ended |
-| a walk of `diskN`, of its volumes or of its raw files after a writer's unexpected end | `eio`, asking nothing | `media_restarts` such ends of the drive's medium fall in the last `media_restart_window_s` ([Time and memory](#time-and-memory)) |
+| a walk of `diskN`, of its volumes or of its raw files after the drive process discarded its window | `eio`, asking nothing | `media_restarts` asks after discards fall in the drive's last `media_restart_window_s` ([Time and memory](#time-and-memory)) |
 | a write on a read-only volume | `erofs` | the writable rule mounted it read-only; `sN_ro_reason` and the mount's log line say why |
 | a FAT write, truncate, create or mkdir that needs clusters | `enospc`, with nothing written and the file or directory as it was | it needs more than the allocator's count of free clusters, once a commit has freed the chains its batch held ([design-storage.md](design-storage.md#removable-media-fat), "A batch's room") |
 | a FAT change larger than an empty batch | `eio` | its items do not fit the batch's room even empty, which no change does at the room a volume derives |
@@ -2231,7 +2272,7 @@ so a pass shows the code under test ran.
 | littlefs's signature over volumes the tree's littlefs writes with its data partition's configuration: freshly formatted, after many commits, after compactions of the root pair that leave its current superblock in block 1, and cut mid-commit and mounted again, each named by the probe and refused `none format` | the signature read in block 0 alone, so the compacted volume is `unknown` |
 | the writable rule over every combination of format, written formats also found, flush answer, dirty flag, hard-error flag, FAT32's mirroring, cluster count and ownership check (its own cases are the storage design's) | the `also` condition removed, so the doubly formatted volume mounts writable; every flush answer but `ok` taken as `enotsup`; the hard-error, mirroring, cluster-count and ownership conditions each removed, so a volume that fails one mounts writable |
 | a selected format whose mount fails: the FAT32 volume holding EROFS's magic is `none failed` and nothing is written | a fall-through to the next format found, which mounts it as FAT |
-| the drive process and the media tree, under `erx_media_sup` against a fake drive grant and window: a medium's mount, a listing, a read; the window's end, after which an open fid answers `eio` and `diskN` lists `status` and `ctl`; a new window, mounted at the next walk; the drive process killed with a write outstanding, after which the next walk mounts the medium afresh and the outstanding write is answered before the new mount's first read; a volume process killed with a write held at the fake window, after which every volume and the raw process of the medium end, `medium` shows `idle failed` naming the volume, an open fid on a sibling volume answers `eio`, and the next walk asks the grant again, the new mount's first read reaching the window after the held write's answer; a volume past its memory bound, the same; a volume that ends `normal` without answering a finish, the same; the raw process killed with a write held, the same; a volume killed with a write held, then a writing open of its `sN.data`, served only from the fresh window, its raw write reaching the window after the held write's answer; an eject, and a writing open of `sN.data` with its hand-back, each over volumes that answer their finish, after which the grant is not asked again and the hand-back's volume mounts on the window held; a writer killed at each of three mounts within `media_restart_window_s`, after which a walk answers `eio` and asks nothing until the first end leaves the window, however often the drive is walked meanwhile | the drive process not monitoring the window, so the open fid reads after the end; the grant answering the old window again without its restart, so the old write reaches the window after the new mount's read; the drive process not monitoring its volumes, so the sibling still serves and the next mount's read reaches the window before the held write's answer; a `normal` exit taken as a finish, so the same for the volume that ended `normal`; the old window proxy kept at a writer's end, so the `sN.data` write reaches the window before the held write's answer; every end after a finish taken as unexpected, so the eject's and the hand-back's media are asked for again; the window rule skipped, so the fourth ask is made; a refused walk counted, so walks keep the drive down past the window; the history kept with the medium's state, so each end discards it and the fourth ask is made; `max_heap_size` given `media_volume_bytes` as words unconverted, so a volume eight times its allowance is not ended |
+| the drive process and the media tree, under `erx_media_sup` against a fake drive grant and window: a medium's mount, a listing, a read; the window's end, after which an open fid answers `eio` and `diskN` lists `status` and `ctl`; a new window, mounted at the next walk; the drive process killed with a write outstanding, after which the next walk mounts the medium afresh and the outstanding write is answered before the new mount's first read; a volume process killed with a write held at the fake window, after which every volume and the raw process of the medium end, `medium` shows `idle failed` naming the volume, an open fid on a sibling volume answers `eio`, and the next walk asks the grant again, the new mount's first read reaching the window after the held write's answer; a volume past its memory bound, the same; a volume that ends `normal` without answering a finish, the same; the raw process killed with a write held, the same; a volume killed with a write held, then a writing open of its `sN.data`, served only from the fresh window, its raw write reaching the window after the held write's answer; an eject, and a writing open of `sN.data` with its hand-back, each over volumes that answer their finish, after which the grant is not asked again and the hand-back's volume mounts on the window held; the reader killed after starting a volume whose mount's write, clearing its dirty flag, is held at the fake window, after which the medium shows `idle failed` naming the reading and the next walk asks the grant again, the new mount's first read reaching the window after the held write's answer; a volume's write held at the fake window past the deadline of a request through the window proxy, after which the volume ends, the medium shows `idle failed` naming it, and the next mount's first read reaches the window after the held write's answer; a writer killed at each of four mounts in turn within `media_restart_window_s`, the first ask at the medium's arrival unpaced, after which the fourth walk after a discard answers `eio` and asks nothing until the first counted ask leaves the window, however often the drive is walked meanwhile; a medium removed and put back four times within the window, mounted at each next walk | the drive process not monitoring the window, so the open fid reads after the end; the grant answering the old window again without its restart, so the old write reaches the window after the new mount's read; the drive process not monitoring its volumes, so the sibling still serves and the next mount's read reaches the window before the held write's answer; a `normal` exit taken as a finish, so the same for the volume that ended `normal`; the old window proxy kept at a writer's end, so the `sN.data` write reaches the window before the held write's answer; every end after a finish taken as unexpected, so the eject's and the hand-back's media are asked for again; a supervisor end the drive process makes itself taken as orderly, so after the reader's end the next walk reads the table over the old window before the held write's answer; the deadline answered `eio` to the volume, which carries on, so the medium stays served while its write is held; the window rule skipped, so the fourth counted ask is made; a refused walk's time put in the history, so walks keep the drive down past the window; each unexpected end put in the history beside its ask, so the third counted ask is refused; the history kept with the medium's state, so each discard drops it and the fourth ask is made; every ask paced, so the fourth put-back medium answers `eio`; `max_heap_size` given `media_volume_bytes` as words unconverted, so a volume eight times its allowance is not ended |
 | the drive grant's occupant, over `erx_blk_drive:step/2` by name: a place with no occupant drops a serve; a function that occupied a place and ended before its serve leaves it free, its late serve dropped and the next function's `occupy/2` answered `ok`; a block grant occupied by its device process takes that process's serve of a second window, under a fresh reference, after its first window ended, and takes it before that end is seen, its held asks answered from the second window | the clause that lets a grant with no occupant take any serve restored, so the late serve lands and the next `occupy/2` answers `taken`; a block grant's occupation freed at its window's end, so the second serve is dropped and the disk is never mounted again |
 | the drive mint and facet, `erx_blk_drive:start_mint/1` and `erx_blk_drive_facet`, over fake grants in one domain and a grantee stand-in: a mint for a recorded drive answers a facet whose `window` reaches that drive's grant and answers a proxy of its window, through which the stand-in reads and writes the fake window; a request other than `window` refused `badarg` with nothing reaching the grant; a mint for a drive the records do not name refused; a block drive's grant ended and started again, after which the facet's next `window` reaches the new grant; while none runs, `no_medium` | the facet keeping the grant's pid from its mint, so after the restart every ask answers `failed`; the facet forwarding every request, so `{occupy, Pid}` reaches the grant; the mint taking any number, so a drive of another domain is minted |
 | the window proxy, `erx_blk_drive_proxy`, over a fake window that holds its answers and a grantee stand-in: nine reads sent at once, eight reaching the window and the ninth answered `busy` without reaching it; a request from a second stand-in domain, and one past `max_request`, dropped and counted; a call naming no window request answered `einval`; a window whose `info` names 128 sectors answered a `max_sectors` below it, a write of which reaches the window, even from the longest caller names, while a window naming 32 keeps them; a flood past the share pausing the proxy until the period turns, with the account's spent count past the share by at most one step; the window's end ending the proxy; the facet's end ending it with the window running; a second `window` ask ending the first proxy before the second starts | the facet answering the grant's `{ok, Window}` unchanged, so the ninth read reaches the window and is not refused `busy`; the clamp written as a `max`, so `info` answers the window's 128 sectors; the clamp leaving no room for the envelope, so a write from the longest caller names passes `max_request`; the proxy forwarding without charging the account, so the flood is never paused; the facet starting the next proxy without ending the one it has, so the first proxy still forwards after the second ask |
@@ -2244,7 +2285,7 @@ so a pass shows the code under test ran.
 | the manifest check's drive rules and the release check | each rule with a seeded manifest or release that breaks it alone |
 | the media tree's renames: a rename between two volumes answers `exdev` with neither volume asked, one inside a volume reaches it | the volume comparison dropped, so the rename reaches the source volume |
 | `mount` and `umount`: `mount /media/disk0/s1 /mnt` reads the volume at `/mnt`, `mount -r` refuses a write through `/mnt` with `erofs` while `/media/disk0/s1` still writes, `umount /mnt` removes the entry, a `/dev` source and `-t` are refused naming the working form, `umount` of a path that is no entry names `eject` | `-r` dropped, so the write through `/mnt` succeeds; `umount` that ejects, so `/media/disk0/s1` ends |
-| raw sectors over the fake window, with sentinel sectors around each volume: a `media_raw` grant lists `data` and `sN.data` under each drive, and a `media` grant of either rights reaches no raw file, nor does a program's entry on it narrowed to `rw`; a read of `s2.data` at 0 answers volume 2's first sector; offsets and counts not multiples of 512, and writes past the end or whose sum overflows, answer `einval`; a 64 KiB read whose last 4 KiB lie past the end answers 60 KiB; a 64 KiB write lands as 16 pieces of 8 sectors on a window whose `info` names 8 and as 2 of 64 on one that names 64, in order; a reading open leaves `s1` mounted; a writing open of `s1.data` finishes `s1` (its last batch on the fake window first), answers `eio` to an old fid, shows `sN_mount none raw` and leaves `s2` served; a writing open on a window whose flush answers `enotsup` is refused `erofs`, no second flush is sent, and `s1` mounts again; while a first writer of `s1.data` holds a write at the fake window, a second writer whose flush fails and one of `data` whose finish of `s2` fails are each refused, and `s1` returns only after the first writer closes and its write is answered; two writers closing in both orders, writers of `data` and `s1.data` together, and readers during writes, after each of which `s1` returns only when the last writer has closed; a write held at the fake window while its writer closes, while its holder ends, and while its grant ends: `s1` returns only after that write is answered and the window flushed; the raw process killed with a writing open, after which the medium shows `idle failed` and no walk mounts it; `eject` with a write queued behind the raw process's finish, which answers `eio` and reaches no window; a writing open of `data` shows `medium raw` and its last close mounts the medium afresh, the table read again; a volume whose boot sector is unreadable has its `sN.data` | the open answered before the finish, so the volume's last batch lands after the program's first write; the placement skipped for `sN.data`, so a write past the volume's end touches a sentinel; the holder's end not counted as a close, so `s1` never returns; the volume returned at the last close without waiting for unanswered writes, so the held write lands after the new mount's first read; the raw process's finish not closing admission, so the queued write is answered `ok` after the eject's flush; a refused open handing back its volumes itself, so `s1` mounts while the first writer's write is held; the barrier flushing with no write sent, so the `enotsup` refusal ends the medium `idle failed` |
+| raw sectors over the fake window, with sentinel sectors around each volume: a `media_raw` grant lists `data` and `sN.data` under each drive, and a `media` grant of either rights reaches no raw file, nor does a program's entry on it narrowed to `rw`; a read of `s2.data` at 0 answers volume 2's first sector; offsets and counts not multiples of 512, and writes past the end or whose sum overflows, answer `einval`; a 64 KiB read whose last 4 KiB lie past the end answers 60 KiB; a 64 KiB write lands as 16 pieces of 8 sectors on a window whose `info` names 8 and as 2 of 64 on one that names 64, in order; a reading open leaves `s1` mounted; a writing open of `s1.data` finishes `s1` (its last batch on the fake window first), answers `eio` to an old fid, shows `sN_mount none raw` and leaves `s2` served; a writing open on a window whose flush answers `enotsup` is refused `erofs`, no second flush is sent, and `s1` mounts again; while a first writer of `s1.data` holds a write at the fake window, a second writer whose flush fails and one of `data` whose finish of `s2` fails are each refused, and `s1` returns only after the first writer closes and its write is answered; two writers closing in both orders, writers of `data` and `s1.data` together, and readers during writes, after each of which `s1` returns only when the last writer has closed; a write held at the fake window while its writer closes, while its holder ends, and while its grant ends: `s1` returns only after that write is answered and the window flushed; the raw process killed with a writing open and a write held at the fake window, after which the medium shows `idle failed` naming the raw process, the next walk asks the grant again, a request carrying the old reference, queued at the grant or sent after the ask, is refused unissued, the held write is answered before the fresh window's first request, and the medium mounts from the fresh window, its table read again; the raw process killed with only reads outstanding, through a reading open, the same; `eject` with a write queued behind the raw process's finish, which answers `eio` and reaches no window; a writing open of `data` shows `medium raw` and its last close mounts the medium afresh, the table read again; a volume whose boot sector is unreadable has its `sN.data` | the open answered before the finish, so the volume's last batch lands after the program's first write; the placement skipped for `sN.data`, so a write past the volume's end touches a sentinel; the holder's end not counted as a close, so `s1` never returns; the volume returned at the last close without waiting for unanswered writes, so the held write lands after the new mount's first read; the raw process's finish not closing admission, so the queued write is answered `ok` after the eject's flush; a refused open handing back its volumes itself, so `s1` mounts while the first writer's write is held; the barrier flushing with no write sent, so the `enotsup` refusal ends the medium `idle failed`; the old window proxy kept at the raw process's end, so the next mount's first read reaches the window before the held write's answer; a raw process's end with only reads outstanding taken as orderly, so the medium stays served |
 
 ### Fuzz targets
 
@@ -2326,9 +2367,11 @@ incarnation per medium would spend the domain's restart intensity on
 every stick pulled out and add a restart to every insertion.
 
 **Probing in the medium's reader.** One process would probe every
-volume before any mounts. It loses: a probe defect a volume's bytes
-trigger would end its siblings' mounts too, and each volume's process
-reads its own sectors anyway.
+volume before any mounts. It loses: the reader would answer only once
+every volume was probed, where each volume's process probes and mounts
+in its own time and reads its own sectors anyway, and it would confine
+nothing more, since a probe's end ends its medium's mounts wherever the
+probe runs.
 
 **Volumes as device nodes under `/dev`.** `/dev/disk0/p1`, or
 `/dev/disk0/1`, would hold a volume's files. It loses: a directory
@@ -2377,9 +2420,8 @@ one's caller until the window answers it and ends only once none is
 unanswered, and the drive process would start no writer, answer no raw
 writing open and end no medium while one drained. A crafted volume
 would then end only its own mount, and its siblings would keep their
-unsynced changes. It loses: a process and two states per writer, a
-deadline for a window that stops answering, exit reasons that must
-mean drained, and one admission that walks, raw opens, ejects and
+unsynced changes. It loses: a process and two states per writer, exit
+reasons that must mean drained, and one admission that walks, raw opens, ejects and
 hand-backs must all pass, beside the grant's restart, which it still
 needs for every other end of a window. Ending the medium at a writer's
 unexpected end orders the ended writer's requests by that restart

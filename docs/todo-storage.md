@@ -364,19 +364,28 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   happened, while its sibling volumes went on over the window the ended volume may still have a
   write on its way to. [design-drives.md](design-drives.md#time-and-memory) ("A writer's end
   other than by its finish is its medium's end") has the drive process monitor every volume and
-  the raw process, drop a monitor only at that writer's own answer to its finish, and at any
-  other end, a `normal` one included, end the medium's supervisor, forget the window proxy and
-  show `medium idle failed`, the next walk asking the grant again. Since nothing ends the medium
-  at a volume's end today, a writing open of `data` whose finish found a volume already ended
-  still takes it (`taken/2`), and the hand-back that follows reads the table again over the old
-  proxy (`held/1` from `handed_back/2`) while that volume's write may still be on its way; a raw
-  process that ends while it holds something leaves the medium idle on the old proxy until it is
-  removed, rather than asking the grant again. Reproduction: the same record's
-  run 4 or 5; on the host, kill a mounted volume's process under `erx_media_sup` with a write
-  held at the fake window and walk into the drive. Building it adds `media_restarts` and
-  `media_restart_window_s` to `abi/formats/probe.txt`, keeps their history in the drive
-  process's state outside the medium's, and needs `erx_ladder:admit/4`
-  ([design-recovery.md](design-recovery.md#restarts-are-paced)), which is not built.
+  the raw process, drop a monitor only at that writer's own answer to its finish or the raw
+  process's hand-back of the medium, and at every other end of the medium's supervisor, a
+  `normal` end and a reading that ends without its table included, discard the window: end the
+  supervisor, forget the window proxy and show `medium idle failed`, the next walk asking the
+  grant again. The code ends no medium at a volume's end: a writing open of `data` whose finish
+  found a volume already ended still takes it (`taken/2`), and the hand-back that follows reads
+  the table again over the old proxy (`held/1` from `handed_back/2`) while that volume's write
+  may still be on its way; a raw process that ends while it holds something leaves the medium
+  idle on the old proxy until it is removed, rather than asking the grant again; and a reading
+  that fails keeps the old proxy (`held/1` starts the supervisor afresh with no volume) while a
+  volume the reader started may have written at its mount. A window request past its deadline
+  must end its sender, never answer it: `erx_media_medium:window/2` answers `{error, eio}` past
+  `WINDOW_TIMEOUT` and the volume carries on, as `erx_media_recovery_tests`' dropped-read case
+  asserts, so a write it gave up on can land after its finish's answer; and the raw process's
+  requests (`gen_server:send_request/2` in `erx_media_raw`) wait with no deadline. Reproduction:
+  the same record's run 4 or 5; on the host, kill a mounted volume's process under
+  `erx_media_sup` with a write held at the fake window and walk into the drive, or kill the
+  reader after it starts a volume whose mount's write is held. Building it adds
+  `media_restarts` and `media_restart_window_s` to `abi/formats/probe.txt`, keeps the times of
+  the asks after discards in the drive process's state outside the medium's, written only by
+  `erx_ladder:admit/4` ([design-recovery.md](design-recovery.md#restarts-are-paced)), which is
+  not built.
 * [Medium] storage, the FAT volume's finish within its shutdown (`erx_media_medium.erl`, the
   volume's child spec): a volume that ends without `finish/1`, as when its medium's supervisor
   stops, finishes in `terminate/2`, and the default 5 s shutdown can end a finish that releases many

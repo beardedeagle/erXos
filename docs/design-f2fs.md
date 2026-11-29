@@ -556,7 +556,12 @@ process:
   answers every request within `erx_blk`'s call timeout, `eio` for a
   device that did not answer, and the deadline ends a request the
   proxy, another domain's process, drops unanswered
-  ([design-storage.md](design-storage.md#data-model)).
+  ([design-storage.md](design-storage.md#data-model)). A request past
+  the deadline ends the volume, never an `eio` it carries on after, so
+  no answer of the volume's, a checkpoint included, follows a write still
+  on its way; on a drive that ends its medium's mounts
+  ([design-drives.md](design-drives.md#time-and-memory)), on the data
+  partition the storage domain.
 * **The `erx_fs` processes** that run the callback module `erx_f2fs`: one
   grant process per grant, which calls the callbacks itself
   ([design-files.md](design-files.md#serving-the-erx_fs-behaviour)).

@@ -479,7 +479,11 @@ each layer answers before its caller gives up: `erx_blk`'s calls wait
 proxy 40 s (`WINDOW_TIMEOUT` in `erx_media_medium.erl`), since the
 proxy is another domain's process and may drop a request unanswered,
 and littlefs's owner 60 s (`DEADLINE_MS` in `erx_lfs.erl`), the last
-three derived from the first.
+three derived from the first. A media domain's request past its
+deadline ends the process that sent it rather than answering it `eio`,
+since the request may still reach the medium after an answer the sender
+would carry on from; a writer's end ends its medium's mounts
+([design-drives.md](design-drives.md#time-and-memory)).
 
 **Choosing the transport.** `erx_blk:start_link/0` starts the device
 process of the domain's one device record whose role is `block`, chosen

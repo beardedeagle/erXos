@@ -637,13 +637,19 @@ while a listing still reads it takes no new names, and a listing
 started again sees the directory as it is then. A volume that ends
 anyway, other than by the finish that closes it, may have left a
 write on its way to the stick, and nothing in the media domain can
-see when it lands. So its end ends every mount of its stick, and the
-next walk asks the drive for the stick afresh, which restarts its
-block service first: every request still carrying the old stick's
-reference is refused, those already issued complete, and only then
-does a new mount read, so the old write can never land after the new
-mount's first read or a repairer's write. The drive paces those
-returns, a few a minute, by a history it keeps outside every mount.
+see when it lands; so may the volumes of a reading of the stick's
+table that ends before it reports them. A volume's own answer to its
+finish is the only proof that nothing it sent is still on its way,
+and a request that waits past its deadline ends its volume rather
+than failing and letting it carry on. So every end of a stick's
+mounts that lacks those answers, whatever caused it, ends every mount
+of the stick and drops its window, and the next walk asks the drive
+for the stick afresh, which restarts its block service first: every
+request still carrying the old stick's reference is refused, those
+already issued complete, and only then does a new mount read, so the
+old write can never land after the new mount's first read or a
+repairer's write. The drive paces those asks, a few a minute, by a
+history of them it keeps outside every mount.
 Since the batches
 keep every cluster in one file only on a volume that starts so, it
 mounts a volume writable only after checking that no two names share a
@@ -756,9 +762,11 @@ which ends when the medium's window does, and each runs under a memory
 bound; only volumes that together exhaust the media domain's memory
 end more than their own stick's mounts, and the domain's restart
 recovers them. A crafted volume or table therefore ends at most its
-own stick's mounts, which come back at the next walk, and an
-unflushed change on another volume of that stick can be lost with
-them, as when the stick is pulled; a
+own stick's mounts, which come back at a later walk, a few times a
+minute at most, and an unflushed change on another volume of that
+stick can be lost with them, as when the stick is pulled; a table the
+reader refuses mounts nothing and stays refused until another stick
+takes its place or its table is rewritten through its raw sectors; a
 pulled stick ends its volumes, and an open file on it answers `eio`;
 the next stick in the same drive meets nothing the last one left; and
 no stick is mounted twice at once, since asking for its window again
