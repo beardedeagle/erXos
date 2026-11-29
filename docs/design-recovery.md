@@ -634,6 +634,20 @@ resets the machine, and line noise is input from outside: nothing it
 does may reset the machine. Bytes in flight at a line's restart are
 lost, never sent twice.
 
+A line tree's `data` write that its driver still holds
+`line_write_timeout_ms` (`abi/formats/uart.txt`) after it was handed
+over, as a controller holding CTS off under `rts_cts` flow holds it,
+ends the driver: the write answers `eio`, and so does every read and
+write until the line's client writes `reset` to `ctl`, the line's
+`protocol_reset`, which starts a fresh driver. The Bluetooth domain
+writes one at every restart of its controller group, which a command
+left unanswered forces, so the top of the Bluetooth domain's ladder,
+not the line, stays paced
+([design-bluetooth.md](design-bluetooth.md#the-controllers-line)). The
+deadline is a field of the held write in the line core's state, and
+the line keeps one wake-up timer at the core's next deadline
+(`erx_uart/src/erx_line_core.erl`, `next_deadline/1`).
+
 ### PCIe
 
 A function-level reset is the top in-process rung for a PCIe device, and

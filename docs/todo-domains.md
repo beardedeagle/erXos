@@ -757,7 +757,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   service named `log` or `inspect` makes the system's message service of that name minted as a tree grant, which
   fails and leaves the grantee without the facet; build it from `{system, Name, Interface}` rows, with a test.
 * [Low] protocol apps, one clock seam (`erlang/apps/erx_net/src/erx_net_clock.erl`; the process edges of
-  `erx_bt`, USB, Wi-Fi and `erx_ntpd`): each protocol process keeps one wake-up timer at its core's
+  `erx_bt`, `erx_uart`'s `erx_line`, `erx_blk_virtio`, USB, Wi-Fi and `erx_ntpd`): each protocol process keeps one wake-up timer at its core's
   `next_deadline/1` (docs/design.md, "Deadlines in state"), and only `erx_net` has a clock module, with the
   virtual clock for deterministic runs and the one-timer `arm_by/2` and `hinted/1`. Whether the other apps
   share one clock module, and where it lives, is an open design question: a shared module is a new

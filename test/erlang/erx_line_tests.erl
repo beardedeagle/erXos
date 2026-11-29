@@ -150,6 +150,42 @@ writes_reach_the_driver_one_at_a_time_test() ->
     ?assertEqual({ok, 1, 0}, reply_within(Second, 1000)),
     stop(Line).
 
+%% Each write's deadline is kept in the core's state and the keeper keeps one wake-up
+%% timer, at the earliest deadline (docs/design.md, "Deadlines in state"), so a long run
+%% of writes, each with a deadline, leaves at most one timer armed. The timers the keeper
+%% starts are traced, and each is read once the run is done.
+a_run_of_writes_leaves_at_most_one_timer_armed_test() ->
+    #{grant := Grant, line := Keeper, driver := Driver} = Line = line(),
+    erlang:trace_pattern({erlang, start_timer, '_'}, [{'_', [], [{return_trace}]}], [global]),
+    1 = erlang:trace(Keeper, true, [call, {tracer, self()}]),
+    try
+        lists:foreach(fun(_) ->
+                              Write = send(Grant, {write, 3, 0, <<"w">>}),
+                              {Ref, <<"w">>} = output(Driver, 1000),
+                              Driver ! {written, Ref},
+                              ?assertEqual({ok, 1, 0}, reply_within(Write, 1000))
+                      end, lists:seq(1, 50))
+    after
+        erlang:trace(Keeper, false, [call]),
+        erlang:trace_pattern({erlang, start_timer, '_'}, false, [global])
+    end,
+    Delivered = erlang:trace_delivered(Keeper),
+    receive {trace_delivered, Keeper, Delivered} -> ok after 1000 -> erlang:error(no_trace) end,
+    Started = timers_started(Keeper),
+    ?assertNotEqual([], Started),
+    %% The last write is answered in the step that takes its written answer, before the
+    %% keeper cancels that write's timer, so one may still be armed when it is read.
+    ?assertMatch(Armed when length(Armed) =< 1, [T || T <- Started, erlang:read_timer(T) =/= false]),
+    stop(Line).
+
+%% The timers Pid started, from its trace; its other trace messages are dropped.
+timers_started(Pid) ->
+    receive
+        {trace, Pid, return_from, {erlang, start_timer, _}, Timer} -> [Timer | timers_started(Pid)];
+        {trace, Pid, call, _} -> timers_started(Pid)
+    after 0 -> []
+    end.
+
 %% Buffered bytes answer a read at once, at most its count; the rest waits for the
 %% next read, and waiting reads take bytes in the order they arrived.
 reads_take_buffered_bytes_in_order_test() ->

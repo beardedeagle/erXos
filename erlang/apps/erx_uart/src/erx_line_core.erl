@@ -14,21 +14,29 @@ alias, and holding one monitors its grant.
 **Events** are the keeper's messages, each `{info, Message}`, and the results of the two
 actions that make a process, which the edge steps as soon as it has performed them, before
 it takes another message: `{started, Flow, Result}`, what the driver's start answered, and
-`{notifying, Phase, Notifier}`, the process that asks for a notification.
+`{notifying, Phase, Notifier}`, the process that asks for a notification; and `expired`,
+the edge's wake-up.
 
 **Actions**:
 
 * `{start, Flow}`: start the driver with flow `none` or `grant`, then step `started`;
 * `{notify, Phase}`: ask for the power line's off or on notification from a process
   linked to the line whose end carries the answer, then step `notifying`;
-* `{timer, Ms, Token}`: send the line `{timeout, Ref, Token}` after Ms milliseconds;
 * `{output, Driver, Token, Bytes}`: hand the driver Bytes to write, through `erx_line`, the one sender of a driver's output message;
 * `{kill, Pid}`: end a driver, whose end arrives as its `'EXIT'`.
 
 A write's token is the core's count of the writes it has handed out, so a late answer of a
-driver a reset ended matches no later write; a timer's is the reset's wait and its phase,
-or `{write, Token}`, the deadline of the write handed out with Token, which a written
-write leaves matching nothing.
+driver a reset ended matches no later write.
+
+**Time** is an input (docs/design.md, "Deadlines in state"): every step takes the current
+time in milliseconds, and each deadline is a field of the state it guards, the held write's
+(`line_write_timeout_ms` after it was handed out) and the power cycle's off or on wait.
+`next_deadline/1` answers the earliest. The edge keeps one wake-up timer at it and steps
+`expired`, which runs a deadline at or before the time given and changes nothing
+otherwise, so an early, late or repeated wake-up costs one look. A held write and a
+waiting reset never coexist, since a write begins only outside a reset and a reset ends
+the write it finds; were both due, the edge would wake again at the one left. Leaving a state drops its
+deadline, so nothing is cancelled here and no stale wake-up is told apart.
 
 Every wait for a process's end is an event: no step blocks, so the keeper answers flushes,
 clunks and reads while a driver ends.
@@ -37,20 +45,21 @@ clunks and reads while a driver ends.
 -include("generated/erx_abi.hrl").
 -include("erx_fs_waits.hrl").
 
--export([new/1, step/2, facts/1]).
+-export([new/1, step/3, next_deadline/1, facts/1]).
 
--export_type([core/0, event/0, action/0, power/0, flow/0]).
+-export_type([core/0, event/0, action/0, power/0, flow/0, time/0]).
 
 -type flow() :: none | grant.
 -type phase() :: off | on.
+-type time() :: integer().                    % milliseconds, the edge's monotonic clock
 %% The power line's off and on times in milliseconds, or none for a device without one.
 -type power() :: none | #{off := pos_integer(), on := pos_integer()}.
 -type event() :: {info, term()}
                | {started, flow(), {ok, pid()} | {error, term()}}
-               | {notifying, phase(), pid()}.
+               | {notifying, phase(), pid()}
+               | expired.
 -type action() :: {start, flow()}
                 | {notify, phase()}
-                | {timer, pos_integer(), {erx_fs_waits:wait(), phase()} | {write, non_neg_integer()}}
                 | {output, pid(), non_neg_integer(), binary()}
                 | {kill, pid()}.
 
@@ -60,7 +69,7 @@ clunks and reads while a driver ends.
 %% * {stopping, Old}: the old driver's end;
 %% * {starting, Flow}: the start's result;
 %% * {notifying, Phase, asked | Notifier}: the notifier, then its end;
-%% * {waiting, Phase}: the off or on time's timer;
+%% * {waiting, Phase, Deadline}: the off or on time's end;
 %% * releasing: the holding driver's end, after which the driver starts afresh;
 %% * failing: the holding driver's end, after which the reset answers eio.
 -record(reset, {wait :: erx_fs_waits:wait(),
@@ -69,7 +78,7 @@ clunks and reads while a driver ends.
                 step :: {stopping, pid() | none}
                       | {starting, flow()}
                       | {notifying, phase(), asked | pid()}
-                      | {waiting, phase()}
+                      | {waiting, phase(), time()}
                       | releasing
                       | failing}).
 
@@ -79,10 +88,12 @@ clunks and reads while a driver ends.
                driver = none :: pid() | none,
                rx = <<>> :: binary(),
                broken = false :: boolean(),
-               %% The write handed to the driver: its token, or expired once its
-               %% deadline has ended the driver, its wait, and the answer it then
-               %% gets; and the next write's token.
-               writing = none :: none | {non_neg_integer() | expired, erx_fs_waits:wait(), term()},
+               %% The write handed to the driver, held with its token and deadline, or
+               %% expired once that deadline has ended the driver; its wait, and the
+               %% answer it then gets; and the next write's token.
+               writing = none :: none
+                               | {held, non_neg_integer(), time(), erx_fs_waits:wait(), term()}
+                               | {expired, erx_fs_waits:wait(), term()},
                writes = 0 :: non_neg_integer(),
                reset = none :: none | #reset{},
                waits = erx_fs_waits:new() :: erx_fs_waits:waits()}).
@@ -98,11 +109,23 @@ new(Power) ->
 One event: its own step, then whatever may begin begins, so no event can leave a write or a
 reset waiting that the state lets run.
 """.
--spec step(event(), core()) -> {core(), [action()]}.
-step(Event, C) ->
-    {Taken, Actions} = event(Event, C),
-    {Next, Begun} = pump(Taken),
+-spec step(event(), time(), core()) -> {core(), [action()]}.
+step(Event, Now, C) ->
+    {Taken, Actions} = event(Event, Now, C),
+    {Next, Begun} = pump(Now, Taken),
     {Next, Actions ++ Begun}.
+
+-doc "The earliest deadline the state holds, the held write's or the power cycle's; `infinity` when it holds none.".
+-spec next_deadline(core()) -> time() | infinity.
+next_deadline(#core{writing = Writing, reset = Reset}) ->
+    %% Every integer sorts before the atom infinity.
+    lists:min([infinity | write_deadline(Writing) ++ reset_deadline(Reset)]).
+
+write_deadline({held, _Token, Deadline, _Wait, _Written}) -> [Deadline];
+write_deadline(_Writing) -> [].
+
+reset_deadline(#reset{step = {waiting, _Phase, Deadline}}) -> [Deadline];
+reset_deadline(_Reset) -> [].
 
 -doc """
 What the core holds, for the keeper's status and the core's tests: the buffer, the marks,
@@ -121,39 +144,40 @@ facts(#core{rx = Rx, broken = Broken, driver = Driver, writing = Writing, reset 
 
 %% Events --------------------------------------------------------------------
 
-event({info, ?ERX_FS_WAIT({Grant, Alias} = Wait, Request)}, C) when is_pid(Grant), is_reference(Alias) ->
+event({info, ?ERX_FS_WAIT({Grant, Alias} = Wait, Request)}, _Now, C) when is_pid(Grant), is_reference(Alias) ->
     {take(Wait, Request, C), []};
-event({info, {erx_console_input, Bytes}}, C) when is_binary(Bytes) ->
+event({info, {erx_console_input, Bytes}}, _Now, C) when is_binary(Bytes) ->
     {input(Bytes, C), []};
-event({info, {erx_console_written, Token}}, #core{writing = {Token, Wait, Written}} = C) ->
+event({info, {erx_console_written, Token}}, _Now, #core{writing = {held, Token, _Deadline, Wait, Written}} = C) ->
     {answer(Wait, Written, C#core{writing = none}), []};
-event({started, grant, Result}, #core{reset = none} = C) ->
+event({started, grant, Result}, _Now, #core{reset = none} = C) ->
     {first(Result, C), []};
-event({started, Flow, Result}, #core{reset = #reset{step = {starting, Flow}}} = C) ->
+event({started, Flow, Result}, _Now, #core{reset = #reset{step = {starting, Flow}}} = C) ->
     started(Flow, Result, C);
-event({notifying, Phase, Notifier}, #core{reset = #reset{step = {notifying, Phase, asked}} = R} = C) ->
+event({notifying, Phase, Notifier}, _Now, #core{reset = #reset{step = {notifying, Phase, asked}} = R} = C) ->
     {C#core{reset = R#reset{step = {notifying, Phase, Notifier}}}, []};
-event({info, {'EXIT', Old, _}}, #core{reset = #reset{step = {stopping, Old}}} = C) ->
+event({info, {'EXIT', Old, _}}, _Now, #core{reset = #reset{step = {stopping, Old}}} = C) ->
     stopped(C);
-event({info, {'EXIT', Notifier, Answer}}, #core{reset = #reset{step = {notifying, Phase, Notifier}}} = C) ->
-    notified(Phase, Answer, C);
-event({info, {timeout, _Ref, {write, Token}}}, #core{writing = {Token, _Wait, _Written}} = C) ->
+event({info, {'EXIT', Notifier, Answer}}, Now, #core{reset = #reset{step = {notifying, Phase, Notifier}}} = C) ->
+    notified(Phase, Answer, Now, C);
+event(expired, Now, #core{writing = {held, _Token, Deadline, _Wait, _Written}} = C) when Deadline =< Now ->
     expired(C);
-event({info, {timeout, _Ref, {Wait, Phase}}}, #core{reset = #reset{wait = Wait, step = {waiting, Phase}}} = C) ->
+event(expired, Now, #core{reset = #reset{step = {waiting, Phase, Deadline}}} = C) when Deadline =< Now ->
     waited(Phase, C);
-event({info, {'EXIT', Holding, _}}, #core{reset = #reset{holding = Holding} = R} = C) ->
+event(expired, _Now, C) ->
+    {C, []};
+event({info, {'EXIT', Holding, _}}, _Now, #core{reset = #reset{holding = Holding} = R} = C) ->
     released(C#core{reset = R#reset{holding = none}});
-event({info, {'EXIT', Driver, _}}, #core{driver = Driver} = C) when Driver =/= none ->
+event({info, {'EXIT', Driver, _}}, _Now, #core{driver = Driver} = C) when Driver =/= none ->
     {no_driver(C), []};
-event({info, Message}, #core{waits = Waits} = C) ->
+event({info, Message}, _Now, #core{waits = Waits} = C) ->
     case erx_fs_waits:info(Message, Waits) of
         {flushed, Settled} -> {C#core{waits = Settled}, []};
         %% A begun request, the write in flight or the reset, is answered
         %% when its effect ends.
         {begun, _Wait, _Request, Flushing} -> {C#core{waits = Flushing}, []};
         {dropped, Dropped} -> {C#core{waits = Dropped}, []};
-        %% A late answer of a driver a reset ended, a stale timer, or another
-        %% process's end.
+        %% A late answer of a driver a reset ended, or another process's end.
         unknown -> {C, []}
     end.
 
@@ -224,26 +248,27 @@ serve(#core{rx = Rx} = C) ->
 %% Begins what may begin: the oldest waiting reset unless one runs, which goes
 %% ahead of every write; else the oldest waiting write unless a reset runs or a
 %% write is in flight.
-pump(#core{reset = none} = C) ->
+pump(Now, #core{reset = none} = C) ->
     case [{Wait, {ok, Count, Offset}} || {Wait, {reset, Offset, Count}} <- waiting(C)] of
         [{Reset, Done} | _] -> begin_reset(Reset, Done, C);
-        [] -> begin_write(C)
+        [] -> begin_write(Now, C)
     end;
-pump(C) ->
+pump(_Now, C) ->
     {C, []}.
 
-begin_write(#core{writing = none, driver = none} = C) ->
+begin_write(_Now, #core{writing = none, driver = none} = C) ->
     {answer_all([Wait || {Wait, {write, _Offset, _Bytes}} <- waiting(C)], {error, eio}, C), []};
-begin_write(#core{writing = none, driver = Driver, writes = Token, waits = Waits} = C) ->
+begin_write(Now, #core{writing = none, driver = Driver, writes = Token, waits = Waits} = C) ->
     case [{Wait, Offset, Bytes} || {Wait, {write, Offset, Bytes}} <- waiting(C)] of
         [{Wait, Offset, Bytes} | _] ->
-            {C#core{writing = {Token, Wait, {ok, byte_size(Bytes), Offset}}, writes = Token + 1,
+            Deadline = Now + ?ERX_LINE_WRITE_TIMEOUT_MS,
+            {C#core{writing = {held, Token, Deadline, Wait, {ok, byte_size(Bytes), Offset}}, writes = Token + 1,
                     waits = erx_fs_waits:began(Wait, Waits)},
-             [{output, Driver, Token, Bytes}, {timer, ?ERX_LINE_WRITE_TIMEOUT_MS, {write, Token}}]};
+             [{output, Driver, Token, Bytes}]};
         [] ->
             {C, []}
     end;
-begin_write(C) ->
+begin_write(_Now, C) ->
     {C, []}.
 
 %% A write the driver has not written by its deadline, for example when a controller holds
@@ -251,7 +276,7 @@ begin_write(C) ->
 %% late answer of the driver settles it and no other write begins. The driver's end then
 %% leaves the line broken with no driver and answers the write eio (no_driver/1), as any
 %% driver's end outside a reset does; a reset that begins first ends it as its own.
-expired(#core{driver = Driver, writing = {_Token, Wait, Written}} = C) ->
+expired(#core{driver = Driver, writing = {held, _Token, _Deadline, Wait, Written}} = C) ->
     {C#core{writing = {expired, Wait, Written}}, [{kill, Driver}]}.
 
 %% Step 1: the driver ends. Every write sent before the reset answers eio, the one
@@ -303,11 +328,11 @@ started(_Flow, _Refused, C) ->
 notify(Phase, #core{reset = R} = C) ->
     {C#core{reset = R#reset{step = {notifying, Phase, asked}}}, [{notify, Phase}]}.
 
-%% A notification performed starts the timer for the off or the on time; any other
-%% end of the notifier fails the reset.
-notified(Phase, {notified, ok}, #core{power = Power, reset = #reset{wait = Wait} = R} = C) ->
-    {C#core{reset = R#reset{step = {waiting, Phase}}}, [{timer, maps:get(Phase, Power), {Wait, Phase}}]};
-notified(_Phase, _Failed, C) ->
+%% A notification performed begins the wait for the off or the on time, which ends at its
+%% deadline; any other end of the notifier fails the reset.
+notified(Phase, {notified, ok}, Now, #core{power = Power, reset = R} = C) ->
+    {C#core{reset = R#reset{step = {waiting, Phase, Now + maps:get(Phase, Power)}}}, []};
+notified(_Phase, _Failed, _Now, C) ->
     failed(C).
 
 %% The off time passed: step 4 begins. The on time passed: step 5 begins with the
@@ -355,4 +380,5 @@ no_driver(C) ->
     answer_all(Waiting, {error, eio}, C#core{driver = none, writing = none, rx = <<>>, broken = true}).
 
 in_flight(#core{writing = none}) -> [];
-in_flight(#core{writing = {_Token, Wait, _Written}}) -> [Wait].
+in_flight(#core{writing = {held, _Token, _Deadline, Wait, _Written}}) -> [Wait];
+in_flight(#core{writing = {expired, Wait, _Written}}) -> [Wait].

@@ -14,7 +14,9 @@
 %% ?REQUESTS in all), a flush of any request held, a byte of input or more input than the
 %% buffer holds, the written answer of any write a driver holds, a late answer no write
 %% matches, the end of any process (a driver's crash, an ended one's exit, a notifier's
-%% answer of ok or of a refusal), and any timer the core started.
+%% answer of ok or of a refusal), and the edge's wake-up, a hint the core may take at any
+%% time: at the core's next deadline, when it holds one, the one time the world's clock
+%% moves to, and early, at the time it is.
 %%
 %% After each event the state must hold:
 %%
@@ -24,8 +26,11 @@
 %% * a reset in progress waits for an event the world can still send, so it ends;
 %% * a reset answers ok only with a fresh driver and an empty buffer, and eio only with
 %%   the line broken with none;
-%% * each timer waits the power line's own off or on time, or the line's write deadline;
-%% * a write handed to the driver ends: its deadline is still to fire, or has ended the
+%% * each deadline is the power line's own off or on time, or the line's write deadline,
+%%   on from the event that set it, and the edge's wake-up comes no later;
+%% * a wake-up before every deadline the core holds changes nothing, and one at a
+%%   deadline runs it, so the core then holds no deadline at or before that time;
+%% * a write handed to the driver ends: its deadline is still to come, or has ended the
 %%   driver, whose end answers it.
 -module(erx_line_core_tests).
 
@@ -36,11 +41,13 @@
 -define(REQUESTS, 3).
 -define(DEPTH, 18).
 -define(RESET_DONE, {ok, 5, 0}).
+%% The time a fresh line starts at, in the edge's milliseconds.
+-define(NOW, 1000).
 
 %% The world: the core, the processes the edge made, each {Pid, Kind, live | killed},
-%% the timers not yet fired, the written answers drivers owe as {Driver, Token}, the
-%% requests sent and the waits of the resets among them, and the power line's times.
--record(world, {core, procs = [], timers = [], owed = [], sent = 0, resets = [], next = 0, power}).
+%% the time, the written answers drivers owe as {Driver, Token}, the requests sent and
+%% the waits of the resets among them, and the power line's times.
+-record(world, {core, procs = [], now = ?NOW, owed = [], sent = 0, resets = [], next = 0, power}).
 
 explore_without_a_power_line_test_() ->
     {timeout, 120, fun() -> explore(none) end}.
@@ -68,7 +75,7 @@ explore(Power) ->
 step_kind(none) -> idle;
 step_kind({stopping, _}) -> stopping;
 step_kind({notifying, _, _}) -> notifying;
-step_kind({waiting, _}) -> waiting;
+step_kind({waiting, _, _}) -> waiting;
 step_kind(Atom) when is_atom(Atom) -> Atom.
 
 %% Breadth first over unseen states; Seen maps a state's key to its reset step.
@@ -91,7 +98,7 @@ bfs([{W, Depth} | Queue], Seen, Grant) ->
 
 %% The world's events --------------------------------------------------------
 
-events(#world{core = Core, procs = Procs, timers = Timers, owed = Owed, sent = Sent}, Grant) ->
+events(#world{core = Core, procs = Procs, now = Now, owed = Owed, sent = Sent}, Grant) ->
     #{requests := Requests} = erx_line_core:facts(Core),
     New = case Sent < ?REQUESTS of
               true -> [{request, {Grant, alias()}, Request}
@@ -106,7 +113,10 @@ events(#world{core = Core, procs = Procs, timers = Timers, owed = Owed, sent = S
          {info, {erx_console_written, late}}] ++
         [{owed, Owe} || Owe <- Owed] ++
         [{ended, Pid, Reason} || {Pid, Reason} <- Ends] ++
-        [{timer, Token} || Token <- Timers].
+        wake_ups(erx_line_core:next_deadline(Core), Now).
+
+wake_ups(infinity, Now) -> [{wake, Now}];
+wake_ups(Deadline, Now) -> [{wake, Now}, {wake, max(Deadline, Now)}].
 
 ends({Pid, _Kind, killed}) -> [{Pid, killed}];
 ends({Pid, notifier, live}) -> [{Pid, {notified, ok}}, {Pid, {notified, {error, refused}}}];
@@ -124,8 +134,12 @@ deliver({ended, Pid, Reason}, #world{procs = Procs, owed = Owed} = W) ->
     %% A process's messages arrive before its end; what it still owed it never sends.
     run({info, {'EXIT', Pid, Reason}},
         W#world{procs = lists:keydelete(Pid, 1, Procs), owed = [O || {D, _} = O <- Owed, D =/= Pid]});
-deliver({timer, Token}, #world{timers = Timers} = W) ->
-    run({info, {timeout, make_ref(), Token}}, W#world{timers = Timers -- [Token]});
+deliver({wake, At}, #world{core = Core} = W) ->
+    case At < erx_line_core:next_deadline(Core) of
+        true -> ?assertEqual({Core, []}, erx_line_core:step(expired, At, Core)), [W];
+        false -> [begin ?assert(erx_line_core:next_deadline(Woken#world.core) > At), Woken end
+                  || Woken <- run(expired, W#world{now = At})]
+    end;
 deliver({info, _} = Event, W) ->
     run(Event, W).
 
@@ -145,14 +159,6 @@ perform([{start, Flow} | Rest], W) ->
 perform([{notify, Phase} | Rest], W) ->
     {Pid, Made} = fresh(W),
     [Done || Next <- step({notifying, Phase, Pid}, add(Pid, notifier, Made)), Done <- perform(Rest, Next)];
-perform([{timer, Ms, {write, _Written} = Token} | Rest], #world{timers = Timers} = W) ->
-    %% Each write handed to a driver waits at most the line's write deadline.
-    ?assertEqual(?ERX_LINE_WRITE_TIMEOUT_MS, Ms),
-    perform(Rest, W#world{timers = [Token | Timers]});
-perform([{timer, Ms, {_Wait, Phase} = Token} | Rest], #world{timers = Timers, power = Power} = W) ->
-    %% Each wait is the power line's own off or on time.
-    ?assertEqual(maps:get(Phase, Power), Ms),
-    perform(Rest, W#world{timers = [Token | Timers]});
 perform([{output, Driver, Token, _Bytes} | Rest], #world{core = Core, procs = Procs, owed = Owed} = W) ->
     %% Bytes go only to the core's driver, alive with the grant's flow.
     ?assertMatch(#{driver := Driver, reset := none}, erx_line_core:facts(Core)),
@@ -170,7 +176,7 @@ perform([{kill, Pid} | Rest], #world{procs = Procs} = W) ->
 %% reset answers ok only at its fresh driver's start, with the buffer empty, and eio only
 %% leaving the line broken with no driver, which a reset that begins in the same step keeps.
 step(Event, #world{resets = Resets} = W) ->
-    {Core, Actions} = erx_line_core:step(Event, W#world.core),
+    {Core, Actions} = erx_line_core:step(Event, W#world.now, W#world.core),
     #{driver := Driver, broken := Broken, rx := Rx} = erx_line_core:facts(Core),
     [answered(Result, Event, {Driver, Broken, Rx})
      || {Alias, Result} <- answers(), lists:keymember(Alias, 2, Resets)],
@@ -184,7 +190,7 @@ add(Pid, Kind, #world{procs = Procs} = W) ->
 
 %% The invariants -------------------------------------------------------------
 
-check(#world{core = Core, procs = Procs, timers = Timers} = W) ->
+check(#world{core = Core, procs = Procs, now = Now} = W) ->
     #{driver := Driver, reset := Reset, writing := Writing} = erx_line_core:facts(Core),
     Holding = [Pid || {Pid, {driver, none}, _} <- Procs],
     Grants = [Pid || {Pid, {driver, grant}, live} <- Procs],
@@ -192,20 +198,23 @@ check(#world{core = Core, procs = Procs, timers = Timers} = W) ->
     %% The core's driver is the one grant driver alive, or the one a write's deadline ended,
     %% whose end it awaits.
     ?assertEqual([D || D <- [Driver], D =/= none], Grants ++ Ending),
-    %% A write the driver holds ends: its deadline is still to fire, or has ended the
-    %% driver, which only an expired write's deadline ends while the core holds it.
+    %% A write the driver holds ends: its deadline, the line's write deadline on from the
+    %% event that handed it out, is still to come, or has ended the driver, which only an
+    %% expired write's deadline ends while the core holds it.
     case Writing of
         {expired, _Wait, _Written} -> ?assertEqual([Driver], Ending);
-        {Token, _Wait, _Written} -> ?assert(lists:member({write, Token}, Timers)),
-                                    ?assertEqual([], Ending);
+        {held, _Token, Deadline, _Wait, _Written} ->
+            ?assertEqual(Now + ?ERX_LINE_WRITE_TIMEOUT_MS, Deadline),
+            ?assert(erx_line_core:next_deadline(Core) =< Deadline),
+            ?assertEqual([], Ending);
         none -> ?assertEqual([], Ending)
     end,
     case Reset of
         none ->
             ?assertEqual([], Holding);
-        {Wait, HoldingPid, Step} ->
+        {_ResetWait, HoldingPid, Step} ->
             ?assert(length(Holding) =< 1),
-            ?assert(awaited(Step, Wait, HoldingPid, Procs, Timers))
+            ?assert(awaited(Step, HoldingPid, W))
     end,
     W.
 
@@ -223,22 +232,34 @@ answers() ->
     end.
 
 %% Whether the world can still send the event a reset's step waits for.
-awaited({stopping, Old}, _Wait, _Holding, Procs, _Timers) ->
+awaited({stopping, Old}, _Holding, #world{procs = Procs}) ->
     lists:keymember(Old, 1, Procs);
-awaited({notifying, _Phase, Notifier}, _Wait, _Holding, Procs, _Timers) ->
+awaited({notifying, _Phase, Notifier}, _Holding, #world{procs = Procs}) ->
     lists:member({Notifier, notifier, live}, Procs);
-awaited({waiting, Phase}, Wait, _Holding, _Procs, Timers) ->
-    lists:member({Wait, Phase}, Timers);
-awaited(Ending, _Wait, Holding, Procs, _Timers) when Ending =:= releasing; Ending =:= failing ->
+awaited({waiting, Phase, Deadline}, _Holding, #world{core = Core, now = Now, power = Power}) ->
+    %% The power line's own off or on time on from the notification, and the edge's
+    %% wake-up comes no later.
+    Deadline =:= Now + maps:get(Phase, Power) andalso erx_line_core:next_deadline(Core) =< Deadline;
+awaited(Ending, Holding, #world{procs = Procs}) when Ending =:= releasing; Ending =:= failing ->
     lists:member({Holding, {driver, none}, killed}, Procs);
-awaited(_Transient, _Wait, _Holding, _Procs, _Timers) ->
+awaited(_Transient, _Holding, _W) ->
     false.
 
-%% A state's key: the core's facts and the world, each pid and reference renamed by its
-%% first appearance, so states that differ only in names are one.
-key(#world{core = Core, procs = Procs, timers = Timers, owed = Owed, sent = Sent}) ->
-    Term = {erx_line_core:facts(Core), lists:sort(Procs), lists:sort(Timers), lists:sort(Owed), Sent},
+%% A state's key: the core's facts, each deadline as the time left to it, and the world,
+%% each pid and reference renamed by its first appearance, so states that differ only in
+%% names or in when they happen are one.
+key(#world{core = Core, procs = Procs, now = Now, owed = Owed, sent = Sent}) ->
+    Term = {left(erx_line_core:facts(Core), Now), lists:sort(Procs), lists:sort(Owed), Sent},
     element(1, rename(Term, #{})).
+
+left(#{writing := Writing, reset := Reset} = Facts, Now) ->
+    Facts#{writing := left_write(Writing, Now), reset := left_reset(Reset, Now)}.
+
+left_write({held, Token, Deadline, Wait, Written}, Now) -> {held, Token, Deadline - Now, Wait, Written};
+left_write(Writing, _Now) -> Writing.
+
+left_reset({Wait, Holding, {waiting, Phase, Deadline}}, Now) -> {Wait, Holding, {waiting, Phase, Deadline - Now}};
+left_reset(Reset, _Now) -> Reset.
 
 rename(Name, Names) when is_pid(Name); is_reference(Name) ->
     case Names of
@@ -263,7 +284,7 @@ rename(Other, Names) ->
 %% The core with its first driver started.
 started(Driver) ->
     {Core, [{start, grant}]} = erx_line_core:new(none),
-    {Started, []} = erx_line_core:step({started, grant, {ok, Driver}}, Core),
+    {Started, []} = erx_line_core:step({started, grant, {ok, Driver}}, ?NOW, Core),
     Started.
 
 %% A request of no kind of erx_line:request(), whether a shape the tree never sends or a
@@ -276,7 +297,7 @@ an_unknown_request_is_refused_test() ->
                {write, 0, <<"w">>, extra}, {reset, 0, 0}, {reset, x, 5}],
     lists:foreach(fun(Request) ->
                           Alias = alias(),
-                          {Next, []} = erx_line_core:step({info, ?ERX_FS_WAIT({self(), Alias}, Request)}, Core),
+                          {Next, []} = erx_line_core:step({info, ?ERX_FS_WAIT({self(), Alias}, Request)}, ?NOW, Core),
                           ?assertEqual([{Alias, {error, einval}}], answers()),
                           ?assertMatch(#{requests := [], driver := Driver, broken := false}
                                          when Driver =:= self(), erx_line_core:facts(Next))
@@ -286,36 +307,41 @@ an_unknown_request_is_refused_test() ->
 %% dropped as any other message the core does not know.
 a_wait_that_names_no_grant_is_dropped_test() ->
     Core = started(self()),
-    {Next, []} = erx_line_core:step({info, ?ERX_FS_WAIT(nobody, {read, 1})}, Core),
+    {Next, []} = erx_line_core:step({info, ?ERX_FS_WAIT(nobody, {read, 1})}, ?NOW, Core),
     ?assertMatch(#{requests := []}, erx_line_core:facts(Next)),
     ?assertEqual([], answers()).
 
 %% A held write's deadline -----------------------------------------------------
 
-%% A write handed to the driver starts its deadline. One the driver still holds when the
-%% deadline passes, as a controller holding CTS off holds it, ends the driver, and its end
-%% leaves the line broken with no driver and answers the write eio, as any driver's end
-%% outside a reset does.
+%% A write handed to the driver holds its deadline, line_write_timeout_ms on. A wake-up
+%% before it changes nothing; one at it, with the write still held, as a controller holding
+%% CTS off holds it, ends the driver, and its end leaves the line broken with no driver and
+%% answers the write eio, as any driver's end outside a reset does.
 a_held_write_ends_at_its_deadline_test() ->
     Driver = spawn(fun() -> ok end),
     Alias = alias(),
+    Deadline = ?NOW + ?ERX_LINE_WRITE_TIMEOUT_MS,
     {Writing, Actions} = erx_line_core:step({info, ?ERX_FS_WAIT({self(), Alias}, {write, 0, <<"w">>})},
-                                            started(Driver)),
-    ?assertEqual([{output, Driver, 0, <<"w">>}, {timer, ?ERX_LINE_WRITE_TIMEOUT_MS, {write, 0}}], Actions),
-    {Ending, [{kill, Driver}]} = erx_line_core:step({info, {timeout, make_ref(), {write, 0}}}, Writing),
+                                            ?NOW, started(Driver)),
+    ?assertEqual([{output, Driver, 0, <<"w">>}], Actions),
+    ?assertEqual(Deadline, erx_line_core:next_deadline(Writing)),
+    ?assertEqual({Writing, []}, erx_line_core:step(expired, Deadline - 1, Writing)),
+    {Ending, [{kill, Driver}]} = erx_line_core:step(expired, Deadline, Writing),
+    ?assertEqual(infinity, erx_line_core:next_deadline(Ending)),
     ?assertEqual([], answers()),
-    {Ended, []} = erx_line_core:step({info, {'EXIT', Driver, killed}}, Ending),
+    {Ended, []} = erx_line_core:step({info, {'EXIT', Driver, killed}}, Deadline, Ending),
     ?assertEqual([{Alias, {error, eio}}], answers()),
     ?assertMatch(#{driver := none, broken := true, writing := none}, erx_line_core:facts(Ended)).
 
-%% A write the driver has written is answered, and its deadline then names no write: the
-%% next write's deadline is its own.
-a_written_write_s_deadline_is_stale_test() ->
+%% A write the driver has written is answered and drops its deadline, so a wake-up past it
+%% ends nothing.
+a_written_write_drops_its_deadline_test() ->
     Driver = spawn(fun() -> ok end),
     Alias = alias(),
     {Writing, _} = erx_line_core:step({info, ?ERX_FS_WAIT({self(), Alias}, {write, 0, <<"w">>})},
-                                      started(Driver)),
-    {Written, []} = erx_line_core:step({info, {erx_console_written, 0}}, Writing),
+                                      ?NOW, started(Driver)),
+    {Written, []} = erx_line_core:step({info, {erx_console_written, 0}}, ?NOW, Writing),
     ?assertEqual([{Alias, {ok, 1, 0}}], answers()),
-    {Next, []} = erx_line_core:step({info, {timeout, make_ref(), {write, 0}}}, Written),
+    ?assertEqual(infinity, erx_line_core:next_deadline(Written)),
+    {Next, []} = erx_line_core:step(expired, ?NOW + ?ERX_LINE_WRITE_TIMEOUT_MS, Written),
     ?assertMatch(#{driver := Driver, broken := false}, erx_line_core:facts(Next)).

@@ -979,7 +979,7 @@ not ([design-files.md](design-files.md#serving-the-erx_fs-behaviour),
 stopping the driver already changes the line, and is answered when its
 last step is done; a `data` write is begun once its bytes are handed to
 the driver, and is answered with its count when the driver has taken
-them. Each step of a reset waits on a timer of the line's or on a
+them. Each step of a reset waits on a deadline in the line's state or on a
 process it monitors, so a reset ends, and a data write ends by its
 deadline
 ([design-files.md](design-files.md#serving-the-erx_fs-behaviour),
@@ -1313,8 +1313,8 @@ state.
   beside a trial request or a call a restarted device service's old
   worker left in the kernel. The worker waits on the kernel call alone,
   and the device service's own process on nothing, so it answers the
-  watchdog's liveness call throughout; the off and on times are the
-  line service's timers, so a power cycle holds the worker for two
+  watchdog's liveness call throughout; the off and on times are
+  deadlines in the line service's state, so a power cycle holds the worker for two
   calls, at most 1 s each.
 
 #### The line on QEMU `virt`

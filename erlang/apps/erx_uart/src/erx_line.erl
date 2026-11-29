@@ -32,7 +32,7 @@ answers each once through it:
 * `{write, Offset, Bytes}`, a write of `data`: begun when it is handed to
   the driver, one write at a time, and answered with its count once the
   driver has written it. One the driver has not written within
-  `line_write_timeout_ms` (abi/services/line.txt), as a controller holding
+  `line_write_timeout_ms` (abi/formats/uart.txt), as a controller holding
   CTS off under `rts_cts` flow holds it, ends the driver, whose end leaves
   the line broken with no driver and answers the write `eio`.
 * `{reset, Offset, Count}`, a `reset` written to `ctl`: begun at its first
@@ -68,7 +68,7 @@ five steps of "A reset", each finished before the next:
 
 A notification is asked from a process linked to the line, so the line
 answers flushes, clunks and reads while the device service's firmware
-worker makes it, and each wait is the line's timer. A line whose device has
+worker makes it, and each wait is a deadline in the core's state. A line whose device has
 no power line, as on QEMU `virt`, runs steps 1 and 5 alone. A holding
 driver that ends during the power cycle leaves the UART as it programmed
 it, so step 5 then has no driver to end.
@@ -84,8 +84,11 @@ reset begins with no driver to stop.
 **Decisions and effects.** `erx_line_core` makes every decision above: it
 takes each message as an event and returns the next state and the actions
 to perform. This module is its edge: it performs those actions (starting a
-driver, sending it bytes, ending it, asking for a notification, starting a
-timer) through `erx_actions:perform/3`, and serves the grants and the status.
+driver, sending it bytes, ending it, asking for a notification) through
+`erx_actions:perform/3`, and serves the grants and the status. It reads the
+clock for every step and keeps one wake-up timer, at the core's next deadline
+(docs/design.md, "Deadlines in state"), whose message is a hint to step the
+core's `expired`; a timer at a deadline the core no longer holds is cancelled.
 
 **The tree's grants** (erx_fs_grants) the line starts and is linked to,
 so the end of either ends the other and its supervisor restarts both. The
@@ -138,6 +141,8 @@ dropped.
                %% The tree's grants, linked: the end of either ends the other.
                grants :: pid(),
                core :: erx_line_core:core(),
+               %% The one wake-up timer and the deadline it is armed for, or none.
+               timer = none :: none | {reference(), erx_line_core:time()},
                %% When the line started, erlang:monotonic_time(), for its hold.
                started :: integer()}).
 
@@ -164,8 +169,8 @@ init({Start, Power}) ->
                           #{notify := Call, off := Off, on := On} -> {Call, #{off => Off, on => On}}
                       end,
     {Core, Actions} = erx_line_core:new(Times),
-    {ok, perform_all(Actions, #line{start = Start, notify = Notify, grants = Grants, core = Core,
-                                       started = Started})}.
+    {ok, wake_up(perform_all(Actions, #line{start = Start, notify = Notify, grants = Grants,
+                                               core = Core, started = Started}))}.
 
 %% A line that ends before it has lived its hold waits out the rest here, so a tree that
 %% ends at every start restarts once a hold (erx_uart_sup, "Restarts are paced"); its
@@ -226,17 +231,21 @@ shown_request({read, _Count} = Read) -> Read;
 shown_request({reset, _Offset, _Count} = Reset) -> Reset;
 shown_request(_Request) -> hidden.
 
-%% Every message but the grants' end is one event of the core.
+%% Every message but the grants' end is one event of the core, and the wake-up timer's
+%% is `expired`; a wake-up of a timer since cancelled is any other message, which the
+%% core takes as unknown.
 -doc false.
 handle_info({'EXIT', Grants, Reason}, #line{grants = Grants} = L) ->
     {stop, {grants_ended, erx_report:reason_name(Reason)}, L};
+handle_info({timeout, Timer, wake}, #line{timer = {Timer, _Deadline}} = L) ->
+    {noreply, wake_up(step(expired, L#line{timer = none}))};
 handle_info(Message, L) ->
-    {noreply, step({info, Message}, L)}.
+    {noreply, wake_up(step({info, Message}, L))}.
 
-%% Steps the core with one event and performs its actions in order. The core never
-%% stops the line, so every step continues.
+%% Steps the core with one event at the current time and performs its actions in order.
+%% The core never stops the line, so every step continues.
 step(Event, #line{core = Core} = L) ->
-    {Next, Actions} = erx_line_core:step(Event, Core),
+    {Next, Actions} = erx_line_core:step(Event, erlang:monotonic_time(millisecond), Core),
     perform_all(Actions, L#line{core = Next}).
 
 perform_all(Actions, L) ->
@@ -252,12 +261,26 @@ perform({start, Flow}, #line{start = Start} = L) ->
 perform({notify, Phase}, #line{notify = Notify} = L) ->
     Notifier = spawn_link(fun() -> exit({notified, try Notify(Phase) catch _:_ -> {error, crashed} end}) end),
     step({notifying, Phase, Notifier}, L);
-perform({timer, Ms, Token}, L) ->
-    _ = erlang:start_timer(Ms, self(), Token),
-    L;
 perform({output, Driver, Token, Bytes}, L) ->
     Driver ! {erx_console_output, Token, Bytes},
     L;
 perform({kill, Pid}, L) ->
     exit(Pid, kill),
     L.
+
+%% One timer, at the core's next deadline, once every action of a message is performed; a
+%% timer at another deadline is cancelled.
+wake_up(#line{core = Core, timer = Timer} = L) ->
+    case {erx_line_core:next_deadline(Core), Timer} of
+        {Deadline, {_Ref, Deadline}} ->
+            L;
+        {Deadline, _} ->
+            cancel(Timer),
+            L#line{timer = arm(Deadline)}
+    end.
+
+arm(infinity) -> none;
+arm(Deadline) -> {erlang:start_timer(Deadline, self(), wake, [{abs, true}]), Deadline}.
+
+cancel(none) -> ok;
+cancel({Ref, _Deadline}) -> _ = erlang:cancel_timer(Ref), ok.

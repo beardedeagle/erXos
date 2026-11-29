@@ -31,15 +31,15 @@ class ErxLineTest < Minitest::Test
   SEEDS = [
     Seed.new(fault: "the keeper's wait clause removed, so no request it is handed is answered",
              module_path: CORE,
-             anchor: "event({info, ?ERX_FS_WAIT({Grant, Alias} = Wait, Request)}, C) when is_pid(Grant), is_reference(Alias) ->\n" \
+             anchor: "event({info, ?ERX_FS_WAIT({Grant, Alias} = Wait, Request)}, _Now, C) when is_pid(Grant), is_reference(Alias) ->\n" \
                      "    {take(Wait, Request, C), []};\n",
              replacement: '',
              catching_case: 'a_waiting_read_blocks_no_other_request_test'),
     Seed.new(fault: 'a keeper that never answers a flush',
              module_path: CORE,
-             anchor: "event({info, Message}, #core{waits = Waits} = C) ->\n",
-             replacement: "event({info, ?ERX_FS_FLUSH(_)}, C) ->\n    {C, []};\n" \
-                          "event({info, Message}, #core{waits = Waits} = C) ->\n",
+             anchor: "event({info, Message}, _Now, #core{waits = Waits} = C) ->\n",
+             replacement: "event({info, ?ERX_FS_FLUSH(_)}, _Now, C) ->\n    {C, []};\n" \
+                          "event({info, Message}, _Now, #core{waits = Waits} = C) ->\n",
              catching_case: 'a_flush_answers_a_waiting_read_eintr_test'),
     Seed.new(fault: 'a reset that waits for the write the driver holds',
              module_path: CORE,
@@ -75,7 +75,7 @@ class ErxLineTest < Minitest::Test
              catching_case: 'a_driver_that_does_not_start_leaves_the_line_broken_test'),
     Seed.new(fault: "a driver's end taken as any other message, so the line waits on no driver",
              module_path: CORE,
-             anchor: "event({info, {'EXIT', Driver, _}}, #core{driver = Driver} = C) when Driver =/= none ->\n    {no_driver(C), []};\n",
+             anchor: "event({info, {'EXIT', Driver, _}}, _Now, #core{driver = Driver} = C) when Driver =/= none ->\n    {no_driver(C), []};\n",
              replacement: '',
              catching_case: 'a_driver_s_end_leaves_the_line_broken_until_a_reset_test'),
     Seed.new(fault: "the grant's flow passed to the holding start, so RTS is asserted as the controller powers up",
@@ -85,8 +85,8 @@ class ErxLineTest < Minitest::Test
              catching_case: 'a_reset_power_cycles_between_two_fresh_starts_test'),
     Seed.new(fault: 'the second start made before the on time has passed',
              module_path: CORE,
-             anchor: '[{timer, maps:get(Phase, Power), {Wait, Phase}}]',
-             replacement: '[{timer, maps:get(Phase, Power#{on := 0}), {Wait, Phase}}]',
+             anchor: 'Now + maps:get(Phase, Power)',
+             replacement: 'Now + maps:get(Phase, Power#{on := 0})',
              catching_case: 'a_reset_power_cycles_between_two_fresh_starts_test'),
     Seed.new(fault: "the holding start dropped, so the old driver's settings meet the power-up",
              module_path: CORE,
@@ -106,7 +106,7 @@ class ErxLineTest < Minitest::Test
              catching_case: 'a_failed_notification_fails_the_reset_test_'),
     Seed.new(fault: "a holding driver's early end taken as any other message, so step 5 waits on a driver gone",
              module_path: CORE,
-             anchor: "event({info, {'EXIT', Holding, _}}, #core{reset = #reset{holding = Holding} = R} = C) ->\n" \
+             anchor: "event({info, {'EXIT', Holding, _}}, _Now, #core{reset = #reset{holding = Holding} = R} = C) ->\n" \
                      "    released(C#core{reset = R#reset{holding = none}});\n",
              replacement: '',
              catching_case: 'a_holding_driver_that_ends_early_leaves_the_power_cycle_going_test'),
@@ -132,10 +132,20 @@ class ErxLineTest < Minitest::Test
              catching_case: 'an_unknown_request_is_refused_test'),
     Seed.new(fault: "a held write's deadline that ends no driver, so a write a controller holds never ends",
              module_path: CORE,
-             anchor: "expired(#core{driver = Driver, writing = {_Token, Wait, Written}} = C) ->\n" \
+             anchor: "expired(#core{driver = Driver, writing = {held, _Token, _Deadline, Wait, Written}} = C) ->\n" \
                      "    {C#core{writing = {expired, Wait, Written}}, [{kill, Driver}]}.\n",
              replacement: "expired(C) ->\n    {C, []}.\n",
-             catching_case: 'explore_without_a_power_line_test_')
+             catching_case: 'explore_without_a_power_line_test_'),
+    Seed.new(fault: "the power cycle's deadline left out of next_deadline/1, so no wake-up ends its wait",
+             module_path: CORE,
+             anchor: "reset_deadline(#reset{step = {waiting, _Phase, Deadline}}) -> [Deadline];\n",
+             replacement: '',
+             catching_case: 'explore_with_a_power_line_test_'),
+    Seed.new(fault: 'a second wake-up timer armed while the first is left running',
+             module_path: LINE,
+             anchor: "            cancel(Timer),\n",
+             replacement: '',
+             catching_case: 'a_run_of_writes_leaves_at_most_one_timer_armed_test')
   ].freeze
 
   def test_the_cases_pass

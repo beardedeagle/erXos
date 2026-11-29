@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Stanislav Sedov <stas@deglitch.com>
 # SPDX-License-Identifier: BSD-2-Clause
 # The bounds of the system domain's UART services (erx_uart, docs/design-recovery.md,
-# "Restarts are paced"), erXos's choice. Once its start has returned, a service on a line,
+# "Restarts are paced" and "Deadlines"), erXos's choice. Once its start has returned, a service on a line,
 # the host link (erx_hostlink) or a line tree (erx_line), lives at least
 # uart_service_hold_ms, whatever ends it but its supervisor's stop, so a service that
 # fails at once restarts at most once per hold, for ever. erx_uart_sup's supervisors count
@@ -11,3 +11,12 @@
 # within its supervisor's stop.
 limit uart_service_hold_ms u32 1000
 limit uart_restart_window_s u32 60
+# A write a line tree (erx_line) has handed to its driver and the driver has not written
+# within line_write_timeout_ms, for example when a controller holds CTS off under rts_cts
+# flow, ends the driver, which leaves the line broken with no driver: the write answers
+# eio, and so does every later read and write until the line is next reset (docs/design-bluetooth.md, "The controller's line";
+# docs/design-recovery.md, "Console and UARTs"). The longest write, p9_io_max bytes (the
+# line refuses a longer one), takes 5.7 s at a line grant's one rate, 115200 baud, ten bits
+# a byte, and the deadline adds bt_command_timeout_ms, 5 s, the time the Bluetooth domain
+# allows any command: it ends no write sooner than its bytes take plus that time.
+limit line_write_timeout_ms u32 11000
