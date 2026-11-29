@@ -28,8 +28,9 @@
  * command answer gives the command's tag; a holding ends without its own answer only in a batch
  * with a command's successful completion; every live transfer lies on a bound ring; the live
  * holdings are the transfers posted and not ended and the command in flight; the dequeue pointer
- * is a record of the event ring; nothing is consumed past the acquisition, and a broken form refuses
- * every call until its reset.
+ * is a record of the event ring; a call leaves the effect layer the clear of the slot's DCBAA entry
+ * when it consumes a Disable Slot's success, and no other memory; nothing is consumed past the acquisition,
+ * and a broken form refuses every call until its reset.
  */
 
 #include <stdbool.h>
@@ -76,9 +77,14 @@ static erx_device_trb_layout_t trb;
 static erx_trb_form_t form;
 static shadow_t shadow[SHADOW_MAX];
 static uint64_t next_tag;
-static bool command_live;
-static uint64_t command_tag;
-static uint32_t command_head;
+/* The command in flight, posted and not answered yet, when `live`. */
+static struct {
+	bool			live;
+	uint64_t		tag;
+	erx_trb_command_kind_t	kind;
+	uint32_t		slot;
+	uint32_t		head;	/* its TRB on the command ring */
+} pending;
 
 static void
 check(bool condition)
@@ -107,6 +113,25 @@ live_transfers(void)
 	return (live);
 }
 
+/*
+ * Whether `memory`, what one erx_trb_form_complete leaves the effect layer, is right for a call
+ * that consumed the success of a Disable Slot of `slot` (`disabled`) or not: the zero of that
+ * slot's DCBAA entry and its clean, or nothing.
+ */
+static bool
+check_memory(const erx_dma_sequence_t *memory, bool disabled, uint32_t slot)
+{
+	const erx_dma_range_t entry = { .offset = trb.regions[trb.dcbaa].offset +
+	    (uint64_t)slot * sizeof(erx_xhci_dcbaa_entry_t), .length = sizeof(erx_xhci_dcbaa_entry_t) };
+	const bool no_writes = memory->fill_count == 0 && memory->store_count == 0 && memory->register_count == 0;
+
+	if (!disabled)
+		return (no_writes && memory->zero_count == 0 && memory->clean_count == 0);
+	return (no_writes && memory->zero_count == 1 && memory->clean_count == 1 &&
+	    memory->zeros[0].offset == entry.offset && memory->zeros[0].length == entry.length &&
+	    memory->cleans[0].offset == entry.offset && memory->cleans[0].length == entry.length);
+}
+
 /* Posts `command` and consumes its success, its completion naming the slot, through the form. */
 static void
 run_command(const erx_trb_command_t *command)
@@ -119,12 +144,13 @@ run_command(const erx_trb_command_t *command)
 	    erx_dma_ledger_cycle(&form.ledger, 4) } };
 	uint32_t word = event.xhci_trb_transfer_event.control, count, answered;
 	erx_trb_answer_t answers[ERX_TRB_FORM_ANSWERS_MAX(1)];
-	erx_dma_sequence_t sequence;
+	erx_dma_sequence_t sequence, memory;
 	uint64_t dequeue;
 
 	check(erx_trb_form_command(&form, command, 0, &sequence) == ERX_DEVICE_TRB_ACCEPTED);
 	check(erx_trb_form_acquire(&form, &word, 1, &count) == ERX_OK && count == 1 &&
-	    erx_trb_form_complete(&form, &event, 1, answers, &answered, &dequeue) == ERX_OK && answered == 1);
+	    erx_trb_form_complete(&form, &event, 1, answers, &answered, &dequeue, &memory) == ERX_OK && answered == 1 &&
+	    check_memory(&memory, command->kind == ERX_TRB_COMMAND_DISABLE_SLOT, command->slot));
 }
 
 /* Enables the slot, then binds each block's ring. */
@@ -144,7 +170,7 @@ bind_all(void)
 		run_command(&bind);
 	}
 	memset(shadow, 0, sizeof(shadow));
-	command_live = false;
+	pending.live = false;
 }
 
 /* A packet size from the script: the edges of the endpoint context's ranges, or any 16 bits. */
@@ -237,11 +263,13 @@ command(script_t *script)
 	head = erx_dma_ledger_position(&form.ledger, 3).index;
 	if (erx_trb_form_command(&form, &made, next_tag, &sequence) != ERX_DEVICE_TRB_ACCEPTED)
 		return;
-	check(!command_live);
+	check(!pending.live);
 	check_contexts(&made, &sequence);
-	command_live = true;
-	command_tag = next_tag++;
-	command_head = head;
+	pending.live = true;
+	pending.tag = next_tag++;
+	pending.kind = made.kind;
+	pending.slot = made.slot;
+	pending.head = head;
 }
 
 static void
@@ -282,7 +310,7 @@ event(script_t *script, uint32_t *word, uint32_t index)
 
 	if ((mode & 0x11u) == 0x11u) {
 		made.xhci_trb_transfer_event = (erx_xhci_trb_transfer_event_t){
-		    .pointer = FUZZ_BASE + trb.regions[trb.command_ring].offset + 16u * command_head,
+		    .pointer = FUZZ_BASE + trb.regions[trb.command_ring].offset + 16u * pending.head,
 		    .status = (uint32_t)((mode & 2u) ? ERX_XHCI_COMPLETION_CONTEXT_STATE_ERROR : ERX_XHCI_COMPLETION_SUCCESS) << 24,
 		    .control = (uint32_t)ERX_XHCI_TRB_TYPE_COMMAND_COMPLETION_EVENT << 10 };
 	} else if (mode & 1u) {
@@ -319,8 +347,8 @@ check_answer(const erx_trb_answer_t *answer)
 	const bool error = answer->code != ERX_XHCI_COMPLETION_SUCCESS && answer->code != ERX_XHCI_COMPLETION_SHORT_PACKET;
 
 	if (answer->kind == ERX_TRB_ANSWER_COMMAND) {
-		check(command_live && answer->tag == command_tag);
-		command_live = false;
+		check(pending.live && answer->tag == pending.tag);
+		pending.live = false;
 		return (answer->code == ERX_XHCI_COMPLETION_SUCCESS);
 	}
 	if (answer->kind != ERX_TRB_ANSWER_TRANSFER)
@@ -356,7 +384,8 @@ events(script_t *script)
 	erx_trb_answer_t answers[ERX_TRB_FORM_ANSWERS_MAX(EVENTS_MAX)];
 	uint32_t words[EVENTS_MAX], acquired = 0, answered = 0;
 	const bool broken = form.broken;
-	bool succeeded = false;
+	bool succeeded = false, disabled = false;
+	erx_dma_sequence_t memory;
 	uint64_t dequeue;
 	int status;
 
@@ -364,13 +393,18 @@ events(script_t *script)
 		made[k] = event(script, &words[k], k);
 	status = erx_trb_form_acquire(&form, words, count, &acquired);
 	check(broken ? status == ERX_ECORRUPT : status == ERX_OK && acquired <= count);
-	status = erx_trb_form_complete(&form, made, acquired, answers, &answered, &dequeue);
+	status = erx_trb_form_complete(&form, made, acquired, answers, &answered, &dequeue, &memory);
 	check(!broken || (status == ERX_ECORRUPT && answered == 0));
 	check(answered <= ERX_TRB_FORM_ANSWERS_MAX(acquired) && dequeue >= FUZZ_BASE + table->first &&
 	    dequeue < FUZZ_BASE + table->first + (uint64_t)table->count * table->stride &&
 	    (dequeue - FUZZ_BASE - table->first) % table->stride == 0);
-	for (uint32_t k = 0; k < answered; k++)
-		succeeded = check_answer(&answers[k]) || succeeded;
+	for (uint32_t k = 0; k < answered; k++) {
+		if (check_answer(&answers[k])) {
+			succeeded = true;
+			disabled = pending.kind == ERX_TRB_COMMAND_DISABLE_SLOT;
+		}
+	}
+	check(check_memory(&memory, disabled, pending.slot));
 	/*
 	 * A holding gone with no answer in this call was retired by a command's success after an error
 	 * answered it; none lies on an unbound ring.
@@ -387,7 +421,7 @@ events(script_t *script)
 		}
 		check(erx_dma_ledger_binding(&form.ledger, transfer->block) != 0);
 	}
-	check(erx_dma_ledger_live(&form.ledger) == live_transfers() + (command_live ? 1u : 0));
+	check(erx_dma_ledger_live(&form.ledger) == live_transfers() + (pending.live ? 1u : 0));
 }
 
 int

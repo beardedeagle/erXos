@@ -611,6 +611,17 @@ design does not have, to be deleted so no side-by-side table can show it under s
   the driver in a subprocess under a deadline instead (for example `ruby FILE --list-targets`, answered from its
   own table), which keeps the table the one source. The `targets=` floor also checks only paths, not how many
   targets a driver keeps.
+* [Medium] check-fuzz, native targets (`tools/fuzz/run_pack.rb`): nothing on the landing gate compiles the
+  native fuzz targets, so a change to an interface that one of them calls lands with the target broken, and
+  `check-fuzz` stops at it before reaching the targets sorted after it (`device_trb_form_fuzz.c` missed the
+  `memory` argument `erx_trb_form_complete` gained). A `make check` host test that compiles every
+  `PackFuzz.targets` entry with `PackFuzz.compile_command` and `-fsyntax-only` would keep one command for both;
+  `run_pack.rb` could also compile every target before running any, so one run lists every broken one.
+* [Low] fuzz, `tools/fuzz/device_trb_form_fuzz.c` (`parameters`): the slot context's fields are each read with
+  `take` inside one compound literal, whose initializers C17 leaves indeterminately sequenced (6.7.9p23), so
+  which script byte feeds which field is the compiler's choice and a corpus means different commands under
+  another compiler. Read the bytes into locals in order first. The seeds' `command` sidesteps it by writing
+  every parameter byte as 1.
 * [Low] QEMU harness, console record patterns: `Erx::Transcript` (`tools/lib/erx/qemu.rb`) reads a line that ends in
   a console log line as the log line and its head, rejoined with what follows (`LOG_LINE_END`), but the suites keep
   their own copies of the record format (`NativeRoot::DOMAIN_RECORD`, `NativeTask::LOG_RECORD`,
