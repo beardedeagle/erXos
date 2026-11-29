@@ -2,8 +2,8 @@
 // machine (docs/design-debugger.md, "Stopping every CPU"); and a test kernel's
 // seeded panic on CPU 2 (ERX_TEST_MACHINE_STOP, tools/lib/erx/native_machine_stop.rb),
 // with CPU 3 holding the printf lock and CPU 1 waiting for it under
-// ERX_TEST_MACHINE_STOP_LOCK_HELD, and the leader then printing under
-// ERX_TEST_MACHINE_STOP_LEADER_WAIT (erx/erx_machine_stop.cpp),
+// ERX_TEST_MACHINE_STOP_LOCK_HELD, and CPU 2's reset then printing under
+// ERX_TEST_MACHINE_STOP_LEADER_WAIT,
 // which no other kernel builds.
 INTERFACE [mp]:
 
@@ -42,6 +42,23 @@ IMPLEMENTATION [mp]:
 #include "timer_tick.h"
 #include "spin_lock.h"
 #include "warn.h"
+
+#ifdef ERX_TEST_MACHINE_STOP_LEADER_WAIT
+#include "pm.h"
+
+// The leader-wait test kernel only: CPU 2's shutdown hook, which the stop's
+// reset runs, prints through printf as a reset that fails does, while CPU 3
+// holds the printf lock for good, so the leader's end waits on that lock.
+struct Erx_test_reset_line : Cpu_pm_callbacks
+{
+  void pm_on_suspend(Cpu_number) override {}
+  void pm_on_resume(Cpu_number) override {}
+  void pm_on_shutdown(Cpu_number cpu) override
+  { printf("erx: machine stop seed: the reset's line on cpu %u\n", cxx::int_value<Cpu_number>(cpu)); }
+};
+
+static Erx_test_reset_line erx_test_reset_line;
+#endif
 
 PUBLIC explicit inline
 App_cpu_thread::App_cpu_thread(Ram_quota *q)
@@ -126,6 +143,9 @@ App_cpu_thread::bootstrap(Mword resume)
   if (!resume && ccpu == Cpu_number(2))
     {
       printf("erx: machine stop seed\n");
+#ifdef ERX_TEST_MACHINE_STOP_LEADER_WAIT
+      erx_test_reset_line.register_pm(ccpu);
+#endif
       while (Timer::system_clock() < 3000000)
         Proc::pause();
       // A tab and an escape sequence, which the report escapes.

@@ -107,9 +107,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      `erx_crash_message_text`, by the seed's tab and escape): the seed of the spinlock's wait, which
      carries the check but no run drives, with the slot's lock address checked against the symbol
      table (design-debugger.md's verification row), which needs the crash frame reader to give an
-     entry's `aux` and the judge the test kernel's symbols; whether `platform_reset_dt`'s
-     `Kmem_mmio::map`, on a board without PSCI, takes a spinlock the leader could wait on unbounded (both
-     boards' kernels detect PSCI); the
+     entry's `aux` and the judge the test kernel's symbols; the rest of the leader's path checked for locks
+     (`Timer::system_clock`, `Erx_console_ring::close_at_stop`, `Cpu::online`, `erx_trace_kernel_pages`, and
+     `platform_reset_dt`'s `Kmem_mmio::map` on a board without PSCI; both boards' kernels detect it), since
+     a spinlock's wait sleeps in `wfe` and the leader's count does not bound it, and a progress word the end
+     line prints so a wait before the record shows; the bound decided in the core rather than the glue; the
      platform control object's shutdown that names the root's cause; one routine for the depth that the claim and the stop request still count on their own (the
      admission and a lock's wait share `erx_stop_park_here`); cells for a
      nested stop and the brief form's report, a kernel trap's among them; the census's clock read in program

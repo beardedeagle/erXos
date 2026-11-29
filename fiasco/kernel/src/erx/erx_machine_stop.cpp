@@ -259,12 +259,6 @@ erx_stop_end(unsigned cpu, bool say = true)
   static char const line[] = "erx: end reset\n";
   if (say)
     Erx_console_ring::write_uart(line, sizeof(line) - 1);
-#ifdef ERX_TEST_MACHINE_STOP_LEADER_WAIT
-  // The test kernel of tools/lib/erx/native_machine_stop.rb only: a line
-  // through printf, as a failed reset prints one, while CPU 3 holds the
-  // printf lock for good, so the run reaches the leader's bounded wait.
-  printf("erx: machine stop seed: the reset's line\n");
-#endif
   // Fiasco finds the current CPU through the stack pointer, which on a panic
   // stack names no thread, so the reset is told the stop's own number.
   // A CPU whose number is out of range resets as the boot CPU, so the reset
@@ -803,9 +797,9 @@ Erx_machine_stop::request()
 // after its claim it takes no spinlock (the debug interrupt's request is a
 // register write, the reset's path masks interrupts and calls the firmware)
 // and the printf lock only for a line a failed reset prints, which a CPU
-// parked or unanswered while it holds the lock never gives back. Past
-// Lock_tries passes the leader, its record written, says so and parks, as a
-// failed reset ends.
+// parked while it holds the lock never gives back. Past Lock_tries passes
+// in all the leader says so and parks, as a failed reset ends. The count
+// bounds the printf lock's wait, whose passes never sleep, not a spinlock's.
 extern "C" void
 erx_machine_stop_lock_wait(void const *lock)
 {
