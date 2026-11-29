@@ -349,7 +349,7 @@ domain_entries_at_scope_all_test() ->
 the_system_domains_own_record_test() ->
     System = erx_kernel_records:system_domain(),
     Ask = fun(Report) -> erx_inspect_worker:call({inspect, [domains, System], #{}}, all,
-                                                 #{view => fun(_) -> {ok, []} end, system => fun() -> Report end})
+                                                 #{view => fun(_) -> {ok, view([], [])} end, system => fun() -> Report end})
           end,
     Service = fun(#{attrs := Attrs}) -> maps:with([name, principal, state], Attrs) end,
     Report = {ok, #{name => <<"system">>, principal => 1, state => running}},
@@ -359,7 +359,7 @@ the_system_domains_own_record_test() ->
     ?assertEqual(Reported, Service(Record)),
     ?assertMatch(#{processes := {runtime, {ok, _}}}, maps:get(attrs, Record)),
     {ok, [Listed | _]} = erx_inspect_worker:call({entries, [domains]}, all,
-                                                  #{view => fun(_) -> {ok, []} end, system => fun() -> Report end}),
+                                                  #{view => fun(_) -> {ok, view([], [])} end, system => fun() -> Report end}),
     ?assertEqual(Reported, Service(Listed)),
     {ok, Nameless} = Ask({ok, #{principal => 1, state => booting}}),
     ?assertEqual(Reported#{name := {service, unsupported}, state := {service, {ok, booting}}}, Service(Nameless)),
