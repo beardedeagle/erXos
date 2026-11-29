@@ -11,6 +11,16 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   (`~/erxos-history/pi-stick-restart-2026-11-28`); whether it comes back from a wedged write, where one
   board run saw addressing fail with `{address, transaction_error}` and `medium none` until a reboot, is
   unconfirmed. Plant a wedge on the board (a write cancelled mid data-out) and confirm the reattach.
+* [Medium] USB, a command ring that does not stop: design-recovery.md's test table has the row "the fake
+  controller's command ring does not stop; the controller resets and the keyboard re-identifies in place,
+  keeping its number", with the seeded fault "restart the controller process instead", while design-usb.md
+  has no in-place controller reset: a ring that does not stop within 5 s of an abort ends the controller
+  process, the bus group restarts and each input number carries `release` (design-usb.md, "Failure
+  handling", the command-ring row). The code follows design-usb.md: `erx_xhci_core:command_expired/2`
+  (`erlang/apps/erx_usb/src/erx_xhci_core.erl:535-536`) fails the controller on every timed-out command,
+  ring or not, and the controller process ends. Settle the row in design-recovery.md against design-usb.md
+  (and its `controller_reset` rung, design-recovery.md's rung table, "every device that re-identifies in
+  place").
 * [Medium] USB, `test/erlang/erx_usb_bus_core_tests.erl`: the BOT replacement case decides the model's pipe
   resets and its device's state from the core's own answer (a peek at the end's actions, a changed
   reference), and the trace model's failed-end rule still expects pipe resets for every driver, so an
