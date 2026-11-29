@@ -46,11 +46,11 @@ goes to the document of the subsystem its component pointer names.
 * [liberx and the ABI](docs/todo-liberx.md#stopgap-replacements): liberx and its program layer, the ABI and its generators, the domain library.
   22 items (11 Medium, 11 Low).
 * [Domains and the system manifest](docs/todo-domains.md#stopgap-replacements): the domain service, domains, the code service, facets, the system manifest and its checks, the funnel.
-  16 items (14 Medium, 2 Low).
+  18 items (15 Medium, 3 Low).
 * [Network](docs/todo-network.md#stopgap-replacements): the network stack (`erx_net`), WiFi and HTTPS clients.
   2 items (2 Medium).
 * [Drivers and platforms](docs/todo-drivers.md#stopgap-replacements): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, the platforms and boards.
-  53 items (3 High, 30 Medium, 20 Low).
+  54 items (3 High, 30 Medium, 21 Low).
 * [Shell and programs](docs/todo-shell.md#stopgap-replacements): the command shell (rc), programs, the console line and the terminal.
   4 items (1 Medium, 3 Low).
 * [Apps and the start service](docs/todo-apps.md#stopgap-replacements): applications and packages, the demo apps.
@@ -81,19 +81,19 @@ goes to the document of the subsystem its component pointer names.
 * [Network](docs/todo-network.md#bugs-by-subsystem): the network stack (`erx_net`), WiFi and HTTPS clients.
   63 items (2 High, 28 Medium, 33 Low).
 * [USB](docs/todo-usb.md#bugs-by-subsystem): the USB stack and its class drivers.
-  35 items (25 Medium, 10 Low).
+  42 items (24 Medium, 18 Low).
 * [Bluetooth](docs/todo-bluetooth.md#bugs-by-subsystem): the Bluetooth host and controller, GATT and the security manager.
-  11 items (5 Medium, 6 Low).
+  14 items (5 Medium, 9 Low).
 * [Drivers and platforms](docs/todo-drivers.md#bugs-by-subsystem): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, the platforms and boards.
   54 items (1 High, 30 Medium, 23 Low).
 * [Shell and programs](docs/todo-shell.md#bugs-by-subsystem): the command shell (rc), programs, the console line and the terminal.
-  91 items (45 Medium, 46 Low).
+  95 items (47 Medium, 48 Low).
 * [Sessions and SSH](docs/todo-session.md#bugs-by-subsystem): sessions, SSH, the vault and login.
   72 items (1 High, 43 Medium, 28 Low).
 * [Apps and the start service](docs/todo-apps.md#bugs-by-subsystem): applications and packages, the demo apps.
   15 items (1 High, 8 Medium, 6 Low).
 * [Storage](docs/todo-storage.md#bugs-by-subsystem): storage: file systems, the storage domain, file clients, the object store, the image tree.
-  77 items (4 High, 43 Medium, 30 Low).
+  79 items (4 High, 45 Medium, 30 Low).
 * [Display and desktop](docs/todo-display.md#bugs-by-subsystem): the display stack, the window system, the desktop and LVGL in apps.
   21 items (8 Medium, 13 Low).
 * [Inspection and logging](docs/todo-inspection.md#bugs-by-subsystem): the inspector, /proc, logging and the live tree.
@@ -187,9 +187,9 @@ document's "residual risks accepted" paragraph.
 * [Network](docs/todo-network.md#planned-features): the network stack (`erx_net`), WiFi and HTTPS clients.
   21 items (9 Medium, 12 Low).
 * [USB](docs/todo-usb.md#planned-features): the USB stack and its class drivers.
-  8 items (4 Medium, 4 Low).
+  9 items (4 Medium, 5 Low).
 * [Bluetooth](docs/todo-bluetooth.md#planned-features): the Bluetooth host and controller, GATT and the security manager.
-  10 items (1 High, 9 Medium).
+  16 items (3 High, 12 Medium, 1 Low).
 * [Drivers and platforms](docs/todo-drivers.md#planned-features): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, pin control, the platforms and boards.
   42 items (23 Medium, 19 Low).
 * [Shell and programs](docs/todo-shell.md#planned-features): the command shell (rc), programs, the console line and the terminal.
@@ -199,7 +199,7 @@ document's "residual risks accepted" paragraph.
 * [Apps and the start service](docs/todo-apps.md#planned-features): applications and packages, the demo apps.
   17 items (1 High, 11 Medium, 5 Low).
 * [Storage](docs/todo-storage.md#planned-features): storage: file systems, the storage domain, file clients, the object store, the image tree.
-  35 items (2 High, 15 Medium, 18 Low).
+  36 items (1 High, 17 Medium, 18 Low).
 * [Display and desktop](docs/todo-display.md#planned-features): the display stack, the window system, the desktop and LVGL in apps.
   19 items (8 Medium, 11 Low).
 * [Inspection and logging](docs/todo-inspection.md#planned-features): the inspector, /proc, logging and the live tree.
@@ -207,7 +207,7 @@ document's "residual risks accepted" paragraph.
 * [Website and book](docs/todo-site.md#planned-features): the website, the book and the user guide.
   19 items (8 Medium, 11 Low).
 * [Build, tooling and tests](docs/todo-build.md#planned-features): the build, the host tools, the test harnesses and the gates.
-  10 items (7 Medium, 3 Low).
+  11 items (7 Medium, 4 Low).
 
 ## Other category documents
 
