@@ -32,6 +32,9 @@ module Erx
     # How long the peer may take to exit once it said its last event.
     EXIT_SECONDS = 15
     MODES = %i[keyboard none reconnect].freeze
+    # A pairing peer's flags: a request without Secure Connections, and an address copied
+    # from a bonded peer with an empty key store (pair_peer.py's docstring).
+    FLAGS = { no_sc: '--no-sc', copied: '--copied' }.freeze
     LEVELS = %w[authenticated unauthenticated].freeze
 
     # One peer's identity, reused whole by a reconnection: its static random address, the
@@ -49,7 +52,8 @@ module Erx
     end
 
     # An event the peer said: kind, a Symbol, and its word: a level for paired, encrypted
-    # and read, an HCI reason for disconnected, the reason for failed, nil for the rest.
+    # and read, an HCI reason for disconnected, Bumble's name of a Pairing Failed reason
+    # for refused, the reason for failed, nil for the rest.
     Event = Data.define(:kind, :word)
 
     # The closed grammar of the peer's events and the harness's control lines.
@@ -57,6 +61,7 @@ module Erx
       PRINTABLE = /\A[ -~]*\n\z/n
       LEVEL = Regexp.union(LEVELS)
       CODE = /\A[0-9]{1,3}\z/n
+      SMP_REASON = /\A[A-Z_]{1,48}\z/n
       REASON = /\A[ -~]{1,#{LINE_MAX - 'failed '.bytesize - 1}}\z/n
       PASSKEY = /\A[0-9]{6}\z/
 
@@ -73,6 +78,7 @@ module Erx
         in ['ready' | 'subscribed' | 'passed' => kind] then Event.new(kind: kind.to_sym, word: nil)
         in ['paired' | 'encrypted' | 'read' => kind, /\A#{LEVEL}\z/ => level] then Event.new(kind: kind.to_sym, word: level)
         in ['disconnected', CODE => code] then Event.new(kind: :disconnected, word: code)
+        in ['refused', SMP_REASON => reason] then Event.new(kind: :refused, word: reason)
         in ['failed', REASON => reason] then Event.new(kind: :failed, word: reason)
         else raise Error, "the peer said #{bytes.inspect}, which is no event"
         end
@@ -184,7 +190,8 @@ module Erx
         raise Error, "the peer #{@name} failed: #{event.word}; see #{@files.fetch(:log)}" if event.kind == :failed
         raise Error, "the peer #{@name}'s link ended, HCI reason #{event.word}, where #{kind} was due" if
           event.kind == :disconnected
-        raise Error, "the peer #{@name} said #{event.kind} where #{kind} was due" unless event.kind == kind
+        raise Error, "the peer #{@name} said #{[event.kind, event.word].compact.join(' ')} where #{kind} was due" unless
+          event.kind == kind
 
         event
       rescue Error => e
@@ -219,7 +226,7 @@ module Erx
 
     # The peers of one cell, each under a name; the block's end closes every one.
     class Peers
-      # spawner answers a Session for (name, mode, identity, subscribe).
+      # spawner answers a Session for (name, mode, identity, subscribe, flags).
       def self.serve(spawner)
         peers = new(spawner)
         yield peers
@@ -234,12 +241,14 @@ module Erx
 
       # Spawns and keeps the peer in one step no interrupt splits, so no peer runs that
       # close would miss.
-      def start(name, mode:, identity:, subscribe: false)
+      def start(name, mode:, identity:, subscribe: false, flags: [])
         raise Error, "the peer #{name} already ran in this cell" if @sessions.key?(name)
         raise Error, "#{mode.inspect} is no peer mode" unless MODES.include?(mode)
+        raise Error, "#{flags.inspect} are no pairing peer's flags" unless
+          flags.all? { |flag| FLAGS.key?(flag) } && (flags.empty? || mode != :reconnect)
 
         Thread.handle_interrupt(Object => :never) do
-          @sessions[name] = @spawner.call(name, mode: mode, identity: identity, subscribe: subscribe)
+          @sessions[name] = @spawner.call(name, mode: mode, identity: identity, subscribe: subscribe, flags: flags)
         end
       end
 
@@ -250,10 +259,10 @@ module Erx
 
     module_function
 
-    # The peer's command line: its mode, identity and the controllers' peer port, under
-    # timeout_program with SECONDS and its kill's grace.
-    def argv(environment, root:, port:, mode:, identity:, subscribe:, timeout_program:)
-      words = mode == :reconnect ? %w[--reconnect] : ['--io', mode.to_s]
+    # The peer's command line: its mode, flags, identity and the controllers' peer port,
+    # under timeout_program with SECONDS and its kill's grace.
+    def argv(environment, root:, port:, mode:, identity:, subscribe:, timeout_program:, flags: [])
+      words = mode == :reconnect ? %w[--reconnect] : ['--io', mode.to_s, *flags.map { |flag| FLAGS.fetch(flag) }]
       [timeout_program, '-k', KILL_AFTER_SECONDS.to_s, SECONDS.to_s,
        *environment.argv(File.join(root, SCRIPT), *words, '--address', identity.address,
                          '--address-type', identity.address_type, '--keystore', identity.keystore,
@@ -270,6 +279,10 @@ module Erx
       # One pairing row: the peer's name, mode and identity, the window's mode word and
       # the level its bond must have.
       Row = Data.define(:name, :mode, :identity, :window, :level)
+      # A refusal row: its peer's Row and flags, the reason its window's `failed` line must
+      # give (nil for the no-window row, which has none) and the Pairing Failed reason the
+      # peer must hear, by Bumble's name.
+      Refusal = Data.define(:row, :flags, :reason, :answer)
 
       # The bonds a cell's windows made, by row name: each kept once, by its window's
       # outcome, and fetched by the steps after it while the boot runs.
@@ -297,6 +310,16 @@ module Erx
       WAITING = /\Awaiting\r*\n\z/n
       PASSKEY = /\Apasskey ([0-9]{6}) (#{ADDRESS})\r*\n\z/n
       BONDED = /\Abonded ([0-9a-f]{32}) (#{ADDRESS}) (public|random) (#{Regexp.union(LEVELS)})\r*\n\z/n
+      FAILED = /\Afailed (#{ADDRESS}) ([a-z_]{1,40})\r*\n\z/n
+      # A window's first line: the pairing wait's seconds left, or `waiting` when none is.
+      WAIT_STEP = /\A(?:wait |waiting\r*\n\z|#{ENDED})/n
+      WAIT = /\Await ([0-9]{1,2})\r*\n\z/n
+      # The repeat row's window follows the third failure since the domain's start
+      # (legacy's, copied's and its own first window's), whose wait is four times the
+      # first's 2 s: 8 s, shown as 7 or 8 once the window opens. More than the second
+      # failure's 4 s shows the wait both kept and doubled across windows, and a change
+      # of the rows' order fails here rather than looking like the seeded fault.
+      WAIT_FLOOR = 5
       # A peer's step: connecting after a scan, or a pairing.
       STEP_SECONDS = 180
       # A window's line, or a peer's reads and its end.
@@ -337,6 +360,112 @@ module Erx
         end
       end
 
+      # The refusal rows' checkpoints (docs/design-bluetooth.md, "On QEMU against Bumble",
+      # stage 4), after the last of points, a window's outcome that types nothing: there a
+      # peer with no window open pairs and hears Pairing Not Supported (no_window), and the
+      # legacy row's peer connects; then three windows refuse their pairing (refused):
+      # legacy's, without Secure Connections; copied's, whose peer has bonded's address and
+      # an empty key store, after which bonded's own peer still encrypts with its kept key;
+      # and repeat's, under display with a passkey off by one. repeat's peer stays connected
+      # and pairs again at once in a new window, which must open in the pairing wait: its
+      # first pairing hears Repeated Attempts, and once the window says `waiting` it pairs
+      # (window). Each is a Refusal; the last checkpoint, repeat's bond, types nothing.
+      def refusals(points, peers:, nowindow:, legacy:, copied:, repeat:, bonded:, bonds:)
+        last = points.last
+        raise Error, 'the refusals follow a window outcome that types nothing' if last.key?(:type) || !last.key?(:verify)
+
+        entered = lambda do |line|
+          last.fetch(:verify).call(line)
+          no_window(peers, nowindow)
+          connect(peers, legacy.row, flags: legacy.flags)
+        end
+        kept = reconnect(peers, name: "#{bonded.name}-kept", row: bonded, bonds: bonds)
+        [*points[0...-1],
+         last.merge(verify: entered, verify_seconds: last.fetch(:verify_seconds) + RECONNECT_SECONDS,
+                    type: typed(legacy.row)).freeze,
+         *refused(peers, legacy, type: typed(copied.row), after: lambda { |_line|
+           peers.fetch(legacy.row.name).finish(seconds: WINDOW_SECONDS)
+           connect(peers, copied.row, flags: copied.flags)
+         }),
+         *refused(peers, copied, type: typed(repeat.row), after: lambda { |line|
+           peers.fetch(copied.row.name).finish(seconds: WINDOW_SECONDS)
+           kept.call(line)
+           connect(peers, repeat.row, flags: repeat.flags)
+         }),
+         *refused(peers, repeat, type: typed(repeat.row), after: ->(_line) {}),
+         repeated(peers, repeat.row),
+         *window(peers, repeat.row, bonds: bonds, following: nil)].freeze
+      end
+
+      # The no-window row: nowindow's peer connects and pairs while no window is open, and
+      # must hear Pairing Not Supported; then it ends.
+      def no_window(peers, refusal)
+        session = connect(peers, refusal.row, flags: refusal.flags)
+        session.say(:pair)
+        answered(session, refusal.answer)
+        session.finish(seconds: WINDOW_SECONDS)
+      end
+
+      # A window whose pairing refusal's peer must lose: at `waiting` the peer pairs, under
+      # display with the passkey shown off by one, and the window's outcome must be
+      # `failed` for the peer with the refusal's reason, the peer's `refused` its answer.
+      # Then after runs with the line and the point types type.
+      def refused(peers, refusal, type:, after:)
+        row = refusal.row
+        session = -> { peers.fetch(row.name) }
+        waiting = lambda do |line|
+          raise Error, "the window said #{line.b.inspect}, not waiting" unless WAITING.match?(line.b)
+
+          session.call.say(:pair)
+        end
+        failed = lambda do |line|
+          failure(line, refusal)
+          answered(session.call, refusal.answer)
+          after.call(line)
+        end
+        [{ name: "#{row.name}-refused-waiting", pattern: WAITING_STEP, seconds: WINDOW_SECONDS, verify: waiting },
+         *(if row.window == 'display'
+             [{ name: "#{row.name}-refused-passkey", pattern: PASSKEY_STEP, seconds: WINDOW_SECONDS,
+                verify: ->(line) { session.call.say([:passkey, wrong(passkey(line, address: row.identity.address))]) } }]
+           end),
+         { name: "#{row.name}-failed", pattern: OUTCOME_STEP, seconds: STEP_SECONDS,
+           verify_seconds: OUTCOME_SECONDS + RECONNECT_SECONDS, verify: failed, type: type }].map(&:freeze)
+      end
+
+      # The first line of a window opened at once after row's failed one: the pairing wait
+      # it imposed, `wait N`, and not `waiting`, so a pairing then hears Repeated Attempts.
+      def repeated(peers, row)
+        { name: "#{row.name}-wait", pattern: WAIT_STEP, seconds: WINDOW_SECONDS, verify_seconds: STEP_SECONDS,
+          verify: lambda { |line|
+            match = WAIT.match(line.b)
+            raise Error, "the window opened with #{line.b.inspect}, not in the pairing wait" unless match
+            raise Error, "the window waits #{match[1]} s, not the third failure's wait" if match[1].to_i < WAIT_FLOOR
+
+            session = peers.fetch(row.name)
+            session.say(:pair)
+            answered(session, 'REPEATED_ATTEMPTS')
+          } }.freeze
+      end
+
+      # A `failed` line, which must name refusal's peer and its reason; Error with the line
+      # escaped otherwise.
+      def failure(line, refusal)
+        match = FAILED.match(line.b)
+        raise Error, "the window ended with #{line.b.inspect}, not a failure" unless match
+
+        address = refusal.row.identity.address
+        raise Error, "the window failed #{match[1]}, not the peer #{address}" unless match[1] == address
+        raise Error, "the window failed #{match[2]}, not #{refusal.reason}" unless match[2] == refusal.reason
+      end
+
+      def answered(session, answer)
+        event = session.await(:refused, seconds: STEP_SECONDS)
+        raise Error, "the peer #{session.name} heard #{event.word}, not #{answer}" unless event.word == answer
+      end
+
+      # A passkey of six digits other than digits.
+      def wrong(digits) = format('%06d', (digits.to_i + 1) % 1_000_000)
+
       # The Bond a `bonded` line names, which must be row's peer's at row's level; Error with
       # the line escaped otherwise.
       def bond_of(line, row:)
@@ -363,8 +492,11 @@ module Erx
 
       def typed(row) = "btpair #{row.window}\r"
 
-      def connect(peers, row)
-        peers.start(row.name, mode: row.mode, identity: row.identity).await(:ready, seconds: STEP_SECONDS)
+      # Starts row's peer and waits for its `ready`; answers its Session.
+      def connect(peers, row, flags: [])
+        peers.start(row.name, mode: row.mode, identity: row.identity, flags: flags).tap do |session|
+          session.await(:ready, seconds: STEP_SECONDS)
+        end
       end
 
       # One window's checkpoints. At `waiting` the peer pairs; under display the passkey

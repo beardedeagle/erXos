@@ -242,16 +242,26 @@ class BtDomainTest < Minitest::Test
     shell = { name: 'release-shell', pattern: /\A# /n, seconds: 60 }.freeze
     points = Erx::BtDomain.pair_checkpoints([shell], peers: :peers, directory: '/cell')
     assert_equal %w[release-shell root_1-shell display-waiting display-passkey display-bonded nodisplay-waiting
-                    nodisplay-bonded menu system-shell erlang-shell bt-restarted], points.map { |point| point.fetch(:name) }
+                    nodisplay-bonded legacy-refused-waiting legacy-failed copied-refused-waiting copied-failed
+                    repeat-refused-waiting repeat-refused-passkey repeat-failed repeat-wait repeat-waiting
+                    repeat-passkey repeat-bonded menu system-shell erlang-shell bt-restarted],
+                 points.map { |point| point.fetch(:name) }
     assert_equal "btpair display\r", points[1].fetch(:type)
-    assert_equal Erx::ProductionImage::Run::CTRL_G, points[6].fetch(:type)
-    assert_equal Erx::BtDomain.restart_line, points[9].fetch(:type)
+    assert_equal ["btpair nodisplay\r", "btpair nodisplay\r", "btpair display\r", "btpair display\r"],
+                 points.values_at(6, 8, 10, 13).map { |point| point.fetch(:type) }
+    assert_equal Erx::ProductionImage::Run::CTRL_G, points[17].fetch(:type)
+    assert_equal Erx::BtDomain.restart_line, points[20].fetch(:type)
     assert points.last.key?(:verify)
     rows = Erx::BtDomain.pair_rows('/cell')
     assert_equal %w[authenticated unauthenticated], rows.map(&:level)
     refute_equal rows.first.identity.address, rows.last.identity.address
     refute_equal rows.first.identity.keystore, rows.last.identity.keystore
     assert(rows.all? { |row| row.identity.keystore.start_with?('/cell/') })
+    # The copied row's peer takes the display row's address with a key store of its own.
+    refusals = Erx::BtDomain.refusal_rows('/cell')
+    assert_equal rows.first.identity.address, refusals.fetch(:copied).row.identity.address
+    keystores = [*rows, *refusals.values.map(&:row)].map { |row| row.identity.keystore }
+    assert_equal keystores.uniq, keystores
   end
 
   # The suite names its pairing cell after the others.

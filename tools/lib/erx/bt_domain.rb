@@ -391,7 +391,8 @@ module Erx
     # store's bt_state, so the bonds the windows make outlive the Bluetooth domain's
     # restart, root's session runs `btpair display` and then `btpair nodisplay` as an
     # administrator would, each window answered by its own pairing peer
-    # (BtPairPeer::Cells.pairing); the system's Erlang shell then ends the domain
+    # (BtPairPeer::Cells.pairing), and then the refusal rows run (REFUSALS,
+    # BtPairPeer::Cells.refusals); the system's Erlang shell then ends the domain
     # (restart_line), whose one restart (PAIR_RESTARTS) brings up its successor, and the
     # display row's peer reconnects with its kept key (BtPairPeer::Cells.reconnect). The
     # apps row offers ble with PAIR_GATT, the bond check, so the domain serves it with no
@@ -408,6 +409,21 @@ module Erx
     # The rows' peers, each a static random address of its own and a key store in the
     # cell's directory; the reconnection reuses the display row's.
     PAIR_PEERS = { 'display' => 'F0:E0:B1:00:00:01', 'nodisplay' => 'F0:E0:B1:00:00:02' }.freeze
+    # The refusal rows (BtPairPeer::Cells.refusals), each with its peer's mode, flags and
+    # window, the reason its window fails it with and the Pairing Failed reason the peer
+    # hears: a peer with no window open; a legacy pairing; a peer with the display row's
+    # address and an empty key store; a wrong passkey, then a pairing in the wait. Each
+    # has an address of its own but copied, which takes the display row's.
+    REFUSALS = {
+      'nowindow' => { address: 'F0:E0:B1:00:00:03', mode: :none, flags: [], window: nil,
+                      reason: nil, answer: 'PAIRING_NOT_SUPPORTED' },
+      'legacy' => { address: 'F0:E0:B1:00:00:04', mode: :none, flags: %i[no_sc], window: 'nodisplay',
+                    reason: 'secure_connections_required', answer: 'AUTHENTICATION_REQUIREMENTS' },
+      'copied' => { address: PAIR_PEERS.fetch('display'), mode: :none, flags: %i[copied], window: 'nodisplay',
+                    reason: 'already_bonded', answer: 'UNSPECIFIED_REASON' },
+      'repeat' => { address: 'F0:E0:B1:00:00:05', mode: :keyboard, flags: [], window: 'display',
+                    reason: 'confirm', answer: 'CONFIRM_VALUE_FAILED' }
+    }.freeze
     RECONNECT = 'reconnect'
 
     # The pairing cell's manifest from the development manifest's text, source, on
@@ -559,10 +575,25 @@ module Erx
       end
     end
 
+    # The refusal rows' Refusals by name (REFUSALS), each peer's key store of its own in
+    # directory; repeat's row bonds at authenticated in its second window.
+    def refusal_rows(directory)
+      REFUSALS.to_h do |name, row|
+        identity = BtPairPeer::Identity.new(address: row.fetch(:address), address_type: 'random',
+                                            keystore: File.join(directory, "#{name}.keys.json"))
+        [name.to_sym,
+         BtPairPeer::Cells::Refusal.new(
+           row: BtPairPeer::Cells::Row.new(name: name, mode: row.fetch(:mode), identity: identity,
+                                           window: row.fetch(:window), level: 'authenticated'),
+           flags: row.fetch(:flags), reason: row.fetch(:reason), answer: row.fetch(:answer))]
+      end
+    end
+
     # The pairing cell's checkpoints: the production checkpoints, the last at the command
     # shell, then root_1's shell, which root's login gives the line, where the display and
-    # nodisplay windows run (BtPairPeer::Cells.pairing) with the peers that peers starts;
-    # the last window's outcome types Ctrl-G, whose menu's system shell runs the Erlang
+    # nodisplay windows run (BtPairPeer::Cells.pairing) with the peers that peers starts,
+    # and then the refusal rows (BtPairPeer::Cells.refusals); the last window's outcome
+    # types Ctrl-G, whose menu's system shell runs the Erlang
     # shell and the restart line, and at its answer, the successor's facts, the display
     # row's peer reconnects (BtPairPeer::Cells.reconnect). points must end at the command
     # shell and type nothing there, since root_1 takes the line next.
@@ -574,7 +605,8 @@ module Erx
       bonds = BtPairPeer::Cells::Bonds.new
       root = { name: 'root_1-shell', pattern: SessionDomain.line(SessionDomain::SESSION_SHELL_BANNER),
                seconds: SessionDomain::SESSION_SECONDS }.freeze
-      paired = BtPairPeer::Cells.pairing([*points, root], peers: peers, rows: rows, bonds: bonds)
+      paired = BtPairPeer::Cells.refusals(BtPairPeer::Cells.pairing([*points, root], peers: peers, rows: rows, bonds: bonds),
+                                          peers: peers, bonded: rows.first, bonds: bonds, **refusal_rows(directory))
       reconnect = BtPairPeer::Cells.reconnect(peers, name: RECONNECT, row: rows.first, bonds: bonds)
       [*paired[0...-1], paired.last.merge(type: ProductionImage::Run::CTRL_G).freeze,
        { name: 'menu', pattern: ProductionImage::Run::CTRL_G_MENU, seconds: 30, type: 's' }.freeze,
@@ -930,9 +962,10 @@ module Erx
                 Serial.run(environment, root: @root, port: ports.peer, directory: directory,
                                         timeout_program: @runner.timeout_program, script: script)
               end
-              spawn = lambda do |name, mode:, identity:, subscribe:|
+              spawn = lambda do |name, mode:, identity:, subscribe:, flags:|
                 argv = BtPairPeer.argv(environment, root: @root, port: ports.peer, mode: mode, identity: identity,
-                                                    subscribe: subscribe, timeout_program: @runner.timeout_program)
+                                                    subscribe: subscribe, flags: flags,
+                                                    timeout_program: @runner.timeout_program)
                 BtPairPeer::Session.spawn(argv, directory: directory, stem: name)
               end
               yield checkpoints, QemuPlan::Line.new(port: ports.line)

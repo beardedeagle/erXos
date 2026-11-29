@@ -5,8 +5,8 @@
 Started by the Bluetooth suite's harness (tools/lib/erx/bt_pair_peer.rb) on Bumble's
 second controller, standard input closed:
 
-  pair_peer.py --io keyboard|none --address ADDRESS --address-type random
-               --keystore FILE [--subscribe] TRANSPORT
+  pair_peer.py --io keyboard|none [--no-sc] [--copied] --address ADDRESS
+               --address-type random --keystore FILE [--subscribe] TRANSPORT
   pair_peer.py --reconnect --address ADDRESS --address-type random
                --keystore FILE [--subscribe] TRANSPORT
 
@@ -23,7 +23,8 @@ harness passes so both sides take it from one place.
   pair                           ready
   passkey DDDDDD                 paired LEVEL
   read                           encrypted LEVEL
-  end                            read LEVEL
+  end                            refused NAME
+                                 read LEVEL
                                  subscribed
                                  disconnected CODE
                                  passed | failed REASON
@@ -33,9 +34,16 @@ which fails on any device but erXos. On Bumble's local link erXos's controller i
 only other device; neither a service UUID nor the name would do, since bondcheck runs
 no handler and so is never advertised, and Bumble's controller sends no scan response,
 where erXos puts its name. Pairing (--io): it reads bondcheck's three values, each of which must answer
-Insufficient Authentication, says `ready`, and waits for `pair`; it then pairs with
-Secure Connections and bonding, MITM under keyboard, taking the passkey from the
-harness's `passkey` line, and once the link is encrypted says `paired LEVEL`.
+Insufficient Authentication, says `ready`, and then takes the harness's lines in turn.
+At each `pair` it pairs with Secure Connections and bonding, MITM under keyboard,
+taking the passkey from the harness's `passkey` line, and once the link is encrypted
+says `paired LEVEL`; a pairing that ends in Pairing Failed, sent by erXos or by Bumble's
+own Security Manager, says `refused NAME`, NAME Bumble's name of the reason
+(bumble/smp.py, ErrorCode), and leaves the link up for the next line, as erXos's
+refusals before a key do. --no-sc leaves the Secure Connections flag out of the request,
+a legacy pairing, which erXos refuses. --copied says the peer's address is a bonded
+peer's and its key store empty: erXos resolves the link to that bond, whose key the link
+does not hold, so the first reads answer Insufficient Encryption instead.
 Reading `bonded` waits for erXos's store to keep the bond, which the window's `bonded`
 line shows, so the harness sends `read` only then; the peer reads the three again,
 which must answer as the link's level allows (READABLE), and says `read LEVEL`.
@@ -83,6 +91,8 @@ READABLE = {
     'authenticated': frozenset({'encrypted', 'authenticated', 'bonded'}),
 }
 REFUSED = 'INSUFFICIENT_AUTHENTICATION'
+# A link erXos resolved to a bond whose key it does not hold (erx_gatt_gate:check/2).
+UNENCRYPTED = 'INSUFFICIENT_ENCRYPTION'
 
 CONTROL_FD = 3
 EVENT_FD = 4
@@ -249,15 +259,15 @@ async def bondcheck(peer):
     return [(name, one_characteristic(service, uuid, name)) for name, uuid in CHARACTERISTICS]
 
 
-async def reads(peer, characteristics, level):
+async def reads(peer, characteristics, level, refused=REFUSED):
     """Each of bondcheck's values reads as level allows: its own name where READABLE
-    lists it, Insufficient Authentication elsewhere."""
+    lists it, refused (Insufficient Authentication unless named) elsewhere."""
     for name, characteristic in characteristics:
         readable = name in READABLE[level]
         try:
             value = await asyncio.wait_for(peer.read_value(characteristic), READ_SECONDS)
         except ProtocolError as error:
-            if readable or error.error_name != REFUSED:
+            if readable or error.error_name != refused:
                 raise Failed(f'{name} answered {error.error_name} at level {level}') from None
             continue
         if not readable:
@@ -282,6 +292,29 @@ async def pair(connection, delegate, expected):
     level = level_of(connection)
     if level != expected:
         raise Failed(f'the pairing made a {level} link, not {expected}')
+    return level
+
+
+async def pairings(channel, connection, delegate, expected):
+    """The harness's lines after `ready` up to `read` or `end`: each `pair` a pairing, said
+    as `paired LEVEL`, or `refused NAME` when it ended in Pairing Failed. Answers the level
+    the link has when `read` comes, which must be a pairing's, or None at `end`."""
+    level = 'none'
+    while (line := await channel.hear()) != b'read\n':
+        if line == b'end\n':
+            return None
+        if line != b'pair\n':
+            raise Failed(f'a control line of {len(line)} octets where pair, read or end was due')
+        try:
+            level = await pair(connection, delegate, expected)
+        except ProtocolError as error:
+            if error.error_namespace != 'smp':
+                raise
+            channel.say(f'refused {error.error_name}')
+            continue
+        channel.say(f'paired {level}')
+    if level == 'none':
+        raise Failed('read came before any pairing made a key')
     return level
 
 
@@ -321,7 +354,7 @@ async def run(args, channel):
         # The identity the peer distributes is its static random address, whatever public
         # address its controller may have, so the bond names the address the harness gave.
         device.pairing_config_factory = lambda _connection: PairingConfig(
-            sc=True, mitm=args.io == 'keyboard', bonding=True, delegate=delegate,
+            sc=not args.no_sc, mitm=args.io == 'keyboard', bonding=True, delegate=delegate,
             identity_address_type=PairingConfig.AddressType.RANDOM)
         await device.power_on()
         address = await advertiser(device)
@@ -334,19 +367,20 @@ async def run(args, channel):
             channel.say('ready')
             level = await reconnect(connection, link)
             channel.say(f'encrypted {level}')
+            await channel.expect(b'read')
         else:
-            await reads(peer, characteristics, 'none')
+            await reads(peer, characteristics, 'none', UNENCRYPTED if args.copied else REFUSED)
             channel.say('ready')
-            await channel.expect(b'pair')
-            level = await pair(connection, delegate, 'authenticated' if args.io == 'keyboard' else 'unauthenticated')
-            channel.say(f'paired {level}')
-        await channel.expect(b'read')
-        await reads(peer, characteristics, level)
-        channel.say(f'read {level}')
-        if args.subscribe:
-            await subscribe(peer)
-            channel.say('subscribed')
-        await channel.expect(b'end')
+            level = await pairings(channel, connection, delegate,
+                                   'authenticated' if args.io == 'keyboard' else 'unauthenticated')
+        # A pairing run whose every pairing was refused ends at `end`, with nothing to read.
+        if level is not None:
+            await reads(peer, characteristics, level)
+            channel.say(f'read {level}')
+            if args.subscribe:
+                await subscribe(peer)
+                channel.say('subscribed')
+            await channel.expect(b'end')
         if link.pairing_started and args.reconnect:
             raise Failed('a pairing started on the reconnection')
         link.ending = True
@@ -380,6 +414,8 @@ def arguments(argv):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--io', choices=('keyboard', 'none'))
     mode.add_argument('--reconnect', action='store_true')
+    parser.add_argument('--no-sc', action='store_true')
+    parser.add_argument('--copied', action='store_true')
     parser.add_argument('--address', required=True)
     # The peer sets only its own static random address (Bumble's Device.with_hci); a public
     # address belongs to its controller. The type is still stated, never implied.
@@ -389,6 +425,8 @@ def arguments(argv):
     parser.add_argument('--line-max', required=True, type=int, choices=range(32, 513), metavar='OCTETS')
     parser.add_argument('transport')
     args = parser.parse_args(argv[1:])
+    if args.reconnect and (args.no_sc or args.copied):
+        parser.error('--no-sc and --copied belong to a pairing, not to a reconnection')
     if not re.fullmatch(r'(?:[0-9A-F]{2}:){5}[0-9A-F]{2}', args.address) or int(args.address[:2], 16) & 0xC0 != 0xC0:
         parser.error('--address must be a static random address, AA:BB:CC:DD:EE:FF with its top two bits set')
     if not args.transport.startswith('tcp-client:127.0.0.1:'):

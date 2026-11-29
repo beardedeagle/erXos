@@ -162,9 +162,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   parameter stops the HCI core (`erx_bt_hci_core`) where Bumble ignores it. Core 6.3 Vol 4 Part E, 5.4.4 gives
   each event a specific number of parameters; whether a host must refuse or ignore octets past them was not
   found. Settle it from the specification before the board run, and change erx_hci or the entry's reason.
-* [Low] bluetooth, the Bumble environment's packages (`tools/lib/erx/bumble.rb`): only pyee and
-  typing_extensions are pinned. `apps/pair.py`, `apps/gatt_dump.py` and `apps/scan.py`, which stages 2 and 4 of
-  the hosted suite run, import click; pin its wheel in `deps.lock` and `Bumble::WHEEL_IDS` with the first of them.
+* [Low] bluetooth, the Bumble environment's packages (`tools/lib/erx/bumble.rb`): pyee, typing_extensions and
+  click are pinned; `apps/gatt_dump.py` and `apps/scan.py`, which stages 1 and 2 of the hosted suite name, are
+  not yet run by any cell, so their imports beyond these are unchecked until the first of them is.
 * [Low] bluetooth, the GATT declarations' smaller gaps (`Erx::GattDecl`, `erx_gatt_db`): the one level of a
   Client Characteristic Configuration rests on the generator's refusal of `notify` and `indicate` at different
   levels, not on `erx_gatt_db:service()`, which could carry one `subscribe` level instead (the registry's
@@ -199,13 +199,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   Seed `erx_bt_link_core` answering an indication's caller before the phone's confirmation, with a peer that
   withholds the confirmation for the hold, and confirm the write's answer then fails the stage.
 * [Medium] bluetooth suite, the stage 4 rows no cell runs (docs/design-bluetooth.md, "On QEMU against Bumble"): the
-  pairing cell runs the display, nodisplay and reconnection rows, and the rest of stage 4 waits on it: the bond's
+  pairing cell runs the display, nodisplay and reconnection rows and the refusal rows (no window open, Secure
+  Connections off, already bonded, a wrong passkey then Repeated Attempts), and the rest of stage 4 waits on it: the bond's
   name row (`erx_gatt_echo_test` logging each `connected`, the peer after its pairing, after the domain's restart,
   and a copier with the first peer's address and an empty key store); `forget BOND` while the peer is connected;
   a bonded peer's subscription restored after the domain is killed at its Write Response; a copier writing Service
-  Changed's configuration, refused with Insufficient Encryption; and the refusal rows over
-  Bumble's `apps/pair.py` (Secure Connections off, no window open, already bonded, a wrong passkey then Repeated
-  Attempts). Each runs in the pairing cell's boot, after its rows, with its seeded fault.
+  Changed's configuration, refused with Insufficient Encryption. Each runs in the pairing cell's boot, after its
+  rows, with its seeded fault.
 * [Medium] bluetooth, `bleuart`, root's shell over Nordic's UART service (docs/design-bluetooth.md, "The console";
   docs/design-login.md, build order 7): the `bleuart` release and `erx_bleuart` with its relay test, the login facet's
   `root_line`, `bleuart`'s holder row, the release-manifest refusal and `ble_grant`'s admission of a `start` row's

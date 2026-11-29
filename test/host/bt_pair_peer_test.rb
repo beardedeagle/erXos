@@ -74,7 +74,8 @@ class BtPairPeerTest < Minitest::Test
   def test_every_event_parses_to_its_kind_and_word
     { "ready\n" => [:ready, nil], "subscribed\n" => [:subscribed, nil], "passed\n" => [:passed, nil],
       "paired authenticated\n" => [:paired, 'authenticated'], "encrypted unauthenticated\n" => [:encrypted, 'unauthenticated'],
-      "disconnected 19\n" => [:disconnected, '19'], "failed no Security Request within 30 s\n" => [:failed, 'no Security Request within 30 s'] }
+      "disconnected 19\n" => [:disconnected, '19'], "refused REPEATED_ATTEMPTS\n" => [:refused, 'REPEATED_ATTEMPTS'],
+      "failed no Security Request within 30 s\n" => [:failed, 'no Security Request within 30 s'] }
       .each do |line, (kind, word)|
         assert_equal Peer::Event.new(kind: kind, word: word), Peer::Protocol.parse(line)
       end
@@ -235,11 +236,117 @@ class BtPairPeerTest < Minitest::Test
     assert Erx::ProcessGroup.gone?(pid)
   end
 
+  # The refusal rows from the nodisplay row's outcome on: the no-window peer and the three
+  # refused windows, the kept key's reconnection, then the repeat row's window in the
+  # pairing wait and its bond. A window opened during the wait says `wait N` first, which
+  # a `waiting` step passes over.
+  def test_the_refusal_rows_refuse_three_windows_then_pair_in_the_wait
+    bonds = Peer::Cells::Bonds.new
+    bonds.keep('display', Peer::Cells::Bond.new(id: ID, address: DISPLAY.address, type: 'random', level: 'authenticated'))
+    serve_refusing do |peers|
+      typed = console(refusal_points(peers, bonds),
+                      [OUTCOME, "waiting\n", "failed #{LEGACY.address} secure_connections_required\n",
+                       "wait 2\n", "waiting\n", "failed #{DISPLAY.address} already_bonded\n",
+                       "waiting\n", "passkey 004246 #{REPEAT.address}\n", "failed #{REPEAT.address} confirm\n",
+                       "wait 8\n", "waiting\n", "passkey 123456 #{REPEAT.address}\n",
+                       "bonded #{ID.reverse} #{REPEAT.address} random authenticated\n"])
+      assert_equal ["btpair nodisplay\r", "btpair nodisplay\r", "btpair display\r", "btpair display\r"], typed
+    end
+    assert_equal 'authenticated', bonds.fetch('repeat').level
+    protocol = File.read(File.join(@directory, 'repeat.protocol'))
+    assert_includes protocol, '> passkey 004247'
+    assert_includes protocol, '< "refused REPEATED_ATTEMPTS"'
+    assert_includes File.read(File.join(@directory, 'nowindow.protocol')), '< "refused PAIRING_NOT_SUPPORTED"'
+    assert_includes File.read(File.join(@directory, 'display-kept.protocol')), '< "encrypted authenticated"'
+  end
+
+  # A window opened at once after a failure with no pairing wait (`waiting` where `wait N`
+  # was due), a failure with another reason and a peer that pairs where its refusal was due
+  # each fail their row.
+  def test_a_refusal_row_fails_without_its_wait_reason_or_refusal
+    head = [OUTCOME, "waiting\n", "failed #{LEGACY.address} secure_connections_required\n",
+            "waiting\n", "failed #{DISPLAY.address} already_bonded\n",
+            "waiting\n", "passkey 004246 #{REPEAT.address}\n", "failed #{REPEAT.address} confirm\n"]
+    { [*head, "waiting\n"] => [/not in the pairing wait/, {}],
+      [*head, "wait 2\n"] => [/not the third failure's wait/, {}],
+      [OUTCOME, "waiting\n", "failed #{LEGACY.address} key_size\n"] => [/key_size, not secure_connections_required/, {}],
+      [OUTCOME] => [/said paired unauthenticated where refused was due/, { 'nowindow' => %w[paired] }] }
+      .each do |lines, (message, answers)|
+        bonds = Peer::Cells::Bonds.new
+        bonds.keep('display', Peer::Cells::Bond.new(id: ID, address: DISPLAY.address, type: 'random', level: 'authenticated'))
+        serve_refusing(answers) do |peers|
+          error = assert_raises(Erx::Error) { console(refusal_points(peers, bonds), lines) }
+          assert_match message, error.message
+        end
+      end
+  end
+
   private
 
   def rows = [Peer::Cells::Row.new(name: 'display', mode: :keyboard, identity: DISPLAY, window: 'display', level: 'authenticated'),
               Peer::Cells::Row.new(name: 'nodisplay', mode: :none, identity: NODISPLAY, window: 'nodisplay',
                                    level: 'unauthenticated')]
+
+  OUTCOME = "bonded #{ID} #{NODISPLAY.address} random unauthenticated\n".freeze
+  LEGACY = Peer::Identity.new(address: 'F0:F1:F2:F3:F4:04', address_type: 'random', keystore: '/cell/k4.json')
+  REPEAT = Peer::Identity.new(address: 'F0:F1:F2:F3:F4:05', address_type: 'random', keystore: '/cell/k5.json')
+  NOWINDOW = Peer::Identity.new(address: 'F0:F1:F2:F3:F4:03', address_type: 'random', keystore: '/cell/k3.json')
+  COPIED = Peer::Identity.new(address: DISPLAY.address, address_type: 'random', keystore: '/cell/k6.json')
+
+  def refusal_points(peers, bonds)
+    refusal = lambda do |name, identity, mode, window, reason, answer|
+      Peer::Cells::Refusal.new(row: Peer::Cells::Row.new(name: name, mode: mode, identity: identity, window: window,
+                                                          level: 'authenticated'),
+                               flags: [], reason: reason, answer: answer)
+    end
+    outcome = { name: 'nodisplay-bonded', pattern: /\Abonded /n, seconds: 60, verify: ->(_line) {}, verify_seconds: 1 }
+    Peer::Cells.refusals([outcome], peers: peers, bonded: rows.first, bonds: bonds,
+                                    nowindow: refusal.call('nowindow', NOWINDOW, :none, nil, nil, 'PAIRING_NOT_SUPPORTED'),
+                                    legacy: refusal.call('legacy', LEGACY, :none, 'nodisplay', 'secure_connections_required',
+                                                         'AUTHENTICATION_REQUIREMENTS'),
+                                    copied: refusal.call('copied', COPIED, :none, 'nodisplay', 'already_bonded',
+                                                         'UNSPECIFIED_REASON'),
+                                    repeat: refusal.call('repeat', REPEAT, :keyboard, 'display', 'confirm',
+                                                         'CONFIRM_VALUE_FAILED'))
+  end
+
+  # The refusal rows' stand-in: after `ready` it answers each `pair` with the next of its
+  # answers, a Pairing Failed reason's name or `paired`, reading the passkey line first
+  # when a keyboard's pairing reaches it; a reconnection says `encrypted` at once.
+  REFUSING_STAND_IN = <<~'RUBY'
+    control = IO.new(3, 'r')
+    events = IO.new(4, 'w')
+    events.sync = true
+    mode, *answers = ARGV
+    level = mode == 'none' ? 'unauthenticated' : 'authenticated'
+    events.write("ready\n")
+    events.write("encrypted #{level}\n") if mode == 'reconnect'
+    while (line = control.gets)
+      case line
+      when "pair\n"
+        answer = answers.shift
+        control.gets if mode == 'keyboard' && %w[paired CONFIRM_VALUE_FAILED].include?(answer)
+        events.write(answer == 'paired' ? "paired #{level}\n" : "refused #{answer}\n")
+      when "read\n" then events.write("read #{level}\n")
+      when "end\n"
+        events.write("passed\n")
+        exit 0
+      end
+    end
+  RUBY
+  ANSWERS = { 'nowindow' => %w[PAIRING_NOT_SUPPORTED], 'legacy' => %w[AUTHENTICATION_REQUIREMENTS],
+              'copied' => %w[UNSPECIFIED_REASON], 'repeat' => %w[CONFIRM_VALUE_FAILED REPEATED_ATTEMPTS paired] }.freeze
+
+  def serve_refusing(answers = {}, &block)
+    script = File.join(@directory, 'refusing.rb')
+    File.write(script, REFUSING_STAND_IN)
+    spawner = lambda do |name, mode:, identity:, subscribe:, flags:|
+      _ = [identity, subscribe, flags]
+      Peer::Session.spawn([RbConfig.ruby, script, mode.to_s, *ANSWERS.merge(answers).fetch(name, [])],
+                          directory: @directory, stem: name)
+    end
+    Peer::Peers.serve(spawner, &block)
+  end
 
   def deadline(seconds) = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
 
@@ -253,8 +360,8 @@ class BtPairPeerTest < Minitest::Test
   end
 
   def serve(behaviour, &block)
-    spawner = lambda do |name, mode:, identity:, subscribe:|
-      _ = [identity, subscribe]
+    spawner = lambda do |name, mode:, identity:, subscribe:, flags:|
+      _ = [identity, subscribe, flags]
       Peer::Session.spawn([RbConfig.ruby, @script, mode.to_s, behaviour], directory: @directory, stem: name)
     end
     Peer::Peers.serve(spawner, &block)
