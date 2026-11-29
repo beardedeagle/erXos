@@ -1,7 +1,8 @@
 // Modified by erXos: a CPU's start ends in its admission to the stop of the
 // machine (docs/design-debugger.md, "Stopping every CPU"); and a test kernel's
 // seeded panic on CPU 2 (ERX_TEST_MACHINE_STOP, tools/lib/erx/native_machine_stop.rb),
-// with CPU 3 holding the printf lock under ERX_TEST_MACHINE_STOP_LOCK_HELD,
+// with CPU 3 holding the printf lock and CPU 1 waiting for it under
+// ERX_TEST_MACHINE_STOP_LOCK_HELD,
 // which no other kernel builds.
 INTERFACE [mp]:
 
@@ -134,6 +135,16 @@ App_cpu_thread::bootstrap(Mword resume)
   if (!resume && ccpu == Cpu_number(3))
     {
       while (Timer::system_clock() < 2900000)
+        Proc::pause();
+      (void)__libc_backend_printf_lock();
+      for (;;)
+        Proc::pause();
+    }
+  // And CPU 1 then waits for that lock, with interrupts masked, so it
+  // answers the stop only from the lock's wait.
+  if (!resume && ccpu == Cpu_number(1))
+    {
+      while (Timer::system_clock() < 2950000)
         Proc::pause();
       (void)__libc_backend_printf_lock();
       for (;;)

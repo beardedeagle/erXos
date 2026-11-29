@@ -1,5 +1,6 @@
 // Modified by erXos: the stop's bounded take of the printf lock
-// (docs/design-debugger.md, "The console's lock on Fiasco").
+// (docs/design-debugger.md, "The console's lock on Fiasco"), and the check of
+// the stop word in its wait ("Stopping every CPU").
 #include <libc_backend.h>
 
 #include <atomic.h>
@@ -7,6 +8,7 @@
 #include "mem.h"
 #include "processor.h"
 #include "global_data.h"
+#include "erx_machine_stop.h"
 
 static DEFINE_GLOBAL_CONSTINIT
 Global_data<Mword> __libc_backend_printf_spinlock(~0UL);
@@ -34,7 +36,10 @@ extern "C" unsigned int __libc_backend_printf_lock()
       Proc::pause();
       auto x = access_once(&__libc_backend_printf_spinlock);
       if (x != ~0UL)
-        continue;
+        {
+          erx_machine_stop_lock_wait(&__libc_backend_printf_spinlock);
+          continue;
+        }
 
       if (cas(&__libc_backend_printf_spinlock, ~0UL, pid))
         return r;

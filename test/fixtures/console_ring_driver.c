@@ -28,6 +28,7 @@
 #define DRIVER_SAVED_MAX	8
 
 static void command_drain(bool);
+static void command_stale(char *);
 static void command_reply(char *);
 static void command_state(void);
 static void command_take(void);
@@ -202,6 +203,28 @@ command_drain(bool pieces)
 	printf("\n");
 }
 
+/*
+ * stale FIELD DELTA: a writer the stop never stopped stores a position it
+ * read before the close, open, tail or head moved by DELTA, modulo 2^32.
+ */
+static void
+command_stale(char *cursor)
+{
+	const char *name;
+	uint32_t delta;
+
+	name = field(&cursor);
+	delta = (uint32_t)strtol(field(&cursor), NULL, 10);
+	if (strcmp(name, "open") == 0)
+		driver_ring.open += delta;
+	else if (strcmp(name, "tail") == 0)
+		driver_ring.tail += delta;
+	else if (strcmp(name, "head") == 0)
+		driver_ring.head += delta;
+	else
+		fail("stale names open, tail or head");
+}
+
 static void
 command_state(void)
 {
@@ -285,6 +308,8 @@ main(int argc, char **argv)
 			printf("close %d\n", erx_console_ring_close(&driver_ring));
 		else if (strcmp(name, "drain") == 0)
 			command_drain(*cursor == '1');
+		else if (strcmp(name, "stale") == 0)
+			command_stale(cursor);
 		else if (strcmp(name, "state") == 0)
 			command_state();
 		else if (strcmp(name, "reply") == 0)

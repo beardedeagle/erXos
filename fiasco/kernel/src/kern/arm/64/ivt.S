@@ -339,6 +339,14 @@ erx_machine_stop_live:
 	stp	x9, x10, [x0]
 	ret
 
+// erx_machine_stop_wake(): the event that ends a wait for one on every CPU,
+// after the stop's requests, so each CPU asleep in a spinlock's wait makes
+// its next pass.
+.global erx_machine_stop_wake
+erx_machine_stop_wake:
+	sev
+	ret
+
 .global kern_kdebug_ipi_entry
 kern_kdebug_ipi_entry:
 	brk #3

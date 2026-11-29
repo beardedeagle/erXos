@@ -20,7 +20,8 @@ module Erx
   # the console's printf lock just before the panic and spins with interrupts masked
   # without letting go: it never answers, the leader's bounded take of the lock fails,
   # and the report must still be printed, its first line naming CPU 3 and the lock
-  # not taken. A CPU that waits for the lock meanwhile does not answer either. The
+  # not taken. CPU 1 waits for that lock with interrupts masked, so only the check
+  # of the stop word in the lock's wait can answer for it: it must be `waiting`. The
   # machine then ends by a reset. A kernel without the stop prints its panic and
   # records no CPU entries, or none at all; one whose stop waits for the lock prints
   # nothing.
@@ -32,7 +33,7 @@ module Erx
     REASON = 'machine stop seed on CPU 2'
 
     # One test kernel: its defines, the state each CPU must have, by number, or nil
-    # where either `stopped` or `unanswered` is right, and the census line the
+    # where `stopped`, `waiting` or `unanswered` is right, and the census line the
     # report must begin with, if any.
     Variant = Data.define(:name, :defines, :states, :census_line)
 
@@ -41,7 +42,7 @@ module Erx
                   states: %w[stopped stopped leader stopped].freeze, census_line: nil),
       Variant.new(name: 'lock-held',
                   defines: ['-DERX_TEST_MACHINE_STOP', '-DERX_TEST_MACHINE_STOP_LOCK_HELD'].freeze,
-                  states: [nil, nil, 'leader', 'unanswered'].freeze,
+                  states: [nil, 'waiting', 'leader', 'unanswered'].freeze,
                   census_line: /^erx: kernel stop: census incomplete: unanswered( \d)* 3\b[^\n]*; console lock not taken\r?$/n)
     ].freeze
 
@@ -72,7 +73,7 @@ module Erx
 
       states.each_with_index.filter_map do |state, cpu|
         wanted = variant.states.fetch(cpu)
-        allowed = wanted ? [wanted] : %w[stopped unanswered]
+        allowed = wanted ? [wanted] : %w[stopped waiting unanswered]
         "cpu #{cpu} #{state}" unless allowed.include?(state)
       end
     end

@@ -4490,7 +4490,7 @@ no test can drive the change:
   (`Thread::handle_debug_remote_requests_irq`, `arm/thread-arm.cpp`); the check of the stop word in the spinlock's wait
   (`arm/64/spin_lock-arm-64.cpp`); the admission at the end of a secondary CPU's start (`App_cpu_thread::bootstrap`,
   `app_cpu_thread.cpp`), where a CPU that comes up into a stopped machine parks; the bounded take of the printf lock
-  (`libc_backend_lock.cc`); the classification of the kernel information page's descriptors for the hold's
+  and the check of the stop word in its wait (`libc_backend_lock.cc`); the classification of the kernel information page's descriptors for the hold's
   readable-RAM map, a function of the cores; the one line of `src/Modules.generic` that keeps the UART library's
   receive members for a kernel built with the hold; the pointer to the interrupted frame kept per CPU at the interrupt entry; and the
   third value of the platform control's shutdown, a reset after a record (`platform_control_object.cpp`). Its tests are

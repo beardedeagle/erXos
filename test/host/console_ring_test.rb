@@ -137,6 +137,20 @@ class ConsoleRingTest < Minitest::Test
     assert_equal ['take 0 -', "state closed 0 0 0 1 #{hex("kept\r\n")}", "drain #{hex(rendered)}"], out.last(3)
   end
 
+  # The stop closes the ring without its lock when a CPU that never answered
+  # holds it, and that CPU may be inside a write or a take: its store of a
+  # position it read before the close lands after it. The drain writes what
+  # the ring held at the close, each byte once, and ends, whatever the ring's
+  # own positions read meanwhile (docs/design-debugger.md, "On Fiasco").
+  def test_the_drain_ends_on_what_the_close_held_whatever_a_racing_writer_stores
+    rendered = "fiasco: kept\r\nfiasco: more\r\n"
+    RACES.each do |race|
+      out = run_driver(['verbose 1', 'reset 4294967290', 'take', "write #{hex("kept\r\nmore\r\n")}", 'close',
+                        *race, 'drain', 'drain'])
+      assert_equal ["drain #{hex(rendered)}", 'drain -'], out.last(2), race.inspect
+    end
+  end
+
   def test_the_close_renders_escape_and_nul_escaped_and_skips_empty_lines
     out = run_driver(['verbose 1', 'reset', 'take', "write #{hex("\e[31mred\0\r\n\r\n\n")}", 'close', 'drain', 'drain'])
     assert_equal ["drain #{hex("fiasco: \\x1B[31mred\\x00\r\n")}", 'drain -'], out.last(2)
@@ -202,9 +216,9 @@ class ConsoleRingTest < Minitest::Test
       'the open line is not taken back' => ["\tring->head = ring->open;\n", "\n"],
       'the drop does not end at the newline' => ["\t\t\tring->dropping = false;\n", "\t\t\t;\n"],
       'a take keeps the rest of the uart line' => ["\t\tif (ring->uart_line_open)\n\t\t\tconsole_ring_lose(ring);\n", "\n"],
-      'a close leaves the open line out' => ["too. */\n\tring->open = ring->head;\n", "too. */\n"],
-      'a close counts the open line' => ["too. */\n\tring->open = ring->head;\n",
-                                         "too. */\n\tring->head = ring->open;\n\t++ring->lost;\n"],
+      'a close leaves the open line out' => ["too. */\n\tring->open = head;\n", "too. */\n"],
+      'a close counts the open line' => ["too. */\n\tring->open = head;\n",
+                                         "too. */\n\thead = ring->head = ring->open;\n\t++ring->lost;\n"],
       'a line may be one byte longer' => ['segment > ERX_CONSOLE_RING_LINE_MAX - ', 'segment > 1 + ERX_CONSOLE_RING_LINE_MAX - '],
       'the ring may overfill by one' => ['segment > ERX_CONSOLE_RING_BYTES - ', 'segment > 1 + ERX_CONSOLE_RING_BYTES - '],
       # A leftover drop under closed changes no output; the state line shows it.
@@ -219,7 +233,10 @@ class ConsoleRingTest < Minitest::Test
       'the drain labels a resumed line again' => ["\t\t\tring->drain_in_line = true;\n", "\t\t\t;\n"],
       'the drain keeps the carriage return' => ["== '\\r')\n\t\tend--;\n", "== '\\r')\n\t\t;\n"],
       'the drain writes no loss line' => ["\tif (ring->lost > 0) {\n", "\tif (false) {\n"],
-      'the close writes empty lines' => ["\t\t\t\tring->tail = end;\t/* an empty line */\n\t\t\t\tcontinue;\n", "\n"]
+      'the close writes empty lines' => ["\t\t\t\tat = end;\t/* an empty line */\n\t\t\t\tcontinue;\n", "\n"],
+      'the drain ends at the ring open' => ['while (at != ring->drain_end || ', 'while (at != ring->open || '],
+      'the drain starts at the ring tail' => ["\tat = ring->drain_at;\n", "\tat = ring->tail;\n"],
+      'the drain ends a line cut short' => ["\t\tif (at != body_end)\n\t\t\tbreak;\n", "\n"]
     }
     mutants.each_with_index do |(name, (original, replacement)), index|
       assert_equal 1, source.scan(original).size, "mutant #{name} must edit one place"
@@ -251,10 +268,18 @@ class ConsoleRingTest < Minitest::Test
     output.lines(chomp: true)
   end
 
+  # A mutant whose drain never ends is killed at the deadline, and its run fails.
+  DRIVER_DEADLINE_S = 60
+
   def capture_driver(commands, driver:)
     script = File.join(@directory, 'commands')
     File.write(script, commands.map { |command| "#{command}\n" }.join)
-    Open3.capture2e(driver, script, stdin_data: '')
+    Open3.popen2e(driver, script) do |stdin, out, waiter|
+      stdin.close
+      reader = Thread.new { out.read }
+      Process.kill('KILL', waiter.pid) unless waiter.join(DRIVER_DEADLINE_S)
+      [reader.value, waiter.value]
+    end
   end
 
   # reply COUNT HEX: the lost count 7, the length, then the bytes.
@@ -326,7 +351,19 @@ class ConsoleRingTest < Minitest::Test
     [@expected_walk, @expected_random].all? do |commands, expected|
       output, status = capture_driver(commands, driver: driver)
       status.success? && output.lines(chomp: true) == expected
-    end && reader_cases_pass?(driver)
+    end && reader_cases_pass?(driver) && race_cases_pass?(driver)
+  end
+
+  # A writer's stale open behind the drain's tail, a take's tail moved on,
+  # and a write's head and open moved past what the close held.
+  RACES = [['stale open -7'], ['stale tail 6'], ['stale head 9', 'stale open 9']].freeze
+
+  def race_cases_pass?(driver)
+    RACES.all? do |race|
+      output, status = capture_driver(['verbose 1', 'reset 4294967290', 'take', "write #{hex("kept\r\n")}",
+                                       'close', *race, 'drain'], driver: driver)
+      status.success? && output.lines(chomp: true).last == "drain #{hex("fiasco: kept\r\n")}"
+    end
   end
 
   # The reader's cases the walk does not reach, as the driver answers them.

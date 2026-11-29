@@ -101,10 +101,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      `assert_fail`, `kdb_ke` and the kernel traps, the park in the debug inter-processor interrupt's handler, the admission, the
      census, the bounded take of the printf lock, the panic stacks shaped as Fiasco's `Context` and the
      report are in the tree, checked by the `native_machine_stop` cell's `stopped` and `lock-held` runs and
-     the `native_kernel_trap` seed): the check in the spinlock's wait, a
-     drain of the ring at the stop bounded by construction (an unanswered writer racing the unlocked
-     close can move `open` behind the drain's tail, so the drain runs until the index wraps), the
-     platform control object's shutdown that names the root's cause; the report's message through the console's one escaping function (`erx_log_escape`, whose `include/erx/log.h` the kernel's glue does not see); one routine for the depth that each stop path now counts on its own; cells for a
+     the `native_kernel_trap` seed; the check of the stop word in the printf lock's wait, by `waiting` in
+     the cell's `lock-held` run; and the drain's positions fixed at the close, by the console ring's race
+     cases): the seed of the spinlock's wait, which carries the check but no run drives, with the
+     slot's lock address checked against the symbol table (design-debugger.md's verification row); a
+     bound on the leader's own lock waits after its claim, since a waiter now parks holding its locks
+     and a lock the leader then needs is never released (`Ipi::send`, the reset, and
+     `Trap_state::dump`'s `Erx_console_ring::close()` on a nested trap, unverified which take one); the
+     platform control object's shutdown that names the root's cause; the report's message through the console's one escaping function (`erx_log_escape`, whose `include/erx/log.h` the kernel's glue does not see); one routine for the depth that the claim and the stop request still count on their own (the
+     admission and a lock's wait share `erx_stop_park_here`); cells for a
      nested stop and the brief form's report, a kernel trap's among them; the census's clock read in program
      order as the binding asks (an ISB around `CNTVCT_EL0`, which the glue cannot write while only listed
      functions hold inline assembly); a trap's fault address for a kept class whose `ESR_EL1.FnV` is set, which

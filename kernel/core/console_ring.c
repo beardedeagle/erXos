@@ -234,10 +234,19 @@ erx_console_ring_take(erx_console_ring_t *ring,
 bool
 erx_console_ring_close(erx_console_ring_t *ring)
 {
+	uint32_t head, tail;
+
 	if (ring->route == ERX_CONSOLE_ROUTE_CLOSED)
 		return (false);
+	/* One load of each, so a racer's store cannot widen the bound below. */
+	head = __atomic_load_n(&ring->head, __ATOMIC_RELAXED);
+	tail = __atomic_load_n(&ring->tail, __ATOMIC_RELAXED);
 	/* A line open in the ring stays as its last line, which the drain writes too. */
-	ring->open = ring->head;
+	ring->open = head;
+	/* What the drain writes, at most the ring's bytes, fixed here. */
+	ring->drain_end = head;
+	ring->drain_at = head - tail <= ERX_CONSOLE_RING_BYTES ?
+	    tail : head - ERX_CONSOLE_RING_BYTES;
 	/* A drop an earlier loss armed ends: the report reaches the UART whole. */
 	ring->dropping = false;
 	ring->route = ERX_CONSOLE_ROUTE_CLOSED;
@@ -257,9 +266,12 @@ console_piece_add(erx_console_drain_t *piece, size_t *used, const void *bytes,
 }
 
 /*
- * The drain walks the ring's whole lines from the tail, which moves past
- * each byte once its token is in the piece, so a piece cut short resumes
- * where it stopped. drain_in_line says the line's label is out already.
+ * The drain walks the lines the close fixed, drain_at..drain_end, and
+ * drain_at moves past each byte once its token is in the piece, so a piece
+ * cut short resumes where it stopped and the drain ends after at most the
+ * ring's bytes, whatever a racing writer stores. The tail follows drain_at only so
+ * that the ring's state reads empty once the drain is done. drain_in_line
+ * says the line's label is out already.
  * An empty piece always holds the loss line, a label and a token, so only
  * the end of the ring ends a drain.
  */
@@ -268,7 +280,7 @@ erx_console_ring_drain(erx_console_ring_t *ring, erx_console_drain_t *piece)
 {
 	erx_console_loss_text_t loss;
 	erx_log_escape_result_t escaped;
-	uint32_t body_end, end;
+	uint32_t at, body_end, end;
 	size_t used;
 	uint8_t byte;
 
@@ -285,13 +297,14 @@ erx_console_ring_drain(erx_console_ring_t *ring, erx_console_drain_t *piece)
 		ring->lost = 0;
 	}
 
-	/* The last line can end at open with its label out and its end still to write. */
-	while (ring->tail != ring->open || ring->drain_in_line) {
-		end = console_ring_line_end(ring, ring->tail, ring->open);
-		body_end = console_ring_body_end(ring, ring->tail, end);
+	/* The last line can end at drain_end with its label out and its end still to write. */
+	at = ring->drain_at;
+	while (at != ring->drain_end || ring->drain_in_line) {
+		end = console_ring_line_end(ring, at, ring->drain_end);
+		body_end = console_ring_body_end(ring, at, end);
 		if (!ring->drain_in_line) {
-			if (body_end == ring->tail) {
-				ring->tail = end;	/* an empty line */
+			if (body_end == at) {
+				at = end;	/* an empty line */
 				continue;
 			}
 			if (!console_piece_add(piece, &used,
@@ -299,20 +312,24 @@ erx_console_ring_drain(erx_console_ring_t *ring, erx_console_drain_t *piece)
 				break;
 			ring->drain_in_line = true;
 		}
-		for (; ring->tail != body_end; ring->tail++) {
-			byte = console_ring_byte(ring, ring->tail);
+		for (; at != body_end; at++) {
+			byte = console_ring_byte(ring, at);
 			escaped = erx_log_escape(&byte, 1, piece->bytes + used,
 			    sizeof(piece->bytes) - used);
 			if (escaped.consumed == 0)
-				return (used);
+				break;
 			used += escaped.written;
 		}
+		/* A byte that did not fit waits for the next piece. */
+		if (at != body_end)
+			break;
 		if (!console_piece_add(piece, &used, CONSOLE_LINE_END,
 		    CONSOLE_LITERAL_BYTES(CONSOLE_LINE_END)))
 			break;
-		ring->tail = end;
+		at = end;
 		ring->drain_in_line = false;
 	}
+	ring->drain_at = ring->tail = at;
 	return (used);
 }
 

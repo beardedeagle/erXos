@@ -46,6 +46,11 @@ public:
   [[noreturn]] static void trap(Trap_state const *ts, char const *what);
 };
 
+// A pass of a spinlock's wait, lock the lock's address: returns at once
+// unless another CPU leads a stop, and then publishes this CPU as `waiting`
+// and parks (kern/arm/64/spin_lock-arm-64.cpp, kern/libc_backend_lock.cc).
+extern "C" void erx_machine_stop_lock_wait(void const *lock);
+
 IMPLEMENTATION:
 
 #include <cstdio>
@@ -93,6 +98,8 @@ struct Erx_stop_live
   Mword user_sp;
 };
 extern "C" void erx_machine_stop_live(Erx_stop_live *live);
+// The architecture's wake of every CPU asleep in a spinlock's wait (ivt.S).
+extern "C" void erx_machine_stop_wake();
 static_assert(offsetof(Erx_stop_live, space_root) == 0 && offsetof(Erx_stop_live, user_sp) == 8
               && sizeof(Erx_stop_live) == 16, "erx_machine_stop_live stores the two words with one stp");
 
@@ -124,10 +131,13 @@ struct alignas(Panic_stack_bytes) Panic_stack { unsigned char bytes[Panic_stack_
 // What a stop's entry hands the leader on its panic stack: the registers the
 // stop records, which are the call site's for a panic and the trap's frame
 // for a trap, whose call site's registers go to site, and the record's fault
-// field, zero but for a trap.
+// field, zero but for a trap. A CPU that parks with its own registers keeps
+// the state it publishes and the slot's aux here.
 struct Entry
 {
   unsigned cpu;
+  erx_stop_cpu_state_t state;
+  uint64_t aux;
   char const *format;
   va_list *args;
   erx_fault_t fault;
@@ -203,6 +213,32 @@ erx_stop_park()
     }
 }
 
+static void erx_stop_publish(unsigned cpu, erx_stop_cpu_state_t state,
+                             erx_stop_regs_t const &regs, uint64_t aux);
+
+// The one park of a CPU that publishes the registers of its own call site,
+// at its admission or in a lock's wait: its depth first, then the move to
+// its panic stack, which saves those registers, and there the publication
+// and the park.
+[[noreturn]] static void
+erx_stop_park_here(unsigned cpu, erx_stop_cpu_state_t state, uint64_t aux)
+{
+  Proc::cli();
+  static Entry entries[Config::Max_num_cpus];
+  Entry *const entry = &entries[cpu];
+  (void)erx_stop_deeper(cpu);
+  entry->cpu = cpu;
+  entry->state = state;
+  entry->aux = aux;
+  erx_machine_stop_switch(&entry->regs, erx_panic_stacks[cpu].bytes + Panic_stack_bytes,
+                          [](void *arg)
+                            {
+                              Entry *const e = static_cast<Entry *>(arg);
+                              erx_stop_publish(e->cpu, e->state, e->regs, e->aux);
+                              erx_stop_park();
+                            }, entry);
+}
+
 static void
 erx_stop_publish(unsigned cpu, erx_stop_cpu_state_t state,
                  erx_stop_regs_t const &regs, uint64_t aux)
@@ -250,7 +286,8 @@ erx_stop_published(uint64_t asked)
 // The stop request to each CPU of cpus but the leader. The claim's store
 // must be visible before each request: on GICv3 the request is a write of a
 // system register, which a memory barrier does not order, so a dsb completes
-// the store first.
+// the store first. The wake after them ends the sleep of every CPU in a
+// spinlock's wait, whose next pass finds the stop word.
 static void
 erx_stop_ask(unsigned leader, uint64_t cpus)
 {
@@ -258,6 +295,7 @@ erx_stop_ask(unsigned leader, uint64_t cpus)
   for (unsigned other = 0; other < Config::Max_num_cpus; ++other)
     if (other != leader && (cpus >> other) & 1)
       Ipi::send(Ipi::Debug, Cpu_number(leader), Cpu_number(other));
+  erx_machine_stop_wake();
 }
 
 // The leader's steps from its claim to the end of the census.
@@ -715,21 +753,7 @@ Erx_machine_stop::admit()
           Proc::sti_restore(irqs);
           return;
         default:
-          {
-            static Entry entries[Config::Max_num_cpus];
-            Entry *const entry = &entries[cpu];
-            entry->cpu = cpu;
-            (void)erx_stop_deeper(cpu);
-            erx_machine_stop_switch(&entry->regs,
-                                    erx_panic_stacks[cpu].bytes + Panic_stack_bytes,
-                                    [](void *arg)
-                                      {
-                                        Entry *const e = static_cast<Entry *>(arg);
-                                        erx_stop_publish(e->cpu, ERX_STOP_CPU_STATE_STARTING,
-                                                         e->regs, 0);
-                                        erx_stop_park();
-                                      }, entry);
-          }
+          erx_stop_park_here(cpu, admission.state, 0);
         }
       admission = erx_machine_stop_admission_next(admission, word);
     }
@@ -768,6 +792,22 @@ Erx_machine_stop::request()
   regs.regs.state = frame->pstate;
   erx_stop_publish(cpu, state, regs, 0);
   erx_stop_park();
+}
+
+// The stop word's one load is the whole cost of a pass on a healthy machine.
+// The leader's own waits run on: its check decides nothing for it.
+extern "C" void
+erx_machine_stop_lock_wait(void const *lock)
+{
+  uint32_t const word = __atomic_load_n(&erx_debug_anchor.stop, __ATOMIC_ACQUIRE);
+  if (word == 0)
+    return;
+  unsigned const cpu = erx_stop_cpu();
+  if (cpu >= Config::Max_num_cpus)
+    return;
+  erx_stop_cpu_state_t const state = erx_machine_stop_check(ERX_STOP_AT_LOCK_WAIT, word, cpu);
+  if (state)
+    erx_stop_park_here(cpu, state, reinterpret_cast<uintptr_t>(lock));
 }
 
 // Called by the interrupt entry (kern/arm/64/ivt.S) before it dispatches,

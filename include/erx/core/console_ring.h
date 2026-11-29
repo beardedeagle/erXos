@@ -69,12 +69,18 @@ typedef enum erx_console_route {
  * only grow, modulo 2^32; a position's offset in bytes is its low bits.
  * tail..open holds whole lines, each ending in a newline, and open..head the
  * line still open; the close moves open to head, so after it the last line
- * of tail..open may have no newline.
+ * of tail..open may have no newline. The close also fixes what the drain
+ * writes, drain_at..drain_end, positions only the close and the drain
+ * store: a writer the stop never stopped may store any of tail, open and
+ * head after the close, and the drain still writes at most the ring's
+ * bytes and ends.
  */
 typedef struct erx_console_ring {
 	uint32_t		tail;		/* the oldest byte held */
 	uint32_t		open;		/* where the open line starts */
 	uint32_t		head;		/* where the next byte goes */
+	uint32_t		drain_at;	/* the drain's next byte */
+	uint32_t		drain_end;	/* the close's head */
 	uint64_t		lost;		/* lines lost, not yet reported */
 	erx_console_route_t	route;
 	bool			dropping;	/* dropping through the next newline */

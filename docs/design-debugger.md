@@ -1778,7 +1778,9 @@ compare-and-swap without bound, and a second take by the owner nests
 (`kern/libc_backend_lock.cc`). Every print of the kernel's takes it
 (`lib/libc/glue/`, `lib/libc/src/stdio/vfprintf.c`). The word is private
 to its file, so the fork adds the bounded take there: the same
-compare-and-swap, a fixed number of times.
+compare-and-swap, a fixed number of times. Its loop is a lock's wait like a
+spinlock's, so each pass that finds the word held checks the stop word
+too, and a waiter parks as `waiting` with the word's address.
 
 **The hold's reader on Fiasco.** With `CONFIG_INPUT` off, as it is in
 every build, `src/Modules.generic` defines `UART_WITHOUT_INPUT` for the

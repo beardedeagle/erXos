@@ -1,6 +1,10 @@
 // Modified by erXos: the unlock signals an event, so a waiter in WFE wakes on an
-// emulator that does not wake it for the store (docs/design-fiasco.md, "Patches").
+// emulator that does not wake it for the store (docs/design-fiasco.md, "Patches");
+// and each pass of the wait checks the machine's stop word, so a waiter parks
+// at a stop (docs/design-debugger.md, "Stopping every CPU").
 INTERFACE [arm && mp]:
+
+#include "erx_machine_stop.h"
 
 EXTENSION class Spin_lock
 {
@@ -13,35 +17,47 @@ IMPLEMENTATION [arm && mp]:
 
 #include "processor.h"
 
-IMPLEMENT template<typename Lock_t> inline NEEDS["processor.h"]
+/*
+ * One pass of the wait is one try: the wait for an event, the load and, if
+ * the lock is free, the store; status is zero once the lock is taken. A
+ * pass that does not take it checks the stop word before the next.
+ */
+IMPLEMENT template<typename Lock_t> inline NEEDS["processor.h", "erx_machine_stop.h"]
 void
 Spin_lock<Lock_t>::lock_arch()
 {
   Lock_t reg;
   Unsigned32 status;
 
+  __asm__ __volatile__ ("sevl\n prfm pstl1keep, %[lock]" : : [lock] "Q" (_lock));
+
 #define LOCK_ARCH(z,u) \
   __asm__ __volatile__ ( \
-      "   sevl                                       \n" \
-      "   prfm pstl1keep, %[lock]                    \n" \
-      "1: wfe                                        \n" \
+      "   wfe                                        \n" \
+      "   mov   %w[status], #1                       \n" \
       "   ldaxr" #z "  %" #u "[r], %[lock]           \n" \
       "   tst     %x[r], #2                          \n" /* Arch_lock == #2 */ \
-      "   bne 1b                                     \n" \
+      "   bne 1f                                     \n" \
       "   orr   %x[r], %x[r], #2                     \n" \
       "   stxr" #z " %w[status], %" #u "[r], %[lock] \n" \
-      "   cbnz  %w[status], 1b                       \n" \
+      "1:                                            \n" \
       : [r] "=&r" (reg),                                 \
         [status] "=&r"(status),                          \
         [lock] "+Q" (_lock)                              \
       : : "cc", "memory" )
 
-  switch (sizeof(Lock_t))
+  for (;;)
     {
-    case 1: LOCK_ARCH(b,w); break;
-    case 2: LOCK_ARCH(h,w); break;
-    case 4: LOCK_ARCH(,w); break;
-    case 8: LOCK_ARCH(,x); break;
+      switch (sizeof(Lock_t))
+        {
+        case 1: LOCK_ARCH(b,w); break;
+        case 2: LOCK_ARCH(h,w); break;
+        case 4: LOCK_ARCH(,w); break;
+        case 8: LOCK_ARCH(,x); break;
+        }
+      if (status == 0)
+        break;
+      erx_machine_stop_lock_wait(&_lock);
     }
 
 #undef LOCK_ARCH
