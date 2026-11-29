@@ -30,7 +30,7 @@ request's states of progress (erx_f2fs_model:committed/2). The first
 disagreement is the run's failure, with the trace's index of the event.
 """.
 
--export([run/2, check/1, agree/2, advance/2]).
+-export([run/2, check/1, check/2, agree/2, advance/2]).
 -export_type([trace/0, event/0, failure/0, cell/0]).
 
 -doc """
@@ -134,10 +134,18 @@ durable_point(_Op) -> false.
 
 -doc "Trace judged against the model: ok, or its first disagreement.".
 -spec check(trace()) -> ok | {failed, failure()}.
-check(#{started := Started, events := Events, final := Final}) ->
-    try lists:foldl(fun judged/2, {erx_f2fs_model:new(), Started}, Events) of
+check(Trace) -> check(Trace, fun(Listing) -> Listing end).
+
+-doc """
+Trace judged against the model with every listing, the model's and the
+backend's, seen through View, which leaves out what a backend does not
+keep (erx_f2fs_backend_littlefs:view/1).
+""".
+-spec check(trace(), fun((erx_f2fs_listing:listing()) -> erx_f2fs_listing:listing())) -> ok | {failed, failure()}.
+check(#{started := Started, events := Events, final := Final}, View) ->
+    try lists:foldl(fun(Event, Acc) -> judged(Event, Acc, View) end, {erx_f2fs_model:new(), Started}, Events) of
         {Model, _Version} ->
-            case erx_f2fs_listing:diff(erx_f2fs_model:listing(erx_f2fs_model:tree(Model)), Final) of
+            case erx_f2fs_listing:diff(View(erx_f2fs_model:listing(erx_f2fs_model:tree(Model))), View(Final)) of
                 [] -> ok;
                 Diff -> {failed, {final, none, {current, Diff}}}
             end
@@ -145,14 +153,14 @@ check(#{started := Started, events := Events, final := Final}) ->
         throw:{failed, _} = Failed -> Failed
     end.
 
-judged(#{index := Index, op := Op} = Event, {Model, Version}) ->
+judged(#{index := Index, op := Op} = Event, {Model, Version}, View) ->
     {Model2, Committed} = advance(Event, {Model, Version}),
     case Event of
-        #{current := Current} -> listed(Index, Op, current, [erx_f2fs_model:tree(Model2)], Current);
+        #{current := Current} -> listed(Index, Op, current, [erx_f2fs_model:tree(Model2)], Current, View);
         #{} -> ok
     end,
     case Event of
-        #{durable := Durable} -> listed(Index, Op, durable, erx_f2fs_model:durable(Model2), Durable);
+        #{durable := Durable} -> listed(Index, Op, durable, erx_f2fs_model:durable(Model2), Durable, View);
         #{} -> ok
     end,
     {Model2, Committed}.
@@ -178,11 +186,11 @@ advance(#{index := Index, op := Op, reply := Reply, committed := Committed}, {Mo
 
 %% Listing is one of Trees', or the run fails with its difference from the
 %% first of them.
-listed(Index, Op, Which, [First | _] = Trees, Listing) ->
-    Diffs = [erx_f2fs_listing:diff(erx_f2fs_model:listing(T), Listing) || T <- Trees],
+listed(Index, Op, Which, [First | _] = Trees, Listing, View) ->
+    Diffs = [erx_f2fs_listing:diff(View(erx_f2fs_model:listing(T)), View(Listing)) || T <- Trees],
     case lists:member([], Diffs) of
         true -> ok;
-        false -> throw({failed, {Index, Op, {Which, erx_f2fs_listing:diff(erx_f2fs_model:listing(First), Listing)}}})
+        false -> throw({failed, {Index, Op, {Which, erx_f2fs_listing:diff(View(erx_f2fs_model:listing(First)), View(Listing))}}})
     end.
 
 %%% For EUnit

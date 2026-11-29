@@ -151,26 +151,10 @@ a_commit_during_a_long_write_holds_each_block_prefix_test() ->
 volume(Profile, Seed) ->
     #{seed => Seed, profile => Profile, geometry => data, backend => erx_f2fs_backend_volume}.
 
-%% Directories made, renamed over empty and non-empty ones and into
-%% themselves, removed and chmodded; files written, linked, renamed over a
-%% link, appended through a second handle, read through a handle across
-%% their unlink, truncated and symlinked. Some operations are refused on
-%% purpose, each with the error the model answers.
+%% The interpreter's fixed workloads (erx_f2fs_workload:fixed/0).
 fixed_workloads_agree_with_the_volume_test_() ->
-    D = [<<"d">>], E = [<<"e">>], F = [<<"f">>], G = [<<"g">>],
-    Workloads =
-        [{"directories", [{mkdir, D, 8#755}, {mkdir, E, 8#755}, {mkdir, E ++ [<<"x">>], 8#700},
-                          {rename, D, E}, {rmdir, E}, {rename, E, E ++ [<<"x">>, <<"y">>]},
-                          {rename, D, E ++ [<<"x">>]}, {unlink, E}, sync, {rmdir, E ++ [<<"x">>]},
-                          {chmod, E, 8#711}, remount]},
-         {"files", [{create, 1, F, 8#644}, {write, 1, 5, <<"hello">>}, {read, 1, 0, 20},
-                    {link, F, D}, {rename, F, D}, {open, 2, D, append}, {write, 2, 0, <<"!">>},
-                    {fsync, 2}, {link, D, G}, {unlink, D}, {read, 1, 0, 20},
-                    {write, 1, ?BLOCK - 2, binary:copy(<<"z">>, 9000)}, {truncate, G, 1}, {read, 2, 0, 1},
-                    {read, 1, 0, 4}, {close, 2}, {close, 1}, {symlink, <<"g">>, F}, {truncate, F, 0},
-                    {open, 3, F, read}, remount]}],
     [{Label, {timeout, 120, fun() -> erx_f2fs_interp:agree(volume(fixed, none), Ops) end}}
-     || {Label, Ops} <- Workloads].
+     || {Label, Ops} <- erx_f2fs_workload:fixed()].
 
 %% The general profile's workloads from fixed seeds.
 random_workloads_agree_with_the_volume_test_() ->

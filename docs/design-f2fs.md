@@ -2435,11 +2435,17 @@ littlefs (F2-R7, [Replacing littlefs](#replacing-littlefs)), is the
 interpreter's fixed workloads and its generated workloads at a fixed set
 of seeds, run with the replies and listings expectations on four
 backends: the reference model, erXos's F2FS over the test window,
-littlefs through `erx_lfs` over the host build of its NIF (the harness of
-`test/host/erx_littlefs_test.rb`), and Linux's F2FS in the oracle guest.
-Every difference from the model is a bug of that backend or one of
-littlefs's documented differences, links and symlinks
-([The interface](#the-interface)), which its run lists. The comparison
+littlefs through `erx_lfs` over the host build of its NIF
+(`test/host/erx_f2fs_littlefs_test.rb`), and Linux's F2FS in the oracle
+guest. littlefs's documented differences are taken out in one place, its
+backend, each with a test that littlefs answers it as documented: links
+and symlinks ([The interface](#the-interface)), modes and directories'
+link counts, which `erx_lfs` shows as fixed values, and its commit
+model, which makes a file's bytes durable and visible to other handles
+at that file's own sync, so durable listings are compared at `sync` and
+`remount` alone. Every other difference from the model is a bug fixed in
+that backend, an improvement documented with a test, or a littlefs bug
+recorded as such. The comparison
 runs before the switch deletes littlefs, and its littlefs backend goes
 with it.
 

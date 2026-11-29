@@ -10,24 +10,15 @@ require_relative '../../tools/lib/erx/erlang_apps'
 require_relative '../../tools/lib/erx/generated'
 require_relative '../../tools/lib/erx/runner'
 require_relative '../../tools/lib/erx/host_os'
+require_relative '../fixtures/littlefs_nif'
 
-# The littlefs NIF (otp/erts/emulator/nifs/erxos/erx_littlefs_nif.c) built for the host,
-# loaded into the stock OTP 29.1.2 runtime, and driven with erx_lfs over a RAM window by
+# The littlefs NIF built for the host (LittlefsNif), loaded into the stock OTP 29.1.2
+# runtime, and driven with erx_lfs over a RAM window by
 # test/fixtures/erx_littlefs_tests.erl, on one dirty I/O scheduler. Each volume starts as
-# installation writes it, from lfs-format's output (DataVolume), since a mount never formats. The runtime runs
-# uninstrumented: a loaded NIF under AddressSanitizer needs DYLD_INSERT_LIBRARIES, which
-# the development host's sandbox strips (TODO.md, storage); the image fuzz target runs
-# littlefs under both sanitizers.
+# installation writes it, from lfs-format's output (DataVolume), since a mount never formats.
 class ErxLittlefsTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
-  # The generated sources and headers named here are in build/gen.
-  Erx::Generated.ensure(root: ROOT)
-  NIFS = File.join(ROOT, 'otp/erts/emulator/nifs/erxos')
-  LITTLEFS = File.join(ROOT, 'littlefs')
-  OTP = File.join(ROOT, 'build/oracle/jit/install/lib/erlang')
-  COMPILER = ENV.fetch('ERX_CLANG', 'clang')
-  FLAGS = ['-std=c17', '-D_DARWIN_C_SOURCE', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
-           '-DERX_LITTLEFS_LOADABLE', '-DLFS_NO_DEBUG', '-DLFS_NO_WARN', '-DLFS_NO_ERROR'].freeze
+  OTP = LittlefsNif::OTP
   MODULES = ['erlang/apps/erx_files/src/erx_fs.erl', 'erlang/apps/erx_files/src/erx_fs_grants.erl',
              'erlang/apps/erx_files/src/erx_fs_version.erl',
              'erlang/apps/erx_storage/src/erx_littlefs.erl', 'erlang/apps/erx_storage/src/erx_lfs.erl',
@@ -52,7 +43,8 @@ class ErxLittlefsTest < Minitest::Test
     skip 'stock OTP not built: make oracle-bootstrap' unless File.directory?(OTP)
 
     Dir.mktmpdir('erx-littlefs-') do |directory|
-      build_nif(directory)
+      output, status = LittlefsNif.build(directory)
+      assert status.success?, output
       format_volume(directory)
       compile_modules(directory)
       output = run_cases(directory)
@@ -62,16 +54,6 @@ class ErxLittlefsTest < Minitest::Test
   end
 
   private
-
-  def build_nif(directory)
-    output, status = Open3.capture2e(
-      COMPILER, *FLAGS, *Erx::HostOs::NIF_LINK_FLAGS,
-      '-I', File.join(OTP, 'usr/include'), '-I', LITTLEFS, '-I', NIFS,
-      File.join(NIFS, 'erx_littlefs_nif.c'), File.join(LITTLEFS, 'lfs.c'), File.join(LITTLEFS, 'lfs_util.c'),
-      '-o', File.join(directory, 'erx_littlefs.so'), stdin_data: ''
-    )
-    assert status.success?, output
-  end
 
   # The fresh volume of the fixture's 2048-sector disk, as data.lfs beside the runtime.
   def format_volume(directory)

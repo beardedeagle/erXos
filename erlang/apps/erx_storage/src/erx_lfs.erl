@@ -352,6 +352,7 @@ plan({getattr, Path}, _State) ->
 plan({open, Path, Flags}, _State) ->
     {run, fun(V) ->
                   case erx_littlefs:stat(V, Path) of
+                      {ok, directory, _} when Flags band ?ERX_P9_O_ACCMODE =/= 0 -> {error, eisdir};
                       {ok, directory, _} -> {ok, {dir, Path}};
                       {ok, file, _} -> open_file(V, Path, lfs_flags(Flags));
                       Error -> Error
@@ -429,6 +430,11 @@ plan({unlink, Dir, Name, Kind}, State) ->
     end;
 plan({rename, Dir, Name, NewDir, NewName}, State) ->
     case {child(Dir, Name), child(NewDir, NewName)} of
+        %% A directory moved below itself would leave a cycle littlefs cannot
+        %% reach from the root: einval, as rename(2) answers.
+        {{ok, From}, {ok, To}} when byte_size(To) > byte_size(From),
+                                    binary_part(To, 0, byte_size(From) + 1) =:= <<From/binary, "/">> ->
+            {reply, {error, einval}, State};
         {{ok, From}, {ok, To}} ->
             {run, fun(V) -> erx_littlefs:rename(V, From, To) end,
              fun(ok, S) -> {ok, S#owner{paths = moved(From, To, moved(To, none, S#owner.paths))}};

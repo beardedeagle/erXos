@@ -36,7 +36,7 @@ The design's near-full profile, which meets the cleaner, waits for the
 cleaner (TODO.md); a run that answers enospc fails.
 """.
 
--export([generate/2, cells/0, geometry_sectors/1, profiles/0, payload/3]).
+-export([generate/2, cells/0, fixed/0, geometry_sectors/1, profiles/0, payload/3]).
 -export_type([profile/0, geometry/0, cell/0]).
 
 -include("generated/erx_abi.hrl").
@@ -78,6 +78,28 @@ cells() ->
      #{geometry => small, profile => node_tree, seeds => [1]},
      #{geometry => small, profile => names, seeds => [1]},
      #{geometry => data, profile => fsync_chains, seeds => [1]}].
+
+-doc """
+The interpreter's fixed workloads, each with its label: directories made,
+renamed over empty and non-empty ones and into themselves, removed and
+chmodded; files written, linked, renamed over a link, appended through a
+second handle, read through a handle across their unlink, truncated and
+symlinked. Some operations are refused on purpose, each with the error
+the model answers.
+""".
+-spec fixed() -> [{string(), [erx_f2fs_model:op()]}].
+fixed() ->
+    D = [<<"d">>], E = [<<"e">>], F = [<<"f">>], G = [<<"g">>],
+    [{"directories", [{mkdir, D, 8#755}, {mkdir, E, 8#755}, {mkdir, E ++ [<<"x">>], 8#700},
+                      {rename, D, E}, {rmdir, E}, {rename, E, E ++ [<<"x">>, <<"y">>]},
+                      {rename, D, E ++ [<<"x">>]}, {unlink, E}, sync, {rmdir, E ++ [<<"x">>]},
+                      {chmod, E, 8#711}, remount]},
+     {"files", [{create, 1, F, 8#644}, {write, 1, 5, <<"hello">>}, {read, 1, 0, 20},
+                {link, F, D}, {rename, F, D}, {open, 2, D, append}, {write, 2, 0, <<"!">>},
+                {fsync, 2}, {link, D, G}, {unlink, D}, {read, 1, 0, 20},
+                {write, 1, ?BLOCK - 2, binary:copy(<<"z">>, 9000)}, {truncate, G, 1}, {read, 2, 0, 1},
+                {read, 1, 0, 4}, {close, 2}, {close, 1}, {symlink, <<"g">>, F}, {truncate, F, 0},
+                {open, 3, F, read}, remount]}].
 
 -doc "Every profile.".
 -spec profiles() -> [profile()].
