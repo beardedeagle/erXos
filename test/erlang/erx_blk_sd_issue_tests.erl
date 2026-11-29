@@ -13,9 +13,9 @@
 -include("generated/erx_abi.hrl").
 
 -define(W, erx_blk_write).
-%% The SD transport's request limit, 32 sectors, which erx_blk_sd_host:max_sectors/0
-%% derives from its worst case (pinned by erx_blk_sd_host_tests).
--define(SD_MAX_SECTORS, 32).
+%% The SD transport's request limit, which erx_blk_sd_host:max_sectors/0 derives from its
+%% issue allowance (pinned by erx_blk_sd_host_tests).
+-define(SD_MAX_SECTORS, (erx_blk_sd_host:max_sectors())).
 -define(CARD, #{addressing => block, sectors => 64, rca => 16#1234}).
 %% present: command inhibit is bit 0, data inhibit bit 1 (SDHCI_CMD_INHIBIT,
 %% SDHCI_DAT_INHIBIT, sdhci.h:148-149).

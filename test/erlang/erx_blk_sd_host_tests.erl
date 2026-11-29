@@ -111,22 +111,24 @@ request(Op, Sector, Count) ->
     ?H:new(#{op => Op, sector => Sector, count => Count, capacity => 64, rca => ?RCA,
              accepted => 0}).
 
-%% The SD worst case (docs/design-storage.md, "Data model"): the card's time at the
-%% Physical Layer's limits, 500 ms of busy a block written and 100 ms a block read
-%% (4.6.2.1, 4.6.2.2), each with the host's 1 s; a flush is CMD13 alone, the host's 1 s.
-worst_case(Op, Count) ->
-    ?H:worst_case_ms(#{op => Op, sector => 0, count => Count, capacity => 64, accepted => 0}).
+%% The SD issue allowance (docs/design-storage.md, "Data model"): the card's time at the
+%% Physical Layer's limits, 500 ms of busy a block written and 500 ms after Auto CMD12
+%% (4.6.2.2, p.96), 100 ms a block read (4.6.2.1), each with the host's 1 s; a flush is
+%% CMD13 alone, the host's 1 s.
+allowance(Op, Count) ->
+    ?H:issue_allowance_ms(#{op => Op, sector => 0, count => Count, capacity => 64, accepted => 0}).
 
-worst_case_known_values_test() ->
-    ?assertEqual(17000, worst_case(write, 32)),
-    ?assertEqual(1500, worst_case(write, 1)),
-    ?assertEqual(1100, worst_case(read, 1)),
-    ?assertEqual(4200, worst_case(read, 32)),
-    ?assertEqual(1000, ?H:worst_case_ms(#{op => flush, accepted => 0})).
+issue_allowance_known_values_test() ->
+    ?assertEqual(17500, allowance(write, 32)),
+    ?assertEqual(9500, allowance(write, 16)),
+    ?assertEqual(2000, allowance(write, 1)),
+    ?assertEqual(1100, allowance(read, 1)),
+    ?assertEqual(4200, allowance(read, 32)),
+    ?assertEqual(1000, ?H:issue_allowance_ms(#{op => flush, accepted => 0})).
 
-%% A request is issued while its worst case, counted from the issue, still ends within
+%% A request is issued while its allowance, counted from the issue, still ends within
 %% blk_answer_ms of its acceptance: a one-block read up to 26.9 s after it.
-issued_while_its_worst_case_fits_test() ->
+issued_while_its_allowance_fits_test() ->
     T = request(read, 0, 1),
     ?assertEqual(26900, ?H:deadline(T)),
     ?assertMatch({_, [{issue, transfer}]}, ?H:step(T, {start, 26899})),
@@ -135,17 +137,17 @@ issued_while_its_worst_case_fits_test() ->
     {Done, [{answer, {error, {device, deadline}}}]} = ?H:step(T, {tick, 26900}),
     ?assertEqual(none, ?H:deadline(Done)).
 
-%% The request's own worst case decides, not a shorter one: a 32-block write waits
-%% at most 11 s.
-a_write_waits_what_its_own_worst_case_leaves_test() ->
-    T = request(write, 0, 32),
-    ?assertEqual(11000, ?H:deadline(T)),
-    ?assertMatch({_, [{issue, transfer}]}, ?H:step(T, {start, 10999})),
-    ?assertMatch({_, [{answer, {error, {device, deadline}}}]}, ?H:step(T, {start, 11000})).
+%% The request's own allowance decides, not a shorter one: a 16-block write waits
+%% at most 18.5 s.
+a_write_waits_what_its_own_allowance_leaves_test() ->
+    T = request(write, 0, 16),
+    ?assertEqual(18500, ?H:deadline(T)),
+    ?assertMatch({_, [{issue, transfer}]}, ?H:step(T, {start, 18499})),
+    ?assertMatch({_, [{answer, {error, {device, deadline}}}]}, ?H:step(T, {start, 18500})).
 
 %% An issued request is answered by blk_answer_ms after its acceptance: one not complete
 %% then fails the device process, however early it was issued and however short its
-%% worst case.
+%% allowance.
 issued_answered_by_the_answer_bound_test() ->
     {Late, _} = ?H:step(request(write, 0, 2), {start, 9000}),
     ?assertEqual(28000, ?H:deadline(Late)),
@@ -156,14 +158,23 @@ issued_answered_by_the_answer_bound_test() ->
     ?assertMatch({_, []}, ?H:step(Early, {tick, 1100})),
     ?assertMatch({_, [{fail, answer_bound}]}, ?H:step(Early, {tick, 28000})).
 
-%% The largest request, 32 sectors, is issued with nothing ahead of it; behind a write of
-%% its length that takes its whole worst case it is answered deadline unissued.
-the_largest_write_issues_alone_test() ->
-    ?assertEqual(32, ?H:max_sectors()),
+%% The largest request, 16 sectors, is still issued behind a write of its length that
+%% takes its whole allowance; twice its length behind another of its own is not.
+the_largest_write_is_issued_behind_one_of_its_length_test() ->
+    ?assertEqual(16, ?H:max_sectors()),
     T = request(write, 0, ?H:max_sectors()),
-    {Issued, [{issue, transfer}]} = ?H:step(T, {start, 0}),
+    {Issued, [{issue, transfer}]} = ?H:step(T, {start, allowance(write, ?H:max_sectors())}),
     ?assertEqual(28000, ?H:deadline(Issued)),
-    ?assertMatch({_, [{answer, {error, {device, deadline}}}]}, ?H:step(T, {start, 17000})).
+    ?assertMatch({_, [{answer, {error, {device, deadline}}}]},
+                 ?H:step(request(write, 0, 32), {start, allowance(write, 32)})).
+
+%% Every event is taken at its time, and the deadlines due then decide first: an
+%% interrupt that arrives at the answer bound fails the transfer, as a tick then would,
+%% and one just before it is the transfer's to judge.
+an_event_at_the_answer_bound_finds_it_decided_test() ->
+    {Issued, [{issue, transfer}]} = ?H:step(request(read, 0, 1), {start, 0}),
+    ?assertMatch({_, [{fail, answer_bound}]}, ?H:step(Issued, {command_complete, 0}, 28000)),
+    ?assertNotMatch({_, [{fail, answer_bound}]}, ?H:step(Issued, {command_complete, 0}, 27999)).
 
 %% Each layer answers before its caller gives up: erx_blk's calls wait
 %% blk_call_timeout_ms.

@@ -3475,9 +3475,12 @@ that its wrappers are stale, so `ignore_csw_tag` is never its remedy.
 
 **Retry.** After a reset recovery that succeeds, the operation's command
 is sent again under a fresh tag, at most `usb_bot_retries` times (4, as
-FreeBSD's disk driver retries, `scsi_da.c:1573`), and only while the
-operation is within its answer bound, 28 s from its acceptance
-(`erx_blk_request:answer_by/1`), which holds whatever the retries do
+FreeBSD's disk driver retries, `scsi_da.c:1573`), and only within its
+issue limit: while its 18 s issue allowance, counted from the retry,
+still ends within its answer bound, 28 s from its acceptance
+(`erx_blk_request:issue_by/2`); past it the operation is answered the
+failure the retry would have followed, its medium kept, so no retry
+starts an attempt the answer bound would cut short
 ([design-storage.md](design-storage.md#data-model)). An attempt whose
 bulk transfer is still posted `usb_bot_attempt_ms` (8 s) after its CBW
 is cancelled at rung 1, which leaves time inside the 28 s answer bound
@@ -3853,8 +3856,9 @@ with a seeded violation. HID and hubs use no bulk-out pipe, so the rule
 costs them nothing.
 
 **Deadlines** are the BOT core's, one owner for every request. A
-request's acceptance is its call's arrival at the transport, which hands
-it to the function at once with the caller's reply address and never
+request's acceptance is the stamp its caller took as it made the call
+(`erx_blk`), or the transport's clock if the stamp is later, which the
+transport forwards unchanged as it hands the request to the function at once with the caller's reply address and never
 waits on one, so the core's queue is the one place a request waits and
 the function answers the caller. A request
 still queued 10 s after its acceptance is answered `{error, {device,

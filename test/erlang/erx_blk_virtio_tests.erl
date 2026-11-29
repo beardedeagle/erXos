@@ -27,7 +27,7 @@ silent_device_ends_at_the_answer_bound_test_() ->
     {timeout, 10, fun() ->
         {Pid, _Player} = start(silent),
         Started = now_ms(),
-        ?assertEqual({error, {device, answer_bound}}, gen_server:call(Pid, flush, ?CALL_MS)),
+        ?assertEqual({error, {device, answer_bound}}, flush(Pid)),
         ?assert(now_ms() - Started >= ?SHORT_ANSWER_MS),
         ?assertEqual({shutdown, answer_bound}, ended(Pid))
     end}.
@@ -39,7 +39,7 @@ every_held_request_is_answered_at_the_bound_test_() ->
     {timeout, 10, fun() ->
         {Pid, _Player} = start(silent),
         Self = self(),
-        Call = fun() -> spawn_link(fun() -> Self ! {answer, self(), gen_server:call(Pid, flush, ?CALL_MS)} end) end,
+        Call = fun() -> spawn_link(fun() -> Self ! {answer, self(), flush(Pid)} end) end,
         Posted = [Call() || _ <- lists:seq(1, 16)],
         timer:sleep(?SHORT_ANSWER_MS - ?SHORT_WAIT_LIMIT_MS div 2),
         Callers = Posted ++ [Call() || _ <- lists:seq(1, 4)],
@@ -56,7 +56,7 @@ held_request_is_answered_at_the_wait_limit_test_() ->
     {timeout, 10, fun() ->
         {Pid, Player} = start(full),
         Started = now_ms(),
-        ?assertEqual({error, {device, deadline}}, gen_server:call(Pid, flush, ?CALL_MS)),
+        ?assertEqual({error, {device, deadline}}, flush(Pid)),
         Waited = now_ms() - Started,
         ?assert(Waited >= ?SHORT_WAIT_LIMIT_MS),
         ?assert(Waited < (?SHORT_WAIT_LIMIT_MS + ?SHORT_ANSWER_MS) div 2),
@@ -64,12 +64,50 @@ held_request_is_answered_at_the_wait_limit_test_() ->
         stop(Pid, Player)
     end}.
 
+%% A request is accepted when its caller makes the call, not when the process takes it
+%% from its mailbox: one whose acceptance is already past its wait limit is answered
+%% deadline and never posted.
+a_request_accepted_past_its_wait_limit_is_never_posted_test_() ->
+    {timeout, 10, fun() ->
+        {Pid, Player} = start(silent),
+        ?assertEqual({error, {device, deadline}},
+                     gen_server:call(Pid, {flush, now_ms() - ?SHORT_WAIT_LIMIT_MS}, ?CALL_MS)),
+        ?assertEqual(0, posts(Player)),
+        stop(Pid, Player)
+    end}.
+
+%% Every call decides the deadlines due at its time first: a request taken from the
+%% mailbox after a posted one has passed its answer bound, before the timer's message, is
+%% answered with it and never posted to the device that missed the bound.
+a_call_after_the_answer_bound_is_never_posted_test_() ->
+    {timeout, 10, fun() ->
+        {Pid, Player} = start(silent),
+        Self = self(),
+        spawn_link(fun() -> Self ! {first, flush(Pid)} end),
+        ok = wait_posts(Player, 1),
+        ok = sys:suspend(Pid),
+        spawn_link(fun() -> Self ! {second, flush(Pid)} end),
+        timer:sleep(?SHORT_ANSWER_MS + 100),
+        ok = sys:resume(Pid),
+        Answer = fun(Which) -> receive {Which, A} -> A after ?CALL_MS -> no_answer end end,
+        ?assertEqual({error, {device, answer_bound}}, Answer(first)),
+        ?assertEqual({error, {device, answer_bound}}, Answer(second)),
+        ?assertEqual(1, posts(Player)),
+        ?assertEqual({shutdown, answer_bound}, ended(Pid))
+    end}.
+
+wait_posts(Player, Count) ->
+    case posts(Player) of
+        Count -> ok;
+        _Fewer -> timer:sleep(5), wait_posts(Player, Count)
+    end.
+
 %% A request the device completes is answered ok, and its deadline goes with it: the
 %% process outlives the bound.
 completed_request_drops_its_deadline_test_() ->
     {timeout, 10, fun() ->
         {Pid, Player} = start(completing),
-        ?assertEqual(ok, gen_server:call(Pid, flush, ?CALL_MS)),
+        ?assertEqual(ok, flush(Pid)),
         timer:sleep(2 * ?SHORT_ANSWER_MS),
         ?assertMatch({ok, #{transport := virtio_mmio}}, gen_server:call(Pid, info, ?CALL_MS)),
         stop(Pid, Player)
@@ -103,6 +141,9 @@ ended(Pid) ->
 %% completing it with status ok on the next drain.
 player(Mode, Posted) ->
     receive
+        {posts, Asker} ->
+            Asker ! {posts, length(Posted)},
+            player(Mode, Posted);
         {erx_device, Driver, {post, _Queue, Tag, _Segments}} when Mode =:= silent ->
             Driver ! {erx_device, case length(Posted) < 16 of true -> ok; false -> {error, full} end},
             player(Mode, [Tag | Posted]);
@@ -132,3 +173,11 @@ answer(full, {post, _Queue, _Tag, _Segments}) -> {error, full}.
 
 now_ms() ->
     erlang:monotonic_time(millisecond).
+
+%% A flush as erx_blk:flush/1 sends it, accepted as the call is made.
+flush(Pid) -> gen_server:call(Pid, {flush, now_ms()}, ?CALL_MS).
+
+%% How many requests the silent device holds posted.
+posts(Player) ->
+    Player ! {posts, self()},
+    receive {posts, Count} -> Count end.

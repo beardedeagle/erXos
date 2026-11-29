@@ -81,8 +81,8 @@ a_medium_without_a_capacity_takes_no_request_test() ->
     {ok, {Transport, _Monitor}} =
         erx_blk_usb:start_monitor(#{function => Function, lun => ?LUN, ref => make_ref(), capacity => undefined,
                                     flush => true, detail => #{}, drive => none}),
-    ?assertEqual({error, out_of_range}, gen_server:call(Transport, {read, 0, 1})),
-    ?assertEqual({error, out_of_range}, gen_server:call(Transport, {write, 0, <<0:?SECTOR/unit:8>>})),
+    ?assertEqual({error, out_of_range}, gen_server:call(Transport, {read, 0, 1, now_ms()})),
+    ?assertEqual({error, out_of_range}, gen_server:call(Transport, {write, 0, <<0:?SECTOR/unit:8>>, now_ms()})),
     receive {ran, _, _} -> ?assert(false) after 0 -> ok end,
     exit(Transport, shutdown),
     unlink(Function),
@@ -121,20 +121,23 @@ granted(Grant, Tries) ->
     end.
 
 %% Two requests at once to one transport, against a function that holds each one it is
-%% handed: the second reaches the function while the first is still held, stamped with its
-%% arrival at the transport, so the engine's answer bound counts from that arrival and not
-%% from the first one's answer. Each caller gets the answer the function gives it.
-a_second_request_reaches_the_function_stamped_at_its_arrival_test() ->
+%% handed: the second reaches the function while the first is still held, with the
+%% acceptance its caller stamped when it made the call, so the engine's answer bound counts
+%% from the call, however long it waited in the transport's mailbox, and not from the
+%% first one's answer. A stamp later than the transport's clock is taken as its arrival, so
+%% no caller extends its own bound. Each caller gets the answer the function gives it.
+a_second_request_reaches_the_function_with_its_callers_stamp_test() ->
     Test = self(),
     Function = spawn_link(fun() -> holding(Test) end),
     Ref = make_ref(),
     Transport = transport(Function, Ref, none),
-    First = gen_server:send_request(Transport, {write, 0, <<1:(?SECTOR * 8)>>}),
-    {FirstFrom, _, {write, ?LUN, 0, _}} = held(Ref),
-    Before = erlang:monotonic_time(millisecond),
-    Second = gen_server:send_request(Transport, {write, 1, <<2:(?SECTOR * 8)>>}),
+    Waited = now_ms() - 5000,
+    First = gen_server:send_request(Transport, {write, 0, <<1:(?SECTOR * 8)>>, Waited}),
+    {FirstFrom, Waited, {write, ?LUN, 0, _}} = held(Ref),
+    Before = now_ms(),
+    Second = gen_server:send_request(Transport, {write, 1, <<2:(?SECTOR * 8)>>, Before + 60000}),
     {SecondFrom, Stamp, {write, ?LUN, 1, _}} = held(Ref),
-    After = erlang:monotonic_time(millisecond),
+    After = now_ms(),
     ?assert(Before =< Stamp andalso Stamp =< After),
     gen_server:reply(SecondFrom, {error, {device, deadline}}),
     gen_server:reply(FirstFrom, ok),
@@ -151,7 +154,7 @@ a_function_that_ends_holding_a_request_ends_the_call_test() ->
     Function = spawn(fun() -> holding(Test) end),
     Ref = make_ref(),
     Transport = transport(Function, Ref, none),
-    Call = gen_server:send_request(Transport, {read, 0, 1}),
+    Call = gen_server:send_request(Transport, {read, 0, 1, now_ms()}),
     {_From, _Stamp, {read, ?LUN, 0, 1}} = held(Ref),
     exit(Function, kill),
     ?assertMatch({error, {shutdown, _}}, gen_server:wait_response(Call, 5000)).
@@ -163,6 +166,8 @@ holding(Test) ->
         {'$gen_cast', {request, From, Ref, Request, Accepted}} -> Test ! {held, From, Accepted, Ref, Request}
     end,
     holding(Test).
+
+now_ms() -> erlang:monotonic_time(millisecond).
 
 held(Ref) ->
     receive {held, From, Stamp, Ref, Request} -> {From, Stamp, Request}

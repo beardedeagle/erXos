@@ -23,7 +23,7 @@
 %% touched, busy when the backlog is full, and {device, Detail} for a request the device
 %% failed: Detail is ioerr, unsupp, {status, N} or {length, N} from what the device wrote
 %% (erx_blk_request:decode/2), deadline for a request, never posted, still held behind the
-%% full queue once its worst case, blk_in_flight_ms for every request, would no longer end
+%% full queue once its issue allowance, blk_issue_allowance_ms for every request, would no longer end
 %% within blk_answer_ms of its acceptance, and broken or answer_bound for every request the
 %% process holds when the device breaks its queue or leaves a posted request incomplete
 %% blk_answer_ms after its acceptance (erx_blk_request:issue_by/2 and answer_by/1,
@@ -61,10 +61,10 @@
 %% plain request set otherwise.
 -define(WANTED, (1 bsl ?ERX_VIRTIO_BLK_F_FLUSH)).
 -define(GENERATION_TRIES, 4).
-%% Every request's worst case, in milliseconds of the monotonic clock (abi/formats/blk.txt),
+%% Every request's issue allowance, in milliseconds of the monotonic clock (abi/formats/blk.txt),
 %% since virtio bounds no device's time: it sets how long a request may be held before it
 %% is posted. A posted one still incomplete at erx_blk_request:answer_by/1 fails the device.
--define(WORST_MS, ?ERX_BLK_IN_FLIGHT_MS).
+-define(ALLOWANCE_MS, ?ERX_BLK_ISSUE_ALLOWANCE_MS).
 
 -type op() :: {read, non_neg_integer(), pos_integer()} | {write, non_neg_integer(), binary()} | flush.
 -type ms() :: integer().
@@ -143,12 +143,12 @@ handle_call(info, _From, State = #state{capacity = Capacity, features = Features
     {reply, {ok, #{transport => virtio_mmio, capacity => Capacity, max_sectors => erx_blk_request:max_sectors(),
                    flush => true,
                    detail => #{version => ?ERX_VIRTIO_MMIO_VERSION, features => Features}}}, State};
-handle_call(Op = {read, _Sector, _Count}, From, State) ->
-    armed(submit(From, Op, now_ms(), State));
-handle_call(Op = {write, _Sector, _Data}, From, State) ->
-    armed(submit(From, Op, now_ms(), State));
-handle_call(flush, From, State) ->
-    armed(submit(From, flush, now_ms(), State));
+handle_call({read, Sector, Count, Stamp}, From, State) when is_integer(Stamp) ->
+    call(From, {read, Sector, Count}, Stamp, State);
+handle_call({write, Sector, Data, Stamp}, From, State) when is_integer(Stamp) ->
+    call(From, {write, Sector, Data}, Stamp, State);
+handle_call({flush, Stamp}, From, State) when is_integer(Stamp) ->
+    call(From, flush, Stamp, State);
 %% A call outside the transport contract, which only a caller that bypasses erx_blk sends,
 %% is refused with bad_count, the nearest reason of the contract's closed set, before the
 %% device is touched. It is answered, not crashed on, so no process of the domain can end
@@ -181,21 +181,39 @@ handle_info({timeout, _Timer, tick}, State = #state{timer = Timer}) ->
 handle_info(_Other, State) ->
     {noreply, State}.
 
-%% A request from a caller, accepted at Now: held behind any request already waiting, so
-%% the device takes requests in the order they arrive even when a smaller one would fit;
-%% otherwise posted, held while the queue is full, or answered at once.
-submit(From, Op, Now, State = #state{waiting = Waiting}) ->
-    case queue:is_empty(Waiting) of
-        true -> submit_now(From, Op, Now, State);
-        false -> hold(From, Op, Now, State)
+%% A call, accepted when its caller made it (erx_blk_request:accepted/2). The deadlines due
+%% now decide first, as the timer would, so no request reaches a device that has already
+%% left a posted one past its answer bound; a request already past its wait limit is
+%% answered deadline, never posted.
+call(From, Op, Stamp, State) ->
+    Now = now_ms(),
+    Accepted = erx_blk_request:accepted(Stamp, Now),
+    case tick(State, Now) of
+        {noreply, Next} ->
+            case late(Accepted, Now) of
+                true -> armed({reply, {error, {device, deadline}}, Next});
+                false -> armed(submit(From, Op, Accepted, Next))
+            end;
+        Stop = {stop, _Reason, _State} ->
+            gen_server:reply(From, {error, {device, answer_bound}}),
+            Stop
     end.
 
-submit_now(From, Op, Now, State) ->
-    case post(From, Op, Now, State) of
+%% A request from a caller, accepted at Accepted: held behind any request already waiting, so
+%% the device takes requests in the order they arrive even when a smaller one would fit;
+%% otherwise posted, held while the queue is full, or answered at once.
+submit(From, Op, Accepted, State = #state{waiting = Waiting}) ->
+    case queue:is_empty(Waiting) of
+        true -> submit_now(From, Op, Accepted, State);
+        false -> hold(From, Op, Accepted, State)
+    end.
+
+submit_now(From, Op, Accepted, State) ->
+    case post(From, Op, Accepted, State) of
         {posted, Next} ->
             {noreply, Next};
         full ->
-            hold(From, Op, Now, State);
+            hold(From, Op, Accepted, State);
         broken ->
             fail(broken, [From], State);
         {refused, Reason} ->
@@ -290,9 +308,9 @@ resume_post(From, Op, Accepted, Rest, State, Now) ->
             resume(State#state{waiting = Rest}, Now)
     end.
 
-%% A held request's wait limit, from the contract's issue rule and its worst case: the
+%% A held request's wait limit, from the contract's issue rule and its issue allowance: the
 %% moment from which it is answered deadline, never posted.
-wait_limit(Accepted) -> erx_blk_request:issue_by(Accepted, ?WORST_MS).
+wait_limit(Accepted) -> erx_blk_request:issue_by(Accepted, ?ALLOWANCE_MS).
 
 late(Accepted, Now) -> Now >= wait_limit(Accepted).
 

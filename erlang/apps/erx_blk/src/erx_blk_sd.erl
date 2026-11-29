@@ -29,7 +29,10 @@ log and no process: init/1 returns ignore, so a missing or refused card
 ends nothing and is not restarted.
 
 **Requests** run one at a time, in arrival order, each as an
-erx_blk_sd_host transfer with one timer at the transfer's deadline; at most
+erx_blk_sd_host transfer with one timer at the transfer's deadline, accepted
+when its caller made the call (erx_blk), and every event, an interrupt as
+much as the timer, taken through erx_blk_sd_host:step/3 so the deadlines due
+at its time decide first; at most
 64 wait behind it, and more are answered busy. A request the plan builders
 refuse (out_of_range, bad_count) is answered before the device is touched.
 Any failure the transfer reports answers the request in flight and every
@@ -319,12 +322,12 @@ handle_call(info, _From, State = #state{card = Card, clock = Clock}) ->
                    flush => true,
                    detail => #{addressing => Addressing, clock => Clock, bus_width => 4, cid => Cid,
                                cache => Cache}}}, State};
-handle_call({read, Sector, Count}, From, State = #state{card = Card}) ->
-    accept(From, read, Sector, erx_blk_write:sd_read_plan(Sector, Count, Card), State);
-handle_call({write, Sector, Data}, From, State = #state{card = Card}) ->
-    accept(From, write, Sector, erx_blk_write:sd_write_plan(Sector, Data, Card), State);
-handle_call(flush, From, State = #state{card = Card}) ->
-    accept(From, flush, 0, erx_blk_write:sd_status_plan(Card), State);
+handle_call({read, Sector, Count, Stamp}, From, State = #state{card = Card}) when is_integer(Stamp) ->
+    accept(From, {read, Sector, Stamp}, erx_blk_write:sd_read_plan(Sector, Count, Card), State);
+handle_call({write, Sector, Data, Stamp}, From, State = #state{card = Card}) when is_integer(Stamp) ->
+    accept(From, {write, Sector, Stamp}, erx_blk_write:sd_write_plan(Sector, Data, Card), State);
+handle_call({flush, Stamp}, From, State = #state{card = Card}) when is_integer(Stamp) ->
+    accept(From, {flush, 0, Stamp}, erx_blk_write:sd_status_plan(Card), State);
 %% A call outside the transport contract is refused, not crashed on, as erx_blk_virtio's.
 handle_call(_Other, _From, State) ->
     {reply, {error, bad_count}, State}.
@@ -348,13 +351,15 @@ event(#state{dev = Dev}, command_complete) -> {command_complete, erx_device:read
 event(#state{dev = Dev}, transfer_complete) -> {transfer_complete, erx_device:read(Dev, {resp, 3})};
 event(_S, Event) -> Event.
 
-%% A request whose plan the builders made waits its turn; one they refused is answered now.
-accept(_From, _Op, _Sector, {error, Reason}, State) ->
+%% A request whose plan the builders made waits its turn, accepted when its caller made the
+%% call (erx_blk_request:accepted/2); one they refused is answered now.
+accept(_From, _Request, {error, Reason}, State) ->
     {reply, {error, Reason}, State};
-accept(From, Op, Sector, {ok, Plan}, State = #state{waiting = Waiting}) ->
+accept(From, {Op, Sector, Stamp}, {ok, Plan}, State = #state{waiting = Waiting}) ->
     case queue:len(Waiting) < ?MAX_WAITING of
         true ->
-            Job = #job{from = From, op = Op, sector = Sector, plan = Plan, accepted = now_ms()},
+            Job = #job{from = From, op = Op, sector = Sector, plan = Plan,
+                       accepted = erx_blk_request:accepted(Stamp, now_ms())},
             next(State#state{waiting = queue:in(Job, Waiting)});
         false ->
             {reply, {error, busy}, State}
@@ -380,12 +385,14 @@ request(#job{op = Op, sector = Sector, plan = Plan, accepted = Accepted}, Sector
     #{data := {_Direction, _Size, Count}} = erx_blk_write:sd_shape(Plan),
     #{op => Op, sector => Sector, count => Count, capacity => Sectors, accepted => Accepted}.
 
-%% One event of the request in flight, its actions performed in order, and its timer moved
-%% to the transfer's next deadline. An event with no request in flight is dropped.
+%% One event of the request in flight, taken at the time it is handled so the deadlines
+%% due then decide first (erx_blk_sd_host:step/3), its actions performed in order, and its
+%% timer moved to the transfer's next deadline. An event with no request in flight is
+%% dropped.
 transfer(State = #state{current = none}, _Event) ->
     {noreply, State};
 transfer(State = #state{current = {Job, T, Read, Timer}}, Event) ->
-    {Next, Actions} = erx_blk_sd_host:step(T, Event),
+    {Next, Actions} = erx_blk_sd_host:step(T, Event, now_ms()),
     perform(Actions, State#state{current = {Job, Next, Read, Timer}}).
 
 perform([], State = #state{current = {Job, T, Read, Timer}}) ->

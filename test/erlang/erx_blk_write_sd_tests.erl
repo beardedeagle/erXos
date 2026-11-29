@@ -15,9 +15,9 @@
 -include("generated/erx_abi.hrl").
 
 -define(W, erx_blk_write).
-%% The SD transport's request limit, 32 sectors, which erx_blk_sd_host:max_sectors/0
-%% derives from its worst case (pinned by erx_blk_sd_host_tests).
--define(SD_MAX_SECTORS, 32).
+%% The SD transport's request limit, which erx_blk_sd_host:max_sectors/0 derives from its
+%% issue allowance (pinned by erx_blk_sd_host_tests).
+-define(SD_MAX_SECTORS, (erx_blk_sd_host:max_sectors())).
 -define(BLOCK_CARD, #{addressing => block, sectors => 64, rca => 16#1234}).
 -define(BYTE_CARD, #{addressing => byte, sectors => 64, rca => 16#1234}).
 %% Command half: index << 8 | flags, placed in the word's upper half.

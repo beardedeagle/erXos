@@ -7,13 +7,14 @@ The SD host controller's pure core (docs/design-storage.md, "The SD host
 controller"): the decode of the `interrupt` word into a closed set of
 events, the SDHCI 3.00 clock divider, one identification command's wait
 (command/1 and command_step/2), and one request's transfer as a state
-machine with the transport contract's deadlines, from its worst case
-(worst_case_ms/1). Nothing here touches a device; the device process,
+machine with the transport contract's deadlines, from its issue
+allowance (issue_allowance_ms/1). Nothing here touches a device; the device process,
 erx_blk_sd, reads and writes the registers,
 performs the actions and hands back the events. Tested and fuzzed on the
 host (test/erlang/erx_blk_sd_host_tests.erl and erx_blk_sd_fuzz.erl).
 
-A transfer is new/1 and then step/2. Its events:
+A transfer is new/1 and then step/3, each event with the time it is taken
+at, or step/2 for an event that carries its time. Its events:
 
 * `{start, Now}`, the device process's offer to issue the request;
 * `{tick, Now}`, the request's timer;
@@ -28,7 +29,7 @@ CMD25, which erx_blk_write builds; `{issue, status}`, CMD13, which
 erx_blk_write builds too;
 `read_block`, 128 words from `data`; `{write_block, Index}`, the request's
 block Index into `data`; and at the end exactly one of `{answer, ok}`,
-`{answer, {error, {device, deadline}}}` for a request whose worst case no
+`{answer, {error, {device, deadline}}}` for a request whose allowance no
 longer ends within blk_answer_ms of its acceptance, never issued, or
 `{fail, Detail}`, after which the device process ends. Times are monotonic milliseconds.
 """.
@@ -36,8 +37,8 @@ longer ends within blk_answer_ms of its acceptance, never issued, or
 -export([decode/1, ack_mask/0, enable_mask/0, signalling/1, divider/2]).
 -export([inhibited/2, dat0_high/1, base_clock/2, version/1]).
 -export([command/1, command_step/2, awaited/1]).
--export([new/1, step/2, phase/1, deadline/1]).
--export([max_sectors/0, worst_case_ms/1]).
+-export([new/1, step/2, step/3, phase/1, deadline/1]).
+-export([max_sectors/0, issue_allowance_ms/1]).
 
 -export_type([event/0, interrupt_event/0, transfer/0, request/0, action/0, command/0, command_action/0]).
 
@@ -45,16 +46,19 @@ longer ends within blk_answer_ms of its acceptance, never issued, or
 -include("generated/erx_hw_sdhci.hrl").
 
 %% The transport contract (docs/design-storage.md, "Data model"): its deadline rule is
-%% erx_blk_request's issue_by/2 and answer_by/1, given this transport's worst case,
-%% worst_case_ms/1. The worst case's parts: the card's busy after each block written,
+%% erx_blk_request's issue_by/2 and answer_by/1, given this transport's issue allowance,
+%% issue_allowance_ms/1. The allowance's parts: the card's busy after each block written,
 %% taken at the 500 ms an SDXC or SDUC card may indicate at a physical block boundary,
 %% every gap counted as one, since the card reports no physical block size (Physical Layer
-%% 4.6.2.2 a to d, p.95-96); its read time a block (4.6.2.1, p.95); and the host's own
-%% time on a request, erXos's allowance for the command and its response, the data on the
-%% bus, the interrupts, Auto CMD12 and CMD13. A flush is CMD13 alone: the card's cache is
+%% 4.6.2.2 a to d, pp.95-96); the busy after Auto CMD12, up to 500 ms counted from CMD12's
+%% response whatever part of the last block's busy had passed when the controller sent it
+%% (4.6.2.2 b and the timeout reset below it, p.96); its read time a block (4.6.2.1,
+%% p.95); and the host's own time on a request, erXos's unmeasured allowance for the
+%% command and its response, the data on the bus, the interrupts, Auto CMD12 and CMD13. A flush is CMD13 alone: the card's cache is
 %% off and every write before it has waited for its programming, so it has the host's
 %% time only.
 -define(WRITE_BLOCK_MS, 500).
+-define(STOP_BUSY_MS, 500).
 -define(READ_BLOCK_MS, 100).
 -define(HOST_MS, 1000).
 %% SDHCI 3.00's largest divisor of the 10-bit divided clock (Host
@@ -80,7 +84,7 @@ longer ends within blk_answer_ms of its acceptance, never issued, or
                      count := pos_integer(), capacity := pos_integer(),
                      accepted := integer()}
                  | #{op := flush, accepted := integer()}.
-%% What a request's worst case depends on: its op and, for a read or a write, its
+%% What a request's issue allowance depends on: its op and, for a read or a write, its
 %% count. Every request() is one, and so is the bare op and count max_sectors/0 weighs.
 -type cost() :: #{op := read | write, count := pos_integer(), term() => term()}
               | #{op := flush, term() => term()}.
@@ -382,32 +386,35 @@ data_action(transfer_complete) -> [].
 
 -doc """
 The most sectors one request moves, which info/0 of erx_blk reports as
-max_sectors: the largest power of two whose write, taking its whole worst
-case, is still issued with nothing ahead of it, so every request a window
-may send can be served. That is 32, 16 KiB: a 32-block write's 17 s ends
-within blk_answer_ms, a 64-block write's 33 s does not.
+max_sectors: the largest power of two whose write is still issued behind
+one write of its length that takes the whole of its issue allowance, so
+one largest write of another window ahead never makes a write miss its
+issue bound. That is 16, 8 KiB: twice a 16-block write's 9.5 s fits
+within blk_answer_ms, twice a 32-block write's 17.5 s does not.
 """.
 -spec max_sectors() -> pos_integer().
-max_sectors() -> largest_issued_alone(1).
+max_sectors() -> largest_issued_behind_its_own(1).
 
-%% Count is issued alone (a one-block write is, 1.5 s); doubles it while its double is too.
-largest_issued_alone(Count) ->
-    Worst = worst_case_ms(#{op => write, count => 2 * Count}),
-    case erx_blk_request:issue_by(0, Worst) > 0 of
-        true -> largest_issued_alone(2 * Count);
+%% Count's write is issued behind one of its length that takes its whole allowance (a
+%% one-block write is, 2 s behind 2 s); doubles Count while its double's is too.
+largest_issued_behind_its_own(Count) ->
+    Allowance = issue_allowance_ms(#{op => write, count => 2 * Count}),
+    case erx_blk_request:issue_by(0, Allowance) > Allowance of
+        true -> largest_issued_behind_its_own(2 * Count);
         false -> Count
     end.
 
 -doc """
-The longest a request takes on a card within its specification, from its command to
-its answer, in milliseconds: a write of n blocks n x 500 ms of busy, a read of n
-blocks n x 100 ms, each with the host's 1 s, and a flush the host's 1 s alone
+How long the transport allows a request to run once issued, in milliseconds, from
+its command to its answer: the card's limits at the Physical Layer's extreme plus the
+host's 1 s, so a write of n blocks (n + 1) x 500 ms of busy, its blocks' and Auto
+CMD12's, a read of n blocks n x 100 ms, and a flush the host's 1 s alone
 (docs/design-storage.md, "Data model").
 """.
--spec worst_case_ms(cost()) -> pos_integer().
-worst_case_ms(#{op := write, count := Count}) -> Count * ?WRITE_BLOCK_MS + ?HOST_MS;
-worst_case_ms(#{op := read, count := Count}) -> Count * ?READ_BLOCK_MS + ?HOST_MS;
-worst_case_ms(#{op := flush}) -> ?HOST_MS.
+-spec issue_allowance_ms(cost()) -> pos_integer().
+issue_allowance_ms(#{op := write, count := Count}) -> Count * ?WRITE_BLOCK_MS + ?STOP_BUSY_MS + ?HOST_MS;
+issue_allowance_ms(#{op := read, count := Count}) -> Count * ?READ_BLOCK_MS + ?HOST_MS;
+issue_allowance_ms(#{op := flush}) -> ?HOST_MS.
 
 -doc """
 A request accepted at `accepted`, not yet issued. last records whether it
@@ -424,11 +431,11 @@ new(#{op := Op, sector := Sector, count := Count, capacity := Capacity,
               issue_by = issue_by(Request)}.
 
 issue_by(#{accepted := Accepted} = Request) ->
-    erx_blk_request:issue_by(Accepted, worst_case_ms(Request)).
+    erx_blk_request:issue_by(Accepted, issue_allowance_ms(Request)).
 
 -doc """
 When the request's one timer must next fire: while it waits, the moment
-from which its worst case no longer ends within blk_answer_ms of its
+from which its allowance no longer ends within blk_answer_ms of its
 acceptance; once issued, blk_answer_ms after its acceptance; none once it
 is finished. The device process arms the timer after every step and hands
 back `{tick, Now}` when it fires.
@@ -441,6 +448,21 @@ deadline(#transfer{accepted = Accepted}) -> erx_blk_request:answer_by(Accepted).
 -doc "The phase a transfer is in, which a failure's log line names.".
 -spec phase(transfer()) -> phase().
 phase(#transfer{phase = Phase}) -> Phase.
+
+-doc """
+Event taken at Now: the deadlines due at Now decide first, as the timer's
+tick then would, and the event is the transfer's only if they changed
+nothing. An interrupt that comes past the answer bound thus fails the
+transfer, never completes it, whatever order the device process's mailbox
+delivers it and the timer in. The device process takes every event
+through it.
+""".
+-spec step(transfer(), term(), integer()) -> {transfer(), [action()]}.
+step(T, Event, Now) when is_integer(Now) ->
+    case step(T, {tick, Now}) of
+        {T, []} -> step(T, Event);
+        Decided -> Decided
+    end.
 
 -doc """
 One transition of the transfer. An event in a finished transfer, or any

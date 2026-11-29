@@ -36,10 +36,10 @@ engine as the medium's end, so the unit's readiness sequence finds the
 medium again under a fresh reference, and the function and its other
 units run on.
 
-**Requests.** A transport hands each block request to request/4 as its
-call arrives, with that call's reply address, and goes on to its next
-call; request/4 stamps the request's acceptance then, so the engine's
-deadlines count from the call's arrival at the transport. The engine
+**Requests.** A transport hands each block request to request/5 as its
+call arrives, with that call's reply address and the acceptance its caller
+stamped as it made the call (erx_blk), and goes on to its next call, so the
+engine's deadlines count from the call however long it waited on the way. The engine
 queues it, and the function answers the caller itself with the engine's
 answer. The function's own requests are accepted as it makes them.
 
@@ -88,7 +88,7 @@ transport's `detail`, escaped wherever it is shown.
 
 -behaviour(gen_server).
 
--export([start_link/1, request/4]).
+-export([start_link/1, request/5]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
 
 -include("generated/erx_abi.hrl").
@@ -126,10 +126,11 @@ transport's `detail`, escaped wherever it is shown.
 start_link(Start) ->
     gen_server:start_link(?MODULE, Start, []).
 
--doc "Hands Request for the medium Ref to Function's engine, accepted now, and returns at once; Function answers From with the engine's answer, by gen_server:reply/2.".
--spec request(pid(), gen_server:from(), erx_usb_bot_core:medium_ref(), erx_usb_bot_core:request()) -> ok.
-request(Function, From, Ref, Request) ->
-    gen_server:cast(Function, {request, From, Ref, Request, monotonic_ms()}).
+-doc "Hands Request for the medium Ref, accepted at Accepted, to Function's engine, and returns at once; Function answers From with the engine's answer, by gen_server:reply/2.".
+-spec request(pid(), gen_server:from(), erx_usb_bot_core:medium_ref(), erx_usb_bot_core:request(),
+              integer()) -> ok.
+request(Function, From, Ref, Request, Accepted) ->
+    gen_server:cast(Function, {request, From, Ref, Request, Accepted}).
 
 %% ---------------------------------------------------------------------------
 %% gen_server callbacks
@@ -141,7 +142,7 @@ init(#{function := #{interface := Interface, quirks := Quirks}, control := Contr
     {ok, #bot{interface = Interface, control = Control, in = In, out = Out, places = Places,
               engine = erx_usb_bot_core:new(Quirks, Run)}}.
 
-%% The function answers no call: a transport hands it requests by request/4.
+%% The function answers no call: a transport hands it requests by request/5.
 -doc false.
 handle_call(_Request, _From, B) ->
     {reply, {error, einval}, B}.

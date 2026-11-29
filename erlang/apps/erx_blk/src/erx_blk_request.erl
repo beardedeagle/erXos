@@ -8,8 +8,8 @@
 %% erx_blk_request_fuzz.erl).
 %%
 %% It also holds what every block transport shares: the range check, range/4, and the
-%% transport contract's deadline rule, issue_by/2 and answer_by/1, which the SD host
-%% controller's core and the USB Bulk-Only core call with their own worst case.
+%% transport contract's deadline rule, accepted/2, issue_by/2 and answer_by/1, which the SD
+%% host controller's core and the USB Bulk-Only core call with their own issue allowance.
 %%
 %% A request is virtio's (section 5.2.6 of the specification): a 16-byte header the device
 %% reads, then the sectors it reads or writes, then one status byte it writes. Its segments
@@ -24,7 +24,7 @@
 
 -export([capacity/2, range/4, decode/2]).
 -export([max_sectors/0, buffer_size/0]).
--export([issue_by/2, answer_by/1]).
+-export([accepted/2, issue_by/2, answer_by/1]).
 
 -export_type([request/0, reason/0]).
 
@@ -51,14 +51,19 @@ buffer_size() ->
     ?ERX_VIRTIO_BLK_REQ_HEADER_SIZE + ?MAX_SECTORS * ?ERX_VIRTIO_BLK_SECTOR_SIZE + ?STATUS_BYTES.
 
 %% The transport contract's deadline rule, which every transport keeps
-%% (docs/design-storage.md, "Data model"), in monotonic milliseconds. A request accepted at
-%% Accepted, whose worst case on its transport is Worst, is issued only before
-%% issue_by(Accepted, Worst), so that its worst case, counted from the issue, still ends
-%% within the answer bound; at that moment or after, it is answered {device, deadline}
-%% unissued. An issued request still not complete at answer_by(Accepted) is a failure of
-%% its device.
+%% (docs/design-storage.md, "Data model"), in monotonic milliseconds. A request is accepted
+%% at the stamp its caller took as it made the call, or at Now, the device process's clock,
+%% if the stamp is later, so no caller lengthens its own bound: accepted(Stamp, Now). A
+%% request accepted at Accepted, whose issue allowance on its transport is Allowance, is
+%% issued, and a command of it sent again, only before issue_by(Accepted, Allowance), so
+%% that its allowance, counted from that moment, still ends within the answer bound; at
+%% that moment or after, it is answered {device, deadline} unissued. An issued request
+% still not complete at answer_by(Accepted) is a failure of its device.
+-spec accepted(integer(), integer()) -> integer().
+accepted(Stamp, Now) -> min(Stamp, Now).
+
 -spec issue_by(integer(), pos_integer()) -> integer().
-issue_by(Accepted, Worst) -> Accepted + ?ANSWER_MS - Worst.
+issue_by(Accepted, Allowance) -> Accepted + ?ANSWER_MS - Allowance.
 
 -spec answer_by(integer()) -> integer().
 answer_by(Accepted) -> Accepted + ?ANSWER_MS.

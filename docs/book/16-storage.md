@@ -173,16 +173,24 @@ partition and on the whole record partition, for root's login keys.
 It hands windows only to processes of its own domain. This is built.
 
 A window carries at most its transport's largest request, `max_sectors`
-(8 sectors on virtio, 32 on the SD controller, 64 over USB), and answers
-one request at a time. Every request is answered
-within 28 seconds of its acceptance. A request is issued only while
-its own worst case on a medium within its specification still ends
-inside that bound, and on every transport an issued request has the
-whole bound. On the SD controller that worst case lets every block written keep the card busy
-half a second, the most the specification allows without knowing
-where the card's physical blocks begin, and adds a second for the
-host, and the controller's largest request is the largest power of
-two whose write still fits with nothing ahead of it. This is designed.
+(8 sectors on virtio, 16 on the SD controller, 64 over USB), and answers
+one request at a time. Every request is answered within 28 seconds of
+its acceptance, which is the moment its caller makes the call, so time
+spent waiting in a device process's mailbox counts. A request is
+issued, and a command sent again, only while its transport's issue
+allowance for it still ends inside that bound; once issued, a request
+has what remains of the bound, never less than its allowance. On
+virtio and USB the allowance is a policy, 18 seconds, since neither
+specification bounds a device's time. On the SD controller it is the
+card's limits: every block written may keep the card busy half a
+second, the most the specification allows without knowing where the
+card's physical blocks begin, the stop command half a second more,
+and the host a second. The controller's largest request is the
+largest power of two whose write is still issued behind another of
+its length, so the two file systems that share a card never fail each
+other's largest write. An answer does not stop the hardware: an
+attempt still running keeps its sectors until it completes or a reset
+retires it. This is designed.
 
 ### 16.1.3 What a failure ends
 

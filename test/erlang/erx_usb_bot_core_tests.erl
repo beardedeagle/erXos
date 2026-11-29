@@ -81,7 +81,7 @@
 %%   the function as `{stop, {reset_port, Rung, _}}` naming it, and nothing else does;
 %% * an operation's command is sent at most five times (usb_bot_retries 4), and an
 %%   operation is answered with `reset` or a retried sense (MEDIUM ERROR, HARDWARE ERROR,
-%%   ABORTED COMMAND) only once all five are spent;
+%%   ABORTED COMMAND) only once all five are spent or its issue limit has passed;
 %% * the late completion of a cancelled transfer, and the late answer of a step, change
 %%   nothing; a tick at deadline/1 changes the engine;
 %% * every request is answered once, and, unless the function stopped, every request is
@@ -132,7 +132,7 @@ model(Name) ->
     {State, #{refs => Refs, script => Script, cursor => 1, answered => [], mode => Mode, pending => none,
               current => #{0 => Current, 1 => none}, dead => [], flushless => [], held => none,
               sense_allowed => none, last_key => #{0 => none, 1 => none}, wire => none, wire_tag => none,
-              moved => 0, stopped => false, now => 0, op => none, attempts => 0, marked => false, rung => none,
+              moved => 0, stopped => false, now => 0, accepted => #{}, op => none, attempts => 0, marked => false, rung => none,
               posted => none, stale => none, ends => Name =:= ladder, breaks => []}}.
 
 explore([], Seen) ->
@@ -270,8 +270,8 @@ data({inquiry, _Lun}, _Held) ->
 
 %% What the model learns from the answer it gave, before it reads the engine's actions. A
 %% tick changes nothing the model knows: what the engine gave up on, it says by acting.
-heard(submitted, Model = #{cursor := Cursor}) ->
-    Model#{cursor := Cursor + 1};
+heard(submitted, Model = #{cursor := Cursor, now := Now, accepted := Accepted}) ->
+    Model#{cursor := Cursor + 1, accepted := Accepted#{Cursor => Now}};
 heard(tick, Model) ->
     Model;
 heard(stale, Model) ->
@@ -489,10 +489,12 @@ action({medium_ended, Lun, Ref}, Model = #{current := Current, dead := Dead}) ->
     check(maps:get(Lun, Current) =:= Ref, {ended_not_current, Lun}),
     Model#{current := Current#{Lun := none}, dead := lists:usort([Ref | Dead])};
 action({answer, Index, Reply}, Model = #{answered := Answered, cursor := Cursor, script := Script, mode := Mode,
-                                         op := Op, attempts := Attempts}) ->
+                                         op := Op, attempts := Attempts, now := Now, accepted := Accepted}) ->
     check(not lists:member(Index, Answered) andalso Index < Cursor, {answer_twice_or_unasked, Index}),
     Done = case Index =:= Op of
-               true -> retried_out(Reply, Attempts), Model#{op := none, attempts := 0, marked := false};
+               true ->
+                   retried_out(Reply, Attempts, Now >= issue_limit(maps:get(Index, Accepted))),
+                   Model#{op := none, attempts := 0, marked := false};
                false -> Model
            end,
     {Medium, Request} = lists:nth(Index, Script),
@@ -532,14 +534,19 @@ recovery(Model = #{marked := Marked}) ->
     Model#{marked := true}.
 
 %% An operation answered `reset` or with a sense the engine retries has had all its
-%% attempts: one and usb_bot_retries more.
-retried_out(Reply, Attempts) ->
+%% attempts, one and usb_bot_retries more, or was answered at or past its issue limit,
+%% where no retry is sent.
+retried_out(Reply, Attempts, PastIssueLimit) ->
     Retried = case Reply of
                   {error, {device, reset}} -> true;
                   {error, {device, {sense, Key, _Asc, _Ascq}}} -> lists:member(Key, [?MEDIUM_ERROR, 4, 16#b]);
                   _Other -> false
               end,
-    check(not Retried orelse Attempts =:= 5, {answered_before_retries_spent, Reply, Attempts}).
+    check(not Retried orelse Attempts =:= 5 orelse PastIssueLimit, {answered_before_retries_spent, Reply, Attempts}).
+
+%% The last moment a request accepted at Accepted may be sent again: blk_answer_ms less the
+%% 18 s issue allowance after its acceptance (abi/formats/blk.txt).
+issue_limit(Accepted) -> Accepted + 28000 - 18000.
 
 answered(_None, {ready, Lun, Ref}, {ok, #{flush := Flush}}, Model = #{current := Current, flushless := Flushless,
                                                                      last_key := Keys}) ->
@@ -820,19 +827,16 @@ the_deadlines_are_the_cores_test() ->
     ?assertEqual(17000, erx_usb_bot_core:deadline(Resetting)),
     {R2, [{reset_pipe, in}]} = erx_usb_bot_core:step({control, {ok, <<>>}}, 16000, Resetting),
     {R3, [{reset_pipe, out}]} = erx_usb_bot_core:step({reset_pipe, ok}, 20000, R2),
-    {Again, [{command, Retry, {test_unit_ready, 0}}]} = erx_usb_bot_core:step({reset_pipe, ok}, 24000, R3),
-    ?assertNotEqual(Tag, Retry),
-    %% Accepted 28 s ago, it is answered in whatever phase and its medium ends, though its
-    %% retry's attempt runs to 32 s; its posted transfer is cancelled before the reset
-    %% recovery that readies the device.
-    ?assertEqual(28000, erx_usb_bot_core:deadline(Again)),
-    ?assertMatch({_, []}, erx_usb_bot_core:step(tick, 27999, Again)),
-    {Abandoned, Actions} = erx_usb_bot_core:step(tick, 28000, Again),
-    ?assertEqual([{answer, a, {error, {device, deadline}}}, {medium_ended, 0, Ref}, {reset_pipe, out}], Actions),
-    ?assertEqual(33000, erx_usb_bot_core:deadline(Abandoned)),
-    {Idle, _, []} = run(Abandoned, [{reset_pipe, ok}], [ok, ok, ok]),
+    %% The reset recovery ends 24 s after the request's acceptance, past its issue bound
+    %% (blk_answer_ms less the 18 s issue allowance, 10 s): its command is not sent again,
+    %% and it is answered the failure the recovery followed, its medium kept, so a retry
+    %% never starts an attempt the answer bound would cut short and end the medium for.
+    {Idle, [{answer, a, {error, {device, reset}}}]} = erx_usb_bot_core:step({reset_pipe, ok}, 24000, R3),
     ?assertEqual(infinity, erx_usb_bot_core:deadline(Idle)),
-    ?assertMatch({_, [{command, _, {test_unit_ready, 0}}]}, step({request, c, none, {test_unit_ready, 0}}, Idle)),
+    ?assertMatch({_, [{command, _, {test_unit_ready, 0}}]}, step({request, c, Ref, {test_unit_ready, 0}}, Idle)),
+    %% Within its issue bound the command is sent again, under a fresh tag.
+    {_Again, [{command, Retry, {test_unit_ready, 0}}]} = erx_usb_bot_core:step({reset_pipe, ok}, 9999, R3),
+    ?assertNotEqual(Tag, Retry),
     %% A step of recovery past its 5 s fails as `timeout`; a rung's failure goes to the port.
     ?assertMatch({_, [{stop, {reset_port, reset_1, timeout}}]}, erx_usb_bot_core:step(tick, 17000, Resetting)),
     ?assertMatch({_, [{stop, {reset_port, cancel, timeout}}]}, erx_usb_bot_core:step(tick, 13000, Swept)),

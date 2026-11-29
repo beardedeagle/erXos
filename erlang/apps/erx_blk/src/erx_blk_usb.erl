@@ -28,9 +28,10 @@
 %%
 %% It never waits on a request: each call that passes the bounds is handed to the function
 %% as it arrives, with the caller's reply address, and the function answers the caller
-%% itself. The request is accepted, and stamped, at that arrival (erx_usb_bot:request/4),
-%% so a second caller waits only in the engine's queue, whose deadlines count from its
-%% arrival here: the engine answers every request within 28 s of it
+%% itself. The request keeps the acceptance its caller stamped as it made the call
+%% (erx_blk), handed on unchanged (erx_usb_bot:request/5), so a second caller waits only
+%% in the engine's queue, whose deadlines count from that call: the engine answers every
+%% request within 28 s of it
 %% (erx_blk_request:answer_by/1), inside erx_blk's own call timeout, and one past its issue
 %% limit is answered unsent. The function's end ends this process with `shutdown` through
 %% its monitor, which ends every call in progress with it.
@@ -65,16 +66,16 @@ init(Medium = #{function := Function, lun := Lun, ref := Ref, capacity := Capaci
     {ok, Medium}.
 
 -doc false.
-handle_call({read, Sector, Count}, From, M = #{lun := Lun}) ->
-    checked(Sector, Count, From, {read, Lun, Sector, Count}, M);
-handle_call({write, Sector, Data}, From, M = #{lun := Lun}) when is_binary(Data),
-                                                                  byte_size(Data) rem ?ERX_SCSI_BLOCK_LENGTH =:= 0 ->
+handle_call({read, Sector, Count, Stamp}, From, M = #{lun := Lun}) when is_integer(Stamp) ->
+    checked(Sector, Count, {From, Stamp}, {read, Lun, Sector, Count}, M);
+handle_call({write, Sector, Data, Stamp}, From, M = #{lun := Lun})
+  when is_binary(Data), byte_size(Data) rem ?ERX_SCSI_BLOCK_LENGTH =:= 0, is_integer(Stamp) ->
     Count = byte_size(Data) div ?ERX_SCSI_BLOCK_LENGTH,
-    checked(Sector, Count, From, {write, Lun, Sector, Data}, M);
-handle_call({write, _Sector, _Data}, _From, M) ->
+    checked(Sector, Count, {From, Stamp}, {write, Lun, Sector, Data}, M);
+handle_call({write, _Sector, _Data, _Stamp}, _From, M) ->
     {reply, {error, bad_count}, M};
-handle_call(flush, From, M = #{lun := Lun}) ->
-    hand(From, {flush, Lun}, M);
+handle_call({flush, Stamp}, From, M = #{lun := Lun}) when is_integer(Stamp) ->
+    hand({From, Stamp}, {flush, Lun}, M);
 handle_call(info, _From, M = #{capacity := Capacity, flush := Flush, detail := Detail}) ->
     {reply, {ok, #{transport => usb_bot, capacity => Capacity, max_sectors => ?MAX_SECTORS, flush => Flush,
                    detail => Detail}}, M}.
@@ -102,13 +103,15 @@ medium_facts(_State) -> hidden.
 
 %% Hand the request on only if its sectors are one request on the medium, by the
 %% transports' one check (erx_blk_request:range/4).
-checked(Sector, Count, From, Request, M = #{capacity := Capacity}) ->
+checked(Sector, Count, Call, Request, M = #{capacity := Capacity}) ->
     case erx_blk_request:range(Sector, Count, ?MAX_SECTORS, Capacity) of
-        ok -> hand(From, Request, M);
+        ok -> hand(Call, Request, M);
         Refused -> {reply, Refused, M}
     end.
 
-%% The request handed to the function, accepted now; the function answers From.
-hand(From, Request, M = #{function := Function, ref := Ref}) ->
-    ok = erx_usb_bot:request(Function, From, Ref, Request),
+%% The request handed to the function with the acceptance its caller stamped, or now if
+%% the stamp is later (erx_blk_request:accepted/2); the function answers From.
+hand({From, Stamp}, Request, M = #{function := Function, ref := Ref}) ->
+    Accepted = erx_blk_request:accepted(Stamp, erlang:monotonic_time(millisecond)),
+    ok = erx_usb_bot:request(Function, From, Ref, Request, Accepted),
     {noreply, M}.

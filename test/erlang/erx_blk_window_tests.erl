@@ -41,9 +41,9 @@ device() ->
             device()
     end.
 
-answer({read, _Sector, Count}) -> {ok, <<0:(Count * ?SECTOR)/unit:8>>};
-answer({write, _Sector, _Bytes}) -> ok;
-answer(flush) -> ok;
+answer({read, _Sector, Count, _Accepted}) -> {ok, <<0:(Count * ?SECTOR)/unit:8>>};
+answer({write, _Sector, _Bytes, _Accepted}) -> ok;
+answer({flush, _Accepted}) -> ok;
 answer(info) -> {ok, #{transport => virtio_mmio, capacity => 64, max_sectors => 8, flush => true, detail => #{}}}.
 
 %% Ends Device and waits until it has ended, so erx_blk names no process.

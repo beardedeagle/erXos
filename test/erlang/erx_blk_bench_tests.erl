@@ -107,7 +107,10 @@ start_device(Mode) ->
 
 device(Mode, Disk, Log) ->
     receive
-        {'$gen_call', From, Request} ->
+        {'$gen_call', From, Stamped} ->
+            %% erx_blk stamps each call with its acceptance as the last element; the log
+            %% keeps the request without it.
+            Request = erlang:delete_element(tuple_size(Stamped), Stamped),
             {Answer, Next} = answer(Mode, Request, Disk),
             gen_server:reply(From, Answer),
             device(Mode, Next, [Request | Log]);
@@ -124,7 +127,7 @@ answer(_Mode, {read, Sector, Count}, Disk) ->
 answer(_Mode, {write, Sector, Bytes}, Disk) ->
     <<Head:(Sector * ?SECTOR)/binary, _:(byte_size(Bytes))/binary, Tail/binary>> = Disk,
     {ok, <<Head/binary, Bytes/binary, Tail/binary>>};
-answer(_Mode, flush, Disk) ->
+answer(_Mode, {flush}, Disk) ->
     {ok, Disk}.
 
 %% The disk, and the requests the device took since the last ask: each ask clears them.

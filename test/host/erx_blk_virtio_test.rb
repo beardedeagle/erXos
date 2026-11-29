@@ -25,11 +25,11 @@ class ErxBlkVirtioTest < Minitest::Test
   LOG = 'erlang/apps/erx/src/erx_log.erl'
   LOG_STAND_IN = File.read(File.join(ROOT, 'test/fixtures/erx_log_standin.erl')).freeze
   WAIT_LIMIT_MS = 100
-  WORST_MS = 300
-  ANSWER_MS = WAIT_LIMIT_MS + WORST_MS
+  ALLOWANCE_MS = 300
+  ANSWER_MS = WAIT_LIMIT_MS + ALLOWANCE_MS
   # The bounds' definitions, each replaced by its shortened value.
   ANSWER_BOUND = { '-define(ANSWER_MS, ?ERX_BLK_ANSWER_MS).' => "-define(ANSWER_MS, #{ANSWER_MS})." }.freeze
-  WORST_CASE = { '-define(WORST_MS, ?ERX_BLK_IN_FLIGHT_MS).' => "-define(WORST_MS, #{WORST_MS})." }.freeze
+  ALLOWANCE = { '-define(ALLOWANCE_MS, ?ERX_BLK_ISSUE_ALLOWANCE_MS).' => "-define(ALLOWANCE_MS, #{ALLOWANCE_MS})." }.freeze
 
   Fault = Data.define(:name, :from, :to)
   FAULTS = [
@@ -38,12 +38,18 @@ class ErxBlkVirtioTest < Minitest::Test
               to: '[]'),
     Fault.new(name: 'a posted request failed at its worst case, not the answer bound',
               from: 'answer_limit(Accepted) -> erx_blk_request:answer_by(Accepted).',
-              to: 'answer_limit(Accepted) -> Accepted + ?WORST_MS.'),
+              to: 'answer_limit(Accepted) -> Accepted + ?ALLOWANCE_MS.'),
     Fault.new(name: 'wait limit unchecked',
               from: 'fun({_From, _Op, Accepted}) -> late(Accepted, Now) end',
               to: 'fun({_From, _Op, Accepted}) -> late(Accepted, Now - 1000000) end'),
+    Fault.new(name: 'a call taken before the deadlines due at its time',
+              from: "    case tick(State, Now) of\n        {noreply, Next} ->\n            case late(",
+              to: "    case {noreply, State} of\n        {noreply, Next} ->\n            case late("),
+    Fault.new(name: "the caller's stamp ignored, so the mailbox's wait is not counted",
+              from: 'Accepted = erx_blk_request:accepted(Stamp, Now),',
+              to: 'Accepted = Now + 0 * Stamp,'),
     Fault.new(name: 'wait limit the whole answer bound',
-              from: 'erx_blk_request:issue_by(Accepted, ?WORST_MS)',
+              from: 'erx_blk_request:issue_by(Accepted, ?ALLOWANCE_MS)',
               to: 'erx_blk_request:issue_by(Accepted, 1)')
   ].freeze
 
@@ -64,7 +70,7 @@ class ErxBlkVirtioTest < Minitest::Test
 
   private
 
-  def shortened(path = DRIVER, bounds = WORST_CASE)
+  def shortened(path = DRIVER, bounds = ALLOWANCE)
     bounds.reduce(File.read(File.join(ROOT, path))) do |text, (from, to)|
       assert_equal 1, text.scan(from).size, "#{from} must occur once in #{path}"
       text.sub(from, to)

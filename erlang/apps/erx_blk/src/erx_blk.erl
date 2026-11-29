@@ -117,7 +117,7 @@ read(Sector, Count) -> registered(fun(Device) -> read(Device, Sector, Count) end
 
 %% read/2 on the device process Device.
 -spec read(pid(), non_neg_integer(), pos_integer()) -> {ok, binary()} | {error, reason()}.
-read(Device, Sector, Count) -> gen_server:call(Device, {read, Sector, Count}, ?CALL_TIMEOUT).
+read(Device, Sector, Count) -> gen_server:call(Device, {read, Sector, Count, accepted()}, ?CALL_TIMEOUT).
 
 %% Data, whole sectors, from Sector: ok once the controller reports them written to the medium.
 -spec write(non_neg_integer(), binary()) -> ok | {error, reason()}.
@@ -125,7 +125,7 @@ write(Sector, Data) -> registered(fun(Device) -> write(Device, Sector, Data) end
 
 %% write/2 on the device process Device.
 -spec write(pid(), non_neg_integer(), binary()) -> ok | {error, reason()}.
-write(Device, Sector, Data) -> gen_server:call(Device, {write, Sector, Data}, ?CALL_TIMEOUT).
+write(Device, Sector, Data) -> gen_server:call(Device, {write, Sector, Data, accepted()}, ?CALL_TIMEOUT).
 
 %% ok once every write the same device process answered before it is durable on the medium.
 -spec flush() -> ok | {error, reason()}.
@@ -133,7 +133,12 @@ flush() -> registered(fun flush/1).
 
 %% flush/0 on the device process Device: only writes Device answered.
 -spec flush(pid()) -> ok | {error, reason()}.
-flush(Device) -> gen_server:call(Device, flush, ?CALL_TIMEOUT).
+flush(Device) -> gen_server:call(Device, {flush, accepted()}, ?CALL_TIMEOUT).
+
+%% A request's acceptance, stamped in the caller as it makes the call, so the transport
+%% contract's answer bound (abi/formats/blk.txt) counts the time the call waits in the
+%% device process's mailbox, as the caller's own timeout does.
+accepted() -> erlang:monotonic_time(millisecond).
 
 %% The transport's name, the capacity in sectors of 512 bytes, the most sectors one request
 %% moves, and what the transport reports about itself for the log and the inspector.

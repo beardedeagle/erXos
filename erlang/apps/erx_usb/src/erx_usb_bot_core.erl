@@ -118,13 +118,18 @@ of its medium.
 A flush of a medium that cannot flush is answered `{error, no_flush}`,
 never `ok`.
 
-Each request carries the time it was accepted, by its transport as the call
-arrived (erx_usb_bot:request/4) or by the function for its own, so its
-deadlines count from that arrival however long it took to reach the engine.
-A request still queued once its worst case, blk_in_flight_ms (abi/formats/blk.txt) for
+Each request carries the time it was accepted, stamped by its caller as the
+call was made (erx_blk) and forwarded unchanged (erx_usb_bot:request/5), or by
+the function for its own, so its deadlines count from that call however long
+it took to reach the engine.
+A request still queued once its issue allowance, blk_issue_allowance_ms (abi/formats/blk.txt) for
 every request, would no longer end within blk_answer_ms of its acceptance, 10 s after it,
 is answered `{error, {device, deadline}}` and never sent, as is one that reaches
-the engine at that moment or after. One issued and
+the engine at that moment or after. A command is sent again, once the rung its
+failure caused has succeeded, only while the same allowance, counted from the
+retry, still ends within blk_answer_ms of its acceptance; past that moment the
+operation is answered the failure the retry would have followed, its medium
+kept, so no retry starts an attempt the answer bound would cut short. One issued and
 still not complete blk_answer_ms after its acceptance
 (erx_blk_request:answer_by/1), its retries, sense and recovery included,
 is answered the same in whatever phase, and ends its unit's medium; a
@@ -294,7 +299,7 @@ deadline(#{phase := stopped}) ->
     infinity;
 deadline(#{queue := Queue, op := Op, phase := Phase, until := Until}) ->
     %% Each producer stamps its own requests, so the queue is not in stamp order.
-    Queued = [wait_limit(Accepted) || #{accepted := Accepted} <- queue:to_list(Queue)],
+    Queued = [issue_limit(Accepted) || #{accepted := Accepted} <- queue:to_list(Queue)],
     Issued = case Op of
                  #{entry := #{accepted := Since}} -> [erx_blk_request:answer_by(Since)];
                  none -> []
@@ -609,11 +614,13 @@ recovered(Now, State = #{op := #{stage := command}}) ->
 recovered(Now, State = #{op := #{stage := sense}}) ->
     sense_failed(Now, State).
 
-%% The operation's command sent again under a fresh tag while its request is not refused
-%% and it has retries left; otherwise it is finished with the refusal, or with Reply. Its
-%% deadline expire/2 has already decided.
-retry(Reply, Medium, Now, State = #{op := Op = #{retries := Retries, entry := Entry = #{request := Request}}}) ->
-    case {refusal(Entry, State), Retries < ?ERX_USB_BOT_RETRIES} of
+%% The operation's command sent again under a fresh tag while its request is not refused,
+%% it has retries left and the retry is within its issue limit, the last moment its issue
+%% allowance still ends within its answer bound; otherwise it is finished with the
+%% refusal, or with Reply. Its answer bound expire/2 has already decided.
+retry(Reply, Medium, Now, State = #{op := Op = #{retries := Retries,
+                                               entry := Entry = #{request := Request, accepted := Accepted}}}) ->
+    case {refusal(Entry, State), Retries < ?ERX_USB_BOT_RETRIES andalso Now < issue_limit(Accepted)} of
         {none, true} -> send(Op#{stage := command, retries := Retries + 1}, command(Request), Now, State);
         {none, false} -> finish(Reply, Medium, Now, State);
         {Refused, _Retries} -> finish(Refused, Medium, Now, State)
@@ -760,15 +767,15 @@ overdue(Now, State = #{phase := Phase, until := Until}) when is_integer(Until), 
 overdue(_Now, State) ->
     {State, []}.
 
-%% A queued request's wait limit, from the contract's issue rule (erx_blk_request:issue_by/2)
-%% and its worst case, blk_in_flight_ms, since the Bulk-Only transport bounds no device's
+%% A request's issue limit, from the contract's issue rule (erx_blk_request:issue_by/2)
+%% and its issue allowance, blk_issue_allowance_ms, since the Bulk-Only transport bounds no device's
 %% time (docs/design-storage.md, "Data model"): the moment from which it is answered
 %% deadline, never sent.
-wait_limit(Accepted) -> erx_blk_request:issue_by(Accepted, ?ERX_BLK_IN_FLIGHT_MS).
+issue_limit(Accepted) -> erx_blk_request:issue_by(Accepted, ?ERX_BLK_ISSUE_ALLOWANCE_MS).
 
 expire_queued(Now, State = #{queue := Queue}) ->
     {Expired, Kept} = lists:partition(fun(#{accepted := Accepted}) ->
-                                              Now >= wait_limit(Accepted)
+                                              Now >= issue_limit(Accepted)
                                       end, queue:to_list(Queue)),
     {State#{queue := queue:from_list(Kept)}, [{answer, Id, {error, {device, deadline}}} || #{id := Id} <- Expired]}.
 
