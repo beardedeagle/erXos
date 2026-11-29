@@ -188,12 +188,12 @@ These shape every design and change; the rules below apply them.
   only to what the
   milestone using it needs and its tests check: no memory errors, no
   deadlock, and the results of the calls it offers, for trusted
-  workloads. A stopgap a release ships, as 0.2 ships littlefs and LVGL,
-  also commits to the release contract its design states for untrusted
-  workloads, and no more, such as where it runs, what it holds, what
-  input reaches it, what its failure ends and which fuzz targets cover
-  that input ([littlefs](docs/design-stopgap.md#release-contract),
-  [LVGL](docs/design-display.md#lvgls-release-contract)). A call it does
+  workloads. A stopgap a release ships, as a release build that keeps
+  LVGL ships it, also commits to the release contract its design states
+  for untrusted workloads, and no more, such as where it runs, what it
+  holds, what input reaches it, what its failure ends and which fuzz
+  targets cover that input
+  ([LVGL](docs/design-display.md#lvgls-release-contract)). A call it does
   not offer fails with `ERX_ENOTSUP`, a value
   it cannot measure is reported as unsupported or partial with its
   reporter named, and no weakness of the stopgap is worked around unless
@@ -213,8 +213,10 @@ These shape every design and change; the rules below apply them.
   before the release; a gap that breaks the contract blocks the release.
   Its reviews check that contract, not erXos's kernel's design.
 * **Nothing ships until I say so.** A release ships only the stopgaps its
-  milestone names, each under its release contract: 0.2 ships littlefs and
-  LVGL, and runs on Fiasco, whose status is `release`. Every gap of a
+  milestone names, each under its release contract. 0.2, a development
+  build, runs on Fiasco, whose status is `release`, serves `/data` with
+  erXos's F2FS and ships LVGL without its release contract, which binds
+  the first release build. Every gap of a
   shipped stopgap beyond its contract is a published downside or a
   residual that blocks the release. Every other stopgap stays out of a
   release and out of production, so polishing it is throwaway work, even
@@ -248,9 +250,9 @@ Third-party components are allowed when they pay for themselves.
   with erXos's kernel if gate GF chooses it, is marked `release` in the
   dependency table (and becomes `permanent` if GF keeps it). What
   separates it from a stopgap a release ships is where it runs: a stopgap
-  a release ships runs confined as its release contract states (0.2
-  ships littlefs as a NIF in the storage domain, under the release
-  contract of [docs/design-stopgap.md](docs/design-stopgap.md#release-contract)), so
+  a release ships runs confined as its release contract states (LVGL
+  runs as a program of its application's session, under the release
+  contract of [docs/design-display.md](docs/design-display.md#lvgls-release-contract)), so
   its contract states that confinement, what a defect in it can reach
   and the input it is fuzzed against,
   while every domain's isolation rests on a `release` component, so its
