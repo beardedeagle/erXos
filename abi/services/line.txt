@@ -28,10 +28,10 @@ enum line_file u8
   value ctl 2
 limit line_rx_max u32 65536
 limit line_ctl_max u32 16
-# A write handed to the driver and not written within line_write_timeout_ms, as one a
-# controller holding CTS off under rts_cts flow is not, ends the driver, which leaves the
+# A write handed to the driver and not written within line_write_timeout_ms, for example
+# when a controller holds CTS off under rts_cts flow, ends the driver, which leaves the
 # line broken with no driver and answers the write eio (docs/design-bluetooth.md, "The
-# controller's line"). The longest write, line_rx_max bytes, takes 5.7 s at the grant's one
+# controller's line"). The longest write, p9_io_max bytes (the line refuses a longer one), takes 5.7 s at the grant's one
 # rate, 115200 baud, ten bits a byte, and the deadline adds bt_command_timeout_ms, 5 s, the
 # time the Bluetooth domain allows any command: it ends no write sooner than its bytes take
 # plus that time.

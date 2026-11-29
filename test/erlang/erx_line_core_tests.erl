@@ -159,9 +159,10 @@ perform([{output, Driver, Token, _Bytes} | Rest], #world{core = Core, procs = Pr
     ?assertMatch({Driver, {driver, grant}, live}, lists:keyfind(Driver, 1, Procs)),
     perform(Rest, W#world{owed = [{Driver, Token} | Owed]});
 perform([{kill, Pid} | Rest], #world{procs = Procs} = W) ->
-    %% Only a process not yet ended is killed; a reset kills again the driver an expired
-    %% write's deadline killed.
-    {Pid, Kind, _State} = lists:keyfind(Pid, 1, Procs),
+    %% Only a process not yet ended is killed, and killed once, but the driver an expired
+    %% write's deadline killed, which a reset kills again.
+    {Pid, Kind, State} = lists:keyfind(Pid, 1, Procs),
+    ?assert(State =:= live orelse Kind =:= {driver, grant}),
     perform(Rest, W#world{procs = lists:keystore(Pid, 1, Procs, {Pid, Kind, killed})}).
 
 %% The core answers through erx_fs_waits, which sends each answer as it is made, so a
@@ -271,7 +272,8 @@ started(Driver) ->
 an_unknown_request_is_refused_test() ->
     Core = started(self()),
     Unknown = [frob, {frob}, {read, 0}, {read, -1}, {read, many}, {write, -1, <<"w">>},
-               {write, 0, "w"}, {write, 0, <<"w">>, extra}, {reset, 0, 0}, {reset, x, 5}],
+               {write, 0, "w"}, {write, 0, binary:copy(<<"w">>, ?ERX_P9_IO_MAX + 1)},
+               {write, 0, <<"w">>, extra}, {reset, 0, 0}, {reset, x, 5}],
     lists:foreach(fun(Request) ->
                           Alias = alias(),
                           {Next, []} = erx_line_core:step({info, ?ERX_FS_WAIT({self(), Alias}, Request)}, Core),

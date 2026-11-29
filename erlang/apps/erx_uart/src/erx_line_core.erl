@@ -160,8 +160,8 @@ event({info, Message}, #core{waits = Waits} = C) ->
 %% Waiting requests ----------------------------------------------------------
 
 %% A request of no kind of erx_line:request(), a shape the tree never sends or a known kind
-%% with a field of the wrong type, is refused, so no message a process of the system domain
-%% sends the keeper ends it.
+%% with a field of the wrong type or a write longer than p9_io_max, is refused rather than
+%% crashing the line.
 take(Wait, {read, Count} = Read, C) when not is_integer(Count); Count < 1 ->
     refuse(Wait, Read, {error, einval}, C);
 take(Wait, {read, _Count} = Read, #core{reset = Reset, broken = Broken} = C)
@@ -169,7 +169,8 @@ take(Wait, {read, _Count} = Read, #core{reset = Reset, broken = Broken} = C)
     refuse(Wait, Read, {error, eio}, C);
 take(Wait, {read, _Count} = Read, C) ->
     serve(hold(Wait, Read, C));
-take(Wait, {write, Offset, Bytes} = Write, C) when is_integer(Offset), Offset >= 0, is_binary(Bytes) ->
+take(Wait, {write, Offset, Bytes} = Write, C)
+  when is_integer(Offset), Offset >= 0, is_binary(Bytes), byte_size(Bytes) =< ?ERX_P9_IO_MAX ->
     hold(Wait, Write, C);
 take(Wait, {reset, Offset, Count} = Reset, C) when is_integer(Offset), Offset >= 0, is_integer(Count), Count >= 1 ->
     hold(Wait, Reset, C);
@@ -245,8 +246,8 @@ begin_write(#core{writing = none, driver = Driver, writes = Token, waits = Waits
 begin_write(C) ->
     {C, []}.
 
-%% A write the driver has not written by its deadline, as one a controller holding CTS off
-%% under rts_cts flow is not: the driver is ended, and the write is marked expired, so no
+%% A write the driver has not written by its deadline, for example when a controller holds
+%% CTS off under rts_cts flow: the driver is ended, and the write is marked expired, so no
 %% late answer of the driver settles it and no other write begins. The driver's end then
 %% leaves the line broken with no driver and answers the write eio (no_driver/1), as any
 %% driver's end outside a reset does; a reset that begins first ends it as its own.

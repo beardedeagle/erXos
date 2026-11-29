@@ -995,7 +995,7 @@ deadline
 * a `data` write waits for the driver, which holds bytes for as long
   as a controller holds CTS off under `rts_cts` flow, and at most
   `line_write_timeout_ms`, 11 s, from the moment it is handed to the
-  driver: the longest write, `line_rx_max` bytes, takes 5.7 s at
+  driver: the longest write, `p9_io_max` bytes, takes 5.7 s at
   115200 baud, ten bits a byte, and the deadline adds
   `bt_command_timeout_ms`, the 5 s the Bluetooth domain allows any
   command, so it ends no write sooner than its bytes take plus that
@@ -1020,9 +1020,9 @@ at once. The line keeps them in one `erx_fs_waits` set, at most the
 grant's 64 requests in flight, each a read's count or a write's bytes
 of at most 64 KiB, beside its receive buffer, and its process's heap
 bound covers both. A request of no kind the tree hands it, or of a
-known kind with a field of the wrong type, is answered `einval` in the
-step that takes it, and a wait that names no grant is dropped, so no
-message a process of the system domain sends the line ends it.
+known kind with a field of the wrong type, or a write longer than
+`p9_io_max`, is answered `einval` in the step that takes it rather than
+crashing the line, and a wait that names no grant is dropped.
 
 #### A reset
 

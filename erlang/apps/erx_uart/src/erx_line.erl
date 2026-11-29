@@ -38,9 +38,9 @@ answers each once through it:
 * `{reset, Offset, Count}`, a `reset` written to `ctl`: begun at its first
   step and answered when its last is done.
 
-A request of no kind above, or of one with a field of the wrong type, is
-answered `einval` at once, and a wait that names no grant is dropped, so no
-message a process of the system domain sends ends the line.
+A request of no kind above, of one with a field of the wrong type, or a write
+longer than `p9_io_max`, is answered `einval` at once rather than crashing the
+line, and a wait that names no grant is dropped.
 
 A reset begins as soon as it arrives, unless another runs, ahead of every
 write: its first step, ending the driver, is what ends a write the device
