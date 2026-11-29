@@ -28,6 +28,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Medium] inspection schema, a `runtime` kind's path (`tools/lib/erx/abi_inspection.rb`,
+  [design-live.md](design-live.md#the-proc-tree), "What a runtime reports"): the design says the generator
+  refuses a kind reported by `runtime` at a path under neither a domain id nor a process id, but no such check
+  exists, and `abi/inspection.txt` declares one, `path ntp ntp` with every attribute `runtime`'s. Settle where
+  ntpd's record lives (and `/proc/bt`, todo-bluetooth.md), then add the refusal with a sample it rejects.
+
 * [Medium] tracing, `erx:trace/1` outside the system domain (`erlang/apps/erx/src/erx.erl`, `-define(TRACE_SCOPE, all)`;
   `erlang/apps/erx/src/erx_trace.erl`, `domains/0` and `domain_of/1`): the trace scope is the constant `all` and
   the traceable domains the constant `[?SYSTEM_DOMAIN]`, on the premise that every shell runs in the system
