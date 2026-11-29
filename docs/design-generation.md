@@ -251,7 +251,14 @@ registers keep their own names. The copied registers lead both tables at the sam
 indices, and the table records the peripheral a kind derives from, so the device NIF
 treats every kind as its transport. The virtio-mmio transport is such a cluster, and
 each device kind a peripheral that copies it and adds its configuration fields
-(`hw/svd/virtio_mmio/virtio_mmio.svd`). Other inheritance fails.
+(`hw/svd/virtio/virtio.svd`). A device type's configuration fields are
+themselves one cluster, leading its virtio-mmio kind at `0x100`, which the
+virtio-pci kind of the same type copies after its transport's clusters,
+restating only its placement; a kind may so copy its transport's clusters, at
+their own indices, then its device type's configuration, and a copy restates
+nothing but its placement
+([design-virtio-pci.md](design-virtio-pci.md#one-configuration-per-device-type)).
+Other inheritance fails.
 A PCIe bridge's configuration space is a view that takes 8-, 16- and
 32-bit accesses at an offset of a block, each access bounded by the window
 ([design-pcie.md](design-pcie.md#the-bridge-seam)). The window is an erXos
@@ -276,6 +283,13 @@ base comes from, the field's bits in place being the offset; the cluster sits
 at offset 0, and the generator checks that the field is a readable field of a
 readable register at a fixed offset
 ([design-usb.md](design-usb.md#registers-at-offsets-the-controller-reports)).
+A cluster whose place a PCIe function's record carries, as virtio-pci's
+common, notify, ISR and device structures are, names in
+`<regionFrom>NAME</regionFrom>` the record's region it sits in, one of the
+region fields of `abi/formats/pcie.txt`'s `erx_pcie_function`; the cluster sits
+at offset 0, its base and its window the region's, and the generator refuses a
+`regionFrom` beside a `baseFrom` or a `capabilityId`
+([design-virtio-pci.md](design-virtio-pci.md#placing-the-clusters)).
 A cluster of an extended capability, as xHCI's legacy support and
 supported-protocol capabilities are, carries `<capabilityId>`, the
 capability's ID, 1 to 255, and sits at offset 0; its peripheral names the

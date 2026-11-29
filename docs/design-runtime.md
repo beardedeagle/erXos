@@ -3054,6 +3054,11 @@ its width and that no cluster lies over another or over the registers at fixed
 offsets, and refuses the record with `{error, {einval, {layout, Why, Read,
 Entries}}}` otherwise, so every name then resolves to a fixed offset
 ([design-usb.md](design-usb.md#registers-at-offsets-the-controller-reports)).
+A PCIe function's record has a window for each BAR its registers or its
+MSI-X table lie in, and a cluster its record places, as virtio-pci's
+structures are, binds at its region's offset in its region's window, each
+register held to its region as to its window
+([design-virtio-pci.md](design-virtio-pci.md#placing-the-clusters)).
 `Why` names the rule that failed and the numbers it compared, `Read` maps each
 register the walk read its bases and counts from to the word it read, and
 `Entries` lists the extended-capability entries it followed, `{Offset, Id}` in

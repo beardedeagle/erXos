@@ -3610,7 +3610,7 @@ clock in hertz, which the driver reads and the NIF does not. The record's window
 NIF makes from the numbers in the system domain, as it does for the console's UART from `-erx_record
 console`; a physical device has no queue. The rows are QEMU `virt`'s virtio-mmio
 transports, each with compatible `virtio,mmio` and the peripheral of its kind, which copies the
-transport's registers and adds the kind's configuration fields (`hw/svd/virtio_mmio/virtio_mmio.svd`):
+transport's registers and adds the kind's configuration fields (`hw/svd/virtio/virtio.svd`):
 
 | Manifest role | Record role | Peripheral | Holder |
 | --- | --- | --- | --- |

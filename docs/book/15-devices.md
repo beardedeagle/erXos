@@ -235,6 +235,22 @@ similar checks guard the NIF's other narrow calls.
 > device sits at a fixed address, a transport called virtio-mmio,
 > listed in the device tree.
 
+A virtio device can also be a PCIe function, the transport called
+virtio-pci, and on QEMU `virt` the block, network and console devices
+become ones. Its registers then lie wherever capabilities in its
+configuration space say, and only the PCIe domain reads configuration
+space ([section 15.6](#156-pcie)). So the PCIe domain decodes those
+capabilities into **regions** of the function's record, a BAR, an
+offset and a length each, bounded by the BAR, and the device NIF places
+the transport's registers in those regions, as it places xHCI's where
+xHCI reports them. The driver keeps its register names, its queue and
+its ring; the transport's differences live inside the NIF, and the
+driver's only transport calls, identifying the device and reading its
+interrupt status, go through `erx_virtio`, which answers for either.
+This is **Designed**
+([design-virtio-pci.md](../design-virtio-pci.md)); the code below is
+the virtio-mmio driver as it is **Built**.
+
 ### 15.3.1 A driver, start to finish
 
 The virtio block driver shows the whole interface in a few lines.

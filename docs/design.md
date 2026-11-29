@@ -58,6 +58,7 @@ evidence, not design contracts.
 | [design-device-dma.md](design-device-dma.md) | DMA by devices that are not cache-coherent, and the descriptor forms the device NIF drives |
 | [design-device-tree.md](design-device-tree.md) | the firmware's device tree in the root task |
 | [design-pcie.md](design-pcie.md) | PCIe: the PCIe domain's enumerator, BAR placement, bus mastering and interrupts |
+| [design-virtio-pci.md](design-virtio-pci.md) | virtio over PCIe functions: the structures' regions, the device NIF's one transport seam beside virtio-mmio, MSI-X |
 | [design-rp1.md](design-rp1.md) | RP1, the Raspberry Pi 5's I/O controller: its parts, interrupts, Ethernet and USB hosts |
 | [design-header-io.md](design-header-io.md) | the Raspberry Pi 4's 40-pin header: GPIO, I2C, SPI and PWM |
 | [design-pinctrl.md](design-pinctrl.md) | pin control: a board's pin table, the pin driver, a device's named pin states and plain GPIO |

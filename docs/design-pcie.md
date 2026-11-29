@@ -150,15 +150,18 @@ Each property below is built because a named consumer needs it.
 Two further consumers shape what is left open, and are served by the
 designs that bring them:
 
-* **virtio-pci block and network**, on QEMU `virt` in a release build,
-  confined behind the SMMU ([design-platforms.md](design-platforms.md#dma)).
-  A virtio-pci driver finds its common, notification, ISR and
-  device-specific registers through vendor-specific capabilities
-  (virtio 1.2, section 4.1.4), which only the PCIe domain can read, and
-  interrupts by MSI-X, since virtio defines no other per-vector
-  interrupt (section 4.1.5.1.2). The virtio-pci transport's design adds
-  those capabilities, decoded and bounded, to the layout and the given
-  record; this design gives it the MSI-X route.
+* **virtio-pci block, network and console**, on QEMU `virt`, confined
+  behind the SMMU in a release build on erXos's kernel
+  ([design-platforms.md](design-platforms.md#dma)). A virtio-pci driver
+  finds its common, notification, ISR and device-specific registers
+  through vendor-specific capabilities (virtio 1.2, section 4.1.4),
+  which only the PCIe domain can read, and interrupts by MSI-X, since
+  virtio defines no other per-vector interrupt (section 4.1.5.1.2).
+  [design-virtio-pci.md](design-virtio-pci.md) is that transport's
+  design: the parser decodes those capabilities into the layout's
+  regions, the walk bounds each by its BAR, and the give copies them
+  into the given record ([Records](#records)); this design gives it the
+  MSI-X route.
 * **RP1**, on the Pi 5, behind the BCM2712's `pcie2` root port, whose
   link and windows the bootloader leaves set up and erXos inherits
   ([design-platforms.md](design-platforms.md#pcie-bridges)). RP1 is one
@@ -783,7 +786,12 @@ that decodes 16 address bits, its upper half reading back zero, is
 sized from its low 16 bits. A 64-bit BAR
 whose size needs the high word is a size the 32-bit window cannot hold,
 and the function is reported `unplaced`. A memory BAR under 16 bytes is
-ignored, as FreeBSD ignores it. A placing walk finds
+ignored, as FreeBSD ignores it. Once a function is sized, every
+structure a capability places in a BAR, its MSI-X table and a virtio
+function's regions, lies inside that BAR's hardware size, or the
+function is reported `malformed` naming it, so a capability that lies
+takes only its own function off
+([design-virtio-pci.md](design-virtio-pci.md#regions)). A placing walk finds
 no holder, since a function is given only once its bridge's layouts
 exist, so sizing disturbs no driver; any later walk sizes nothing. The
 ROM BAR is not sized.
@@ -926,6 +934,7 @@ planner writes against, and keeps its own form.
 | `msi` | u8 offset, u8 flags (64-bit, per-vector mask), u8 vectors capable as a power of two | offset 0 for none |
 | `msix` | u8 offset, u16 table size, u8 table BAR, u32 table offset | offset 0 for none |
 | `express` | u8 offset, u8 device type, u8 flags (function-level reset) | offset 0 for none |
+| `virtio_common`, `virtio_notify`, `virtio_isr`, `virtio_device` | `erx_pcie_region` each: u8 BAR, u32 offset, u32 length, u32 stride | a virtio function's structures, length 0 for none ([design-virtio-pci.md](design-virtio-pci.md#regions)) |
 
 **`erx_pcie_bar`**: `kind` u8 (absent, memory, I/O; the upper half of a
 64-bit BAR is absent), `flags` u8 (64-bit, prefetchable, placed),
@@ -1712,7 +1721,8 @@ an earlier state in place:
   record passes: each placed BAR is
   aligned to its span and lies inside its bridge's window; no two spans
   overlap each other or any other entry's register ranges; an MSI-X
-  table lies inside its BAR's hardware size. One record that fails
+  table, and each virtio region, lies inside its BAR's hardware size,
+  which the walk's own bound has already held it to ([Sizing](#sizing)). One record that fails
   refuses the report's layouts whole, with a log line naming the record
   and the field, and the bridge stays without layouts, so its next walk
   places again. Since those checks are the placement's own rules, a
