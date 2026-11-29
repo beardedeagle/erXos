@@ -53,17 +53,18 @@
 -type medium() :: #{function := pid(), lun := erx_usb_bot_core:lun(), ref := erx_usb_bot_core:medium_ref(),
                     capacity := pos_integer(), flush := boolean(), detail := map(), drive := none | pid()}.
 
--doc "Starts the transport of Medium, monitored by the caller, its BOT function, and monitoring it.".
--spec start_monitor(medium()) -> {ok, {pid(), reference()}}.
+-doc "Starts the transport of Medium, monitored by the caller, its BOT function, and monitoring it; answers the transport and its window, which the function tells of the device's breaks.".
+-spec start_monitor(medium()) -> {ok, {pid(), reference()}, pid()}.
 start_monitor(Medium) ->
-    gen_server:start_monitor(?MODULE, Medium, []).
+    {ok, Transport = {Pid, _Monitor}} = gen_server:start_monitor(?MODULE, Medium, []),
+    {ok, Transport, gen_server:call(Pid, window)}.
 
 -doc false.
 init(Medium = #{function := Function, lun := Lun, ref := Ref, capacity := Capacity, drive := Drive}) ->
     _ = monitor(process, Function),
     {ok, Window} = erx_blk_window:start_link({drive, 0, Capacity}, self(), ?MAX_SECTORS),
     _ = Drive =/= none andalso erx_blk_drive:serve(Drive, Window, {Function, {Lun, Ref}}),
-    {ok, Medium}.
+    {ok, Medium#{window => Window}}.
 
 -doc false.
 handle_call({read, Sector, Count, Stamp}, From, M = #{lun := Lun}) when is_integer(Stamp) ->
@@ -76,6 +77,8 @@ handle_call({write, _Sector, _Data, _Stamp}, _From, M) ->
     {reply, {error, bad_count}, M};
 handle_call({flush, Stamp}, From, M = #{lun := Lun}) when is_integer(Stamp) ->
     hand({From, Stamp}, {flush, Lun}, M);
+handle_call(window, _From, M = #{window := Window}) ->
+    {reply, Window, M};
 handle_call(info, _From, M = #{capacity := Capacity, flush := Flush, detail := Detail}) ->
     {reply, {ok, #{transport => usb_bot, capacity => Capacity, max_sectors => ?MAX_SECTORS, flush => Flush,
                    detail => Detail}}, M};

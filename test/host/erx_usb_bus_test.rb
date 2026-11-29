@@ -42,6 +42,7 @@ class ErxUsbBusTest < Minitest::Test
   CORE = 'erlang/apps/erx_usb/src/erx_usb_bus_core.erl'
   BUS_SUP = 'erlang/apps/erx_usb/src/erx_usb_bus_sup.erl'
   BOT = 'erlang/apps/erx_usb/src/erx_usb_bot.erl'
+  BOT_CORE = 'erlang/apps/erx_usb/src/erx_usb_bot_core.erl'
   PIPE = 'erlang/apps/erx_usb/src/erx_usb_pipe.erl'
   BLK_USB = 'erlang/apps/erx_blk/src/erx_blk_usb.erl'
 
@@ -109,14 +110,39 @@ class ErxUsbBusTest < Minitest::Test
              catching_case: 'a_stick_serves_its_medium_test'),
     Seed.new(fault: "a medium's transport linked to its function, so the transport's crash ends the function",
              module_path: BLK_USB,
-             anchor: '    gen_server:start_monitor(?MODULE, Medium, []).',
-             replacement: "    {ok, Pid} = gen_server:start_link(?MODULE, Medium, []),\n    {ok, {Pid, monitor(process, Pid)}}.",
+             anchor: '    {ok, Transport = {Pid, _Monitor}} = gen_server:start_monitor(?MODULE, Medium, []),',
+             replacement: "    {ok, Pid} = gen_server:start_link(?MODULE, Medium, []),\n    Transport = {Pid, monitor(process, Pid)},",
              catching_case: 'a_transport_crash_ends_only_its_medium_test'),
     Seed.new(fault: "the function's end_medium clause dropped, so a grant asked again ends no medium",
              module_path: BOT,
              anchor: 'handle_info({erx_blk_drive, end_medium, {Lun, Ref}}, B = #bot{units = Units}) ->',
              replacement: 'handle_info({erx_blk_drive, end_medium_dropped, {Lun, Ref}}, B = #bot{units = Units}) ->',
-             catching_case: 'a_grant_asked_again_ends_its_medium_through_the_function_test')
+             catching_case: 'a_grant_asked_again_ends_its_medium_through_the_function_test'),
+    Seed.new(fault: 'UNIT ATTENTION ignored: only NOT READY ends a medium',
+             module_path: BOT_CORE,
+             anchor: '    Ends = case Key =:= ?ERX_SCSI_SENSE_KEY_NOT_READY orelse Key =:= ?ERX_SCSI_SENSE_KEY_UNIT_ATTENTION of',
+             replacement: '    Ends = case Key =:= ?ERX_SCSI_SENSE_KEY_NOT_READY of',
+             catching_case: 'a_medium_swapped_ends_by_unit_attention_test'),
+    Seed.new(fault: 'no attempt deadline: a silent transfer waits for the answer bound',
+             module_path: BOT_CORE,
+             anchor: '        #{attempt := At} when Now - At >= ?ERX_USB_BOT_ATTEMPT_MS ->',
+             replacement: '        #{attempt := At} when Now - At >= ?ERX_USB_BOT_ATTEMPT_MS * 1000 ->',
+             catching_case: 'a_stick_silent_mid_read_keeps_its_mount_test_'),
+    Seed.new(fault: 'a class reset tells no window of its break',
+             module_path: BOT,
+             anchor: '    _ = [erx_blk_window:break(Window) || _Lun := #{window := Window} <- Units],',
+             replacement: '    _ = Units,',
+             catching_case: 'a_reset_recovery_is_a_break_test_'),
+    Seed.new(fault: 'every medium of a unit logged',
+             module_path: BOT,
+             anchor: 'first_medium(#{media := Media}) -> Media =:= 1.',
+             replacement: 'first_medium(#{media := _Media}) -> true.',
+             catching_case: 'a_unit_logs_its_first_medium_alone_test'),
+    Seed.new(fault: 'every unit refused, the function runs on',
+             module_path: BOT,
+             anchor: '            {stop, erx_usb_bus_core:unusable(Why), B};',
+             replacement: '            {More, B};',
+             catching_case: 'an_interface_of_another_shape_ends_unusable_test_')
   ].freeze
 
   def test_the_cases_pass

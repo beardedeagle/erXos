@@ -34,6 +34,7 @@ class ErxBlkTest < Minitest::Test
   # stand-in keeps nothing.
   LOG = 'erlang/apps/erx/src/erx_log.erl'
   LOG_STAND_IN = File.read(File.join(ROOT, 'test/fixtures/erx_log_standin.erl')).freeze
+  WINDOW = 'erlang/apps/erx_blk/src/erx_blk_window.erl'
 
   Fault = Data.define(:name, :path, :from, :to, :caught_by)
 
@@ -87,7 +88,15 @@ class ErxBlkTest < Minitest::Test
               caught_by: 'no_window_writes_the_fresh_sector'),
     Fault.new(name: 'a failed read of the fresh sector answered as a refused medium', path: SERVICE,
               from: 'Flags = read_flags(),', to: '{ok, Flags} ?= {error, fresh},',
-              caught_by: 'a_failed_read_of_the_fresh_sector_names_every_window_and_none_fresh')
+              caught_by: 'a_failed_read_of_the_fresh_sector_names_every_window_and_none_fresh'),
+    Fault.new(name: "a window's answer counted before the breaks queued ahead of it", path: WINDOW,
+              from: 'case broken() andalso (Unflushed orelse After) of',
+              to: 'case broken() andalso After of',
+              caught_by: 'an_unclean_window_ends_at_a_break_before_its_flush_s_answer_test'),
+    Fault.new(name: "a window's queued breaks judged by its fact before the answer alone", path: WINDOW,
+              from: 'case broken() andalso (Unflushed orelse After) of',
+              to: 'case broken() andalso Unflushed of',
+              caught_by: 'an_answer_and_a_later_break_queued_together_end_the_window_test')
   ].freeze
 
   def test_transport_choice_and_window_cases_pass_under_eunit

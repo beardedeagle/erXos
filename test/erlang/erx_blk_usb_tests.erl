@@ -34,7 +34,7 @@ answer({flush, _Lun}) -> ok.
 
 %% A transport started as the function starts it, for a medium of reference Ref.
 transport(Function, Ref, Drive) ->
-    {ok, {Transport, _Monitor}} =
+    {ok, {Transport, _Monitor}, _Window} =
         erx_blk_usb:start_monitor(#{function => Function, lun => ?LUN, ref => Ref, capacity => ?CAPACITY,
                                     flush => true, detail => #{}, drive => Drive}),
     Transport.
@@ -78,7 +78,7 @@ the_medium_s_window_reaches_the_function_under_its_reference_test() ->
 a_medium_without_a_capacity_takes_no_request_test() ->
     Test = self(),
     Function = spawn_link(fun() -> function(Test) end),
-    {ok, {Transport, _Monitor}} =
+    {ok, {Transport, _Monitor}, _Window} =
         erx_blk_usb:start_monitor(#{function => Function, lun => ?LUN, ref => make_ref(), capacity => undefined,
                                     flush => true, detail => #{}, drive => none}),
     ?assertEqual({error, out_of_range}, gen_server:call(Transport, {read, 0, 1, now_ms()})),

@@ -5,6 +5,21 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Medium] USB, a removable unit's medium of another block length (`erlang/apps/erx_usb/src/erx_usb_bot.erl`,
+  [design-usb.md](design-usb.md#the-bot-engine), "An interface of another shape"): READ CAPACITY naming blocks of
+  other than 512 bytes refuses the unit for the instance and, once every unit is refused, ends the function unusable,
+  so a one-slot card reader given a 4096-byte card once is detached, its port disabled until replugged, and a 512-byte
+  card put in afterwards is never seen. Block length is the medium's, not the interface's: for a removable unit, treat
+  such a medium as unserved, as NOT READY is (end its reference, poll on, count it with the medium lines), and keep the
+  final refusal for fixed units and for the peripheral type. Needs the design's word first.
+* [Low] USB, an INQUIRY's peripheral qualifier (`erx_usb_bot.erl`, `unit/2`): a unit of type 0 whose qualifier is not 0
+  is refused as `{not_direct_access, 0}`, which names a direct-access type, and qualifier 001b (capable, not connected
+  now) is refused for good. Name the qualifier in the reason, and decide from what readers report whether 001b is
+  refused or polled.
+* [Low] USB, a unit's media count (`erx_usb_bot.erl`, the unit's `media`): design-usb.md's "A unit's medium lines" keeps
+  the count of a unit's later media in its record, and the function's status shows it only in a crash report. Show it
+  where the USB inspection record lands (the `usb` kind of `abi/inspection.txt` the design leaves open).
+
 * [Medium] USB, the Pi 4's SanDisk Cruzer Fit (0781:5571) after trouble: its port's reset is its only
   recovery (`no_bot_reset`, design-usb.md, "Recovery") and every BOT function's restart path. A forced
   `reset_port` end on a healthy stick brought it back as its next instance, writing rightly
@@ -29,17 +44,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Low] USB, `erlang/apps/erx_usb/src/erx_usb_bot_core.erl`: a flush sends SYNCHRONIZE CACHE even when nothing was
   written since the last one (the raw window flushes before the first write of a boot); FreeBSD's da driver makes
   such a flush a no-op (sys/cam/scsi/scsi_da.c:3478-3490 at 95719d8a, DA_FLAG_DIRTY). Skip it when the medium is clean.
-* [Medium] USB, the reset recovery as a break (`erlang/apps/erx_usb/src/erx_usb_bot.erl`,
-  `erlang/apps/erx_blk/src/erx_blk_window.erl`): design-usb.md's Recovery says a reset recovery is a
-  break the transport tells the medium's window of, so a window holding an unflushed write ends
-  (design-recovery.md, "Promises across a break"); the code keeps the medium and every window across a
-  reset recovery that succeeds. Tell the window of the break in the stream of the transport's answers.
-  The stream as wired does not keep that order: the window calls the transport, and the transport the
-  function, by `gen_server:call`, whose receive takes the reply ahead of a break sent before it, so a
-  flush retried after the reset and answered `ok` would mark the window clean before it saw the break.
-  Each caller takes a break already in its mailbox before the answer it waited on, or the answer carries
-  it; design-recovery.md's "Order needs no tag" is to say which. An unclean window ending with
-  `{shutdown, break}` ends its transport through their link and so only its medium, as a removal does.
 * [Low] USB, the bus core's exploration at `{4, 0, 0}` (`test/erlang/erx_usb_bus_core_tests.erl`): it passes the
   walk's 1 GB heap cap after about 325 s, so only its replug-during-reset path is checked, as a trace case. Run it
   to completion on a larger host, or shrink its state, and add it to `?DEPTHS` if it fits.
@@ -60,10 +64,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Low] USB, `erlang/apps/erx_usb/src/erx_usb_bot.erl`: a medium whose function ends (a stick unplugged, a crash)
   logs `ready` and never `ended`: the function logs only the ends it sees itself (its transport's and the
   engine's `medium_ended`). Log it where the function ends, probably in the bus.
-* [Medium] USB, `erlang/apps/erx_usb/src/erx_usb_bot.erl`: the two medium lines (`ready`, `ended`) are logged
-  on every cycle of a removable LUN that answers NOT READY or UNIT ATTENTION and then ready again, about one
-  pair per `usb_bot_poll_ms` per LUN, so a device chooses how many lines the domain logs (design-usb.md R6).
-  Log a medium once per unit and count repeats in the inspection record, as the diagnostics row does.
 * [Medium] USB, the USB domain's figures (`config/manifest/qemu-virt-development.txt` and
   `config/manifest/raspi4b-development.txt`, `limits usb`, `share usb`):
   its memory, 32 MiB with outer 1 MiB, and its grant, 100 mcpu on CPU 0, are not measured. Measure the domain
@@ -95,13 +95,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   out every time is restarted to the limit and then the whole device is given up, a composite keyboard's
   working interface with it. Fails safe (replugging recovers it). If it shows up, end such an interface
   unusable once past the limit instead of detaching the device.
-* [Medium] USB, a BOT function that cannot drive its interface (`erx_usb_bot_core`, the BOT function;
-  [design-usb.md](design-usb.md#ports-hubs-and-devices-the-bus-core)): the bus core takes
-  `{shutdown, {unusable, Reason}}` as a final end, but the BOT engine stops on a Get Max LUN answer above 15
-  (`{error, {max_lun, Max}}`), which the design lists as a refusal like `no usable report`; unless the BOT
-  function ends with the unusable shape, the core counts it, restarts it three times and gives up the
-  whole device, a composite device's other functions with it. Say in the BOT section which of its stops end
-  unusable (`max_lun`, `not direct access`, `block length`) and end the function so when it is built.
 * [Medium] USB, the controller core's exploration (`test/erlang/erx_xhci_core_tests.erl`): at most one caller's post
   per pipe, so a second bulk transfer left on a halted ring is never explored; the `stopped` answers of a restarted
   ring always precede the command's completion, an order the design does not fix; answer contents are not checked

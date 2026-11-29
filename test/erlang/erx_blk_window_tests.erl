@@ -106,3 +106,77 @@ a_system_window_takes_no_write() ->
     unlink(Window),
     exit(Window, kill),
     stop_device(Device).
+
+%% A break (docs/design-recovery.md, "Promises across a break") sent by the device process
+%% before its answer, as the USB mass-storage function sends one before the answers its
+%% class reset precedes: the window takes it ahead of that answer though its call took
+%% the answer first. A clean window carries on; one holding a write that no flush has
+%% covered ends with {shutdown, break}, even when the answer is the flush's own ok.
+breaking_device() ->
+    receive
+        {'$gen_call', From = {Window, _Tag}, Request} ->
+            Request =:= flush andalso erx_blk_window:break(Window),
+            gen_server:reply(From, answer(Request)),
+            breaking_device()
+    end.
+
+bound_window(Device) ->
+    {ok, Window} = erx_blk_window:start_link({drive, 0, 64}, Device, 8),
+    unlink(Window),
+    Window.
+
+a_clean_window_crosses_a_break_test() ->
+    Device = spawn(fun breaking_device/0),
+    Window = bound_window(Device),
+    ?assertEqual(ok, erx_blk_window:flush(Window)),
+    ok = erx_blk_window:break(Window),
+    ?assertEqual({ok, <<0:?SECTOR/unit:8>>}, erx_blk_window:read(Window, 0, 1)),
+    ?assert(is_process_alive(Window)),
+    exit(Window, kill),
+    exit(Device, kill).
+
+an_unclean_window_ends_at_a_break_while_idle_test() ->
+    Device = spawn(fun breaking_device/0),
+    Window = bound_window(Device),
+    Monitor = monitor(process, Window),
+    ?assertEqual(ok, erx_blk_window:write(Window, 0, <<0:?SECTOR/unit:8>>)),
+    ok = erx_blk_window:break(Window),
+    receive {'DOWN', Monitor, process, Window, Reason} -> ?assertEqual({shutdown, break}, Reason)
+    after 5000 -> error(window_not_ended)
+    end,
+    exit(Device, kill).
+
+an_unclean_window_ends_at_a_break_before_its_flush_s_answer_test() ->
+    Device = spawn(fun breaking_device/0),
+    Window = bound_window(Device),
+    Monitor = monitor(process, Window),
+    ?assertEqual(ok, erx_blk_window:write(Window, 0, <<0:?SECTOR/unit:8>>)),
+    ?assertEqual({error, eio}, erx_blk_window:flush(Window)),
+    receive {'DOWN', Monitor, process, Window, Reason} -> ?assertEqual({shutdown, break}, Reason)
+    after 5000 -> error(window_not_ended)
+    end,
+    exit(Device, kill).
+
+%% A break sent just after a write's ok, both queued before the window runs again: the
+%% window cannot tell which came first, so it ends, never crossing a break unclean.
+an_answer_and_a_later_break_queued_together_end_the_window_test() ->
+    Test = self(),
+    Device = spawn(fun() ->
+        receive
+            {'$gen_call', From = {Window, _Tag}, _Write} ->
+                erlang:suspend_process(Window),
+                gen_server:reply(From, ok),
+                erx_blk_window:break(Window),
+                erlang:resume_process(Window),
+                Test ! sent,
+                breaking_device()
+        end
+    end),
+    Window = bound_window(Device),
+    Monitor = monitor(process, Window),
+    ?assertEqual({error, eio}, erx_blk_window:write(Window, 0, <<0:?SECTOR/unit:8>>)),
+    receive {'DOWN', Monitor, process, Window, Reason} -> ?assertEqual({shutdown, break}, Reason)
+    after 5000 -> error(window_not_ended)
+    end,
+    receive sent -> ok after 5000 -> error(not_sent) end,
+    exit(Device, kill).

@@ -3659,8 +3659,10 @@ A reset recovery is a break
 ([design-recovery.md](design-recovery.md#promises-across-a-break)):
 the function, which answers every request of a medium's window itself,
 tells the window of each class reset it sends in the stream of those
-answers, before any answer the reset precedes, and the window takes a
-break already in its mailbox before the answer it waits on, so a
+answers, before any answer the reset precedes, and the window takes
+every break already in its mailbox before it counts the answer it
+waited on, ending when it was unclean before that answer or is after
+it, so a
 window holding an unflushed write ends there with `{shutdown, break}`,
 which ends its transport through their link and so only its medium,
 as a removal does, and the medium mounts afresh, while a clean window

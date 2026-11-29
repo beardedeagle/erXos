@@ -347,12 +347,15 @@ an_interface_of_another_shape_ends_unusable_test_() ->
 
 ends_unusable(Shapes, Why) ->
     with_bus(#{[1] => {stick, Shapes}}, fun() ->
-        configured([1]),
-        [Function] = functions(erx_usb_bot),
-        Monitor = monitor(process, Function),
-        receive {'DOWN', Monitor, process, Function, Reason} -> ?assertEqual({shutdown, {unusable, Why}}, Reason)
-        after ?WAIT_MS -> error(not_ended)
-        end,
+        Unusable = lists:flatten(io_lib:format("erx_usb_bot: interface 0 unusable: ~w", [Why])),
+        {ok, Lines} = erx_pcie_log_capture:logged(fun() ->
+            configured([1]),
+            wait(fun() -> {messages, Queued} = process_info(self(), messages),
+                          lists:member({logged, Unusable}, Queued)
+                 end),
+            ok
+        end),
+        ?assert(lists:member(Unusable, Lines)),
         settled(),
         ?assertEqual([], functions(erx_usb_bot)),
         ?assertEqual(1, length(references([1], log()))),

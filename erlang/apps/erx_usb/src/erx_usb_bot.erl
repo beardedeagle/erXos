@@ -21,8 +21,12 @@ run, whose first request is Get Max LUN; then each unit the answer names
 begins.
 
 **A unit.** Its INQUIRY decides whether it is served: a direct-access
-device (type 0, qualifier 0) is; anything else, or an INQUIRY that fails,
-is not, as a device that fails safe. A served unit is asked TEST UNIT
+device (type 0, qualifier 0) is; another type is refused, as is a unit
+whose READ CAPACITY names blocks of other than 512 bytes, and an INQUIRY
+that fails leaves the unit unserved, as a device that fails safe. Once
+every unit is refused the function ends unusable (docs/design-usb.md, "An
+interface of another shape"). A unit logs its first medium's ready and
+ended lines alone and counts the rest ("A unit's medium lines"). A served unit is asked TEST UNIT
 READY at once, then every usb_bot_poll_ms until it answers; then READ CAPACITY(10),
 and (16) when (10) answers all ones, gives the capacity, served only in
 512-byte blocks; then the readiness SYNCHRONIZE CACHE, the engine's
@@ -51,10 +55,16 @@ resets the device's port and starts the function again on a device that
 comes back the same, within the function's restart bound
 (erx_usb_bus_core, "A function's end"), as it does after any other end
 of the function but an unusable one, a crash included. A Get
-Max LUN answer above usb_bot_lun_max ends it unusable. The device's
+Max LUN answer above usb_bot_lun_max ends it unusable, as every unit
+refused does. The device's
 detach has the bus stop the function; a transfer answered `gone` before
 that climbs the ladder as any failure does. Each transport monitors the
 function, so it ends with the function.
+
+**Breaks.** Before each class reset the function tells every serving
+unit's window of a break (erx_blk_window:break/1), so a window holding a
+write no flush has covered ends, and with it only its medium
+(docs/design-usb.md, "Recovery").
 
 **Recovery steps.** A pipe reset or class request is posted, not
 awaited, and its answer is fed to the engine only under the reference of
@@ -95,14 +105,22 @@ transport's `detail`, escaped wherever it is shown.
 
 -define(TRACE_STEPS, 24).
 
-%% A unit's course: asked its INQUIRY; served by none; waiting to poll; polled; asked its
-%% capacity by READ CAPACITY(10) or (16); becoming ready; or serving a medium through its
-%% transport. `poll` is the unit's one poll timer, which arming replaces.
+%% A unit's course: asked its INQUIRY; served by none; refused by its shape; waiting to
+%% poll; polled; asked its capacity by READ CAPACITY(10) or (16); becoming ready; or
+%% serving a medium through its transport and window. `poll` is the unit's one poll timer,
+%% which arming replaces; `media` the count of media the unit has served, of which only
+%% the first is logged.
 -type unit() :: inquiring
               | {unserved, term()}
+              | {refused, shape()}
               | #{state := waiting | polling | capacity_10 | capacity_16 | readying | serving,
-                  removable := boolean(), detail := map(), poll => reference(), capacity => pos_integer(),
-                  ref => reference(), flush => boolean(), transport => {pid(), reference()}}.
+                  removable := boolean(), detail := map(), media := non_neg_integer(), poll => reference(),
+                  capacity => pos_integer(), ref => reference(), flush => boolean(),
+                  transport => {pid(), reference()}, window => pid()}.
+
+%% A unit of a shape the function does not serve (docs/design-usb.md, "An interface of
+%% another shape"), named as the unusable end gives it.
+-type shape() :: {not_direct_access, byte()} | {block_length, non_neg_integer()}.
 
 -record(bot, {interface :: byte(),
               control :: erx_usb_pipe:pipe(),
@@ -174,7 +192,7 @@ handle_info({'DOWN', Monitor, process, _Transport, Reason}, B = #bot{units = Uni
     case [{Lun, Ref} || Lun := #{transport := {_Pid, Watch}, ref := Ref} <- Units, Watch =:= Monitor] of
         [{Lun, Ref}] ->
             %% The transport is gone: its medium's end is logged here, and the unit holds it no more.
-            log_medium_ended(Lun, erx_report:reason_name(Reason)),
+            log_medium_ended(Lun, maps:get(Lun, Units), erx_report:reason_name(Reason)),
             run([{end_medium, Lun, Ref}], B#bot{units = Units#{Lun := maps:remove(transport, maps:get(Lun, Units))}});
         [] -> {noreply, B}
     end;
@@ -186,7 +204,7 @@ handle_info({'DOWN', Monitor, process, _Transport, Reason}, B = #bot{units = Uni
 handle_info({erx_blk_drive, end_medium, {Lun, Ref}}, B = #bot{units = Units}) ->
     case Units of
         #{Lun := Unit = #{ref := Ref}} ->
-            log_medium_ended(Lun, restart),
+            log_medium_ended(Lun, Unit, restart),
             Stopped = stop_transport(Unit, maps:remove(transport, Unit)),
             run([{end_medium, Lun, Ref}], B#bot{units = Units#{Lun := Stopped}});
         #{} -> {noreply, B}
@@ -203,12 +221,14 @@ format_status(Status) ->
     erx_report:status(Status, #{state => fun bot_facts/1, message => fun message_kind/1}).
 
 bot_facts(#bot{interface = Interface, units = Units}) ->
-    #{interface => Interface, units => maps:map(fun(_Lun, Unit) -> course(Unit) end, Units)};
+    #{interface => Interface, units => maps:map(fun(_Lun, Unit) -> course(Unit) end, Units),
+      media => #{Lun => Media || Lun := #{media := Media} <- Units}};
 bot_facts(_State) ->
     hidden.
 
 course(#{state := State}) -> State;
 course({unserved, Reason}) -> {unserved, erx_report:reason_name(Reason)};
+course({refused, Why}) -> {refused, Why};
 course(inquiring) -> inquiring;
 course(_Unit) -> hidden.
 
@@ -263,12 +283,16 @@ action_kind(Action) -> erx_report:reason_name(Action).
 perform([], Events, B) ->
     run(Events, B);
 %% A stop is the last action of its step (erx_usb_bot_core); one followed by another
-%% reaches act/2, which has no clause for it, and crashes the function.
+%% reaches act/2, which has no clause for it, and crashes the function. act/2 itself
+%% answers {stop, Reason, B} when a unit's answer refuses the last unit, ending the
+%% function with that step's other actions undone: no unit then serves a caller.
 perform([{stop, Reason}], _Events, B = #bot{trace = Trace}) ->
     {stop, stop_reason(Reason, Trace), B};
 perform([Action | Actions], Events, B) ->
-    {More, Next} = act(Action, B),
-    perform(Actions, Events ++ More, Next).
+    case act(Action, B) of
+        {stop, Reason, Next} -> {stop, Reason, Next};
+        {More, Next} -> perform(Actions, Events ++ More, Next)
+    end.
 
 stop_reason({max_lun, Max}, _Trace) -> erx_usb_bus_core:unusable({max_lun, Max});
 stop_reason(Ladder = {reset_port, Rung, Reason}, Trace) ->
@@ -299,7 +323,10 @@ act({reset_pipe, in}, B = #bot{in = In}) ->
     {[], B#bot{step = {erx_usb_pipe:post_reset_pipe(In), reset_pipe}}};
 act({reset_pipe, out}, B = #bot{out = Out}) ->
     {[], B#bot{step = {erx_usb_pipe:post_reset_pipe(Out), reset_pipe}}};
-act(class_reset, B = #bot{control = Control, interface = Interface}) ->
+act(class_reset, B = #bot{control = Control, interface = Interface, units = Units}) ->
+    %% A class reset is a break of every unit's medium, told to each window before the
+    %% reset, so before any answer it precedes (docs/design-usb.md, "Recovery").
+    _ = [erx_blk_window:break(Window) || _Lun := #{window := Window} <- Units],
     Setup = erx_usb_setup:packet(?ERX_USB_REQUEST_TYPE_CLASS bor ?ERX_USB_RECIPIENT_INTERFACE,
                                  ?ERX_USB_BOT_REQUEST_RESET, 0, Interface, 0),
     {[], B#bot{step = {erx_usb_pipe:post_control(Control, Setup, none), control}}};
@@ -311,7 +338,10 @@ act({answer, {call, From}, Reply}, B) ->
     gen_server:reply(From, Reply),
     {[], B};
 act({answer, {unit, Lun}, Reply}, B = #bot{units = Units}) ->
-    advance(Lun, unit(maps:get(Lun, Units), Reply), B);
+    case advance(Lun, unit(maps:get(Lun, Units), Reply), B) of
+        {More, Next = #bot{units = #{Lun := {refused, Why}}}} -> refused(Why, More, Next);
+        Advanced -> Advanced
+    end;
 act({units, Count}, B) ->
     Luns = lists:seq(0, Count - 1),
     {[own(Lun, none, {inquiry, Lun}) || Lun <- Luns],
@@ -319,7 +349,7 @@ act({units, Count}, B) ->
 act({medium_ended, Lun, Ref}, B = #bot{units = Units}) ->
     case maps:get(Lun, Units) of
         Unit = #{ref := Ref} ->
-            is_map_key(transport, Unit) andalso log_medium_ended(Lun, device),
+            is_map_key(transport, Unit) andalso log_medium_ended(Lun, Unit, device),
             advance(Lun, {ended(Unit), wait}, B);
         _Other -> {[], B}
     end.
@@ -333,10 +363,10 @@ act({medium_ended, Lun, Ref}, B = #bot{units = Units}) ->
 -spec unit(unit(), erx_usb_bot_core:reply()) ->
           {unit(), {ask, test_unit_ready | read_capacity_10 | read_capacity_16 | ready} | wait | serve | none}.
 unit(inquiring, {ok, Inquiry = #{type := 0, qualifier := 0, removable := Removable}}) ->
-    {#{state => polling, removable => Removable, detail => maps:with([vendor, product], Inquiry)},
+    {#{state => polling, removable => Removable, detail => maps:with([vendor, product], Inquiry), media => 0},
      {ask, test_unit_ready}};
-unit(inquiring, {ok, #{type := Type, qualifier := Qualifier}}) ->
-    {{unserved, {type, Type, Qualifier}}, none};
+unit(inquiring, {ok, #{type := Type}}) ->
+    {{refused, {not_direct_access, Type}}, none};
 unit(inquiring, {error, Reason}) ->
     {{unserved, Reason}, none};
 unit(Unit = #{state := polling}, ok) ->
@@ -346,6 +376,8 @@ unit(Unit = #{state := capacity_10}, {ok, #{last_block := 16#ffffffff}}) ->
 unit(Unit = #{state := State}, {ok, #{last_block := Last, block_length := ?ERX_SCSI_BLOCK_LENGTH}})
   when State =:= capacity_10; State =:= capacity_16 ->
     {Unit#{state := readying, capacity => Last + 1, ref => make_ref()}, {ask, ready}};
+unit(#{state := State}, {ok, #{block_length := Length}}) when State =:= capacity_10; State =:= capacity_16 ->
+    {{refused, {block_length, Length}}, none};
 unit(Unit = #{state := readying}, {ok, #{flush := Flush}}) ->
     {Unit#{state := serving, flush => Flush}, serve};
 unit(Unit = #{state := serving}, _PollAnswer) ->
@@ -353,8 +385,18 @@ unit(Unit = #{state := serving}, _PollAnswer) ->
 unit(Unit = #{state := _OnTheWay}, _Failure) ->
     {ended(Unit), wait}.
 
+%% A unit just refused by its shape: once every unit is, the function ends unusable with
+%% this one's reason; until then it runs on for the others.
+refused(Why, More, B = #bot{units = Units}) ->
+    case lists:all(fun({refused, _}) -> true; (_) -> false end, maps:values(Units)) of
+        true ->
+            logger:notice("erx_usb_bot: interface ~b unusable: ~w", [B#bot.interface, Why]),
+            {stop, erx_usb_bus_core:unusable(Why), B};
+        false -> {More, B}
+    end.
+
 ended(Unit) ->
-    maps:without([capacity, ref, flush, transport], Unit#{state := waiting}).
+    maps:without([capacity, ref, flush, transport, window], Unit#{state := waiting}).
 
 advance(Lun, {Unit, Next}, B = #bot{units = Units}) ->
     effect(Lun, Next, B#bot{units = Units#{Lun := stop_transport(maps:get(Lun, Units), Unit)}}).
@@ -391,22 +433,29 @@ effect(Lun, serve, B = #bot{units = Units, places = Places}) ->
 
 %% The medium's block service, started with the grant of the drive it took.
 serve(Lun, Unit, Drive, Grant, B = #bot{units = Units}) ->
-    #{ref := Ref, capacity := Capacity, flush := Flush, detail := Detail, removable := Removable} = Unit,
-    {ok, Transport} = erx_blk_usb:start_monitor(#{function => self(), lun => Lun, ref => Ref, capacity => Capacity,
-                                                  flush => Flush, detail => Detail, drive => Grant}),
-    Serving = B#bot{units = Units#{Lun := Unit#{transport => Transport}}},
-    logger:notice("erx_usb_bot: medium LUN ~b ready: ~b blocks of ~b bytes as disk~b",
-                  [Lun, Capacity, ?ERX_SCSI_BLOCK_LENGTH, Drive]),
+    #{ref := Ref, capacity := Capacity, flush := Flush, detail := Detail, removable := Removable, media := Media} = Unit,
+    {ok, Transport, Window} = erx_blk_usb:start_monitor(#{function => self(), lun => Lun, ref => Ref,
+                                                          capacity => Capacity, flush => Flush, detail => Detail,
+                                                          drive => Grant}),
+    Served = Unit#{transport => Transport, window => Window, media := Media + 1},
+    Serving = B#bot{units = Units#{Lun := Served}},
+    first_medium(Served) andalso
+        logger:notice("erx_usb_bot: medium LUN ~b ready: ~b blocks of ~b bytes as disk~b",
+                      [Lun, Capacity, ?ERX_SCSI_BLOCK_LENGTH, Drive]),
     case Removable of
         true -> effect(Lun, wait, Serving);
         false -> {[], Serving}
     end.
 
 %% A served medium's end, logged where the function sees it: its transport's end (the
-%% transport's reason) or the engine's (`device'). The function's own end logs none.
+%% transport's reason) or the engine's (`device'), for the unit's first medium alone
+%% (docs/design-usb.md, "A unit's medium lines"). The function's own end logs none.
 %% Integers and atoms only: the unit's INQUIRY text is the device's and never reaches the log.
-log_medium_ended(Lun, Reason) ->
-    logger:notice("erx_usb_bot: medium LUN ~b ended: ~w", [Lun, Reason]).
+log_medium_ended(Lun, Unit, Reason) ->
+    first_medium(Unit) andalso logger:notice("erx_usb_bot: medium LUN ~b ended: ~w", [Lun, Reason]).
+
+%% Whether the medium a unit serves, or served last, is its first.
+first_medium(#{media := Media}) -> Media =:= 1.
 
 %% A unit still without a medium is polled for one; a removable unit's medium is polled
 %% under its reference, so the poll is answered gone, unsent, once the medium has ended.

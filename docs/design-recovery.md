@@ -424,8 +424,10 @@ answers its window's requests itself, the transport handing each on),
 and a window waiting on its call takes the answer by a receive that
 matches the answer alone, ahead of any break queued before it; so a
 window holding an answer first takes every break already in its
-mailbox, which holds each break sent before that answer, and only then
-acts on the answer. So a window sees every
+mailbox, which holds each break sent before that answer and perhaps
+one sent after it, and ends when it was unclean before the answer or
+is after it. A break is never missed; one taken early ends a window
+that might have carried on, which costs a remount. So a window sees every
 answer produced before a break before the break, and, since the break
 retired every attempt sent before it ([Retry](#retry)), every answer it
 sees after the break was earned after it. A pre-break answer can

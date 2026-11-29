@@ -46,12 +46,20 @@
 %% the window keeps no copy of it, and clear_fresh/1 asks that process to clear the flag,
 %% answering ok only once the cleared sector has been flushed and read back. Every other
 %% window's fresh is false and its clear_fresh/1 is einval.
+%%
+%% A window keeps one fact for the breaks of its device (docs/design-recovery.md, "Promises
+%% across a break"): whether it holds a write answered ok that no flush answered ok since
+%% has covered. Whatever answers its requests tells it of a reset after which the device
+%% may have lost such writes (break/1), as the USB mass-storage function does of each class
+%% reset; at a break a clean window carries on, and an unclean one ends with
+%% {shutdown, break}, which every holder sees as a removal, its request in progress, if
+%% any, answered eio.
 
 -module(erx_blk_window).
 -behaviour(gen_server).
 
 -export([start_link/2, start_link/3, start_on_partition/2, read/3, write/3, flush/1, info/1,
-         clear_fresh/1]).
+         clear_fresh/1, break/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -include("generated/erx_abi.hrl").
@@ -71,7 +79,8 @@
 -record(state, {window :: erx_blk_table:window(),
                 max_sectors :: pos_integer(),
                 device = unbound :: unbound | {bound, pid(), reference()} | ended,
-                partition = none :: none | pid()}).
+                partition = none :: none | pid(),
+                unflushed = false :: boolean()}).
 
 -spec start_link(erx_blk_table:window(), pos_integer()) -> {ok, pid()}.
 start_link(Window, MaxSectors) ->
@@ -117,6 +126,15 @@ info(Window) -> call(Window, info).
 clear_fresh(Window) ->
     try gen_server:call(Window, clear_fresh, ?CLEAR_TIMEOUT + 5000) catch exit:_ -> {error, eio} end.
 
+%% The device process that answers Window's requests took a break (docs/design-recovery.md,
+%% "Promises across a break"): a reset after which the device may have lost writes it
+%% answered. Sent by the process that sends Window its answers, before any answer the
+%% break precedes.
+-spec break(pid()) -> ok.
+break(Window) ->
+    Window ! {?MODULE, break},
+    ok.
+
 %% A window that is gone or did not answer is the client's eio.
 call(Window, Request) ->
     try gen_server:call(Window, Request, ?CALL_TIMEOUT) catch exit:_ -> {error, eio} end.
@@ -131,7 +149,7 @@ init({Window, MaxSectors}) ->
 handle_call({read, Sector, Count}, _From, State = #state{window = Window}) ->
     case erx_blk_table:place(Window, Sector, Count) of
         {ok, First} ->
-            on_bound_device(fun(Device) -> erx_blk:read(Device, First, Count) end, fun answer/1,
+            on_bound_device(read, fun(Device) -> erx_blk:read(Device, First, Count) end, fun answer/1,
                             State);
         Refused -> {reply, Refused, State}
     end;
@@ -145,13 +163,13 @@ handle_call({write, Sector, Bytes}, _From, State = #state{window = Window = {Rol
              end,
     case Placed of
         {ok, First} ->
-            on_bound_device(fun(Device) -> erx_blk:write(Device, First, Bytes) end, fun answer/1,
+            on_bound_device(write, fun(Device) -> erx_blk:write(Device, First, Bytes) end, fun answer/1,
                             State);
         Refused -> {reply, Refused, State}
     end;
 %% A flush covers the whole medium, so it covers the window's sectors too.
 handle_call(flush, _From, State) ->
-    on_bound_device(fun erx_blk:flush/1, fun flush_answer/1, State);
+    on_bound_device(flush, fun erx_blk:flush/1, fun flush_answer/1, State);
 handle_call(info, _From, State = #state{window = {Role, _Start, Sectors}, max_sectors = Max}) ->
     case partition(State, fresh, false) of
         Fresh when is_boolean(Fresh) ->
@@ -168,6 +186,12 @@ handle_call(_Other, _From, State) ->
 handle_cast(_Other, State) ->
     {noreply, State}.
 
+%% A break while the window waits on nothing: a clean window carries on, one holding a
+%% write no flush has covered ends, as a removal ends it.
+handle_info({?MODULE, break}, State = #state{unflushed = true}) ->
+    {stop, {shutdown, break}, State};
+handle_info({?MODULE, break}, State) ->
+    {noreply, State};
 %% The device process the window is bound to has ended: the window answers eio from now on.
 handle_info({'DOWN', Monitor, process, Device, _Reason},
             State = #state{device = {bound, Device, Monitor}}) ->
@@ -191,11 +215,35 @@ sectors(_Bytes) ->
 
 %% The reply to a request that reaches the device: Call on the device process the window
 %% is bound to, in the window's terms by Answer, or eio when that process has ended or
-%% there is none to bind to.
-on_bound_device(Call, Answer, State) ->
+%% there is none to bind to, Kind the request's kind.
+on_bound_device(Kind, Call, Answer, State) ->
     case bind(State) of
-        {ok, Device, Bound} -> {reply, Answer(fun() -> Call(Device) end), Bound};
+        {ok, Device, Bound} -> answered(Kind, Answer(fun() -> Call(Device) end), Bound);
         none -> {reply, {error, eio}, State}
+    end.
+
+%% A break the device process sent before this answer is in the mailbox once the answer
+%% is, and the call's receive took the answer ahead of it; one sent after the answer may
+%% be there too, and which came first is no longer known. So every queued break is taken
+%% now, and the window ends, the answer given as eio, when it was unclean before the
+%% answer or is after it: a break is never missed, and one taken early costs at most a
+%% remount. Otherwise the answer moves the window's one fact: a write answered ok makes it
+%% unclean, a flush answered ok clean.
+answered(Kind, Reply, State = #state{unflushed = Unflushed}) ->
+    After = unflushed(Kind, Reply, Unflushed),
+    case broken() andalso (Unflushed orelse After) of
+        true -> {stop, {shutdown, break}, {error, eio}, State};
+        false -> {reply, Reply, State#state{unflushed = After}}
+    end.
+
+unflushed(write, ok, _Unflushed) -> true;
+unflushed(flush, ok, _Unflushed) -> false;
+unflushed(_Kind, _Reply, Unflushed) -> Unflushed.
+
+%% Whether a break is queued, every queued one taken.
+broken() ->
+    receive {?MODULE, break} -> broken(), true
+    after 0 -> false
     end.
 
 %% The device process the window is bound to, binding an unbound window to the one
