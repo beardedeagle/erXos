@@ -1736,13 +1736,12 @@ are deleted then.
 
 A card written from the published image, with `dd` or Raspberry Pi
 Imager, holds the layout's minimum data partition, 128 MiB, and no volume
-on it or on the vault's partition. What those two partitions hold is
-whatever the image or the card held before: the image need not reach
-them, and a reused card keeps its old bytes wherever the image does not
-write. The running system gives the data partition the rest of the
-medium and makes both volumes itself, so one image serves media of every
-size and every writer, and no host step stands between the image and a
-working card.
+on it or on the vault's partition. Of those two partitions the image
+carries only a stamp over each one's first 8 KiB, and a reused card keeps
+its old bytes wherever the image does not write, past the stamps. The
+running system gives the data partition the rest of the medium and makes
+both volumes itself, so one image serves media of every size and every
+writer, and no host step stands between the image and a working card.
 
 **The fresh flags.** The record partition holds one sector more than the
 record and the reset count: the **fresh sector**, at
@@ -1758,18 +1757,42 @@ does. A set flag says that the partition's bytes belong to no volume of
 this installation, whatever they hold. The packer writes
 `medium_fresh_both`; after that the block driver's partition process is
 the sector's one writer, and it only clears a flag; nothing on the
-machine sets one. Everything the first boot does follows from the two
-flags:
+machine sets one.
+
+**The stamps.** The flags say which partitions to format; the stamps make
+sure that nothing else on those partitions can ever mount. The packer
+writes the **partition stamp**, `medium_partition_stamp` of
+[`abi/medium.txt`](../abi/medium.txt), a fixed line of ASCII text
+repeated over 8 KiB, over blocks 0 and 1 of the vault's partition and of
+the data partition. erXos's F2FS looks for a superblock only at byte
+1024 of those two blocks
+([design-f2fs.md](design-f2fs.md#mount)), and the stamp holds none:
+F2FS's magic `0xF2F52010` has bytes above 0x7f, which ASCII text never
+has, and the probe of [`abi/formats/probe.txt`](../abi/formats/probe.txt)
+finds no format in it either. Every sector of the stamp holds bytes that
+are not zero, so a writer that skips runs of zeros, as a sparse image's
+holes are skipped, still writes it. Once a medium is written, then, no
+volume of an earlier installation survives on either partition for any
+state of the flags to mount: a partition holds the stamp, a partial
+format of this installation, or this installation's volume. The fresh
+sector stays the one mark of what to format; the stamp marks nothing and
+is read by no one. Phase 1 of the format writes over it
+([design-f2fs.md](design-f2fs.md#formatting-a-volume)).
+
+Everything the first boot does follows from the two flags and the
+stamps:
 
 * **Packing.** The packer writes the fresh sector, in the record
-  partition the image always carries, and nothing on the vault's or the
-  data partition. The host makes no volume; the medium writers of the
-  release card, the QEMU medium, the test suites and the website's disk
-  write the image and nothing else, and where the image ends does not
-  matter.
+  partition the image always carries, and the two stamps, as pieces of
+  the image beside the table's records (`Erx::MediumImage`), so the
+  image reaches 8 KiB into the data partition. The host makes no volume;
+  the medium writers of the release card, the QEMU medium, the test
+  suites and the website's disk, to which the stamps are added beside its
+  table's records, write the image and nothing else, and where the image
+  ends past the data partition's stamp does not matter.
 * **Growing.** The partition process reads the fresh sector before it
   admits the table. When the data flag is set, it writes the table's
-  records for the grown length ([The table's rewrite](#the-tables-rewrite)
+  records for the grown length ("The table's rewrite"
   below), and then reads the five records back and admits them as at
   every boot. Its windows are named from the table it admitted, so the
   data window is born at its final length. Without the data flag it
@@ -1781,16 +1804,28 @@ flags:
   fresh sector without that partition's flag, flushes, reads it back and
   answers `ok`, and only then does the storage domain serve a request. It
   formats without trying to mount first: a volume that would mount there
-  belongs to an earlier installation and is not reused. On a window that
+  is one a cut stopped before its clear, which no client has written, or,
+  on a medium written without the stamps, an earlier installation's, and
+  neither is reused. On a window that
   is not fresh the mount step mounts, and a failed mount ends the domain
   as above.
-* **Retrying.** A cut anywhere before the clear's flush leaves the flag
-  set, and the next boot rewrites the table and formats again. A clear
-  that fails ends the storage domain before it serves anything, and its
-  restart formats again. No client therefore writes to a partition while
-  its flag is set, so a flag that survives too long costs at most a
-  repeated format of a volume that holds nothing yet, and a flag never
-  wipes a user's files.
+* **Retrying.** A cut before the clear leaves the flag set, and the next
+  boot rewrites the table and formats again. A cut during the clear,
+  before its flush, may leave the sector old, new or malformed: the old
+  sector formats again; the new one mounts the volume just made; a
+  malformed one names no partition, so this partition mounts the volume
+  just made and the other, if its flag was still set, mounts what it
+  holds: its own new volume if its format had ended, and otherwise its
+  stamp or a format a cut stopped, which fails the mount, `eintegrity` (the row of
+  [Failure handling](#failure-handling-diagnostics-and-debuggability)
+  for a lost fresh sector). A clear that fails ends the storage domain
+  before it serves anything, and its restart formats again. No client
+  therefore writes to a partition while its flag is set, so a flag that
+  survives too long costs at most a repeated format of a volume that
+  holds nothing yet, and a flag never wipes a user's files; and a flag
+  lost too early costs a refused mount, never the mount of an earlier
+  installation's volume, which the stamp removed when the medium was
+  written.
 * **Resetting.** A set flag makes the next boot a new installation of
   that partition. From a host, that is the image written again; from the
   machine, it is the second open decision below.
@@ -1839,7 +1874,7 @@ after its first boot, is left as it is.
 data partition's: the master boot record's extended entry, the vault
 record's link entry and the data partition's record. Admission takes the
 data partition's length from its own record, from the layout's minimum to
-the grown end ([The boot medium's table](#the-boot-mediums-table)), and
+the grown end ("The boot medium's table" in [Data model](#data-model)), and
 compares all five records with those `erx_blk_table` derives for that
 length. Under the data flag the partition process first writes each of
 the three records whose bytes differ from those derived for the grown
@@ -1863,8 +1898,9 @@ read.
 **Formatting.** erXos's F2FS's callback module offers
 `format(Window, Options)` beside `mount`, which runs
 `erx_f2fs_format:plan/2` and writes its phases to the window, each ending
-in a flush; the first phase zeros the two superblock blocks, so no
-earlier volume's superblock survives into a cut format
+in a flush; the first phase zeros the two superblock blocks, the stamp
+on a fresh partition, so no earlier volume's superblock survives into a
+cut format
 ([design-f2fs.md](design-f2fs.md#formatting-a-volume)). The mount step is
 the same for both partitions and knows nothing of the format: it calls
 `mount`, `format` and the window's `clear_fresh`. The volume's version,
@@ -2619,7 +2655,7 @@ partition read-write.
 converted, and no release reads an earlier release's storage format. The
 data partition and the vault's partition hold littlefs until erXos's
 F2FS, and erXos's F2FS arrives by an installation, which writes the medium
-afresh, both fresh flags set, so that its first boot formats both
+afresh, both fresh flags set and both stamps written, so that its first boot formats both
 partitions ([The first boot](#the-first-boot)); nothing littlefs wrote is
 carried across ([plan.md](plan.md#m13-erxoss-f2fs)). An update cannot
 bring it: its trial boots a release that cannot read the partitions, so
@@ -2866,7 +2902,7 @@ from it, that document is the design.
 | A crafted or corrupt data partition | the file system's bounds checks and checksums | that partition, which a mount that fails never writes | the failing process ends and the storage domain with it; the domain service starts it again from its specification within its restart intensity, and a volume that fails every mount leaves it ended, never formatted, since its fresh flag is clear, unless the boot carries `erx.data=format` ([The first boot](#the-first-boot)) | the domain's death record; that partition's files unavailable |
 | Power cut while the first boot rewrites the table, formats a volume or clears a flag | the next boot: the partition process's read of the fresh sector | the flag still set; any mix of old, new and torn table records; a partial volume, which no client ever wrote | the next boot rewrites the table, formats and clears again ([The first boot](#the-first-boot)) | a longer first boot |
 | A clear of a fresh flag fails | the partition process's write, flush or read-back, answered as an error to the mount step | the flag set, the new volume unserved | the storage domain ends before it serves a request, and its restart formats again | the domain's death record, then a working partition |
-| The fresh sector reads as no encoding before the first boot has cleared a flag, as a cut of the reset count's write in the same erase unit can leave it | the partition process's comparison, which then names no partition | the partition's old bytes or a partial volume; a table a cut left mixed | nothing on erXos writes; a mixed table is refused whole, and a partition that holds no volume fails its mount | `eintegrity`; the data partition recovers under `erx.data=format`, the vault's only by the image written again |
+| The fresh sector reads as no encoding before the first boot has cleared every flag, as a cut of the reset count's write in the same erase unit, or of a clear, can leave it | the partition process's comparison, which then names no partition | each partition whose flag was set: its stamp, a partial volume, or its new volume, never an earlier installation's volume ([The first boot](#the-first-boot), the stamps); a table a cut left mixed | nothing on erXos writes; a mixed table is refused whole, and a partition that holds no volume fails its mount | `eintegrity`; the data partition recovers under `erx.data=format`, the vault's only by the image written again |
 | littlefs's C code crashes (development builds) | the storage domain's runtime ends | the partition as littlefs left it; an unacknowledged operation has an unknown outcome | the domain service restarts the storage domain within its row's intensity, and the mount finds the volume afresh | affected operations fail with `eio`; the partition unavailable until the restart |
 | The block device reports an error, or the controller stops answering | the device process's completions and its deadline | the request's buffer, quarantined until the device is reset ([design-runtime.md](design-runtime.md#the-device-nif)) | the device process reports to the device service, which resets the device by starting a new device process; a window is bound to the life of the device process it first reached and answers `{error, eio}` once that process has ended, since a reset may drop writes the device's volatile cache held and had answered `ok`, so a reset by any route breaks the volumes over the device, which remount through their own restart | `{error, eio}` on the request, and on every later request of a volume mounted before the reset; the inspector's device record |
 | The SD card or its controller reports an error, or misses a deadline | the device process's interrupt decode, the card's R1 status, Auto CMD12's R1, and the request's in-flight bound or the start step's deadline ([The SD host controller](#the-sd-host-controller)) | the failed write's sectors unknown; no buffer, since programmed I/O lends the controller no memory | the device process ends, which ends the storage domain, since `erx_blk_sup` restarts nothing; the domain service restarts the domain, whose device process's start waits for a card still programming, resets the controller and returns the card to idle with CMD0 | `{error, eio}` on the request in flight and on the backlog; one log line naming the step and the status bits |
@@ -3051,10 +3087,26 @@ paired with the seeded fault it must catch.
 * *Cuts in the first boot*: the crash states of the format's writes
   ([design-f2fs.md](design-f2fs.md#the-crash-states-as-the-oracle)), of
   the table's three and of the clear, each followed by a boot: every
-  state before the clear's flush ends in a new volume and a clear flag,
-  and every state after it in that volume mounted as it was. Seed: the
-  clear issued before the format's last flush, which leaves a state with
-  the flag clear and no whole volume, refused.
+  state before the clear ends in a new volume and a clear flag; a state
+  in the clear ends in that volume mounted, with the other partition's
+  flag kept or, when the cut left the sector malformed, the other
+  partition refused with `eintegrity` if it was still fresh and not yet
+  formatted; and every
+  state after the clear's flush in that volume mounted as it was. Seed:
+  the clear issued before the format's last flush, which leaves a state
+  with the flag clear and no whole volume, refused.
+* *The stamps*, a host test of the packer and of the mount step: a medium
+  whose vault and data partitions hold mountable F2FS volumes, each with
+  a file and the vault's sealed state, written again with the image, and
+  then run through the partition process and each partition's mount step
+  with a fresh sector made malformed before either clear and,
+  in a second case, after the first partition's clear: the partition not
+  yet formatted fails its mount with `eintegrity` and shows no file of
+  the earlier volume, and the packer's image, read through
+  `abi/formats/probe.txt`'s probe, names no format at the stamps and holds
+  no zero sector there. Seed: the packer without the stamps, the image
+  then leaving the old volumes as holes, which the sibling's mount takes,
+  showing its old file.
 * *A QEMU first boot on a larger disk*: the packed medium on a sparse
   64 GiB disk whose sectors past the image hold old bytes, a mountable
   F2FS volume with a file in the data partition among them, boots, logs
@@ -3474,6 +3526,31 @@ there and is refused; and a fault that zeros a volume's head turns it
 into an empty partition. A flag the packer writes says what the bytes of
 a partition cannot: that this installation has not made its volume yet.
 
+**A fresh sector that refuses what it cannot read, without stamps.**
+The fresh sector alone, with an exact encoding of every state, "both
+initialized" among them, and a malformed sector refused, would keep an
+earlier installation's volume from mounting after a torn clear. But the
+sector shares its erase unit with the reset count, which every boot
+writes, so a sector damaged at any later boot would refuse a working
+installation whose volumes are whole. One flag per sector narrows which
+clear a tear can reach, but leaves a never-formatted partition's old
+volume mountable when its own sector is damaged. An installation identity,
+written by the packer and by each format into its volume and compared at
+every mount, refuses an old volume, but carries a value through every
+volume's metadata and still refuses a working installation when the
+sector holding it is damaged. The stamps make an old volume impossible
+once the medium is written, so damage to the fresh sector at any time
+costs at most a refused mount of a partition not yet formatted.
+
+**The stamp as the only mark.** A possible later simplification: the
+mount step formats a partition whose blocks 0 and 1 hold the stamp, the
+partition process grows the table when the data partition's do, and the
+fresh sector and its clear go. It needs the format to keep the stamp
+until its last phase, writing the superblocks over it, since phase 1
+zeros it and a cut after phase 1 would lose the mark; and it needs the
+partition process to read the data partition's first blocks before
+admitting the table.
+
 **The flag in the record itself, written by the slot writer.** The
 record is the firmware's `autoboot.txt`, with exactly two encodings and
 rewritten only at a commit, a boot-critical sector a torn write leaves
@@ -3530,7 +3607,7 @@ does: root hash, salt, block size, hash algorithm and data-block count
 | The SD controller's base clock in the capabilities register is wrong on the board | low: FreeBSD runs EMMC2 on it | a card clock too fast fails identification or transfers with CRC errors; too slow costs throughput | the board probe's timed slow read; the platform record's `clock` for the SD unit if the probe disagrees |
 | A fact the SD design leaves to the board probe (1.8 V signalling at hand-over, card detect, write spacing above 400 kHz, the base clock, command inhibit after a timeout, a cache the firmware left on) proves different on the board | medium | the card fails identification, or a step fails its deadline; a card the firmware left at 1.8 V cannot be driven, since only the firmware switches its regulator | each is a line in the log and no device process, never a wrong answer; [the board probe](#the-board-probe) settles each before the board pass counts |
 | The first boot's rewrite of the master boot record is torn so that the firmware no longer boots the card | low: once per medium, a few milliseconds | the card does not boot | the master boot record is the only sector in use of its erase unit; a torn extended boot record is rewritten at the next boot while the flag is set; the Raspberry Pi 4 checklist records what the firmware does with a damaged extended entry or signature; the image written again from a host |
-| The fresh sector is lost before the first boot clears a flag | low: a cut of the reset count's write, which shares its erase unit, during the first boot | the vault's or the data partition is refused, and a table a cut left mixed is refused whole | `erx.data=format` for the data partition; the image written again for the vault and the table |
+| The fresh sector is lost before the first boot clears a flag | low: a cut of the reset count's write, which shares its erase unit, or of a clear, during the first boot | the vault's or the data partition that still holds its stamp is refused, and a table a cut left mixed is refused whole; no earlier volume mounts, since the stamps removed both | `erx.data=format` for the data partition; the image written again for the vault and the table |
 | A device reports more capacity than it has | low, for counterfeit cards | the format and mount succeed, and writes fail with `eio` once allocation reaches the missing storage | none on erXos, which does not test capacity; the card replaced |
 
 Beyond the SD controller's board probe above, one question of the first

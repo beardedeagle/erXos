@@ -538,8 +538,9 @@ Under these rules the following need no mechanism of their own:
 
 ## Processes and ownership
 
-Each volume is an `erx_f2fs_sup` supervisor in the storage domain, under
-the domain's supervisor, with two kinds of process:
+Each volume is served in the storage domain, under the domain's
+supervisor (`erx_storage_data` for the data partition), by two kinds of
+process:
 
 * **The volume process**, `erx_f2fs_volume`, owns everything: the
   geometry, the committed checkpoint, the NAT and SIT state, the node and
@@ -581,8 +582,14 @@ measured question ([todo-performance.md](todo-performance.md)).
 The volume is linked to its supervisor, which runs at a restart
 intensity of 0 as littlefs's does: the end of the volume process, for a
 bug, a failed write or a failed flush, ends the storage domain, and the
-domain service's restart mounts afresh, which recovers. Every grant
-fails its pending call with `eio`. A mount starts only once the
+domain service's restart mounts afresh, which recovers. A failed block
+read does not end it: the request that needed the block answers `eio`
+and the volume goes on, since a read changes nothing a later checkpoint
+could commit wrongly ([The interface](#the-interface), Errors). The
+volume monitors its window, and the window's end ends the volume as a
+failed write does, so no request is answered from the cache, and no
+`fsync` with nothing to commit answers `ok`, once the medium is gone.
+Every grant fails its pending call with `eio`. A mount starts only once the
 window has answered every request of the volume it replaces; in the
 default configuration the window ends with the domain, and
 [design-storage.md](design-storage.md#read-write-storage) gives the rule
@@ -954,7 +961,10 @@ POSIX and the shared mappings of
 
 On every image erXos writes, then, the block holding a file's size has
 zeros past the size, and no slot past it is mapped unless a cut fell
-between a truncate's steps. Whether Linux relies on either when it
+between a truncate's steps, or the room rule refused a truncate's later
+step: that truncate answers `enospc` with the size already set and the
+nodes past it still mapped and counted, and the file's next truncate,
+once the volume has room, frees them. Whether Linux relies on either when it
 extends a file is unverified; the oracle guest checks both
 ([The Linux oracle guest](#the-linux-oracle-guest)).
 
@@ -1806,7 +1816,9 @@ nothing above the callback module changes.
   volume's is the checkpoint's `user_block_count`.
 * **Errors.** `enoent`, `eexist`, `enotempty`, `enotdir`, `eisdir`,
   `enametoolong` past 255 bytes, `efbig`, `emlink` at 2^32 - 1 links,
-  `enospc` ([Space](#space-and-the-cleaner), the orphan bound),
+  `enospc` ([Space](#space-and-the-cleaner), the orphan bound), and for
+  a truncate whose later step the room rule refuses, with the size
+  already set ([Operations](#operations)),
   `erofs` on a read-only or frozen volume, `estale` for a node or handle
   whose file was freed ([Nodes and identity](#the-interface)), `eperm`
   for a device node,
@@ -2035,7 +2047,9 @@ clean room's facts too.
   ([F 13]), so nothing mounts or the new volume mounts behind one or two
   copies. A format on a fresh partition runs again after every cut,
   since the flag is cleared only once the new volume mounts, so there
-  phase 1 changes nothing. It is the recovery option's format that needs
+  phase 1 only writes over the packer's stamp
+  ([design-storage.md](design-storage.md#the-first-boot)), which no
+  mount takes for a volume. It is the recovery option's format that needs
   it: that format runs over a volume whose mount failed, and the next boot
   mounts what a cut left, so phase 1 makes every state before phase 3
   hold either that earlier volume, which fails its mount again and is
@@ -2150,8 +2164,10 @@ No code recognises littlefs on the data partition or converts its
 files; an installation re-creates the partition in one of the two ways
 the first boot already has:
 
-* the medium written again, whose packer sets both fresh flags, so the
-  next boot formats both partitions; or
+* the medium written again, whose packer sets both fresh flags and
+  stamps both partitions over the littlefs superblocks, so the next boot
+  formats both partitions
+  ([design-storage.md](design-storage.md#the-first-boot)); or
 * one boot with `erx.data=format`, which formats the data partition
   after its warning line, for a board whose card should keep its other
   partitions, such as one that boots its builds over the network. The
@@ -2175,7 +2191,7 @@ here:
 | **Placement**: the NIF in the storage domain's runtime alone; no system release names `erx_storage` | the volume process in the storage domain alone. The release build's check that no system release names the storage domain's applications (`tools/lib/erx/release_files.rb`, its storage line) stays, for its other reason: no system domain parses a volume or holds the block device |
 | **Input**: the partition's bytes through littlefs's own checks; `lfs_image_fuzz.c` at its full budget | the codec's bounded decoders and the walk bounded by the geometry ([Security](#security)); `tools/fuzz/erx_f2fs.rb` at its full budget with every seeded fault of [Reading the medium](#reading-the-medium) |
 | **Requests**: the NIF's argument decoding bounds every path, size and offset before C sees it | requests reach only Erlang, through the grant processes of `erx_fs`, whose decoding the 9P codec's and the grant's fuzz targets cover (`tools/fuzz/erx_9p.rb`, `erx_fs_grant.rb`), and sequences of operations are the workloads of [Testing on the host](#testing-on-the-host), checked against the reference model. No request reaches memory a defect could corrupt |
-| **Failure**: any crash, assertion or failed block request ends the storage domain, restarted within its row's intensity; a directory cycle fails its request | the same ending, by the same supervisors and the same row ([Failure handling](#failure-handling)); no cycle check is needed, since every traversal is bounded by the volume's geometry ([Security](#security)) |
+| **Failure**: any crash, assertion or failed block request ends the storage domain, restarted within its row's intensity; the window's end ends the owner; a directory cycle fails its request | a crash, a failed write or flush, and the window's end end the storage domain, by the same supervisors and the same row; a failed read answers `eio` for its request and the volume goes on, since a read changes nothing a later checkpoint commits ([Processes and ownership](#processes-and-ownership), [Failure handling](#failure-handling)); no cycle check is needed, since every traversal is bounded by the volume's geometry ([Security](#security)) |
 | **Durability**: a file synced before a cut is present after it | every acknowledged `fsync`, each a checkpoint in the 0.2 form, mounts after a cut: the power-cut harness on the host and the power-cut tests of M6 and 1b-I |
 | **Grants**: each client one tree, a home only its user's | unchanged: the trees and the rule are `erx_storage_data`'s, the same as `erx_lfs`'s |
 | **Keys**: the vault's keys never in the storage domain; a memory defect in littlefs reaches the whole machine through the block device's DMA | the first unchanged. The second disappears: Erlang writes nowhere but its own heap, so a crafted partition or request reaches only the volume's own window |
@@ -2187,7 +2203,8 @@ corrupt partition, or a request sequence that crashes the volume
 process, ends the storage domain, and with it `/data`, `system` and
 `login_keys`, until its restart mounts again; a partition that fails
 every mount stays unavailable and is formatted only by a fresh flag or
-`erx.data=format`; and any failed block request ends the domain.
+`erx.data=format`; and a failed write or flush ends the domain, while a
+failed read fails only its request.
 
 ### What the switch deletes
 
@@ -2195,9 +2212,21 @@ every mount stays unavailable and is formatted only by a fresh flag or
   header, their rules in `otp/erts/emulator/Makefile.in` and the
   `[only_erx_littlefs_nif]` entry of the import list;
 * `tools/host/lfs_format.c`, its `PackTools` recipe, `Erx::DataVolume`'s
-  littlefs format (its `f2fs` stays, for the host tests), and every
-  medium writer's placement of a volume: each writes the fresh sector
-  instead ([design-storage.md](design-storage.md#the-first-boot));
+  littlefs format (its `f2fs` plan runner stays, for the host tests,
+  `test/host/erx_f2fs_format_test.rb` among them), and every medium
+  writer's placement of a volume: each writes the fresh sector and the
+  two partitions' stamps instead
+  ([design-storage.md](design-storage.md#the-first-boot));
+* the tests' and harnesses' littlefs names, each moved to what replaces
+  it: the declaration-filter cases of `test/host/erx_serves_test.rb`,
+  which read `erx_lfs_sup.erl`, to `erx_storage_data.erl`; the session
+  harness's `/data` lines (`tools/lib/erx/session_domain.rb`,
+  `MOUNT_DATA_LINE` and `KERNEL_LOG_LINE`), which expect `(littlefs)`
+  and `erx_lfs`'s mount line, to `(f2fs)` and the volume's; and the
+  block device suite's expectation that the vault's sector 0 holds the
+  host's pattern (`tools/lib/erx/block_device.rb`,
+  `medium_expected_lines`), which the vault's stamp and first-boot format
+  replace, dropped for the vault as it is for the data window;
 * `tools/fuzz/lfs_image_fuzz.c` and `lfs_image_target.rb`, and the
   `lfs_image` entry of the gate baseline;
 * littlefs's rows: its dependency row in [design.md](design.md), its
@@ -2216,6 +2245,7 @@ every mount stays unavailable and is formatted only by a fresh flag or
 | On the host, a partition whose blocks 0 and 1 carry littlefs's superblock name at byte 8, the probe's own test image, over a window that fails every write: the mount step answers `eintegrity` and writes nothing, with no fresh flag and no recovery option | a mount step that formats on any failed mount: its first write fails the case |
 | On the host, every tree's directory exists after the first mount of a fresh volume, and a second mount makes nothing | the make step run before the mount: the first case fails |
 | The driver domains suite: the volume process killed ends the storage domain, whose restart mounts `/data` with a file written earlier | `erx_storage_data` at intensity 1, restarting the volume inside the domain: the suite's incarnation line does not change |
+| On the host, `erx_f2fs_volume_tests`: a window that refuses one block read answers `eio` for that request and serves the next; a window ended while the volume is idle ends the volume before an `fsync` with nothing to commit answers | the volume's window monitor removed: the `fsync` answers `ok` and the case fails |
 | The block device suite's power cut, on a medium whose fresh flags are set: the first boot formats, the synced file is there after the cut with its digest, and the unsynced one is absent or a prefix | `fsync` answering `ok` before its checkpoint: the synced file is missing |
 | The Raspberry Pi 4 shell suite under QEMU: root's file under `/data` is found in the card's data partition, scanned to its grown end | the same seed |
 | On the host, `erx_cmd_mount_tests`: the `/data` line of `mount` shows `f2fs`; on the board, the medium boot's `dmesg \| grep` case (`tools/lib/erx/medium_boot.rb`) finds the data partition's mount line | the type's name dropped from `erx_cmd_mount:type_name/1`: the line shows no type |
@@ -2316,7 +2346,8 @@ the same three parts:
 * An **interpreter** runs a workload against one of three backends: the
   reference model; erXos's F2FS over the test window; and OTP's `file`
   module over a mounted directory, which reaches Linux's F2FS and `tmpfs`
-  in the oracle guest. Each client is a process of its own that
+  in the oracle guest; and, for the file-semantics corpus alone, against
+  littlefs (below). Each client is a process of its own that
   reports every request and reply to the run's recorder.
 * A **listing** is the canonical, sorted description of a tree, built the
   same way from every reader: the model, erXos's mount read-only or
@@ -2353,6 +2384,19 @@ source is a row of this table:
 | a workload run on Linux | the replies; the model's listing, and Linux's own listing of the image | erXos read-only, then read-write, then Linux again |
 | a corpus image | the verdicts and listings of [Corpora](#corpora) | erXos on the host; `fsck.f2fs` and Linux in a hostile-image guest ([Hostile images](#hostile-images)) |
 | a mutation of any of them | erXos's verdict, never a crash ([Reading the medium](#reading-the-medium)) | erXos on the host |
+
+**The file-semantics corpus**, over which G13 compares erXos's F2FS with
+littlefs (F2-R7, [Replacing littlefs](#replacing-littlefs)), is the
+interpreter's fixed workloads and its generated workloads at a fixed set
+of seeds, run with the replies and listings expectations on four
+backends: the reference model, erXos's F2FS over the test window,
+littlefs through `erx_lfs` over the host build of its NIF (the harness of
+`test/host/erx_littlefs_test.rb`), and Linux's F2FS in the oracle guest.
+Every difference from the model is a bug of that backend or one of
+littlefs's documented differences, links and symlinks
+([The interface](#the-interface)), which its run lists. The comparison
+runs before the switch deletes littlefs, and its littlefs backend goes
+with it.
 
 **The test window** answers the window's three requests one at a time
 and in order, as `erx_blk_window` does, over a map of blocks or a sparse

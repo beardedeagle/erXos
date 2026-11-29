@@ -818,9 +818,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   data beyond the image's end, and the B slots stay empty until an update writes one. It comes
   with the first boot (the item below), in 0.2, after F2FS replaces littlefs: the record partition's fresh
   flags make whatever a reused card holds in the vault and data partitions leftovers the first boot
-  formats over ([design-storage.md](design-storage.md#the-first-boot)), so the image need not
-  reach them. About 100 MiB to write instead of 718 MiB. Needs a short design first, and a QEMU
-  test that boots a truncated image on a card full of old bytes.
+  formats over, but the image carries the stamps over both partitions' first 8 KiB, so no old volume
+  mounts after a damaged fresh sector ([design-storage.md](design-storage.md#the-first-boot)), and
+  the image must reach 8 KiB into the data partition, the last. About 100 MiB to write instead of
+  718 MiB only if the stamps lie inside the written part: the data partition moved before the empty
+  slots cannot grow to the medium's end, so the short design this needs first must place the
+  stamps or drop the saving. A QEMU test boots a truncated image on a card full of old bytes.
 * [Medium] storage, the release medium for QEMU (`tools/lib/erx/medium_image.rb`,
   `tools/erx pack --medium`): its slots hold no FAT: the bootable file lies at `medium_slot_boot_start`
   after 4 MiB of zeros, where
@@ -997,7 +1000,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `erx_blk_table`, `erx_blk_service`, `erx_blk_window`, `erx_storage`, the boot information, the medium writers):
   build it with erXos's F2FS, at M13's seam change, in 0.2; littlefs keeps its host format until it is deleted.
   (1) `medium_record_fresh_start`, the sector after the reset count's, and the three encodings
-  `medium_fresh_both`, `medium_fresh_vault` and `medium_fresh_data` in `abi/medium.txt`. (2) `erx_blk_table`:
+  `medium_fresh_both`, `medium_fresh_vault` and `medium_fresh_data`, and `medium_partition_stamp`, in
+  `abi/medium.txt`. (2) `erx_blk_table`:
   admission takes the data partition's length from its own record, up to the grown end (the medium's end rounded
   down to 1 MiB, capped at 2^32 sectors less 1 MiB), and requires the extended and link entries to equal the
   derivation for that length; a pure function derives the three records for a length, keeping sector 0's bytes
@@ -1009,8 +1013,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   under `ERX_BOOT_DATA_FORMAT` on the data partition the warning line, `format/2` and a mount. (6) `erx.data=format`:
   the kernel's and the Fiasco root's command-line key and `ERX_BOOT_DATA_FORMAT` in `abi/erx_abi.txt`, passed to
   every domain as `ERX_BOOT_DEVSYNC` is; the guide's recovery section, which says to remove the option once
-  `/data` mounts. (7) Delete `Erx::DataVolume`, `tools/host/lfs_format.c` and its `PackTools` recipe; every medium
-  writer writes `medium_fresh_both` and no volume; host tests format through the plan on the host's stock OTP;
+  `/data` mounts. (7) Delete `Erx::DataVolume`'s littlefs format, `tools/host/lfs_format.c` and its `PackTools`
+  recipe, and keep its `f2fs` plan runner, through which host tests format on the host's stock OTP
+  (`test/host/erx_f2fs_format_test.rb`); every medium writer writes `medium_fresh_both` and the two stamps, beside
+  the table's records (`Erx::MediumImage`, the site's disk in `tools/lib/erx/site.rb`), and no volume;
   `site/README.md` follows. (8) Check that no start deadline of the storage domain ends it during a first boot's
   format, and that the storage domain's memory row covers the format. (9) The tests of
   [design-storage.md](design-storage.md#verification-and-testing), "The first boot", each with its seed.

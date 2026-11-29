@@ -113,14 +113,20 @@ a card image, and the QEMU disk image has it too.
 The image carries no volume on the vault's partition or the data
 partition, and a data partition of 128 MiB. Instead the record
 partition holds a **fresh sector**, whose flags name the partitions of
-an installation that has not made its volumes yet. On the first boot
+an installation that has not made its volumes yet, and the image writes
+a fixed **stamp** of text over the first 8 KiB of each of the two
+partitions, where F2FS looks for its superblock. The stamp is no volume,
+so once a card is written nothing a reused card held there can ever
+mount again. On the first boot
 the driver grows the data partition to the end of whatever card it was
 written to, and the storage domain formats both partitions over
 whatever a reused card left there, then asks the driver to clear the
 flag, and serves the partition only once the clear is on the card. A
-power cut anywhere before that leaves the flag set, and the next boot
+power cut before the clear leaves the flag set, and the next boot
 starts again; since nothing is served under a set flag, a flag never
-wipes anyone's files. Without a flag, a partition that does not mount
+wipes anyone's files. A cut that damages the fresh sector itself makes
+it name no partition: a partition already formatted mounts, and one
+still holding its stamp is refused, never mistaken for an old volume. Without a flag, a partition that does not mount
 is refused, never formatted, unless the user boots with
 `erx.data=format`, a recovery option that formats the data partition,
 and never the vault's, whenever it does not mount.
@@ -387,8 +393,12 @@ which starts erXos's F2FS volume process where the owner and the
 worker ran. The F2FS callback module stays a plain file system: the
 storage domain hands it each grant's root and its rules for homes and
 packages. Everything littlefs needed C for, the NIF, the dirty
-scheduler and the host formatter, goes, and a card that still carries
-a littlefs volume is simply a partition with no F2FS on it: its mount
+scheduler and the host formatter, goes. Failures end the domain as
+littlefs's do, a crash, a failed write or flush, or the window's end,
+except one: a block read that fails answers `eio` for its request alone,
+since a read changes nothing a later checkpoint could commit. A card
+that still carries a littlefs volume is simply a partition with no F2FS
+on it: its mount
 fails like any other, and the card is written again, or booted once
 with `erx.data=format`
 ([design-f2fs.md](../design-f2fs.md#replacing-littlefs)).
@@ -895,7 +905,11 @@ would need the image to cover every partition, and a reused card's old
 bytes would be refused. A flag the image sets and the first boot clears
 says what a partition's bytes cannot, that this installation has not
 made its volume yet, and clearing it before anything is served keeps a
-flag from ever wiping files.
+flag from ever wiping files. The flag's sector shares its erase unit
+with the reset count, which every boot writes, so a cut can damage it;
+the stamps, not a stricter reading of the sector, are what keep that
+damage from ever mounting an old volume, and a stricter reading would
+instead refuse a working card.
 
 **No recorded progress.** A note saying "spare complete" would
 have to be right after every cut. Checking the spare against a

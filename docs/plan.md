@@ -1450,9 +1450,7 @@ the guest's power cut and the next boot.
 * **One practical data store.** littlefs as the stopgap read-write file
   system behind `erx_fs`'s callback module, with a fuzz target for its
   images, on the data partition
-  ([design-storage.md](design-storage.md#read-write-storage)); its
-  sub-space port form lands once track S's port driver (1b-B) exists, in
-  the storage domain, behind the same callback module. No release ships
+  ([design-storage.md](design-storage.md#read-write-storage)). No release ships
   littlefs: erXos's F2FS replaces it before 0.2 ([M13](#m13-erxoss-f2fs)).
 * **Booting from the disk image.** The QEMU harness's normal boot, without
   trials: it plays the firmware, reads the record from the disk image with
@@ -3734,7 +3732,7 @@ Phase 1b, in order of its demos (backend rows, hosted backend too; BeamAsm besid
              --> 1b-D track P's first part --> G6 baseline --> toybox's applets (the rest of 1b-B)
              --> 1b-C track D part 4, the QEMU kiosk (on 1b-D's first slice, with 1b-B's sub-space ports and pipes, and track A's part 2)
              --> 1b-F track D part 6 --> part 7 --> part 8, desktop programs
-           1b-H M13 on QEMU, its 0.2 form (stages 1 to 6); its fsync records after 0.2
+           1b-H M13 on QEMU, its 0.2 form (stages 1 to 16); its fsync records after 0.2
            1b-I the Pi 4: (a) serial shell on raspi4b after Phase 1, then once on the board (GR)
              --> (b) storage after 1b-E, (c) network after 1b-G, (d) display after 1b-C part 3,
                  (e) the header after 1b-E
