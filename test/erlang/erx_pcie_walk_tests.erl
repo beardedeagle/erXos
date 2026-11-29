@@ -323,6 +323,33 @@ a_region_over_the_msix_table_is_malformed_beside_a_read_function_test() ->
                  beside_honest(virtio([Notify]))),
     ?assertMatch({read, _, _}, beside_honest(virtio([{2, 2, 16#0000, 16#2000}]))).
 
+%% A function refused after sizing gets the quieting write a refused snapshot gets:
+%% its command register ends with memory, I/O and bus master off and INTx disabled,
+%% so the decoding firmware left on does not stay live at an address placement may
+%% hand to the honest function beside it, whose command register is as it read.
+a_function_refused_after_sizing_is_quieted_test() ->
+    Lying = [{msix_table_past_its_bar,
+              put(endpoint(), 16#44, 4, 16#00003ff2), endpoint_masks()},
+             {region_past_its_bar,
+              virtio(regions_with(2, {2, 2, 16#3800, 16#0801})), endpoint_masks()},
+             {regions_sharing_a_byte,
+              virtio(regions_with(2, {2, 2, 16#0000, 16#2001})), endpoint_masks()},
+             {bar_mask_with_holes,
+              endpoint(), (endpoint_masks())#{16#10 => 16#ff0ff000}}],
+    Outcomes = [begin
+                    Table = erx_pcie_model:new([{{0, 1, 0}, put(Snapshot, 16#0e, 1, 0), Masks},
+                                                {{0, 2, 0}, put(endpoint(), 16#0e, 1, 0), endpoint_masks()}]),
+                    {{done, Result}, _} = ecam_walk(placing, open_bridge(0), Table),
+                    {Case, outcome({0, 1, 0}, Result),
+                     erx_pcie_model:register(Table, {0, 1, 0}, {16#04, 2}),
+                     erx_pcie_model:register(Table, {0, 2, 0}, {16#04, 2})}
+                end || {Case, Snapshot, Masks} <- Lying],
+    ?assertMatch([{msix_table_past_its_bar, {malformed, msix_table}, 16#0400, 16#0006},
+                  {region_past_its_bar, {malformed, {region, _}}, 16#0400, 16#0006},
+                  {regions_sharing_a_byte, {malformed, {overlap, _, _}}, 16#0400, 16#0006},
+                  {bar_mask_with_holes, {malformed, {bar_mask, 0}}, 16#0400, 16#0006}],
+                 Outcomes).
+
 %% An unplaced function's structures are held to its hardware sizes alone.
 a_function_with_a_4_gib_bar_and_its_regions_inside_is_unplaced_test() ->
     Snapshot = put(virtio(virtio_regions()), 16#18, 4, 16#0000000c),

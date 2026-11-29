@@ -14,9 +14,11 @@ multifunction bit adds functions 1 to 7. Each function is then read
 whole, its 256-byte snapshot. A header type the walk does not take
 (above 1) is reported `unsupported` from its identity alone, without
 parse/1; a snapshot parse/1 refuses is reported `malformed`, with the
-field, and gets one write, its command register with memory, I/O and bus
-master off and INTx disabled. A type-1 header on the root bus is a root
-port: it takes the next bus number in place order as its secondary and
+field. Every function reported `malformed`, at its parse or after its
+sizing, gets one write, its command register with memory, I/O and bus
+master off and INTx disabled, so decoding firmware left on is not live
+at an address placement may give another function. A type-1 header on
+the root bus is a root port: it takes the next bus number in place order as its secondary and
 subordinate bus, and its optional windows, I/O and prefetchable, are
 probed as FreeBSD's pcib_probe_windows does (pci_pci.c:500-513,
 549-562): a window whose base reads zero has every bit of its base
@@ -41,7 +43,8 @@ it is numbered.
 
 Nothing recurses and the topology has two levels, so a walk makes a
 bounded number of accesses: at most 32 devices of 8 functions on the
-root bus and on each root port's bus, each read once and sized once.
+root bus and on each root port's bus, each read once, sized once and,
+if it is malformed, quieted once.
 At most `pcie_functions_max` functions are reported; a present function
 past the bound is listed in `past_bound` and left as it is. A read that
 answers `absent` part way through a function's accesses means the
@@ -242,8 +245,12 @@ finished({function, Place, Parent}, {ok, Words}, Walk) ->
     classify(Place, Parent, << <<Word:32/little>> || Word <- Words >>, Walk);
 finished({past_bound, Place}, {ok, _Vendor}, #walk{past_bound = Past} = Walk) ->
     Walk#walk{past_bound = [Place | Past]};
-finished({size_function, Place, Parent, Identity, Read, Bars}, {ok, Answers}, Walk) ->
-    report(Place, Parent, Identity, endpoint_outcome(Read, sizes(Bars, Answers)), Walk);
+finished({size_function, Place, Parent, Identity, #{command := Command} = Read, Bars},
+         {ok, Answers}, Walk) ->
+    case endpoint_outcome(Read, sizes(Bars, Answers)) of
+        {malformed, Field} -> malformed(Place, Parent, Identity, Command, Field, Walk);
+        Outcome -> report(Place, Parent, Identity, Outcome, Walk)
+    end;
 finished({size_root_port, Place, Identity, Read, Buses, Bars}, {ok, Answers}, Walk) ->
     case [Bar || {Bar, Size} <- sizes(Bars, Answers), Size =/= absent] of
         [] -> push([windows(Place, Read, Buses)], Walk);
@@ -297,8 +304,7 @@ take_buses(_Place, _Parent, _Type, Walk) ->
     {none, Walk}.
 
 parsed(Place, Parent, Identity, Snapshot, _Buses, {error, Field}, Walk) ->
-    Reported = report(Place, Parent, Identity, {malformed, Field}, Walk),
-    push([{quiet, Place, quiet_command(Snapshot)}], Reported);
+    malformed(Place, Parent, Identity, command(Snapshot), Field, Walk);
 parsed(Place, Parent, Identity, Snapshot, none, {ok, #{header := normal} = Read}, Walk) ->
     case {Walk#walk.kind, [{Bar, original(Snapshot, Bar)}
                            || #{kind := memory} = Bar <- maps:get(bars, Read)]} of
@@ -419,14 +425,23 @@ original(Snapshot, #{index := Index, addr64 := Wide}) ->
     <<_:Offset/binary, Value:Bytes/little-unit:8, _/binary>> = Snapshot,
     Value.
 
-%% A refused function's command register with memory, I/O and bus master
-%% off and INTx disabled, from the snapshot's command word, which every
-%% snapshot holds whatever parse/1 refused.
-quiet_command(Snapshot) ->
+%% The one route by which a function is reported malformed, whether parse/1
+%% refused its snapshot or its sizing or its structures refused it: its
+%% record, then one write, its command register as the snapshot read it
+%% (Command) with memory, I/O and bus master off and INTx disabled. Decoding
+%% that firmware left on would otherwise stay live at its BARs' addresses,
+%% which placement may give another function.
+malformed(Place, Parent, Identity, Command, Field, Walk) ->
+    Off = ?ERX_PCIE_COMMAND_MEMORY bor ?ERX_PCIE_COMMAND_IO bor ?ERX_PCIE_COMMAND_MASTER,
+    Quiet = (Command band bnot Off) bor ?ERX_PCIE_COMMAND_INTX_DISABLE,
+    push([{quiet, Place, Quiet}], entry(Place, Parent, Identity, {malformed, Field}, Walk)).
+
+%% The snapshot's command word, which every snapshot holds whatever parse/1
+%% refused.
+command(Snapshot) ->
     Offset = ?ERX_PCIE_CFG_COMMAND,
     <<_:Offset/binary, Command:16/little, _/binary>> = Snapshot,
-    Off = ?ERX_PCIE_COMMAND_MEMORY bor ?ERX_PCIE_COMMAND_IO bor ?ERX_PCIE_COMMAND_MASTER,
-    (Command band bnot Off) bor ?ERX_PCIE_COMMAND_INTX_DISABLE.
+    Command.
 
 %% A root port's next task: the probe of each optional window whose base reads
 %% zero, or, when none does, its numbering with both windows.
@@ -451,7 +466,13 @@ probes(Bus, Parent) ->
 push(Tasks, #walk{agenda = Agenda} = Walk) ->
     Walk#walk{agenda = Tasks ++ Agenda}.
 
-report(Place, Parent, Identity, Outcome, #walk{found = Found} = Walk) ->
+%% A function's record, for every outcome but `malformed`, which only
+%% malformed/6 records, so no refusal can leave a function reported but
+%% still decoding.
+report(Place, Parent, Identity, Outcome, Walk) when element(1, Outcome) =/= malformed ->
+    entry(Place, Parent, Identity, Outcome, Walk).
+
+entry(Place, Parent, Identity, Outcome, #walk{found = Found} = Walk) ->
     Entry = #{place => Place, parent => Parent, identity => Identity, outcome => Outcome},
     Walk#walk{found = [Entry | Found]}.
 

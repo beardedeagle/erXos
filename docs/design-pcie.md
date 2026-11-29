@@ -718,7 +718,8 @@ Its register values are the
 
 `erx_pcie_walk` reads; it writes only the root ports, through the
 planner, the sizing sequence, only where [Sizing](#sizing) allows, and
-a malformed function's command register (step 2). For each host bridge, from the bridge's first bus:
+the command register of a function it reports `malformed`, which quiets
+it. For each host bridge, from the bridge's first bus:
 
 1. **The root bus**, devices 0 to 31. For each device, function 0's
    vendor; absent ends the device. Its header type; the multifunction
@@ -731,8 +732,7 @@ a malformed function's command register (step 2). For each host bridge, from the
 2. **Each function** is read whole: its 256-byte configuration space, a
    **snapshot**, which `erx_pcie_cfg:parse/1` turns into a read value or
    refuses; a refused one is reported `malformed`, with the field, and
-   gets one write, its command register with memory, I/O and bus master
-   off and INTx disabled, which needs nothing the parser refused.
+   quieted.
 3. **A type-1 header on the root bus** is a root port. It takes the next
    bus number in place order as its secondary and subordinate bus,
    before its parse or its BARs decide anything, so every walk gives it
@@ -752,6 +752,16 @@ is bounded by 32 devices times 8 functions on the root bus and 8
 functions below each root port, at most `pcie_functions_max` functions per bridge
 reported ([Records](#records)); a function past the bound is logged and
 left as it is.
+
+**A malformed function is quieted.** Every function the walk reports
+`malformed`, whether the parser refused its snapshot or its sizing or
+its structures refused it ([Sizing](#sizing)), gets one write: its
+command register with memory, I/O and bus master off and INTx disabled,
+from the command word every snapshot holds, which needs nothing the
+parser refused. Decoding the firmware left on would otherwise stay live
+at the BAR's address, which placement may hand to another function,
+and bus mastering would let the function reach memory no one gave it.
+It is the one route by which the walk reports a function `malformed`.
 
 **The parser** follows the capability list from offset `0x34` only when
 the status register's capability bit is set, and takes each pointer with
@@ -779,7 +789,8 @@ follows FreeBSD's `pci_read_bar`: memory space off, all ones to the BAR
 original value restored, the command register restored.
 `erx_pcie_cfg:size/2` decodes each answer into the BAR's hardware size.
 It refuses a memory BAR's base mask whose set bits are not contiguous
-from the top, naming the BAR, and the function is reported `malformed`;
+from the top, naming the BAR, and the function is reported `malformed`
+and quieted ([The walk](#the-walk));
 an I/O BAR, never placed, is sized from its mask's lowest set bit alone,
 as FreeBSD's `pci_mapsize` sizes every BAR (`pci.c:601-614`), so one
 that decodes 16 address bits, its upper half reading back zero, is
@@ -790,7 +801,7 @@ ignored, as FreeBSD ignores it. Once a function is sized, every
 structure a capability places in a BAR, its MSI-X table and a virtio
 function's regions, lies inside that BAR's hardware size and shares
 no byte with another of them, or the function is reported `malformed`
-naming it, so a capability that lies
+naming it and quieted, so a capability that lies
 takes only its own function off
 ([design-virtio-pci.md](design-virtio-pci.md#regions)). A placing walk finds
 no holder, since a function is given only once its bridge's layouts
@@ -925,7 +936,7 @@ planner writes against, and keeps its own form.
 | --- | --- | --- |
 | `bridge` | u32 | the manifest device row of its host bridge |
 | `bus`, `device`, `function` | u8 each | its place; the requester id follows |
-| `state` | u8 | `ready`; `not_ready` (its bridge's `ready` held it back); `unplaced` (a memory BAR did not fit or did not size, or it appeared beside the bridge's layouts); `unsupported` (a header type, level or root-port BAR the walk does not take); `malformed` (its snapshot did not parse) |
+| `state` | u8 | `ready`; `not_ready` (its bridge's `ready` held it back); `unplaced` (a memory BAR did not fit or did not size, or it appeared beside the bridge's layouts); `unsupported` (a header type, level or root-port BAR the walk does not take); `malformed` (its snapshot did not parse, a memory BAR's sizing mask has holes, or a structure a capability places in a BAR lies outside it or over another; the walk that finds it malformed quiets it) |
 | `vendor`, `device_id` | u16 each | its identity |
 | `class_code` | u32 | base class, subclass and programming interface, bits 23 to 0 |
 | `revision`, `header` | u8 each | revision; header type without the multifunction bit |
@@ -2048,7 +2059,7 @@ that touches it.
 | `erx_pcie_apply`, over a model bridge driver | every plan of the planner's root port, and of its endpoint over every switch state, mode and route with its data all equal or all differing, for an MSI form with and one without per-vector masking, each with and without MSI-X, run once with every write taking, once with each of its writes ignored alone, a later write of the same register then repeating it, and once with each register ignoring every write from one write on: no data write is made while the model is not quiet; no switch is raised while a data field of the model differs from the target; the answer is `ok` only when the model reads as the target, `{error, gone}` only when it reads quiet, and `{error, stuck}` otherwise; after a stage that did not take, the only writes are the descent to quiet | one readback after the last stage: with the memory-space disable ignored, a BAR is written while the model decodes and the quiet check fails, and the answer is `ok`; the descent to quiet taken as done without its readback: with the command register ignoring writes, the answer is `{error, gone}` while the model is not quiet |
 | `erx_pcie_cfg` | snapshots of a type-0 and a type-1 header, MSI, MSI-X and Express capabilities, 32- and 64-bit BARs, decode to the expected values; each refusal of [The walk](#the-walk) has a fixture that is refused naming its field; sizing answers for each BAR kind give their hardware sizes, a non-contiguous mask is refused | the step bound removed: the looping fixture does not end within the test's deadline; the table BAR bound removed: the fixture with indicator 6 is accepted |
 | `erx_pcie_place` | for generated sets of BARs, with and without root ports: every placed BAR inside the window, aligned to its span, no two spans overlapping, no two root ports' windows overlapping; the same set in any order gives the same addresses; a fixed set of a 4 KiB, a 64 KiB and a 1 MiB BAR gives the addresses written in the test | the alignment rounding dropped: the 64 KiB BAR lands at 4 KiB and both the alignment property and the fixed addresses fail |
-| `erx_pcie_walk` | against a model configuration space, an open root bus with multifunction devices and a root port, and a BCM2711 model whose root port sets the multifunction bit and whose bus 1 has devices at listed and unlisted places: every function found, root ports numbered in place order, and the model records no hardware access at a place the bridge does not list | the BCM2711 access's place check removed: the model records an access at bus 0, function 1 |
+| `erx_pcie_walk` | against a model configuration space, an open root bus with multifunction devices and a root port, and a BCM2711 model whose root port sets the multifunction bit and whose bus 1 has devices at listed and unlisted places: every function found, root ports numbered in place order, and the model records no hardware access at a place the bridge does not list; a function refused after sizing, by a sizing mask with holes, an MSI-X table past its BAR, a region past its BAR or a region over another, ends with its command register quiet, and the function beside it with its command register as it read | the BCM2711 access's place check removed: the model records an access at bus 0, function 1; the quieting write skipped for a function refused after sizing: its command register keeps memory space and bus master on |
 | `erx_pcie_bcm2711_core` | the keep-or-reset table, exhaustive over link and firmware readings; bring-up's order and each deadline | PERST# asserted on the keep path: the test of a kept link sees a PERST# write |
 | `erx_pcie_bcm2712_core` | the start's decision, exhaustive over the status bits: keep with the link up in root-complex mode, `link_down` otherwise; the writes are the record's `inbound` and `windows`, each register only where it reads otherwise, and the two reply-error settings, nothing else; the Pi 5 tree's three inbound windows give size codes `0x7`, `21` and `0x1c` with their remaps; a 3 MiB window is `{error, windows}` | a reset write on the keep path: the test of a kept link sees a write outside the allowed set; the size code computed for 4 KiB with the large-window rule: the doorbell window's code differs and the test fails |
 | `erx_pcie_place:kept/2` | kept BARs inside the window, aligned and disjoint are taken as read; the root port's window encloses them; a BAR outside, misaligned or overlapping is unplaced | the overlap check removed: two overlapping kept BARs both pass and the test fails |

@@ -567,8 +567,9 @@ holder asks for what it needs through the device service.
 
 ### 15.6.2 A plan before any write
 
-The enumerator does not write configuration space as it discovers
-things. Each function has a **target**, kept in the domain library:
+As it discovers things, the enumerator writes configuration space only
+to size BARs, to probe a root port's windows and to turn off a
+function it refuses as malformed. Each function has a **target**, kept in the domain library:
 its addresses, fixed by the boot's first walk of its bridge, and the
 mode its holder chose, `off`, `decoding` or `mastering`, with an
 interrupt route

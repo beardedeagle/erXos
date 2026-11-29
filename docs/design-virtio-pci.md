@@ -174,19 +174,13 @@ report, and the design does not depend on any of it.
   done and its MSI-X table written, sends `pci:master` and continues
   (`erlang/apps/erx_usb/src/erx_xhci.erl:175-198`), the order of
   [design-pcie.md](design-pcie.md#who-programs-what-and-when).
-* **The PCIe parser keeps one capability of each kind it names** and
-  passes over every other id, the vendor-specific one included
-  (`erlang/apps/erx_pcie/src/erx_pcie_cfg.erl:306-331`).
-* **A lying MSI-X table refuses a whole bridge.** The parser checks
-  that the table's BAR is a memory BAR and that its end fits 32 bits
-  (`erx_pcie_cfg.erl:367-387`), but nothing in the PCIe domain checks it
-  against the BAR's hardware size; the library's intake does
-  (`pci_report_placed`, `liberx/system/dom_core.c`) and, at a placing walk, refuses
-  every layout of the bridge on that one record
-  ([design-pcie.md](design-pcie.md#the-catalogue-and-gives)). So a
-  function whose table offset lies takes every function of its bridge
-  with it, at every start. [Regions](#regions) closes this with the
-  regions' own bound.
+* **The PCIe parser takes at most one capability of each kind it
+  names** and refuses a second
+  (`erlang/apps/erx_pcie/src/erx_pcie_cfg.erl:352-362`), and of a
+  virtio function every vendor-specific capability of a type
+  `pcie_virtio_cfg` names, read whole, of which the first usable one of
+  each type is its region (`regions`, `:364-377`);
+  it passes over every other id.
 * **The drivers** read and acknowledge virtio-mmio's interrupt status
   on each delivery (`erx_blk_virtio.erl:167-168`,
   `erx_virtio_net.erl:196-200`, `erx_virtio_console.erl:132-133`) and
@@ -293,8 +287,8 @@ regions and the MSI-X table, to one rule: each lies inside its BAR's
 hardware size (a region's offset plus length, the table's offset plus
 16 bytes per entry), and no two of them in the same BAR share a byte. A
 function that fails is `malformed`, with the field (`{region, Name}`,
-`msix_table`, or `{overlap, A, B}` naming the two structures), as a BAR
-whose sizing answer is refused is (`endpoint_outcome/2`, `erx_pcie_walk.erl`). The
+`msix_table`, or `{overlap, A, B}` naming the two structures), and
+turned off, as a BAR whose sizing answer is refused is (`endpoint_outcome/2`, `erx_pcie_walk.erl`). The
 rule holds every function the walk sized, the `unplaced` ones too, since
 their records keep their capabilities and their BARs' hardware sizes
 (`erx_pcie_report.erl:70-84`).
@@ -710,7 +704,7 @@ retried at the hold's pace for as long as it lasts.
 | Where | Result | When |
 | --- | --- | --- |
 | `erx_pcie_cfg:parse/1` | `{error, {virtio_cap, Type}}` | a virtio capability whose `cap_len` is below its structure or reaches past offset 255 |
-| the walk | `malformed`, `{region, Name}`, `msix_table` or `{overlap, A, B}` | a structure past its BAR's hardware size, or two structures sharing a byte |
+| the walk | `malformed`, `{region, Name}`, `msix_table` or `{overlap, A, B}`, and the function turned off | a structure past its BAR's hardware size, or two structures sharing a byte |
 | `erx_dom_pci_report` | `ERX_EINVAL`, the placing report refused whole | of any record, placed or not: a region outside a memory BAR's hardware size, two structures sharing a byte, a nonzero absent region, a stride off the notify region |
 | `erx_device_record` | `{error, {bad_device_record, Text}}` | a region's word not a number of its width, a region in an unplaced BAR, a stride off notify |
 | `erx_device:open/1` | `{error, {einval, {layout, Why, Read, Entries}}}` | the rules of [Placing the clusters](#placing-the-clusters) |

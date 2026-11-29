@@ -20,7 +20,8 @@ require_relative '../fixtures/erlang_build'
 # the case named for it (docs/design-pcie.md, "Host tests of the pure cores"; and
 # docs/design-virtio-pci.md, "Host tests"): the structures' bound removed from the
 # walk, so a lying MSI-X table is read and its bridge's report would be refused whole;
-# their overlap rule removed, so a notify region over the table is read; the pcie
+# their overlap rule removed, so a notify region over the table is read; the quieting
+# write skipped for a function refused after sizing, so its decoding stays on; the pcie
 # facet's setting check removed, so a setting of no mode reaches the enumerator; the
 # closed bridge's place check removed, so the walk reaches function 1 of the root
 # port's bus; ECAM's bus range ignored; the header type taken by parse/1 alone, so a
@@ -64,6 +65,11 @@ class ErxPcieWalkTest < Minitest::Test
              anchor: 'I < J, BarA =:= BarB,',
              replacement: 'I < J, BarA =:= BarB + 6,',
              catching_case: 'a_region_over_the_msix_table_is_malformed_beside_a_read_function_test'),
+    Seed.new(fault: 'the quieting write skipped for a function refused after sizing',
+             module_path: 'erlang/apps/erx_pcie/src/erx_pcie_walk.erl',
+             anchor: '{malformed, Field} -> malformed(Place, Parent, Identity, Command, Field, Walk);',
+             replacement: '{malformed, _} = Outcome -> report(Place, Parent, Identity, Outcome, Walk);',
+             catching_case: 'a_function_refused_after_sizing_is_quieted_test'),
     Seed.new(fault: "the pcie facet's setting check removed",
              module_path: 'erlang/apps/erx_pcie/src/erx_pcie_facet.erl',
              anchor: 'true -> setting(Key, Setting);',
