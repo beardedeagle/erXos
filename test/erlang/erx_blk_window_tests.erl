@@ -115,7 +115,8 @@ a_system_window_takes_no_write() ->
 breaking_device() ->
     receive
         {'$gen_call', From = {Window, _Tag}, Request} ->
-            Request =:= flush andalso erx_blk_window:break(Window),
+            %% A flush arrives stamped with its caller's acceptance time, {flush, Stamp}.
+            _ = case Request of {flush, _} -> erx_blk_window:break(Window); _ -> ok end,
             gen_server:reply(From, answer(Request)),
             breaking_device()
     end.

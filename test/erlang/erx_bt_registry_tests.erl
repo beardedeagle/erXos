@@ -13,7 +13,7 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
--export([init/1, group_stand_in/0]).
+-export([init/1, group_stand_in/0, store_stand_in/1]).
 
 -define(WAIT_MS, 2000).
 -define(GAP, #{name => <<"erxos">>, appearance => 16#03C1}).
@@ -450,35 +450,42 @@ a_group_that_gave_up_ends_the_stack_test() ->
     after ?WAIT_MS -> stop(Sup), error(group_restarted)
     end.
 
-%% The registry registers before the store reads (docs/design-bluetooth.md,
-%% "Concurrency"): under erx_bt_sup's own flags and order, erx_gatt_srv is registered
-%% while the store's read still waits on its backend, so the facet answers `unavailable`
-%% for no part of the read, which may take bt_store_timeout_ms.
-the_registry_registers_before_the_store_reads_test() ->
+%% The registry starts before the store (docs/design-bluetooth.md, "Concurrency"): a
+%% handler that attaches while the store's start still waits for its grant is answered,
+%% rather than refused `unavailable` by its facet and stopped. The store is a stand-in
+%% whose start waits until the case releases it, as the store's waits for `bt_state`.
+the_registry_answers_while_the_store_waits_test() ->
     ok = application:set_env(erx_bt, services, [nus]),
     {ok, {Flags, Children}} = erx_bt_sup:init([]),
     ok = application:unset_env(erx_bt, services),
     Test = self(),
-    %% The store runs Get in a helper process of its own and waits on it in init/1, so the
-    %% helper's pid is the Reader this case releases.
-    Get = fun() -> Test ! {reading, self()}, receive read -> {error, unavailable} end end,
-    Backend = #{get => Get, put => fun(_Generation, _Blob) -> {error, unavailable} end},
-    Stack = [case Spec of
-                 #{id := erx_bt_store} -> Spec#{start := {erx_bt_store, start_link, [#{backend => Backend}]}};
-                 #{} -> Spec
-             end || #{id := Id} = Spec <- Children, Id =:= erx_bt_store orelse Id =:= erx_gatt_srv],
-    spawn(fun() ->
-              {ok, Sup} = supervisor:start_link(?MODULE, {Flags, Stack}),
-              unlink(Sup),
-              Test ! {started, Sup}
-          end),
-    Reader = receive {reading, Pid} -> Pid after ?WAIT_MS -> error(no_read) end,
-    Registry = whereis(erx_gatt_srv),
-    Reader ! read,
-    Sup = receive {started, Started} -> Started after ?WAIT_MS -> error(not_started) end,
-    stop(Sup),
-    [stop(Child) || Child <- [whereis(erx_gatt_srv), whereis(erx_bt_store)], is_pid(Child)],
-    ?assert(is_pid(Registry)).
+    Kept = [case Spec of
+                #{id := erx_bt_store} -> Spec#{start := {?MODULE, store_stand_in, [Test]}};
+                _ -> Spec
+            end || #{id := Id} = Spec <- Children, Id =:= erx_bt_store orelse Id =:= erx_gatt_srv],
+    %% Linked, so a case that eunit kills takes the starter and its supervisor with it.
+    Starter = spawn_link(fun() ->
+                                 {ok, Sup} = supervisor:start_link(?MODULE, {Flags, Kept}),
+                                 Test ! {started, Sup},
+                                 receive after infinity -> ok end
+                         end),
+    %% The stand-in's start runs in the supervisor's own process, which it holds in init.
+    Starting = receive {store_starting, Pid} -> Pid after ?WAIT_MS -> error(store_never_started) end,
+    try
+        ?assert(is_pid(whereis(erx_gatt_srv))),
+        ?assertMatch({ok, _}, erx_gatt_srv:facet(self(), {attach, nus}, ?WAIT_MS))
+    after
+        Starting ! release,
+        unlink(Starter),
+        receive {started, Sup} -> stop(Sup) after ?WAIT_MS -> ok end,
+        exit(Starter, kill)
+    end.
+
+-doc false.
+store_stand_in(Test) ->
+    Test ! {store_starting, self()},
+    receive release -> ok after ?WAIT_MS -> ok end,
+    {ok, spawn_link(fun() -> receive after infinity -> ok end end)}.
 
 -doc false.
 group_stand_in() ->

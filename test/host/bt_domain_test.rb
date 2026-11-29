@@ -191,6 +191,8 @@ class BtDomainTest < Minitest::Test
     assert_equal [*gatt.values_at(:scan, :dump, :exchange), :serial], ran
     reset.fetch(:verify).call(%(6> {bt_reset,"\#{ready => 1}"}\r\n))
     assert_equal gatt.fetch(:rescan), ran.last
+  end
+
   # The pairing cell's manifest (stage 4's display, nodisplay and reconnection rows):
   # root's session template and its grant of the control tree, so btpair runs at root's
   # shell; the apps row offering ble with gatt bondcheck alone, so the Bluetooth domain
