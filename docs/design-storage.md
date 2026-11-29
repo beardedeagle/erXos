@@ -462,7 +462,7 @@ window sends one request at a time, the backlog ahead of a request
 holds at most one request of each other window on the medium.
 **The SD limit keeps one largest write ahead.** One card carries two
 file systems that write at once, the data partition's and the vault's
-([Ownership](#ownership)), and without this promise a write behind the
+([Overview](#overview)), and without this promise a write behind the
 other's, both at the specification's extreme, would be answered
 `deadline` unissued and its file system would meet `eio` on a card
 within its specification. The limit, `erx_blk_sd_host:max_sectors/0`,
