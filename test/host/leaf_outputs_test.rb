@@ -127,8 +127,7 @@ class LeafOutputsTest < Minitest::Test
   end
 
   # Every native kind is compiled from its sources and its entry, the lane
-  # reader's among them, and only then is any run, so one run names every
-  # target that no longer compiles.
+  # reader's among them, and only then is any of them run.
   def test_pack_fuzz_compiles_and_runs_every_kind
     commands = []
     recorder = Object.new.tap do |runner|

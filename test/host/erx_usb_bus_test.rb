@@ -192,8 +192,7 @@ class ErxUsbBusTest < Minitest::Test
   # verdict on its line, and with EUnit's per-case timeout scaled from 5 s to 60 s, above
   # the cases' own waits (WAIT_MS), so a loaded host fails no case that would pass. All
   # of them run, or with only: the one case named, which a seeded fault must fail, so a
-  # seed's run does not spend the whole file's minute and a half on the cases it cannot
-  # fail.
+  # seed's run spends no time on cases whose verdicts it does not read.
   def run_cases(replaced, only: nil)
     spec = only ? ErlangBuild.eunit_spec(TESTS, only) : 'erx_usb_bus_tests'
     Dir.mktmpdir('erx-usb-bus-test') do |work|

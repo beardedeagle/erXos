@@ -97,8 +97,9 @@ check-native-seeds:
 # notices in its NOTICES, and its seed, a file recorded under GPL-2.0 added to a QEMU test
 # medium, which the pack refuses (docs/design.md, "Licenses and notices"). It packs whole
 # media, the published one with the Doom example on it, so no gate runs it: `make check`
-# excuses its test file, whose header names what it needs. It rebuilds build/fiasco and
-# replaces build/production-image/qemu-virt, so run no QEMU gate beside it.
+# excuses its test file. It needs that example fetched and the tools its test file's
+# header names. It rebuilds build/fiasco and replaces build/production-image/qemu-virt,
+# so run no QEMU gate beside it.
 check-license-seed:
 	$(RUBY) test/integration/license_seed_test.rb
 
