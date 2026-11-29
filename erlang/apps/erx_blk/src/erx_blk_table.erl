@@ -54,7 +54,7 @@
 
 -export([records/0, minimum_sectors/0, check_capacity/1, admit/2, place/3]).
 -export([booted/1, system_partition/1, read_only/1]).
--export([fresh_place/0, fresh/1, fresh_sector/1]).
+-export([fresh_place/0, fresh/1, fresh_sector/1, place_write/3]).
 -export_type([role/0, window/0, slot/0, record_name/0, reason/0, fresh/0]).
 
 -include("generated/erx_abi.hrl").
@@ -91,6 +91,18 @@ records() ->
 %% partition.
 -spec fresh_place() -> non_neg_integer().
 fresh_place() -> ?ERX_MEDIUM_RECORD_START + ?ERX_MEDIUM_RECORD_FRESH_START.
+
+%% A window's write as place/3 places it, but erofs for one that would reach the fresh
+%% sector: no window writes it, whatever its role, so a flag is never set from the
+%% running system and the partition process, which writes it through erx_blk directly,
+%% is its one writer after the packer.
+-spec place_write(window(), non_neg_integer(), pos_integer()) -> {ok, non_neg_integer()} | {error, erange | einval | erofs}.
+place_write(Window, Sector, Count) ->
+    Fresh = fresh_place(),
+    case place(Window, Sector, Count) of
+        {ok, First} when First =< Fresh, Fresh < First + Count -> {error, erofs};
+        Placed -> Placed
+    end.
 
 %% The partitions Sector names: those of the one encoding it equals byte for byte, or
 %% none.

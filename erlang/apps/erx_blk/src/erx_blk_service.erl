@@ -41,7 +41,7 @@
 %% partition's role answers its info's fresh from here, and its clear_fresh/1 asks this
 %% process to clear its flag. The process is the sector's one writer after the packer, and
 %% only clears: it writes the sector naming the flags it holds less that one, through the
-%% driver's one write path (so the trial rule, U4, refuses it on a trial boot), flushes,
+%% driver's one write path, where the trial rule (U4) applies once built, flushes,
 %% reads the sector back and drops the flag from its state only once the bytes read back
 %% are those written. A clear that fails at any of the three answers an error and keeps
 %% the flag, so the window stays fresh; the sector then holds whatever the failed write

@@ -23,12 +23,13 @@ module Erx
   #   placed by fsimg at medium_slot_boot_start, so the QEMU harness and the slot writer
   #   find it without parsing FAT;
   # * system A: the release's EROFS image and its tree, as ReleaseMedium places them;
-  # * boot B, system B and the vault's partition empty, and the data partition a fresh littlefs
+  # * boot B and system B empty, the vault's partition its partition stamp and the record
+  #   partition its fresh sector (MediumImage), and the data partition a fresh littlefs
   #   volume (DataVolume) of the layout's minimum length (MediumImage::PACKED_DATA_SECTORS).
   #
   # The medium ends where the data partition ends, so writing the card copies only what its
   # partitions hold; QEMU's SD model alone wants a longer image, and the harness pads its own
-  # copy (QemuPlan.card_copy). Every byte no piece holds is zero. After fsimg writes each
+  # copy (QemuPlan.card_copy). Every byte no piece or mark holds is zero. After fsimg writes each
   # volume, it is read back through FatVolume, which shares no code with fsimg: the
   # record volume by RecordVolume.check, and slot A's by check_slot: kernel8.img's
   # directory entry and whole cluster chain, its placed bytes, and each boot file's

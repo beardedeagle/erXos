@@ -140,7 +140,7 @@ handle_call({read, Sector, Count}, _From, State = #state{window = Window}) ->
 handle_call({write, Sector, Bytes}, _From, State = #state{window = Window = {Role, _Start, _Sectors}}) ->
     Placed = case {erx_blk_table:read_only(Role), sectors(Bytes)} of
                  {true, _} -> {error, erofs};
-                 {false, {ok, Count}} -> erx_blk_table:place(Window, Sector, Count);
+                 {false, {ok, Count}} -> erx_blk_table:place_write(Window, Sector, Count);
                  {false, NotSectors} -> NotSectors
              end,
     case Placed of

@@ -69,7 +69,8 @@ service_test_() ->
       fun a_clear_whose_read_back_differs_leaves_the_window_fresh/0,
       fun a_clear_whose_write_or_flush_fails_leaves_the_window_fresh/0,
       fun a_failed_read_of_the_fresh_sector_names_every_window_and_none_fresh/0,
-      fun a_malformed_fresh_sector_names_none_fresh/0]}.
+      fun a_malformed_fresh_sector_names_none_fresh/0,
+      fun no_window_writes_the_fresh_sector/0]}.
 
 a_packed_medium_names_both_windows_fresh() ->
     start(sector(?BOTH), #{}),
@@ -136,6 +137,18 @@ a_failed_read_of_the_fresh_sector_names_every_window_and_none_fresh() ->
 
 a_malformed_fresh_sector_names_none_fresh() ->
     start(flip(sector(?BOTH), ?SECTOR - 1), #{}),
+    ?assertEqual([], [Role || Role := Window <- windows(), fresh(Window)]).
+
+%% The record window covers the fresh sector but takes no write that reaches it, alone or
+%% in a longer write, so nothing but the partition process sets or clears a flag.
+no_window_writes_the_fresh_sector() ->
+    start(zeros(), #{}),
+    #{record := Record} = windows(),
+    Offset = ?FRESH - ?ERX_MEDIUM_RECORD_START,
+    ?assertEqual({error, erofs}, erx_blk_window:write(Record, Offset, sector(?BOTH))),
+    ?assertEqual({error, erofs}, erx_blk_window:write(Record, Offset - 1, <<(zeros())/binary, (sector(?BOTH))/binary>>)),
+    ?assertEqual(ok, erx_blk_window:write(Record, Offset - 1, zeros())),
+    ?assertEqual(zeros(), medium_sector(?FRESH)),
     ?assertEqual([], [Role || Role := Window <- windows(), fresh(Window)]).
 
 %% The partition process over a medium holding the good table and Fresh at the fresh

@@ -1033,27 +1033,26 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Medium] storage, the first boot ([design-storage.md](design-storage.md#the-first-boot); `abi/medium.txt`,
   `erx_blk_table`, `erx_blk_service`, `erx_blk_window`, `erx_storage`, the boot information, the medium writers):
   build it with erXos's F2FS, at M13's seam change, in 0.2; littlefs keeps its host format until it is deleted.
-  (1) `medium_record_fresh_start`, the sector after the reset count's, and the three encodings
-  `medium_fresh_both`, `medium_fresh_vault` and `medium_fresh_data`, and `medium_partition_stamp`, in
-  `abi/medium.txt`. (2) `erx_blk_table`:
+  The fresh sector's rows and the stamp are in `abi/medium.txt`, every medium writer writes both, and the
+  partition process reads the sector, names each window's `fresh` and serves `clear_fresh`; what remains:
+  (2) `erx_blk_table`:
   admission takes the data partition's length from its own record, up to the grown end (the medium's end rounded
   down to 1 MiB, capped at 2^32 sectors less 1 MiB), and requires the extended and link entries to equal the
   derivation for that length; a pure function derives the three records for a length, keeping sector 0's bytes
-  before its entries; a pure decoder of the fresh sector. (3) `erx_blk_service`: read the fresh sector before
-  admission; under the data flag write the records that differ from the grown length's, flush, then admit; serve
-  `clear_fresh` from the flags it holds, write, flush and read back. (4) `erx_blk_window`: `fresh` in `info`, and
-  `clear_fresh/1`, refused on a window whose partition has no flag. (5) The storage domain's mount step: on a fresh
+  before its entries. (3) `erx_blk_service`: under the data flag write the records that differ from the grown
+  length's, flush, then admit. (5) The storage domain's mount step: on a fresh
   window `format/2`, mount, `clear_fresh`, and only then serve; otherwise mount, and on failure `eintegrity`, or
   under `ERX_BOOT_DATA_FORMAT` on the data partition the warning line, `format/2` and a mount. (6) `erx.data=format`:
   the kernel's and the Fiasco root's command-line key and `ERX_BOOT_DATA_FORMAT` in `abi/erx_abi.txt`, passed to
   every domain as `ERX_BOOT_DEVSYNC` is; the guide's recovery section, which says to remove the option once
   `/data` mounts. (7) Delete `Erx::DataVolume`'s littlefs format, `tools/host/lfs_format.c` and its `PackTools`
   recipe, and keep its `f2fs` plan runner, through which host tests format on the host's stock OTP
-  (`test/host/erx_f2fs_format_test.rb`); every medium writer writes `medium_fresh_both` and the two stamps, beside
-  the table's records (`Erx::MediumImage`, the site's disk in `tools/lib/erx/site.rb`), and no volume;
-  `site/README.md` follows. (8) Check that no start deadline of the storage domain ends it during a first boot's
+  (`test/host/erx_f2fs_format_test.rb`); no medium writer places a volume, so the data partition's stamp is no
+  longer under one (`Erx::MediumImage`, the site's disk in `tools/lib/erx/site.rb`); `site/README.md` follows. (8) Check that no start deadline of the storage domain ends it during a first boot's
   format, and that the storage domain's memory row covers the format. (9) The tests of
-  [design-storage.md](design-storage.md#verification-and-testing), "The first boot", each with its seed.
+  [design-storage.md](design-storage.md#verification-and-testing), "The first boot", each with its seed, but
+  those of the fresh sector, of the packer's stamps and of no format in the stamp, which are built, and of the
+  partition process, whose cases of the rewrite remain (`test/erlang/erx_blk_service_tests.erl`).
 * [Low] storage, the vault's partition at its first boot: the vault decides what a freshly formatted vault
   partition means on a machine whose vault was provisioned before, its TPM state included
   ([design-storage.md](design-storage.md#the-first-boot)).

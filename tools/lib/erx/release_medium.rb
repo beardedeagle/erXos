@@ -20,8 +20,9 @@ module Erx
   # apps/NAME.app (ImageApps::Plan#entries), followed by the image's dm-verity tree
   # (system_partition). The record partition holds the card's record volume
   # (RecordVolume), whose autoboot.txt commits slot A and to which whoever writes the
-  # medium adds authorized_keys, as on the card; slot B and the vault's partition hold
-  # zeros. The data partition holds a fresh littlefs volume (DataVolume): writing a
+  # medium adds authorized_keys, as on the card, and the first boot's fresh sector in its
+  # reserved area (MediumImage.fresh); slot B holds zeros and the vault's partition its
+  # partition stamp (MediumImage.stamps). The data partition holds a fresh littlefs volume (DataVolume): writing a
   # medium is installation, the one step that formats /data, since the guest's mount
   # never does.
   module ReleaseMedium

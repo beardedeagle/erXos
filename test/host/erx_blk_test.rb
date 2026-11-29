@@ -64,6 +64,10 @@ class ErxBlkTest < Minitest::Test
               from: '{ok, Sector} ?= catch_exit(fun() -> erx_blk:read(Place, 1) end),',
               to: '{ok, _} ?= catch_exit(fun() -> erx_blk:read(Place, 1) end),',
               caught_by: 'a_clear_whose_read_back_differs_leaves_the_window_fresh'),
+    Fault.new(name: 'a window write that may reach the fresh sector', path: TABLE,
+              from: '{ok, First} when First =< Fresh, Fresh < First + Count -> {error, erofs};',
+              to: '{ok, First} when First =< Fresh, Fresh < First + Count, false -> {error, erofs};',
+              caught_by: 'no_window_writes_the_fresh_sector'),
     Fault.new(name: 'a failed read of the fresh sector answered as a refused medium', path: SERVICE,
               from: 'Fresh = read_fresh(),', to: '{ok, Fresh} ?= {error, fresh},',
               caught_by: 'a_failed_read_of_the_fresh_sector_names_every_window_and_none_fresh')
