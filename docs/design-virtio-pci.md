@@ -181,7 +181,7 @@ report, and the design does not depend on any of it.
   that the table's BAR is a memory BAR and that its end fits 32 bits
   (`erx_pcie_cfg.erl:367-387`), but nothing in the PCIe domain checks it
   against the BAR's hardware size; the library's intake does
-  (`liberx/system/dom_core.c:1783-1790`) and, at a placing walk, refuses
+  (`pci_report_placed`, `liberx/system/dom_core.c`) and, at a placing walk, refuses
   every layout of the bridge on that one record
   ([design-pcie.md](design-pcie.md#the-catalogue-and-gives)). So a
   function whose table offset lies takes every function of its bridge
@@ -276,9 +276,11 @@ memory or whose structure is empty is passed over, as the
 specification has a driver ignore a reserved type or BAR and take the
 first of each type it can use (4.1.4.1). A type no capability gives
 is the absent region, so the parser writes no region with a zero
-length and a nonzero field. It refuses the snapshot, naming the field, for a virtio capability whose `cap_len` is
-below 16, or below 20 for a notify capability, or whose `cap_len`
-reaches past offset 255; these are the same refusals it makes of any
+length and a nonzero field. It refuses the snapshot, naming the type, for a capability of
+one of the four types, any instance of it, whose `cap_len` is below 16,
+or below 20 for a notify capability, or whose `cap_len` reaches past
+offset 255, and reads a capability of any other type no further than
+its type; these are the same refusals it makes of any
 capability whose structure leaves the snapshot. A refused snapshot is
 `malformed` and turned off ([design-pcie.md](design-pcie.md#the-walk)).
 No alignment, minimum length or multiplier value is checked here: each
@@ -292,7 +294,7 @@ hardware size (a region's offset plus length, the table's offset plus
 16 bytes per entry), and no two of them in the same BAR share a byte. A
 function that fails is `malformed`, with the field (`{region, Name}`,
 `msix_table`, or `{overlap, A, B}` naming the two structures), as a BAR
-whose sizing answer is refused is (`erx_pcie_walk.erl:309-318`). The
+whose sizing answer is refused is (`endpoint_outcome/2`, `erx_pcie_walk.erl`). The
 rule holds every function the walk sized, the `unplaced` ones too, since
 their records keep their capabilities and their BARs' hardware sizes
 (`erx_pcie_report.erl:70-84`).
@@ -305,7 +307,7 @@ without a check of its own, whatever offset the device answers later.
 
 **The intake** checks the same rule again, of every record of a placing
 report, placed or not, beside its MSI-X check
-(`liberx/system/dom_core.c:1783-1790`), and asks no placement of a
+(`pci_structures_apart`, `liberx/system/dom_core.c`), and asks no placement of a
 region: a `ready` record's memory BARs are all placed by the state's own
 rule (`erx_pcie_report.erl:40-44`), so a region of a given record is in a
 window, and an `unplaced` record, never given, is held only to its
@@ -627,7 +629,7 @@ other way.
   and the non-transitional device id base `0x1040`.
 * **The intake**, `erx_dom_pci_report`, checks, of every record of a
   placing report, placed or not, beside its MSI-X check
-  (`dom_core.c:1783-1790`), that each present region's `bar` is a memory BAR, that
+  (`pci_structures_apart`, `dom_core.c`), that each present region's `bar` is a memory BAR, that
   `offset + length` lies within its hardware size, that no two of the
   record's present regions and MSI-X table in one BAR share a byte,
   that an absent region is all zero, and that only notify has a stride.
@@ -829,13 +831,9 @@ bound it exists for:
   `malformed` or has each region and its MSI-X table inside its BARs'
   hardware sizes and no two of them sharing a byte, `unplaced` records
   included. Seeds: the regions' bound removed from the walk, and the
-  overlap rule removed, each a record that breaks the property. The
-  target's seed "a BAR of 4 GiB or more sized" names an anchor,
-  `Log2 > ?ERX_PCIE_BAR_SIZE_LOG2_MAX ->`, that `erx_pcie_cfg.erl` no
-  longer has, since the rule moved to the walk's
-  `endpoint_outcome/2` (`erx_pcie_walk.erl:317`); with the walk in the
-  target, the seed moves there and plants its fault in the walk's
-  source, so the target runs again.
+  overlap rule removed, each a record that breaks the property, and a
+  BAR of 4 GiB or more taken as placeable, planted in the walk's
+  `endpoint_outcome/2`, a function read with a BAR no window places.
 * **The intake**, `tools/fuzz/dom_core_fuzz.c`, over placing reports
   whose regions and MSI-X tables move across and out of their BARs and
   over each other, in records of every state: it takes only reports in

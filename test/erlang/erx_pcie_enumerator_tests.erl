@@ -281,3 +281,19 @@ a_root_port_whose_target_did_not_take_is_logged_with_its_bus_not_walked_test() -
     ?assertEqual([], Places),
     ?assertEqual(["pcie: bridge 3: root port {0,0,0}: target not applied: gone; bus 1 not walked"],
                  [Line || Line <- Logged, string:find(Line, "not applied") =/= nomatch]).
+
+%% A function whose MSI-X table lies past its BAR (three entries from 0x3ff0, past BAR
+%% 2's 16 KiB) is reported malformed, from its identity alone, and the other function
+%% of its bridge ready and placed, so the library's intake, which holds every record's
+%% table to its BAR, takes the report and gives the other (docs/design-virtio-pci.md,
+%% "Regions").
+a_lying_msix_table_takes_only_its_own_function_off_test() ->
+    Lying = put(endpoint(), 16#44, 4, 16#00003ff2),
+    Table = erx_pcie_model:new([endpoint_at({0, 1, 0}, Lying), endpoint_at({0, 2, 0}, endpoint())]),
+    {Pid, Reported} = started(Table, [], #{}, #{}),
+    stop(Pid),
+    States = maps:from_list([{{B, D, F}, S} || #{record := #{bus := B, device := D, function := F, state := S}}
+                                                   <- Reported]),
+    ?assertEqual(#{{0, 1, 0} => malformed, {0, 2, 0} => ready}, States),
+    [#{msix_offset := 0, bars := Bars}] = [R || #{record := #{device := 1} = R} <- Reported],
+    ?assert(lists:all(fun(#{kind := Kind}) -> Kind =:= absent end, Bars)).

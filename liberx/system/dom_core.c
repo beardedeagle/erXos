@@ -1745,10 +1745,80 @@ pci_report_well_formed(const erx_pcie_bridge_t *facts, const erx_pcie_function_t
 }
 
 /*
+ * A structure a record's capabilities place in one of its BARs: a virtio
+ * region or the MSI-X table, as the field a refusal names, its BAR, and
+ * the bytes from offset to end in it.
+ */
+typedef struct {
+	const char	*field;
+	uint8_t		 bar;
+	uint64_t	 offset;
+	uint64_t	 end;
+} pci_structure_t;
+
+/*
+ * The walk's rule for the structures of one record, placed or not
+ * (docs/design-virtio-pci.md, "Regions"): each present region names a
+ * memory BAR and ends within its hardware size, as does the MSI-X table;
+ * no two in one BAR share a byte; an absent region, of length 0, is all
+ * zero; only notify has a stride. No structure's BAR need be placed: a
+ * ready record's memory BARs all are, and an unplaced one is never given.
+ * The size_log2 of a BAR is at most ERX_PCIE_BAR_SIZE_LOG2_WIDE, below 64,
+ * by pci_report_well_formed.
+ */
+static erx_status_t
+pci_structures_apart(const erx_pcie_function_t *record, uint32_t at, erx_dom_pci_refusal_t *refusal)
+{
+	const struct {
+		const char		*field;
+		const erx_pcie_region_t	*region;
+		bool			 strided;
+	} regions[] = {
+		{ "virtio_common", &record->virtio_common, false },
+		{ "virtio_notify", &record->virtio_notify, true },
+		{ "virtio_isr", &record->virtio_isr, false },
+		{ "virtio_device", &record->virtio_device, false },
+	};
+	pci_structure_t structures[sizeof(regions) / sizeof(regions[0]) + 1];
+	uint32_t count = 0;
+
+	for (size_t index = 0; index < sizeof(regions) / sizeof(regions[0]); index++) {
+		const erx_pcie_region_t *const region = regions[index].region;
+
+		if (region->stride != 0 && !regions[index].strided)
+			return (pci_refuse(refusal, at, regions[index].field));
+		if (region->length == 0) {
+			if (region->bar != 0 || region->offset != 0 || region->stride != 0)
+				return (pci_refuse(refusal, at, regions[index].field));
+			continue;
+		}
+		structures[count++] = (pci_structure_t){ .field = regions[index].field, .bar = region->bar,
+		    .offset = region->offset, .end = (uint64_t)region->offset + region->length };
+	}
+	if (record->msix_offset != 0)
+		structures[count++] = (pci_structure_t){ .field = "msix_table_offset", .bar = record->msix_table_bar,
+		    .offset = record->msix_table_offset, .end = (uint64_t)record->msix_table_offset +
+		    (uint64_t)record->msix_table_size * ERX_PCIE_MSIX_ENTRY_SIZE };
+	for (uint32_t index = 0; index < count; index++) {
+		const pci_structure_t *const this = &structures[index];
+
+		if (this->bar >= PCI_BARS || record->bars[this->bar].kind != ERX_PCIE_BAR_MEMORY ||
+		    this->end > UINT64_C(1) << record->bars[this->bar].size_log2)
+			return (pci_refuse(refusal, at, this->field));
+		for (uint32_t other = 0; other < index; other++) {
+			if (structures[other].bar == this->bar && structures[other].offset < this->end &&
+			    this->offset < structures[other].end)
+				return (pci_refuse(refusal, at, this->field));
+		}
+	}
+	return (ERX_OK);
+}
+
+/*
  * The placement's own rules, which a placing report's every record meets
  * before the bridge takes any: each placed memory BAR aligned to its span,
  * inside a window, meeting no earlier BAR's span and no entry's register
- * range; each MSI-X table inside its BAR's hardware size.
+ * range; each record's structures apart inside their BARs.
  */
 static erx_status_t
 pci_report_placed(const erx_pcie_bridge_t *facts, const erx_dom_device_entry_t *entries, uint32_t nentries,
@@ -1780,15 +1850,8 @@ pci_report_placed(const erx_pcie_bridge_t *facts, const erx_dom_device_entry_t *
 			}
 			spans[nspans++] = cpu;
 		}
-		if (record->msix_offset != 0) {
-			const uint64_t end = (uint64_t)record->msix_table_offset +
-			    (uint64_t)record->msix_table_size * ERX_PCIE_MSIX_ENTRY_SIZE;
-
-			if (record->msix_table_bar >= PCI_BARS ||
-			    record->bars[record->msix_table_bar].kind != ERX_PCIE_BAR_MEMORY ||
-			    end > UINT64_C(1) << record->bars[record->msix_table_bar].size_log2)
-				return (pci_refuse(refusal, at, "msix_table_offset"));
-		}
+		if (pci_structures_apart(record, at, refusal) != ERX_OK)
+			return (ERX_EINVAL);
 	}
 	return (ERX_OK);
 }

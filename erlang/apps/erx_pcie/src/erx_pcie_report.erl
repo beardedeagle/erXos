@@ -8,7 +8,9 @@ The record the PCIe domain reports for each function its walk found
 erx_abi_layout, built from what the walk read. Pure.
 
 A function the walk read whole gets its identity, class, subsystem, pin,
-BARs and capabilities from its read value. Each memory BAR that sized
+BARs, capabilities and virtio regions from its read value, each region
+in its layout field, `virtio_` and the region's name, and each absent one
+all zero. Each memory BAR that sized
 carries its true size, and at a placing walk its address and the
 `placed` flag where placement gave it one, and at a later walk, which
 sizes nothing, its layout's size and placement; a memory BAR that did not size
@@ -122,12 +124,19 @@ bars(#{bars := Bars}) -> Bars.
 record(Bridge, Place, State, Read, Bars) ->
     #{vendor := Vendor, device_id := DeviceId, class_code := Class, revision := Revision, header := Header,
       subsystem_vendor := SubVendor, subsystem := Subsystem, pin := Pin,
-      msi := Msi, msix := Msix, express := Express} = Read,
+      msi := Msi, msix := Msix, express := Express, regions := Regions} = Read,
     Record = (empty(Bridge, Place, State))#{vendor := Vendor, device_id := DeviceId, class_code := Class,
                                             revision := Revision, header := header_number(Header),
                                             subsystem_vendor := SubVendor, subsystem := Subsystem,
                                             pin := Pin, bars := Bars},
-    express(Express, msix(Msix, msi(Msi, Record))).
+    maps:fold(fun(Name, Region, R) -> R#{region_field(Name) := Region} end,
+              express(Express, msix(Msix, msi(Msi, Record))), Regions).
+
+%% A region's layout field in erx_pcie_function (abi/formats/pcie.txt).
+region_field(common) -> virtio_common;
+region_field(notify) -> virtio_notify;
+region_field(isr) -> virtio_isr;
+region_field(device) -> virtio_device.
 
 msi(none, Record) ->
     Record;
@@ -155,4 +164,8 @@ empty(Bridge, {Bus, Device, Function}, State) ->
       bars => lists:duplicate(?ERX_PCIE_NORMAL_BARS, absent_bar()),
       msi_offset => 0, msi_flags => [], msi_vectors => 0,
       msix_offset => 0, msix_table_size => 0, msix_table_bar => 0, msix_table_offset => 0,
-      express_offset => 0, express_type => 0, express_flags => []}.
+      express_offset => 0, express_type => 0, express_flags => [],
+      virtio_common => absent_region(), virtio_notify => absent_region(),
+      virtio_isr => absent_region(), virtio_device => absent_region()}.
+
+absent_region() -> #{bar => 0, offset => 0, length => 0, stride => 0}.

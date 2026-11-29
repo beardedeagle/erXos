@@ -24,7 +24,10 @@
  *   and its system connection's row as the plan named them, so a
  *   second plan of the same id is refused.
  * A connection's plan, likewise, records into its view, and a second plan
- * of the same pair takes another row and the next number.
+ * of the same pair takes another row and the next number. A PCIe placing
+ * report (entry 6) is taken only when every record's structures lie apart
+ * inside its memory BARs, and is never refused, naming a structure, for a
+ * record whose structures do (fuzz_pci).
  */
 
 #include <stdbool.h>
@@ -33,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "erx/abi_reader.h"
 #include "erx/dom.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
@@ -166,6 +170,100 @@ typedef struct fuzz_input {
  * same way, as boot_templates holds them.
  */
 static void fuzz_row_strings(fuzz_input_t *in);
+
+/*
+ * A placing report of two records on a bridge whose one memory window moves
+ * PCI 0xc0000000 to CPU 0x600000000: a ready function whose 4 KiB BAR 0
+ * holds four virtio regions and its MSI-X table, and an unplaced one whose
+ * 4 GiB BAR 0 holds its notify region near its end. Patches move the
+ * regions, the table, the BARs and the states.
+ */
+typedef struct {
+	erx_pcie_function_t	records[2];
+} fuzz_pci_t;
+
+/*
+ * The structures' rule restated from docs/design-virtio-pci.md, "Regions":
+ * every region of nonzero length, and the MSI-X table when the record has
+ * one, lies in a memory BAR within its hardware size, 2^size_log2, and no
+ * two in one BAR share a byte; a region of length 0 is all zero and only
+ * notify has a stride.
+ */
+static bool
+fuzz_pci_apart(const erx_pcie_function_t *record)
+{
+	const erx_pcie_region_t *const regions[4] = { &record->virtio_common, &record->virtio_notify,
+	    &record->virtio_isr, &record->virtio_device };
+	uint64_t bar[5], start[5], end[5];
+	uint32_t count = 0;
+
+	for (uint32_t at = 0; at < 4; at++) {
+		if (regions[at]->stride != 0 && at != 1)
+			return (false);
+		if (regions[at]->length == 0) {
+			if (regions[at]->bar != 0 || regions[at]->offset != 0 || regions[at]->stride != 0)
+				return (false);
+			continue;
+		}
+		bar[count] = regions[at]->bar;
+		start[count] = regions[at]->offset;
+		end[count++] = (uint64_t)regions[at]->offset + regions[at]->length;
+	}
+	if (record->msix_offset != 0) {
+		bar[count] = record->msix_table_bar;
+		start[count] = record->msix_table_offset;
+		end[count++] = (uint64_t)record->msix_table_offset + 16 * (uint64_t)record->msix_table_size;
+	}
+	for (uint32_t at = 0; at < count; at++) {
+		if (bar[at] > 5 || record->bars[bar[at]].kind != ERX_PCIE_BAR_MEMORY ||
+		    record->bars[bar[at]].size_log2 > 63 || end[at] > UINT64_C(1) << record->bars[bar[at]].size_log2)
+			return (false);
+		for (uint32_t other = 0; other < at; other++) {
+			if (bar[other] == bar[at] && start[other] < end[at] && start[at] < end[other])
+				return (false);
+		}
+	}
+	return (true);
+}
+
+static bool
+fuzz_pci_structure_field(const char *field)
+{
+	static const char *const fields[] = { "virtio_common", "virtio_notify", "virtio_isr", "virtio_device",
+	    "msix_table_offset" };
+
+	for (size_t at = 0; at < sizeof(fields) / sizeof(fields[0]); at++) {
+		if (strcmp(field, fields[at]) == 0)
+			return (true);
+	}
+	return (false);
+}
+
+static void
+fuzz_pci(const fuzz_pci_t *in)
+{
+	erx_dom_pci_bridge_t bridge = { .facts = { .index = 3, .bus_first = 0, .bus_last = 1,
+	    .windows = { { .pci = UINT64_C(0xc0000000), .cpu = UINT64_C(0x600000000), .size = 0x40000000 } } } };
+	uint8_t bytes[2][ERX_PCIE_FUNCTION_SIZE];
+	erx_dom_pci_record_t records[2];
+	erx_dom_pci_refusal_t refusal = { .field = "" };
+	erx_pcie_function_t decoded[2];
+
+	for (uint32_t at = 0; at < 2; at++) {
+		(void)erx_pcie_function_encode(&in->records[at], bytes[at], sizeof(bytes[at]));
+		/* The record as the intake reads it: a value outside its set refuses it as "record". */
+		if (!erx_pcie_function_decode(bytes[at], sizeof(bytes[at]), &decoded[at]))
+			return;
+		records[at] = (erx_dom_pci_record_t){ bytes[at], sizeof(bytes[at]) };
+	}
+	if (erx_dom_pci_report(&bridge, NULL, 0, records, 2, &refusal) == ERX_OK) {
+		if (!fuzz_pci_apart(&decoded[0]) || !fuzz_pci_apart(&decoded[1]))
+			abort();
+		return;
+	}
+	if (fuzz_pci_structure_field(refusal.field) && (refusal.record >= 2 || fuzz_pci_apart(&decoded[refusal.record])))
+		abort();
+}
 
 /*
  * Whether every byte of window step lies in a range of a driven device of
@@ -518,11 +616,33 @@ fuzz_record(erx_dom_view_t *view, const erx_dom_plan_t *plan)
 }
 
 /*
+ * The input's patches after its first byte, each a little-endian u16
+ * offset into the size bytes at target (modulo size), a length byte and
+ * that many bytes, clipped at its end.
+ */
+static void
+fuzz_patch(uint8_t *target, size_t size, const uint8_t *bytes, size_t length)
+{
+	size_t at = 1, offset, count;
+
+	while (length - at >= 3) {
+		offset = ((size_t)bytes[at] | (size_t)bytes[at + 1] << 8) % size;
+		count = bytes[at + 2];
+		at += 3;
+		if (count > length - at)
+			count = length - at;
+		if (count > size - offset)
+			count = size - offset;
+		memcpy(target + offset, bytes + at, count);
+		at += count;
+	}
+}
+
+/*
  * The input: one byte picking the entry (0 request, 1 configured, 2
  * partial boot, 3 connect, 4 disconnect, retire, stop and the record
- * step, 5 session), then patches, each a little-endian u16 offset into the
- * fuzz_input_t (modulo its size), a length byte and that many bytes,
- * clipped at its end.
+ * step, 5 session, 6 a PCIe placing report), then patches over the
+ * entry's fuzz_input_t, or its fuzz_pci_t for entry 6 (fuzz_patch).
  */
 int
 LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t length)
@@ -596,32 +716,37 @@ LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t length)
 	erx_dom_plan_t plan;
 	erx_status_t status;
 	uint32_t origin;
-	size_t at = 1, offset, count;
 
 	if (length == 0)
 		return (0);
-	while (length - at >= 3) {
-		offset = ((size_t)bytes[at] | (size_t)bytes[at + 1] << 8) %
-		    sizeof(in);
-		count = bytes[at + 2];
-		at += 3;
-		if (count > length - at)
-			count = length - at;
-		if (count > sizeof(in) - offset)
-			count = sizeof(in) - offset;
-		memcpy(target + offset, bytes + at, count);
-		at += count;
+	if (bytes[0] % 7 == 6) {
+		const erx_pcie_bar_t bar = { .kind = ERX_PCIE_BAR_MEMORY, .flags = ERX_PCIE_BAR_ADDR64 | ERX_PCIE_BAR_PLACED,
+		    .size_log2 = 12, .address = UINT64_C(0xc0000000) };
+		fuzz_pci_t pci = { .records = {
+			{ .bridge = 3, .bus = 1, .state = ERX_PCIE_STATE_READY, .vendor = 0x1af4, .device_id = 0x1041,
+			    .bars = { bar }, .msix_offset = 0x40, .msix_table_size = 2, .msix_table_offset = 0xfe0,
+			    .virtio_common = { .length = 0x100 }, .virtio_notify = { .offset = 0x100, .length = 0x100,
+			    .stride = 4 }, .virtio_isr = { .offset = 0x200, .length = 4 },
+			    .virtio_device = { .offset = 0x800, .length = 0x7e0 } },
+			{ .bridge = 3, .bus = 1, .device = 1, .state = ERX_PCIE_STATE_UNPLACED, .vendor = 0x1af4,
+			    .device_id = 0x1042, .bars = { { .kind = ERX_PCIE_BAR_MEMORY, .flags = ERX_PCIE_BAR_ADDR64,
+			    .size_log2 = 32 } }, .virtio_notify = { .offset = 0xfffff000, .length = 0x1000, .stride = 4 } } } };
+
+		fuzz_patch((uint8_t *)&pci, sizeof(pci), bytes, length);
+		fuzz_pci(&pci);
+		return (0);
 	}
+	fuzz_patch(target, sizeof(in), bytes, length);
 	fuzz_row_strings(&in);
 
 	/* Each run starts from the same records; a record writes only these. */
 	memcpy(domains, fuzz_domains, sizeof(domains));
 	memcpy(connections, fuzz_connections, sizeof(connections));
-	if (bytes[0] % 6 == 3 || bytes[0] % 6 == 4) {
-		fuzz_life(&in, bytes[0] % 6 == 3);
+	if (bytes[0] % 7 == 3 || bytes[0] % 7 == 4) {
+		fuzz_life(&in, bytes[0] % 7 == 3);
 		return (0);
 	}
-	switch (bytes[0] % 6) {
+	switch (bytes[0] % 7) {
 	case 0:
 		origin = ERX_DOM_REQUEST;
 		status = erx_dom_plan_request(&view, &in.req, &in.limits,

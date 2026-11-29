@@ -11,7 +11,10 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("generated/erx_abi.hrl").
 
--import(erx_pcie_cfg_tests, [blank/0, put/4, endpoint/0, root_port/0]).
+-import(erx_pcie_cfg_tests, [blank/0, put/4, endpoint/0, root_port/0, virtio/1, virtio_regions/0]).
+
+%% A walk over the model for erx_pcie_cfg_fuzz.
+-export([open_bridge/1, ecam_walk/3]).
 
 %% The endpoint fixture's BAR registers, each register's writable bits: a 4 KiB BAR 0,
 %% an I/O BAR 1, a 16 KiB 64-bit BAR in registers 2 and 3, and registers 4 and 5,
@@ -274,3 +277,56 @@ a_root_ports_optional_windows_are_probed_only_when_their_base_reads_zero_test() 
     ?assertEqual({[prefetch], [{write, {0, 0, 0}, 16#1c}]}, io_window(0, 0)),
     ?assertEqual({[io, prefetch], [{write, {0, 0, 0}, 16#1c}]}, io_window(0, 16#f0)),
     ?assertEqual({[io, prefetch], []}, io_window(16#f0, 16#f0)).
+
+%% --- The structures' bound (docs/design-virtio-pci.md, "Regions") ---------------------
+
+%% A bridge of two single-function virtio endpoints, the honest one at {0, 2, 0}, walked
+%% placing; the outcome of {0, 1, 0} with the snapshot given, and the honest one's.
+beside_honest(Snapshot) ->
+    beside_honest(Snapshot, endpoint_masks()).
+
+beside_honest(Snapshot, Masks) ->
+    Honest = put(virtio(virtio_regions()), 16#0e, 1, 0),
+    Table = erx_pcie_model:new([{{0, 1, 0}, put(Snapshot, 16#0e, 1, 0), Masks},
+                                {{0, 2, 0}, Honest, endpoint_masks()}]),
+    {{done, Result}, _} = ecam_walk(placing, open_bridge(0), Table),
+    ?assertMatch({read, _, #{2 := 14}}, outcome({0, 2, 0}, Result)),
+    outcome({0, 1, 0}, Result).
+
+%% The regions with the one of Type (its cfg_type byte) replaced by Region.
+regions_with(Type, Region) ->
+    lists:keyreplace(Type, 1, virtio_regions(), Region).
+
+% The notify region ends at 0x4000, BAR 2's 16 KiB.
+a_region_ending_at_its_bars_size_is_read_test() ->
+    ?assertMatch({read, #{regions := #{notify := #{offset := 16#3800, length := 16#800}}}, _},
+                 beside_honest(virtio(virtio_regions()))).
+
+a_region_one_byte_past_its_bar_is_malformed_beside_a_read_function_test() ->
+    ?assertEqual({malformed, {region, notify}},
+                 beside_honest(virtio(regions_with(2, {2, 2, 16#3800, 16#0801})))),
+    %% BAR 0 is 4 KiB.
+    ?assertEqual({malformed, {region, common}},
+                 beside_honest(virtio(regions_with(1, {1, 0, 16#0800, 16#0801})))).
+
+%% A function whose MSI-X table lies past its BAR takes itself off and no other.
+an_msix_table_past_its_bar_is_malformed_beside_a_read_function_test() ->
+    %% Three entries from 0x3ff0 end at 0x4020, past BAR 2's 16 KiB.
+    ?assertEqual({malformed, msix_table}, beside_honest(put(endpoint(), 16#44, 4, 16#00003ff2))),
+    ?assertMatch({read, _, _}, beside_honest(put(endpoint(), 16#44, 4, 16#00003fd2))).
+
+a_region_over_the_msix_table_is_malformed_beside_a_read_function_test() ->
+    Notify = {2, 2, 16#0000, 16#2001},
+    ?assertEqual({malformed, {overlap, common, notify}},
+                 beside_honest(virtio(regions_with(2, Notify)))),
+    ?assertEqual({malformed, {overlap, notify, msix_table}},
+                 beside_honest(virtio([Notify]))),
+    ?assertMatch({read, _, _}, beside_honest(virtio([{2, 2, 16#0000, 16#2000}]))).
+
+%% An unplaced function's structures are held to its hardware sizes alone.
+a_function_with_a_4_gib_bar_and_its_regions_inside_is_unplaced_test() ->
+    Snapshot = put(virtio(virtio_regions()), 16#18, 4, 16#0000000c),
+    ?assertMatch({unplaced, #{regions := #{notify := _}}, #{2 := 32}},
+                 beside_honest(Snapshot, (endpoint_masks())#{16#18 => 0})),
+    Lying = put(virtio(regions_with(4, {4, 0, 0, 16#1001})), 16#18, 4, 16#0000000c),
+    ?assertEqual({malformed, {region, device}}, beside_honest(Lying, (endpoint_masks())#{16#18 => 0})).

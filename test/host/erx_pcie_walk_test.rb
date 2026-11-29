@@ -17,7 +17,10 @@ require_relative '../fixtures/erlang_build'
 # against the erx_pcie
 # application compiled from source on stock's emulator (ERX_ERL and ERX_ERLC, which make
 # check supplies). Then each seeded fault, applied to a copy of its module, must fail
-# the case named for it (docs/design-pcie.md, "Host tests of the pure cores"): the pcie
+# the case named for it (docs/design-pcie.md, "Host tests of the pure cores"; and
+# docs/design-virtio-pci.md, "Host tests"): the structures' bound removed from the
+# walk, so a lying MSI-X table is read and its bridge's report would be refused whole;
+# their overlap rule removed, so a notify region over the table is read; the pcie
 # facet's setting check removed, so a setting of no mode reaches the enumerator; the
 # closed bridge's place check removed, so the walk reaches function 1 of the root
 # port's bus; ECAM's bus range ignored; the header type taken by parse/1 alone, so a
@@ -51,6 +54,16 @@ class ErxPcieWalkTest < Minitest::Test
   end
 
   SEEDS = [
+    Seed.new(fault: "the structures' bound removed from the walk",
+             module_path: 'erlang/apps/erx_pcie/src/erx_pcie_walk.erl',
+             anchor: 'not inside(Offset + Length, Bar, Sized)]',
+             replacement: 'not inside(0, Bar, Sized)]',
+             catching_case: 'a_lying_msix_table_takes_only_its_own_function_off_test'),
+    Seed.new(fault: "the structures' overlap rule removed from the walk",
+             module_path: 'erlang/apps/erx_pcie/src/erx_pcie_walk.erl',
+             anchor: 'I < J, BarA =:= BarB,',
+             replacement: 'I < J, BarA =:= BarB + 6,',
+             catching_case: 'a_region_over_the_msix_table_is_malformed_beside_a_read_function_test'),
     Seed.new(fault: "the pcie facet's setting check removed",
              module_path: 'erlang/apps/erx_pcie/src/erx_pcie_facet.erl',
              anchor: 'true -> setting(Key, Setting);',

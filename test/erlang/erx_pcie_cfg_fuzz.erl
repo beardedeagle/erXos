@@ -6,8 +6,13 @@
 %% bytes, and size/2 over sizing answers and their mutations. Neither may crash or answer
 %% outside its contract; a parsed read value must keep every capability's fields inside
 %% the snapshot, each BAR in its place and the MSI-X table inside a memory BAR's 4 GiB.
-%% A crash prints `crash`, a value past a bound `out_of_bounds`, and either halts
-%% nonzero; tools/fuzz/erx_pcie_cfg.rb runs it.
+%% Every endpoint parse/1 takes is also walked, placing, over erx_pcie_model with
+%% random sizing masks (docs/design-virtio-pci.md, "Fuzz targets"): the walk may not
+%% crash, and each function it reads has its record, as erx_pcie_report builds it, hold
+%% every present virtio region and its MSI-X table inside its memory BARs' hardware
+%% sizes, no two sharing a byte, unplaced ones included, and a function it reports as
+%% read has no BAR past what a window places. A crash prints `crash`, a value past a
+%% bound `out_of_bounds`, and either halts nonzero; tools/fuzz/erx_pcie_cfg.rb runs it.
 -module(erx_pcie_cfg_fuzz).
 
 -export([run/1]).
@@ -16,13 +21,19 @@
 -define(SNAPSHOT, 256).
 -define(PARSE_REASONS, [snapshot, header_type, pin, capability_pointer, capability_list,
                         msi, msix, express, msix_table_bar, msix_table_offset]).
+-define(WALK_REASONS, [msix_table, {region, common}, {region, notify}, {region, isr}, {region, device}]
+                      ++ [{bar_mask, Index} || Index <- lists:seq(0, 5)]).
+-define(STRUCTURES, [common, notify, isr, device, msix_table]).
 
 run([Seed]) ->
     S = list_to_integer(Seed),
     _ = rand:seed(exsss, {S, S, S}),
-    Accepted = lists:foldl(fun(_, N) -> N + parse_round(snapshot()) end, 0, lists:seq(1, ?ROUNDS)),
+    {Accepted, Walked} = lists:foldl(fun(_, {N, W}) ->
+                                             {A, Ws} = parse_round(snapshot()),
+                                             {N + A, W + Ws}
+                                     end, {0, 0}, lists:seq(1, ?ROUNDS)),
     Sized = lists:foldl(fun(_, N) -> N + size_round(answer()) end, 0, lists:seq(1, ?ROUNDS)),
-    io:format("fuzz: ~b rounds ok, ~b accepted, ~b sized~n", [2 * ?ROUNDS, Accepted, Sized]).
+    io:format("fuzz: ~b rounds ok, ~b accepted, ~b walked, ~b sized~n", [2 * ?ROUNDS, Accepted, Walked, Sized]).
 
 parse_round(Bytes) ->
     identity_sound(Bytes),
@@ -30,16 +41,21 @@ parse_round(Bytes) ->
              catch Class:Reason:Stack -> fail(crash, Bytes, {Class, Reason, Stack})
              end,
     case Answer of
-        {ok, Read} ->
+        {ok, #{header := Header} = Read} ->
             sound(Read) orelse fail(out_of_bounds, Bytes, Read),
-            1;
+            case Header =:= normal of
+                true -> walk_round(Bytes), {1, 1};
+                false -> {1, 0}
+            end;
         {error, {duplicate, Name}} when Name =:= msi; Name =:= msix; Name =:= express ->
-            0;
+            {0, 0};
         {error, {bar, Index}} when Index =:= 1; Index =:= 5 ->
-            0;
+            {0, 0};
+        {error, {virtio_cap, Type}} when Type =:= common; Type =:= notify; Type =:= isr; Type =:= device ->
+            {0, 0};
         {error, Why} ->
             lists:member(Why, ?PARSE_REASONS) orelse fail(crash, Bytes, {error, Why}),
-            0;
+            {0, 0};
         Other ->
             fail(crash, Bytes, Other)
     end.
@@ -95,6 +111,65 @@ table_sound(#{table_bar := Bar, table_offset := Offset, table_size := Entries}, 
         andalso Entries >= 1 andalso Entries =< 2048
         andalso Offset + 16 * Entries =< 1 bsl 32.
 
+%% The walk of a bridge whose one function has the snapshot, each BAR register sized
+%% through a random mask of its writable bits.
+walk_round(Bytes) ->
+    Masks = maps:from_list([{16#10 + 4 * Index, mask()} || Index <- lists:seq(0, 5)]),
+    Table = erx_pcie_model:new([{{0, 0, 0}, Bytes, Masks}]),
+    Answer = try erx_pcie_walk_tests:ecam_walk(placing, erx_pcie_walk_tests:open_bridge(0), Table)
+             catch Class:Reason:Stack -> fail(crash, {Bytes, Masks}, {Class, Reason, Stack})
+             after ets:delete(Table)
+             end,
+    case Answer of
+        {{done, #{found := Found}}, _Applied} ->
+            [found_sound(F) orelse fail(out_of_bounds, {Bytes, Masks}, F) || F <- Found];
+        Other ->
+            fail(crash, {Bytes, Masks}, Other)
+    end.
+
+mask() ->
+    Contiguous = (16#ffffffff bsl rand:uniform(31)) band 16#ffffffff,
+    pick([0, 0, 16#ffffffff, 16#ffffffff, Contiguous, Contiguous, Contiguous, rand:uniform(1 bsl 32) - 1]).
+
+%% What the walk promises of each function, restated from the design: a function read
+%% places no BAR of 4 GiB or more, and every record of a function read or unplaced keeps
+%% its structures apart inside its BARs.
+found_sound(#{outcome := {read, _Read, Sizes}} = Found) ->
+    lists:all(fun(Log2) -> Log2 =< 31 end, maps:values(Sizes))
+        andalso record_sound(erx_pcie_report:placed(0, Found, #{}));
+found_sound(#{outcome := {unplaced, _Read, _Sizes}} = Found) ->
+    record_sound(erx_pcie_report:read(0, Found, unplaced));
+found_sound(#{outcome := {malformed, Why}}) ->
+    lists:member(Why, ?WALK_REASONS ++ ?PARSE_REASONS)
+        orelse (is_tuple(Why) andalso element(1, Why) =:= overlap
+                andalso lists:member(element(2, Why), ?STRUCTURES) andalso lists:member(element(3, Why), ?STRUCTURES));
+found_sound(#{outcome := {unsupported, _}}) ->
+    true.
+
+%% Each present region and the MSI-X table inside a memory BAR's hardware size, no two
+%% in one BAR sharing a byte; an absent region all zero and a stride on notify alone.
+record_sound(#{bars := Bars} = Record) ->
+    Regions = [{Name, maps:get(Name, Record)} || Name <- [virtio_common, virtio_notify, virtio_isr, virtio_device]],
+    Present = [{Bar, Offset, Length} || {_, #{bar := Bar, offset := Offset, length := Length}} <- Regions, Length > 0],
+    Table = case Record of
+                #{msix_offset := 0} -> [];
+                #{msix_table_bar := Bar, msix_table_offset := Offset, msix_table_size := Entries} ->
+                    [{Bar, Offset, 16 * Entries}]
+            end,
+    Structures = Present ++ Table,
+    lists:all(fun({_, #{length := 0} = R}) -> R =:= #{bar => 0, offset => 0, length => 0, stride => 0};
+                 ({Name, #{stride := Stride}}) -> Name =:= virtio_notify orelse Stride =:= 0
+              end, Regions)
+        andalso lists:all(fun({Bar, Offset, Length}) ->
+                                  Bar =< 5 andalso case lists:nth(Bar + 1, Bars) of
+                                                       #{kind := memory, size_log2 := Log2} -> Offset + Length =< 1 bsl Log2;
+                                                       _ -> false
+                                                   end
+                          end, Structures)
+        andalso not lists:any(fun({{I, {BarA, A, LengthA}}, {J, {BarB, B, LengthB}}}) ->
+                                      I < J andalso BarA =:= BarB andalso A < B + LengthB andalso B < A + LengthA
+                              end, [{X, Y} || X <- lists:enumerate(Structures), Y <- lists:enumerate(Structures)]).
+
 size_round({Bar, Answer}) ->
     Result = try erx_pcie_cfg:size(Bar, Answer)
              catch Class:Reason:Stack -> fail(crash, {Bar, Answer}, {Class, Reason, Stack})
@@ -132,7 +207,8 @@ fail(Marker, Input, Detail) ->
 
 snapshot() ->
     case rand:uniform(10) of
-        N when N =< 5 -> mutated(pick([erx_pcie_cfg_tests:endpoint(), erx_pcie_cfg_tests:root_port()]));
+        N when N =< 5 -> mutated(pick([erx_pcie_cfg_tests:endpoint(), erx_pcie_cfg_tests:root_port(),
+                                       erx_pcie_cfg_tests:virtio(erx_pcie_cfg_tests:virtio_regions())]));
         N when N =< 8 -> chain();
         9 -> rand:bytes(?SNAPSHOT);
         10 -> rand:bytes(rand:uniform(300) - 1)
@@ -145,7 +221,7 @@ mutated(Snapshot) ->
 
 mutation(S) ->
     Put = fun erx_pcie_cfg_tests:put/4,
-    case rand:uniform(8) of
+    case rand:uniform(10) of
         1 -> Put(S, rand:uniform(?SNAPSHOT) - 1, 1, rand:uniform(256) - 1);
         2 -> Put(S, 16#0e, 1, pick([0, 1, 2, 16#7f, 16#80, 16#81, 16#82]));
         3 -> Put(S, 16#3d, 1, pick([0, 1, 4, 5, 255]));
@@ -156,7 +232,13 @@ mutation(S) ->
         6 -> Offset = pick([rand:uniform(1 bsl 32), (1 bsl 32) - rand:uniform(16#10000)]),
              Put(S, 16#44, 4, (Offset - 1) band 16#fffffff8 bor (rand:uniform(8) - 1));
         7 -> Put(S, pick([16#42, 16#52, 16#72]), 2, pick([0, 16#07ff, 16#8000, 16#0180, 16#01ff, 16#ffff]));
-        8 -> Put(S, 16#06, 2, pick([0, 16#0010]))
+        8 -> Put(S, 16#06, 2, pick([0, 16#0010]));
+        %% A virtio fixture's cap_len, cfg_type or bar, or its offset or length.
+        9 -> Put(S, 16#80 + 20 * (rand:uniform(4) - 1) + pick([2, 3, 4]), 1,
+                 pick([0, 1, 2, 3, 4, 5, 6, 15, 16, 19, 20, rand:uniform(256) - 1]));
+        10 -> Put(S, 16#80 + 20 * (rand:uniform(4) - 1) + pick([8, 12]), 4,
+                  pick([0, 1, 16#0800, 16#1000, 16#1fff, 16#2000, 16#3800, 16#4000, 16#ffffffff,
+                        rand:uniform(16#8000), rand:uniform(1 bsl 32) - 1]))
     end.
 
 %% A blank function with a capability list of random ids, at random places, whose last

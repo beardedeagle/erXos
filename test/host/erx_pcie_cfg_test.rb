@@ -17,8 +17,9 @@ require_relative '../../tools/lib/erx/abi'
 # never ends within eunit's deadline; the MSI-X table's BAR indicator left unbounded, so
 # indicator 6 is looked up past the six BARs; a second MSI capability kept; a pointer's
 # low two bits kept; a 64-bit BAR in the last register taken as a 32-bit one; a PCI
-# Express capability whose structure runs past offset 255 accepted; and a sizing mask
-# with holes taken.
+# Express capability whose structure runs past offset 255 accepted; a sizing mask with
+# holes taken; a virtio type's last usable capability taken in place of its first; and
+# the virtio vendor test dropped.
 #
 # The module takes its offsets and bounds from abi/formats/pcie.txt while the cases
 # write each number out, so one more seeded fault edits a copy of the table instead,
@@ -58,7 +59,15 @@ class ErxPcieCfgTest < Minitest::Test
     Seed.new(fault: 'a sizing mask with holes taken',
              anchor: 'case contiguous(Bits, Lowest, Width) of',
              replacement: 'case true of',
-             catching_case: 'sizing_refuses_a_noncontiguous_mask_test')
+             catching_case: 'sizing_refuses_a_noncontiguous_mask_test'),
+    Seed.new(fault: "a virtio type's last usable capability taken in place of its first",
+             anchor: 'case is_map_key(Type, Regions) orelse not usable(Region, Bars) of',
+             replacement: 'case not usable(Region, Bars) of',
+             catching_case: 'a_reserved_bar_a_reserved_type_and_an_empty_structure_are_passed_over_test'),
+    Seed.new(fault: "the virtio vendor test dropped",
+             anchor: 'regions(Snapshot, #{vendor := ?ERX_PCIE_VIRTIO_VENDOR, device_id := Id}, Bars, Capabilities)',
+             replacement: 'regions(Snapshot, #{device_id := Id}, Bars, Capabilities)',
+             catching_case: 'a_function_of_another_vendor_gives_no_region_test')
   ].freeze
 
   TABLE_SEED = Seed.new(fault: 'the least capability pointer lowered to 0x3c',

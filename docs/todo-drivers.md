@@ -382,6 +382,16 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Low] PCIe domain rows, the targets figure (`config/manifest/development.txt`, the `runtime_limits pcie` comment): its
+  69,957 bytes and 14,580 words were measured before `erx_pcie_function` gained its four virtio regions, whose maps add
+  about 285 bytes to each of the 64 layouts the answer may hold; re-measure the widest answer and check it still fits
+  `max_frame` 131,072 and `max_message_heap`. The `pci_bus` floor `pci_bus_max_request_min` and its host test, which
+  docs/design-pcie.md names, are not built, so the manifest states `max_request` by hand.
+* [Medium] `device_trb_form` fuzz target (`tools/fuzz/device_trb_form_fuzz.c:367`): it calls
+  `erx_trb_form_complete` with six arguments, but `otp/erts/emulator/nifs/erxos/erx_device_trb_form.h:320` takes a
+  seventh, `erx_dma_sequence_t *memory`, so the target does not compile and `tools/fuzz/run_pack.rb`, which builds every
+  native target, stops there before reaching the targets after it. Pass the target a memory sequence and check what the
+  form writes through it.
 * [Medium] virtio drivers, one interrupt acknowledgement (`erx_virtio_gpu`, `erx_virtio_input`, `erx_blk_virtio`,
   `erx_virtio_net`, `erx_virtio_console`): each reads `interrupt_status`, writes `interrupt_ack` with its low two bits
   and acknowledges the line, and each copies `step/2` and the start sequence; the acknowledgement is a fact of the

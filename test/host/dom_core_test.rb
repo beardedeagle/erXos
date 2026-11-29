@@ -56,6 +56,11 @@ class DomCoreTest < Minitest::Test
 
   # One-line edits of the core, each a failure the driver must catch.
   MUTANTS = {
+    'a virtio region held to no bar size' =>
+      ["\t\t    this->end > UINT64_C(1) << record->bars[this->bar].size_log2)\n", "\t\t    false)\n"],
+    'placement asked of a structure bar' =>
+      ['if (this->bar >= PCI_BARS || record->bars[this->bar].kind != ERX_PCIE_BAR_MEMORY ||',
+       'if (this->bar >= PCI_BARS || !pci_placed(&record->bars[this->bar]) ||'],
     'principal ceiling not checked on its own' =>
       ["!dom_limits_within(&config->ceiling_limits,\n\t    &config->ceiling_limits) ||\n", ""],
     'principal counts kept from the configuration' => ["\trecord->carved = 0;\n", ""],
@@ -322,8 +327,10 @@ class DomCoreTest < Minitest::Test
   # function at 1.0.0 is givable after it. A placing report is taken whole, its BAR
   # translated by the window from PCI 0xc0000000 to CPU 0x600000000; a later report
   # gives only what it repeats ready; a BAR outside the window, unaligned, over an
-  # entry's registers or another BAR, or an MSI-X table past its BAR, refuses the report
-  # whole, so the next places again; a report with a record that is not one record's bytes
+  # entry's registers or another BAR, an MSI-X table past its BAR, or a virtio region
+  # past its BAR's hardware size, over the table, absent with a field set or strided off
+  # notify, refuses the report whole, so the next places again, while an unplaced
+  # record's regions are held to its hardware size alone; a report with a record that is not one record's bytes
   # or past the bound is refused whole too, leaving no earlier confirmation.
   PCI = [
     'pci placed 0 none givable=1', 'pci cpu 1 0x600000000+0x1000', 'pci unanswered answered=0 givable=1 unlisted=0',
@@ -336,6 +343,11 @@ class DomCoreTest < Minitest::Test
     "pci too_many #{EINVAL} 33 functions givable=0", 'pci empty 0 none givable=0', 'pci after_empty 0 none givable=1',
     *%w[below past_end unaligned entry overlap].map { |name| "pci #{name} #{EINVAL} bars givable=0" },
     "pci msix_past #{EINVAL} msix_table_offset givable=0", 'pci msix_inside 0 none givable=1',
+    'pci regions 0 none givable=1', "pci region_past #{EINVAL} virtio_device givable=0",
+    "pci region_over_table #{EINVAL} msix_table_offset givable=0",
+    "pci absent_region_set #{EINVAL} virtio_isr givable=0", "pci stride_off_notify #{EINVAL} virtio_common givable=0",
+    'pci unplaced_regions 0 none givable=1', "pci unplaced_region_past #{EINVAL} virtio_notify givable=0",
+    "pci region_upper_half #{EINVAL} virtio_notify givable=0",
     "pci upper_half #{EINVAL} bars givable=0", "pci other_bridge #{EINVAL} bridge givable=0",
     "pci bus #{EINVAL} bus givable=0", "pci twice #{EINVAL} function givable=0",
     "pci state #{EINVAL} state givable=0", 'pci after_refusals 0 none givable=1',

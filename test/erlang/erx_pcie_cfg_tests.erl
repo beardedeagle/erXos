@@ -10,7 +10,7 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
--export([blank/0, put/4, endpoint/0, root_port/0, bar/3]).
+-export([blank/0, put/4, endpoint/0, root_port/0, bar/3, virtio/1, virtio_regions/0]).
 
 %% 256 bytes of zeros: a function with nothing set.
 blank() -> <<0:2048>>.
@@ -235,3 +235,59 @@ an_unimplemented_or_absent_bar_has_no_size_test() ->
     ?assertEqual(absent, erx_pcie_cfg:size(bar(4, memory, false), 16#00000000)),
     ?assertEqual(absent, erx_pcie_cfg:size(bar(4, memory, false), 16#0000000f)),
     ?assertEqual(absent, erx_pcie_cfg:size(bar(3, absent, false), 16#ffffffff)).
+
+%% --- Virtio structure capabilities (docs/design-virtio-pci.md, "Regions") -------------
+
+%% The endpoint, a virtio-net function, with virtio structure capabilities chained
+%% after its PCI Express capability from 0x80, each 20 bytes apart: one per element
+%% of Caps, {Type, Bar, Offset, Length} with Type the cfg_type byte, or {Type, Bar,
+%% Offset, Length, CapLen}. A notify capability carries the multiplier 4.
+virtio(Caps) ->
+    Places = [16#80 + 20 * I || I <- lists:seq(0, length(Caps) - 1)],
+    Nexts = tl(Places) ++ [0],
+    lists:foldl(fun({At, Next, Cap}, S) -> puts(S, virtio_cap(At, Next, Cap)) end,
+                put(endpoint(), 16#71, 1, hd(Places ++ [0])), lists:zip3(Places, Nexts, Caps)).
+
+virtio_cap(At, Next, {Type, Bar, Offset, Length}) ->
+    virtio_cap(At, Next, {Type, Bar, Offset, Length, case Type of 2 -> 20; _ -> 16 end});
+virtio_cap(At, Next, {Type, Bar, Offset, Length, CapLen}) ->
+    [{At, 1, 16#09}, {At + 1, 1, Next}, {At + 2, 1, CapLen}, {At + 3, 1, Type}, {At + 4, 1, Bar},
+     {At + 8, 4, Offset}, {At + 12, 4, Length}]
+        ++ [{At + 16, 4, 4} || Type =:= 2, At + 20 =< 256].
+
+%% The four structures in the 16 KiB BAR 2, around the MSI-X table at 0x2000.
+virtio_regions() ->
+    [{1, 2, 16#0000, 16#1000}, {2, 2, 16#3800, 16#0800}, {3, 2, 16#1000, 16#1000},
+     {4, 2, 16#3000, 16#0800}].
+
+region(Bar, Offset, Length, Stride) -> #{bar => Bar, offset => Offset, length => Length, stride => Stride}.
+
+a_virtio_function_gives_its_four_regions_and_the_notify_stride_test() ->
+    ?assertEqual(#{common => region(2, 0, 16#1000, 0), notify => region(2, 16#3800, 16#800, 4),
+                   isr => region(2, 16#1000, 16#1000, 0), device => region(2, 16#3000, 16#800, 0)},
+                 maps:get(regions, parsed(virtio(virtio_regions())))).
+
+a_notify_capability_on_an_io_bar_is_passed_over_for_one_on_a_memory_bar_test() ->
+    #{regions := Regions} = parsed(virtio([{2, 1, 16#100, 16#100}, {2, 2, 16#3800, 16#800}])),
+    ?assertEqual(#{notify => region(2, 16#3800, 16#800, 4)}, Regions).
+
+a_reserved_bar_a_reserved_type_and_an_empty_structure_are_passed_over_test() ->
+    #{regions := Regions} = parsed(virtio([{1, 6, 16#100, 16#100}, {7, 2, 16#100, 16#100},
+                                           {1, 2, 16#200, 0}, {1, 2, 0, 16#1000}, {1, 2, 16#1000, 16#10}])),
+    ?assertEqual(#{common => region(2, 0, 16#1000, 0)}, Regions).
+
+a_virtio_capability_shorter_than_its_structure_is_refused_test() ->
+    ?assertEqual({virtio_cap, common}, refused(virtio([{1, 2, 0, 16#1000, 15}]))),
+    ?assertEqual({virtio_cap, notify}, refused(virtio([{2, 2, 16#3800, 16#800, 19}]))),
+    ?assertMatch(#{regions := #{common := _}}, parsed(virtio([{1, 2, 0, 16#1000, 19}]))).
+
+a_virtio_capability_past_offset_255_is_refused_test() ->
+    %% The sixth capability sits at 0xe4; 28 bytes from there end at 0x100.
+    Caps = lists:duplicate(5, {7, 2, 0, 16#10}),
+    ?assertMatch(#{regions := #{isr := _}}, parsed(virtio(Caps ++ [{3, 2, 0, 16#10, 28}]))),
+    ?assertEqual({virtio_cap, isr}, refused(virtio(Caps ++ [{3, 2, 0, 16#10, 29}]))).
+
+a_function_of_another_vendor_gives_no_region_test() ->
+    ?assertEqual(#{}, maps:get(regions, parsed(put(virtio(virtio_regions()), 16#00, 2, 16#8086)))),
+    ?assertEqual(#{}, maps:get(regions, parsed(put(virtio(virtio_regions()), 16#02, 2, 16#1080)))),
+    ?assertEqual(#{}, maps:get(regions, parsed(endpoint()))).

@@ -88,6 +88,7 @@ pick(false, _Differing, Equal) -> Equal.
 
 layout(Msi, Msix) ->
     Bar = fun(Kind, Flags, Address) -> #{kind => Kind, flags => Flags, size_log2 => 12, address => Address} end,
+    Region = #{bar => 0, offset => 0, length => 0, stride => 0},
     #{bridge => 0, bus => 0, device => 1, function => 0, state => ready,
       vendor => 16#1b36, device_id => 16#000d, class_code => 16#010802, revision => 2, header => 0,
       subsystem_vendor => 16#1af4, subsystem => 16#1100, pin => 1,
@@ -99,7 +100,8 @@ layout(Msi, Msix) ->
       msi_vectors => 0,
       msix_offset => case Msix of true -> 16#40; false -> 0 end,
       msix_table_size => 0, msix_table_bar => 0, msix_table_offset => 0,
-      express_offset => 0, express_type => 0, express_flags => []}.
+      express_offset => 0, express_type => 0, express_flags => [],
+      virtio_common => Region, virtio_notify => Region, virtio_isr => Region, virtio_device => Region}.
 
 %% --- The oracle ------------------------------------------------------------------
 

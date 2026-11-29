@@ -27,6 +27,21 @@ one it reads (sys/dev/pci/pci.c:962-970, :1003, release/15.1.0), so no
 value depends on which of two a reader picks. Every refusal leaves
 through one throw caught at the public entry.
 
+A function of virtio's vendor and a device id in its range (virtio 1.2,
+4.1.2) also has its vendor-specific capabilities read, in list order, as
+virtio structure capabilities (4.1.4): each of the four types erXos reads,
+common, notify, ISR and device, must hold its whole structure, 16 bytes or
+20 for notify, inside the snapshot, or the snapshot is refused with
+`{virtio_cap, Type}`; a capability of another type is passed over unread
+past its type. Of each type the first whose BAR is a memory BAR of the
+snapshot and whose length is not 0 is the type's region; one whose BAR is
+above 5, I/O, absent or an upper half, or whose structure is empty, is
+passed over, as the specification has a driver ignore what it cannot use
+and take the first it can (4.1.4.1). Neither the regions' alignment nor
+their lengths are checked here: the walk holds each region to its BAR's
+hardware size, and the device NIF each register to its region
+(docs/design-virtio-pci.md, "Regions").
+
 Each capability's whole structure, as its control word lays it out, must
 lie inside the snapshot, through its last register `pcireg.h` gives
 (MSI's data or pending bits, MSI-X's pending-bit array, PCI Express's
@@ -128,7 +143,8 @@ status register.
 A function's read value: its identity, its command register, its class
 code (base class, subclass and programming interface, bits 23 to 0), its
 header type and multifunction bit, its interrupt pin, its six BARs, its
-capabilities and, for a type-1 header, its bridge registers. A type-1
+capabilities, a virtio function's present regions by type and, for a type-1
+header, its bridge registers. A type-1
 header has no subsystem identity in its header; both read 0.
 """.
 -type read() :: #{vendor := 0..16#ffff,
@@ -145,6 +161,7 @@ header has no subsystem identity in its header; both read 0.
                   msi := none | msi(),
                   msix := none | msix(),
                   express := none | express(),
+                  regions := #{erx_abi_enums:pcie_virtio_cfg() => region()},
                   bridge := none | bridge()}.
 
 -doc """
@@ -159,12 +176,21 @@ walk reads it before parse/1, which takes only types 0 and 1.
                       header_type := 0..16#7f,
                       multifunction := boolean()}.
 
+-doc """
+A range of one BAR that a virtio capability names, an `erx_pcie_region`
+of erx_abi_layout: its BAR, offset and length, and for the notify region
+its `notify_off_multiplier` as its stride, else 0.
+""".
+-type region() :: #{bar := 0..5, offset := 0..16#ffffffff, length := 1..16#ffffffff,
+                    stride := 0..16#ffffffff}.
+
 -type capability() :: erx_abi_enums:pcie_cap().
 
 -doc "The field a snapshot was refused for.".
 -type reason() :: snapshot | header_type | pin | capability_pointer
                 | capability_list | capability() | {duplicate, capability()}
-                | {bar, 0..5} | msix_table_bar | msix_table_offset.
+                | {bar, 0..5} | msix_table_bar | msix_table_offset
+                | {virtio_cap, erx_abi_enums:pcie_virtio_cfg()}.
 
 -doc """
 Why a sizing answer was refused: `bar_mask`, base bits not contiguous
@@ -243,7 +269,8 @@ decode_function(Snapshot) ->
     check(Pin =< ?ERX_PCIE_PIN_MAX, pin),
     {SubsystemVendor, Subsystem} = subsystem(Snapshot, Header),
     Bars = bars(Snapshot, Header),
-    Found = capabilities(Snapshot),
+    Capabilities = capabilities(Snapshot),
+    Found = found(Capabilities),
     (maps:remove(header_type, Identity))#{
       command => u16(Snapshot, ?ERX_PCIE_CFG_COMMAND),
       header => Header,
@@ -254,6 +281,7 @@ decode_function(Snapshot) ->
       msi => msi(Snapshot, maps:get(msi, Found, none)),
       msix => msix(Snapshot, maps:get(msix, Found, none), Bars),
       express => express(Snapshot, maps:get(express, Found, none)),
+      regions => regions(Snapshot, Identity, Bars, Capabilities),
       bridge => bridge(Snapshot, Header)}.
 
 header(Type) ->
@@ -301,34 +329,82 @@ memory(Index, Value, Wide) ->
 absent(Index) ->
     #{index => Index, kind => absent, addr64 => false, prefetchable => false, address => 0}.
 
-%% The offsets of the capabilities the parser reads, by name, from a walk
-%% of the list bounded by pcie_caps_max steps.
+%% Every capability's id and offset in list order, from a walk of the list
+%% bounded by pcie_caps_max steps.
 capabilities(Snapshot) ->
     case set(u16(Snapshot, ?ERX_PCIE_CFG_STATUS), ?ERX_PCIE_STATUS_CAPABILITIES) of
-        true -> chain(Snapshot, pointer(u8(Snapshot, ?ERX_PCIE_CFG_CAP_PTR)), 0, #{});
-        false -> #{}
+        true -> chain(Snapshot, pointer(u8(Snapshot, ?ERX_PCIE_CFG_CAP_PTR)), 0, []);
+        false -> []
     end.
 
-chain(_Snapshot, 0, _Steps, Found) ->
-    Found;
-chain(_Snapshot, _Pointer, Steps, _Found) when Steps >= ?ERX_PCIE_CAPS_MAX ->
+chain(_Snapshot, 0, _Steps, Listed) ->
+    lists:reverse(Listed);
+chain(_Snapshot, _Pointer, Steps, _Listed) when Steps >= ?ERX_PCIE_CAPS_MAX ->
     refuse(capability_list);
-chain(_Snapshot, Pointer, _Steps, _Found) when Pointer < ?ERX_PCIE_CAP_FIRST ->
+chain(_Snapshot, Pointer, _Steps, _Listed) when Pointer < ?ERX_PCIE_CAP_FIRST ->
     refuse(capability_pointer);
-chain(Snapshot, Pointer, Steps, Found) ->
+chain(Snapshot, Pointer, Steps, Listed) ->
     Next = pointer(u8(Snapshot, Pointer + 1)),
-    chain(Snapshot, Next, Steps + 1, found(u8(Snapshot, Pointer), Pointer, Found)).
+    chain(Snapshot, Next, Steps + 1, [{u8(Snapshot, Pointer), Pointer} | Listed]).
 
 pointer(Byte) -> Byte band ?ERX_PCIE_CAP_POINTER_MASK.
 
-found(Id, Pointer, Found) ->
-    case lists:keyfind(Id, 2, ?ERX_PCIE_CAP_MEMBERS) of
+%% The offsets of the capabilities pcie_cap names, by name, each at most once.
+found(Capabilities) ->
+    lists:foldl(fun({Id, Pointer}, Found) ->
+                        case lists:keyfind(Id, 2, ?ERX_PCIE_CAP_MEMBERS) of
+                            false ->
+                                Found;
+                            {Name, Id} ->
+                                check(not is_map_key(Name, Found), {duplicate, Name}),
+                                Found#{Name => Pointer}
+                        end
+                end, #{}, Capabilities).
+
+%% A virtio function's regions: each vendor-specific capability of a type
+%% pcie_virtio_cfg names read whole, then of each type the first usable one.
+regions(Snapshot, #{vendor := ?ERX_PCIE_VIRTIO_VENDOR, device_id := Id}, Bars, Capabilities)
+  when Id >= ?ERX_PCIE_VIRTIO_DEVICE_FIRST, Id =< ?ERX_PCIE_VIRTIO_DEVICE_LAST ->
+    Structures = [Structure || {?ERX_PCIE_CAP_VENDOR, At} <- Capabilities,
+                               {_Type, _Region} = Structure <- [virtio_cap(Snapshot, At)]],
+    lists:foldl(fun({Type, Region}, Regions) ->
+                        case is_map_key(Type, Regions) orelse not usable(Region, Bars) of
+                            true -> Regions;
+                            false -> Regions#{Type => Region}
+                        end
+                end, #{}, Structures);
+regions(_Snapshot, _Identity, _Bars, _Capabilities) ->
+    #{}.
+
+%% The virtio structure capability at At as its type and region, or
+%% `other` for a type pcie_virtio_cfg does not name. Its cap_len and its
+%% type are header bytes of every capability at or below 0xfc.
+virtio_cap(Snapshot, At) ->
+    case lists:keyfind(u8(Snapshot, At + ?ERX_PCIE_VIRTIO_CAP_CFG_TYPE), 2, ?ERX_PCIE_VIRTIO_CFG_MEMBERS) of
         false ->
-            Found;
-        {Name, Id} ->
-            check(not is_map_key(Name, Found), {duplicate, Name}),
-            Found#{Name => Pointer}
+            other;
+        {Type, _Value} ->
+            Size = case Type of
+                       notify -> ?ERX_PCIE_VIRTIO_NOTIFY_CAP_SIZE;
+                       _ -> ?ERX_PCIE_VIRTIO_CAP_SIZE
+                   end,
+            Length = u8(Snapshot, At + ?ERX_PCIE_VIRTIO_CAP_LEN),
+            check(Length >= Size, {virtio_cap, Type}),
+            fits(At, Length, {virtio_cap, Type}),
+            Stride = case Type of
+                         notify -> u32(Snapshot, At + ?ERX_PCIE_VIRTIO_CAP_MULTIPLIER);
+                         _ -> 0
+                     end,
+            {Type, #{bar => u8(Snapshot, At + ?ERX_PCIE_VIRTIO_CAP_BAR),
+                     offset => u32(Snapshot, At + ?ERX_PCIE_VIRTIO_CAP_OFFSET),
+                     length => u32(Snapshot, At + ?ERX_PCIE_VIRTIO_CAP_LENGTH),
+                     stride => Stride}}
     end.
+
+%% A region names a memory BAR of the snapshot and is not empty.
+usable(#{bar := Bar, length := Length}, Bars) ->
+    Bar < ?ERX_PCIE_NORMAL_BARS andalso Length =/= 0
+        andalso maps:get(kind, lists:nth(Bar + 1, Bars)) =:= memory.
 
 msi(_Snapshot, none) ->
     none;
@@ -425,9 +501,11 @@ bridge_registers() ->
      {io_limit_upper, ?ERX_PCIE_CFG_IO_LIMIT_UPPER, 2},
      {bridge_control, ?ERX_PCIE_CFG_BRIDGE_CONTROL, 2}].
 
-%% A header field, which lies inside every 256-byte snapshot.
+%% A header field, which lies inside every 256-byte snapshot, or a field of
+%% a capability whose structure fits/3 has held inside it.
 u8(Snapshot, Offset) -> read(Snapshot, Offset, 1, snapshot).
 u16(Snapshot, Offset) -> read(Snapshot, Offset, 2, snapshot).
+u32(Snapshot, Offset) -> read(Snapshot, Offset, 4, snapshot).
 
 %% The one reader of the snapshot: the little-endian field of Bytes bytes
 %% at Offset, or the snapshot refused naming Field when it does not fit.

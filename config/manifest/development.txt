@@ -446,8 +446,9 @@ service pci
 # set or reset per holder's change.
 #
 # The grants (docs/design-pcie.md, "Facets"): pci_bus, the system domain's device
-# service, to the PCIe domain alone, its max_request the floor pci_bus_max_request_min,
-# 65,536, which the widest report of 64 functions needs, in_flight 1, the enumerator's
+# service, to the PCIe domain alone, its max_request 131,072, over the widest report of 64
+# functions, 82,346 bytes with their virtio regions in a call envelope of local pids
+# (docs/design-virtio-pci.md, "Records and interfaces"), in_flight 1, the enumerator's
 # one call, and the share of one firmware request at its 1 s deadline per 10 s; pcie,
 # the PCIe domain's, to the system domain alone, max_request 1,024 over the widest set
 # of 678 bytes, in_flight 1, the device service's one call at a time.
@@ -502,7 +503,7 @@ facet pci_bus
   grantee @domain.pcie
   service @service.pci_bus
   operations targets,report,firmware
-  max_request 65536
+  max_request 131072
   in_flight 1
   reductions 5000000
   period_ns 10000000000

@@ -120,6 +120,30 @@ enum pcie_cap u8
   value express 0x10
   value msix 0x11
 
+# The vendor-specific capability (pcireg.h:146), which may appear any number of times,
+# and virtio's use of it (docs/design-virtio-pci.md, "Regions"; virtio 1.2, 4.1.2 and
+# 4.1.4): a virtio function's vendor and device ids, struct virtio_pci_cap's cap_len,
+# cfg_type, bar, offset and length, the notification capability's
+# notify_off_multiplier, the structure's two lengths, and the four structure types
+# erXos reads, each a region of its function's record.
+limit pcie_cap_vendor u8 0x09
+limit pcie_virtio_vendor u16 0x1af4
+limit pcie_virtio_device_first u16 0x1000
+limit pcie_virtio_device_last u16 0x107f
+limit pcie_virtio_cap_len u8 2
+limit pcie_virtio_cap_cfg_type u8 3
+limit pcie_virtio_cap_bar u8 4
+limit pcie_virtio_cap_offset u8 8
+limit pcie_virtio_cap_length u8 12
+limit pcie_virtio_cap_multiplier u8 16
+limit pcie_virtio_cap_size u8 16
+limit pcie_virtio_notify_cap_size u8 20
+enum pcie_virtio_cfg u8
+  value common 1
+  value notify 2
+  value isr 3
+  value device 4
+
 # MSI (pcireg.h:601-626): the control word and its bits, then the address, upper
 # address, data and per-vector mask, each from the capability's start; a 64-bit
 # capability's data follows its upper address, and its mask register is the one
@@ -192,6 +216,16 @@ layout erx_pcie_bar wire_le 8 16
   padding 3 5
   field address u64 8
 
+# A range of one BAR that a virtio capability names: the BAR, the offset in it, the
+# length, and the notify region's notify_off_multiplier, 0 for every other region. A
+# region of length 0 is absent and written all zero.
+layout erx_pcie_region wire_le 4 16
+  field bar u8 0
+  padding 1 3
+  field offset u32 4
+  field length u32 8
+  field stride u32 12
+
 flags pcie_msi_flags u8
   bit addr64 0
   bit vector_mask 1
@@ -203,9 +237,10 @@ flags pcie_express_flags u8
 # class code (base class, subclass and programming interface, bits 23 to 0), its header
 # type without the multifunction bit, its pin, its BARs in register order (a type-1
 # header's last four absent), and its MSI, MSI-X and PCI Express capabilities, each at
-# offset 0 when absent. msi_vectors is the vectors capable as a power of two;
-# msix_table_size counts entries.
-layout erx_pcie_function wire_le 8 136
+# offset 0 when absent, and a virtio function's four regions, virtio_ and the
+# region's pcie_virtio_cfg name, all absent for any other function. msi_vectors is the
+# vectors capable as a power of two; msix_table_size counts entries.
+layout erx_pcie_function wire_le 8 200
   field bridge u32 0
   field bus u8 4
   field device u8 5
@@ -233,6 +268,10 @@ layout erx_pcie_function wire_le 8 136
   field express_type u8 133
   field express_flags pcie_express_flags 134
   padding 135 1
+  field virtio_common erx_pcie_region 136
+  field virtio_notify erx_pcie_region 152
+  field virtio_isr erx_pcie_region 168
+  field virtio_device erx_pcie_region 184
 
 # A function's setting: its mode and its interrupt route, with its one message, the
 # erx_msi_message erx_irq_create returned (kernel.txt), zero for the routes that have

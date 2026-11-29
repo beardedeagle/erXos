@@ -30,7 +30,12 @@ A placing walk, the one that finds no layouts for its bridge, also sizes
 every function's memory BARs and every root port's BARs as FreeBSD's
 pci_read_bar does: memory and I/O decoding off, all ones to the BAR (both
 halves of a 64-bit BAR before either is read back), the original value
-restored, then the command register. A root port whose BAR reads back
+restored, then the command register. A function sized holds each
+structure a capability places in a BAR, its virtio regions and its MSI-X
+table, inside its BAR's hardware size and apart from every other in the
+same BAR, or it is `malformed` with the structure's field
+(docs/design-virtio-pci.md, "Regions"), unplaced or not, so a device
+that lies about one takes only itself off. A root port whose BAR reads back
 nonzero is `unsupported`, with nothing below it read; it is sized before
 it is numbered.
 
@@ -73,8 +78,18 @@ take, with the reason.
 """.
 -type outcome() :: {read, erx_pcie_cfg:read(), Sizes :: #{0..5 => byte()}}
                  | {unplaced, erx_pcie_cfg:read(), Sizes :: #{0..5 => byte()}}
-                 | {malformed, erx_pcie_cfg:reason() | {bar_mask, 0..5}}
+                 | {malformed, erx_pcie_cfg:reason() | {bar_mask, 0..5} | structure_reason()}
                  | {unsupported, header_type | below_root_port | root_port_bar | bus_range}.
+
+-doc """
+Why a sized function's structure was refused: a region, or the MSI-X
+table, past its BAR's hardware size, or two structures sharing a byte,
+named in the order regions then table, the regions in pcie_virtio_cfg's.
+""".
+-type structure_reason() :: {region, erx_abi_enums:pcie_virtio_cfg()} | msix_table
+                          | {overlap, structure(), structure()}.
+
+-type structure() :: erx_abi_enums:pcie_virtio_cfg() | msix_table.
 
 -doc "A reported function: its place, where it was found, its identity and its outcome.".
 -type found() :: #{place := erx_pcie:place(),
@@ -306,11 +321,13 @@ parsed(Place, Parent, Identity, _Snapshot, none, {ok, #{header := bridge}}, Walk
     report(Place, Parent, Identity, {unsupported, below_root_port}, Walk).
 
 %% A function's outcome from the sizes of its memory BARs: the first
-%% refused answer, in BAR order, makes it malformed; a size past what a
-%% window places, unplaced.
+%% refused answer, in BAR order, makes it malformed, and so does the first
+%% structure outside its BAR or over another; a size past what a window
+%% places, unplaced.
 endpoint_outcome(Read, Sizes) ->
     Sized = maps:from_list([{Index, Log2} || {#{index := Index}, {ok, Log2}} <- Sizes]),
-    case [Field || {_Bar, {error, Field}} <- Sizes] of
+    Structures = structures(Read),
+    case [Field || {_Bar, {error, Field}} <- Sizes] ++ outside(Structures, Sized) ++ overlaps(Structures) of
         [Field | _] ->
             {malformed, Field};
         [] ->
@@ -319,6 +336,42 @@ endpoint_outcome(Read, Sizes) ->
                 false -> {read, Read, Sized}
             end
     end.
+
+%% The structures a function's capabilities place in its BARs, each as its
+%% name, BAR, offset and length: its present virtio regions in
+%% pcie_virtio_cfg's order, then its MSI-X table, 16 bytes per entry.
+structures(#{regions := Regions, msix := Msix}) ->
+    [{Name, Bar, Offset, Length}
+     || {Name, _Value} <- ?ERX_PCIE_VIRTIO_CFG_MEMBERS, is_map_key(Name, Regions),
+        #{bar := Bar, offset := Offset, length := Length} <- [maps:get(Name, Regions)]]
+        ++ case Msix of
+               none -> [];
+               #{table_bar := Bar, table_offset := Offset, table_size := Entries} ->
+                   [{msix_table, Bar, Offset, Entries * ?ERX_PCIE_MSIX_ENTRY_SIZE}]
+           end.
+
+%% The field of each structure that ends past its BAR's hardware size, or
+%% lies in a BAR that did not size, which implements nothing.
+outside(Structures, Sized) ->
+    [case Name of
+         msix_table -> msix_table;
+         Region -> {region, Region}
+     end || {Name, Bar, Offset, Length} <- Structures, not inside(Offset + Length, Bar, Sized)].
+
+inside(End, Bar, Sized) ->
+    case Sized of
+        #{Bar := Log2} -> End =< 1 bsl Log2;
+        #{} -> false
+    end.
+
+%% Each pair of structures, in their order, whose ranges in one BAR share a
+%% byte: [Offset, Offset + Length) of each meets the other's.
+overlaps(Structures) ->
+    Numbered = lists:enumerate(Structures),
+    [{overlap, A, B} || {I, {A, BarA, OffsetA, LengthA}} <- Numbered, {J, {B, BarB, OffsetB, LengthB}} <- Numbered,
+                        I < J, BarA =:= BarB, meet(OffsetA, OffsetA + LengthA, OffsetB, OffsetB + LengthB)].
+
+meet(StartA, EndA, StartB, EndB) -> StartA < EndB andalso StartB < EndA.
 
 %% Each sized BAR with its decoded size, taking the read-back answers in
 %% the order sizing/3 made them: a 64-bit BAR's upper register, then its

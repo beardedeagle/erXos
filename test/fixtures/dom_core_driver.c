@@ -1259,6 +1259,49 @@ pcis(void)
 	pci_case("msix_past", report, 1);
 	report[0].msix_table_offset = 0x1000 - 0x20;
 	pci_case("msix_inside", report, 1);
+	/*
+	 * Virtio regions (docs/design-virtio-pci.md, "Regions"): four apart in BAR 0
+	 * beside the table are taken; one past the BAR's size, one over the table, an
+	 * absent one with a field set and a stride off notify are refused naming it.
+	 */
+	pci_fresh();
+	report[0].virtio_common = (erx_pcie_region_t){ .bar = 0, .offset = 0, .length = 0x100 };
+	report[0].virtio_notify = (erx_pcie_region_t){ .bar = 0, .offset = 0x100, .length = 0x100, .stride = 4 };
+	report[0].virtio_isr = (erx_pcie_region_t){ .bar = 0, .offset = 0x200, .length = 0x4 };
+	report[0].virtio_device = (erx_pcie_region_t){ .bar = 0, .offset = 0x800, .length = 0x7e0 };
+	pci_case("regions", report, 1);
+	pci_fresh();
+	report[0].virtio_device.length = 0x801;
+	pci_case("region_past", report, 1);
+	pci_fresh();
+	report[0].virtio_device.length = 0x7e1;
+	pci_case("region_over_table", report, 1);
+	pci_fresh();
+	report[0].virtio_device = (erx_pcie_region_t){ .bar = 0, .offset = 0x800, .length = 0x7e0 };
+	report[0].virtio_isr = (erx_pcie_region_t){ .offset = 0x200 };
+	pci_case("absent_region_set", report, 1);
+	pci_fresh();
+	report[0].virtio_isr = (erx_pcie_region_t){ .bar = 0, .offset = 0x200, .length = 0x4 };
+	report[0].virtio_common.stride = 4;
+	pci_case("stride_off_notify", report, 1);
+	/*
+	 * An unplaced record holding its regions in a BAR too large to place is held to
+	 * its hardware size alone, so the report is taken and 1.0.0 given; one whose
+	 * region lies past that size, or in its absent upper half, refuses it.
+	 */
+	pci_fresh();
+	report[0] = pci_function(0, PCI_WINDOW_PCI);
+	report[1] = pci_function(1, 0);
+	report[1].state = ERX_PCIE_STATE_UNPLACED;
+	report[1].bars[0] = (erx_pcie_bar_t){ .kind = ERX_PCIE_BAR_MEMORY, .flags = ERX_PCIE_BAR_ADDR64, .size_log2 = 32 };
+	report[1].virtio_notify = (erx_pcie_region_t){ .bar = 0, .offset = 0xfffff000, .length = 0x1000, .stride = 4 };
+	pci_case("unplaced_regions", report, 2);
+	pci_fresh();
+	report[1].virtio_notify.length = 0x1001;
+	pci_case("unplaced_region_past", report, 2);
+	pci_fresh();
+	report[1].virtio_notify = (erx_pcie_region_t){ .bar = 1, .length = 0x1000, .stride = 4 };
+	pci_case("region_upper_half", report, 2);
 	pci_fresh();
 	report[0] = pci_function(0, PCI_WINDOW_PCI);
 	report[0].bars[1] = report[0].bars[0];
