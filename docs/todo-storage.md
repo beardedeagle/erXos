@@ -358,18 +358,25 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `media_list_entries` to `abi/formats/probe.txt` and holds a removed directory's chain until
   its last fid is clunked.
 * [High] storage, a FAT volume that ended never comes back and its mount point answers `enoent`
-  (`erx_media_medium`, the volume's temporary child spec, `erx_media_tree:walk/3`): after the
-  kill above, every call on `/media/disk0/s1` answered `enoent` for the 2 to 4 minutes the runs
-  lasted and no mount happened, where [design-drives.md](design-drives.md#time-and-memory) ("A
-  volume that ended mounts again, paced") has its requests answer `eio`, `sN_mount none failed`,
-  and the next walk into `sN` mount it again within `media_volume_restarts` in
-  `media_volume_restart_window_s`. Reproduction: the same record's run 4 or 5; on the host, kill a
-  mounted volume's process under `erx_media_sup` and walk into `sN`. Building it adds
-  `media_volume_restarts` and `media_volume_restart_window_s` to `abi/formats/probe.txt` and
-  needs `erx_ladder:admit/4` ([design-recovery.md](design-recovery.md#restarts-are-paced)),
-  which is not built, and each mount's sender proxy, `erx_media_sender`, so the next mount waits
-  for the ended one's requests to be answered ("A remount reads nothing until the ended mount's
-  requests are answered").
+  (`erx_media_drive`, which does not monitor the volumes; `erx_media_medium`, the volume's
+  temporary child spec; `erx_media_tree:walk/3`): after the kill above, every call on
+  `/media/disk0/s1` answered `enoent` for the 2 to 4 minutes the runs lasted and no mount
+  happened, while its sibling volumes went on over the window the ended volume may still have a
+  write on its way to. [design-drives.md](design-drives.md#time-and-memory) ("A writer's end
+  other than by its finish is its medium's end") has the drive process monitor every volume and
+  the raw process, drop a monitor only at that writer's own answer to its finish, and at any
+  other end, a `normal` one included, end the medium's supervisor, forget the window proxy and
+  show `medium idle failed`, the next walk asking the grant again. Since nothing ends the medium
+  at a volume's end today, a writing open of `data` whose finish found a volume already ended
+  still takes it (`taken/2`), and the hand-back that follows reads the table again over the old
+  proxy (`held/1` from `handed_back/2`) while that volume's write may still be on its way; a raw
+  process that ends while it holds something leaves the medium idle on the old proxy until it is
+  removed, rather than asking the grant again. Reproduction: the same record's
+  run 4 or 5; on the host, kill a mounted volume's process under `erx_media_sup` with a write
+  held at the fake window and walk into the drive. Building it adds `media_restarts` and
+  `media_restart_window_s` to `abi/formats/probe.txt`, keeps their history in the drive
+  process's state outside the medium's, and needs `erx_ladder:admit/4`
+  ([design-recovery.md](design-recovery.md#restarts-are-paced)), which is not built.
 * [Medium] storage, the FAT volume's finish within its shutdown (`erx_media_medium.erl`, the
   volume's child spec): a volume that ends without `finish/1`, as when its medium's supervisor
   stops, finishes in `terminate/2`, and the default 5 s shutdown can end a finish that releases many

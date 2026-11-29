@@ -129,13 +129,13 @@ choices rest on the research into file systems and boot selection
 * **ST-R3.** Updates that never leave the machine unbootable: whatever
   ends an update or a trial, the machine boots a complete system.
 * **ST-R4.** A crafted medium or file system image damages at most its
-  own partition and the domain that parses it; a drive's volume, at most
-  its own mount, and a drive's table, its own medium's
+  own partition and the domain that parses it; a drive's volume or
+  table, at most its own medium's mounts
   ([design-drives.md](design-drives.md#where-each-parser-runs)).
 * **ST-R5.** Reproducible images: the same inputs give the same boot and
   system partition images, byte for byte.
 * **ST-R6.** Any drive's FAT16, FAT32, EROFS and F2FS volumes, on an MBR, a GPT or no table, served as files for exchanging files with other
-  machines, each parsed where its failure ends only its own mount
+  machines, each parsed where its failure ends only its own medium's mounts
   ([design-drives.md](design-drives.md)).
 * **ST-R7.** One image for media of every size and every writer: a card
   written from it with `dd` or Raspberry Pi Imager gives the data
@@ -2704,10 +2704,12 @@ It maps the format onto the file protocol as follows:
   after earlier parts may have written the file's bytes and committed
   its clusters, which no refusal could undo: that is a consistency
   failure, not a refusal, so the request answers `eio` and the volume
-  ends `failed count`, as a crash ends it, and mounts again under the
-  dirty flag's rule, its check counting afresh
+  ends `failed count`, as a crash ends it, which ends its medium's
+  mounts; the volume mounts again with its medium at the next walk,
+  under the dirty flag's rule, its check counting afresh
   ([design-drives.md](design-drives.md#time-and-memory)). A
-  wrong count so costs a mount, never a cluster in two chains. So a
+  wrong count so costs its medium's mounts, never a cluster in two
+  chains. So a
   growth that starts ends, unless the medium fails or the count was
   wrong, either of which ends the volume, and a write or
   truncate refused `enospc` leaves its file as it was, as FreeBSD leaves
@@ -2813,8 +2815,8 @@ It maps the format onto the file protocol as follows:
   so the rest of what the check holds is the same for every size of
   volume. The check runs in a process of its own, which the volume
   spawns and links under the volume's spawn options and memory bound,
-  which reads the medium through the mount's sender proxy and
-  answers its findings and the free count, and ends; the dirty flag's
+  which reads the medium through the drive's window proxy, writes
+  nothing, and answers its findings and the free count, and ends; the dirty flag's
   first-finding check runs the same way, and a check that ends without
   answering keeps the volume read-only. So the sets, the stack and the
   binary heap they grew end with that process, and the volume's own

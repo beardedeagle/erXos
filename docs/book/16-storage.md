@@ -635,13 +635,16 @@ opening, naming or listing makes the server hold more than its memory
 bound allows, however large a directory grows. A directory removed
 while a listing still reads it takes no new names, and a listing
 started again sees the directory as it is then. A volume that ends
-anyway, whatever ended it, mounts again at the next walk into it, at most a
-few times a minute, and only once every request it sent the medium has
-been answered: each mount, and the raw sector reader, reaches the medium
-through a proxy of its own, which outlives its sender until its
-requests are answered, and nothing new starts on the medium while one
-is draining, so a write the old mount sent can never land after the
-new mount's first read or a repairer's write. Since the batches
+anyway, other than by the finish that closes it, may have left a
+write on its way to the stick, and nothing in the media domain can
+see when it lands. So its end ends every mount of its stick, and the
+next walk asks the drive for the stick afresh, which restarts its
+block service first: every request still carrying the old stick's
+reference is refused, those already issued complete, and only then
+does a new mount read, so the old write can never land after the new
+mount's first read or a repairer's write. The drive paces those
+returns, a few a minute, by a history it keeps outside every mount.
+Since the batches
 keep every cluster in one file only on a volume that starts so, it
 mounts a volume writable only after checking that no two names share a
 cluster and that every directory's `..` names its parent. The FAT server
@@ -751,9 +754,11 @@ bytes reach belongs to that medium. The reader and the volume processes
 are children of one supervisor per medium,
 which ends when the medium's window does, and each runs under a memory
 bound; only volumes that together exhaust the media domain's memory
-end more than their own mounts, and the domain's restart recovers
-them. A crafted volume therefore
-ends at most its own mount, and a crafted table its own stick's; a
+end more than their own stick's mounts, and the domain's restart
+recovers them. A crafted volume or table therefore ends at most its
+own stick's mounts, which come back at the next walk, and an
+unflushed change on another volume of that stick can be lost with
+them, as when the stick is pulled; a
 pulled stick ends its volumes, and an open file on it answers `eio`;
 the next stick in the same drive meets nothing the last one left; and
 no stick is mounted twice at once, since asking for its window again
@@ -942,7 +947,7 @@ domain. The reset count is designed and not built.
 | A block driver crash | the storage domain, then restarted | the same; files synced before it are kept |
 | A crafted data partition | the storage domain, at every restart | `/data` stays unavailable; the partition is never formatted, since it is not fresh |
 | A changed block of a system partition | the one read | `eio` on that file; the machine boots, since nothing at boot reads the partition |
-| A crafted stick | that volume's mount, or the stick's for a crafted table, in the design | `eio` in that volume; every other drive goes on |
+| A crafted stick | that stick's mounts, in the design | `eio` on that stick until the next walk mounts it afresh, at most a few times a minute; every other drive goes on |
 | A stick pulled out | its volumes, in the design | open files on it answer `eio`; the next stick mounts afresh |
 
 In the design, a trial that faults or hangs ends only the trial boot,
@@ -986,7 +991,7 @@ that is never written and a fallback that needs no repair.
 **A drive's bytes end with its medium.** One domain per drive, or per
 stick, would wall each medium off at the cost of a runtime per stick. A
 process per volume under one supervisor per medium, in a domain that
-holds no device, keeps a crafted volume to its own mount and leaves
+holds no device, keeps a crafted volume to its own stick's mounts and leaves
 nothing of a pulled stick behind, at the cost that a fault of the
 media domain itself ends every drive's mounts at once.
 
