@@ -3662,8 +3662,8 @@ repeated, so a repeat after an attempt that half-finished leaves the
 medium as one whole attempt would. A command with an effect beyond its
 blocks, such as START STOP UNIT, would not be retried; the subset has
 none. The caller sees an error only when the retries or the deadline
-are spent: `{device, reset}` keeps the medium, `{device, deadline}` ends
-it.
+are spent: `{device, reset}` keeps the medium, and an issued
+operation's `{device, deadline}` ends it.
 
 A reset recovery is a break
 ([design-recovery.md](design-recovery.md#promises-across-a-break)):
@@ -3694,9 +3694,18 @@ at most `usb_bot_breaks_max` (3) in any `usb_bot_break_window_ms`
 (60 s), the same pace as the function's restarts. A reset recovery the
 rule refuses is held: the engine waits in a state whose deadline is
 the time the oldest break leaves the window, and then sends the class
-reset. The held operation and the requests queued behind it wait
-meanwhile and fail at their own deadlines, the issue deadline ending
-the medium as it does on any path; nothing gives up, and the device
+reset. The requests queued behind the held operation wait meanwhile,
+and one still waiting at its issue limit is answered
+`{device, deadline}` unsent, its medium as the last request left it
+([design-storage.md](design-storage.md#data-model)). The held
+operation waits for its recovery. If its answer bound passes first,
+it is answered `{device, deadline}` then and its medium ends, as for
+any issued operation past its bound, and the recovery runs later for
+no operation. Otherwise, once the recovery succeeds, its command is
+sent again only by the retry rule above, within its issue limit; at
+or past that limit, the operation is answered `{device, reset}`, the
+failure the retry would have followed, its medium kept. Nothing gives
+up, and the device
 keeps its port. The history is the engine's instance's: a new
 instance starts with none, and the bus core paces the instances'
 starts, so replacements add at most three breaks per hold

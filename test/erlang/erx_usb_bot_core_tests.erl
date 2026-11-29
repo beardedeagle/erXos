@@ -707,31 +707,86 @@ a_second_recovery_goes_to_the_port_test() ->
 %% A device that fails every operation once on the wire, a phase error that reset recovery
 %% and one retry get past, meets the pace of the engine's breaks (usb_bot_breaks_max, 3,
 %% in usb_bot_break_window_ms, 60 s): its history of reset recoveries is one no success
-%% clears, so the fourth in the window is held until the oldest leaves it, with the held
-%% operation waiting and a request behind it failing at its own queue deadline
-%% (blk_wait_limit_ms, 10 s); then the recovery runs, and nothing gives up.
+%% clears, so the fourth in the window is held until the oldest leaves it, with a request
+%% queued behind the held operation failing unsent at its own issue limit (its acceptance
+%% plus blk_answer_ms less blk_issue_allowance_ms, 10 s), its medium kept; then the
+%% recovery runs and sends the held operation again, accepted at 52 s and so within its
+%% issue limit, 62 s, and nothing gives up.
 a_device_failing_every_operation_meets_the_pace_of_its_breaks_test() ->
-    {Ready, Ref} = ready(started(), 0, true),
-    Tur = {test_unit_ready, 0},
-    Once = [ok, {csw, 0, 2}, ok, ok, ok, ok, {csw, 0, 0}],
-    Paced = lists:foldl(fun(At, State) ->
-                                {Next, Actions, []} = run_at(At, State, [{request, At, Ref, Tur}], Once),
-                                ?assertEqual([ok], replies(Actions)),
-                                ?assertEqual(1, length([R || R = class_reset <- Actions])),
-                                Next
-                        end, Ready, [0, 1000, 2000]),
-    %% The fourth break, at 50 s, finds three in the window: nothing goes out until 60 s.
-    {Held, HeldActions, Left} = run_at(50000, Paced, [{request, held, Ref, Tur}], Once),
-    ?assertEqual([], [A || A <- HeldActions, A =:= class_reset orelse element(1, A) =:= stop]),
-    ?assertEqual([ok, ok, ok, ok, {csw, 0, 0}], Left),
+    {Paced, Ref} = three_breaks(),
+    %% The fourth break, at 52 s, finds three in the window: nothing goes out until 60 s.
+    {Held, Left} = fourth_break(52000, Paced, Ref),
     ?assertEqual(60000, erx_usb_bot_core:deadline(Held)),
-    {Behind, []} = erx_usb_bot_core:step({request, behind, Ref, Tur, 50000}, 50000, Held),
+    {Behind, []} = erx_usb_bot_core:step({request, behind, Ref, tur(), 50000}, 52000, Held),
     ?assertMatch({_, []}, erx_usb_bot_core:step(tick, 59999, Behind)),
     {Admitted, [{answer, behind, {error, {device, deadline}}}, class_reset]} =
         erx_usb_bot_core:step(tick, 60000, Behind),
     {_, Recovered, []} = answer_at(60000, Admitted, [class_reset], [class_reset], Left),
-    ?assertEqual([ok], replies(Recovered)),
+    ?assertEqual([{answer, held, ok}], answers(Recovered)),
+    ?assertEqual([], [A || A <- Recovered, element(1, A) =:= stop orelse element(1, A) =:= medium_ended]).
+
+%% A held operation whose issue limit comes while the pace of breaks holds its recovery is
+%% not sent again once the recovery runs (docs/design-usb.md, "Retry"): accepted at 50 s,
+%% its limit is 60 s, the moment from which it is late, so the recovery admitted at 60 s
+%% ends with it answered {device, reset}, its command never sent again, its medium kept,
+%% and nothing goes to the port.
+a_held_operation_at_its_issue_limit_is_answered_reset_test() ->
+    {Paced, Ref} = three_breaks(),
+    {Held, Left} = fourth_break(50000, Paced, Ref),
+    {Admitted, [class_reset]} = erx_usb_bot_core:step(tick, 60000, Held),
+    {_, Recovered, Unsent} = answer_at(60000, Admitted, [class_reset], [class_reset], Left),
+    ?assertEqual([{answer, held, {error, {device, reset}}}], answers(Recovered)),
+    ?assertEqual([ok, {csw, 0, 0}], Unsent),
+    ?assertEqual([], [A || A <- Recovered, element(1, A) =:= stop orelse element(1, A) =:= medium_ended]).
+
+%% A held operation whose answer bound, 28 s from its acceptance, passes before its
+%% recovery is admitted is answered {device, deadline} then, and its medium ends, as an
+%% issued operation past its bound does on any path (docs/design-usb.md, "The pace of
+%% breaks"); the recovery still runs when the window allows it, for no operation, and
+%% nothing goes to the port.
+a_held_operation_past_its_answer_bound_ends_its_medium_test() ->
+    {Paced, Ref} = three_breaks(),
+    {Held, Left} = fourth_break(3000, Paced, Ref),
+    ?assertEqual(31000, erx_usb_bot_core:deadline(Held)),
+    ?assertMatch({_, []}, erx_usb_bot_core:step(tick, 30999, Held)),
+    {Late, [{answer, held, {error, {device, deadline}}}, {medium_ended, 0, Ref}]} =
+        erx_usb_bot_core:step(tick, 31000, Held),
+    ?assertEqual(60000, erx_usb_bot_core:deadline(Late)),
+    {Admitted, [class_reset]} = erx_usb_bot_core:step(tick, 60000, Late),
+    {_, Recovered, Unsent} = answer_at(60000, Admitted, [class_reset], [class_reset], Left),
+    ?assertEqual([], answers(Recovered)),
+    ?assertEqual([ok, {csw, 0, 0}], Unsent),
     ?assertEqual([], [Stop || Stop = {stop, _} <- Recovered]).
+
+%% Three operations at 0, 1 and 2 s, each failing once on the wire with a phase error that
+%% reset recovery and one retry get past, filling the window of breaks.
+three_breaks() ->
+    {Ready, Ref} = ready(started(), 0, true),
+    Paced = lists:foldl(fun(At, State) ->
+                                {Next, Actions, []} = run_at(At, State, [{request, At, Ref, tur()}], fails_once()),
+                                ?assertEqual([ok], replies(Actions)),
+                                ?assertEqual(1, length([R || R = class_reset <- Actions])),
+                                Next
+                        end, Ready, [0, 1000, 2000]),
+    {Paced, Ref}.
+
+%% A fourth operation, held, accepted at At and failing the same way within the window:
+%% its reset recovery is held, and nothing of it goes out; returns what is left of the
+%% script, the recovery's three steps and the retry's command and CSW.
+fourth_break(At, Paced, Ref) ->
+    {Held, Actions, Left} = run_at(At, Paced, [{request, held, Ref, tur()}], fails_once()),
+    ?assertEqual([], [A || A <- Actions, A =:= class_reset orelse element(1, A) =:= stop]),
+    ?assertEqual([ok, ok, ok, ok, {csw, 0, 0}], Left),
+    {Held, Left}.
+
+tur() -> {test_unit_ready, 0}.
+
+%% A TEST UNIT READY's transfers when its first CSW is a phase error: the CBW, the CSW,
+%% the class reset, the two pipe resets, then the retry's CBW and a good CSW.
+fails_once() -> [ok, {csw, 0, 2}, ok, ok, ok, ok, {csw, 0, 0}].
+
+%% The answers among Actions, with their ids.
+answers(Actions) -> [A || A = {answer, _, _} <- Actions].
 
 a_medium_is_ready_only_once_its_synchronize_cache_answers_test() ->
     {Flushing, Ref} = ready(started(), 0, true),

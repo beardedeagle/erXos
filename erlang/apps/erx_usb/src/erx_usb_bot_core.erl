@@ -61,9 +61,12 @@ which no success clears: at most usb_bot_breaks_max in any
 usb_bot_break_window_ms, so a device that fails once in every operation
 is not reset at every one. A reset recovery the rule refuses is held:
 the engine waits in `held`, whose deadline is the time the oldest break
-leaves the window, and then sends the class reset. The held operation
-and the requests behind it wait meanwhile and fail at their own
-deadlines; nothing gives up. The history is the engine's instance's: a
+leaves the window, and then sends the class reset. The requests behind
+the held operation wait meanwhile, answered deadline unsent at their
+issue limits; the held operation is answered deadline, its medium
+ended, if its answer bound passes first, and otherwise is sent again
+after the recovery only within its issue limit and answered reset at or
+past it; nothing gives up. The history is the engine's instance's: a
 new instance starts with none, its starts paced by the bus core.
 
 A failed `reset_pipe` outside reset recovery goes to reset recovery. A
