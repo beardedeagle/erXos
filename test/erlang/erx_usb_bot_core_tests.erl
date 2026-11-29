@@ -718,7 +718,7 @@ a_device_failing_every_operation_meets_the_pace_of_its_breaks_test() ->
     ?assertEqual([], [A || A <- HeldActions, A =:= class_reset orelse element(1, A) =:= stop]),
     ?assertEqual([ok, ok, ok, ok, {csw, 0, 0}], Left),
     ?assertEqual(60000, erx_usb_bot_core:deadline(Held)),
-    {Behind, []} = erx_usb_bot_core:step({request, behind, Ref, Tur}, 50000, Held),
+    {Behind, []} = erx_usb_bot_core:step({request, behind, Ref, Tur, 50000}, 50000, Held),
     ?assertMatch({_, []}, erx_usb_bot_core:step(tick, 59999, Behind)),
     {Admitted, [{answer, behind, {error, {device, deadline}}}, class_reset]} =
         erx_usb_bot_core:step(tick, 60000, Behind),
@@ -1067,8 +1067,7 @@ the_scsi_decoders_take_their_relevant_bytes_test() ->
 %% Helpers.
 
 %% At time 0; a request written without its acceptance time is accepted as it is stepped.
-step({request, Id, Medium, Request}, State) -> step({request, Id, Medium, Request, 0}, State);
-step(Event, State) -> erx_usb_bot_core:step(Event, 0, State).
+step(Event, State) -> erx_usb_bot_core:step(stamped(Event, 0), 0, State).
 
 %% An engine started with Get Max LUN naming two units.
 started() ->
@@ -1115,10 +1114,14 @@ run(State, Events, Script) ->
 %% run/3 at time Now.
 run_at(Now, State, Events, Script) ->
     {S, Actions} = lists:foldl(fun(Event, {S0, As}) ->
-                                       {S1, New} = erx_usb_bot_core:step(Event, Now, S0),
+                                       {S1, New} = erx_usb_bot_core:step(stamped(Event, Now), Now, S0),
                                        {S1, As ++ New}
                                end, {State, []}, Events),
     answer_at(Now, S, Actions, Actions, Script).
+
+%% A request written without its acceptance time is accepted at Now, as it is stepped.
+stamped({request, Id, Medium, Request}, Now) -> {request, Id, Medium, Request, Now};
+stamped(Event, _Now) -> Event.
 
 %% Answers each transfer of Actions from Script at time 0, after the actions All.
 answer(State, Actions, All, Script) ->

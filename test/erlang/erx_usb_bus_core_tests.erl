@@ -1376,15 +1376,15 @@ predecessor_left(Left, Run) ->
 first_tag(Run) ->
     {E1, _} = erx_usb_bot_core:step(start, 0, erx_usb_bot_core:new([], Run)),
     {E2, _} = erx_usb_bot_core:step({control, {ok, <<0>>}}, 0, E1),
-    {_, [{command, Tag, _}]} = erx_usb_bot_core:step({request, r, none, {test_unit_ready, 0}}, 0, E2),
+    {_, [{command, Tag, _}]} = erx_usb_bot_core:step({request, r, none, {test_unit_ready, 0}, 0}, 0, E2),
     Tag.
 
 %% Instance Run's engine readying its medium and writing Data at sector 8 against Device,
 %% each action the device's answer, and a transfer the device leaves unanswered answered by the engine's deadline.
 first_write(Run, Data, Device) ->
     {E1, A1} = erx_usb_bot_core:step(start, 0, erx_usb_bot_core:new([], Run)),
-    {E2, A2} = erx_usb_bot_core:step({request, r, none, {ready, 0, medium}}, 0, E1),
-    {E3, A3} = erx_usb_bot_core:step({request, w, medium, {write, 0, 8, Data}}, 0, E2),
+    {E2, A2} = erx_usb_bot_core:step({request, r, none, {ready, 0, medium}, 0}, 0, E1),
+    {E3, A3} = erx_usb_bot_core:step({request, w, medium, {write, 0, 8, Data}, 0}, 0, E2),
     wire(A1 ++ A2 ++ A3, E3, Device, 0, 200).
 
 wire(_Actions, _Engine, Device, _Now, 0) ->
