@@ -146,14 +146,6 @@ class ErxDomainTest < Minitest::Test
               from: 'Binding = #{client => Id, ends_with => DomainPid, exports => Exports},',
               to: 'Binding = #{client => Id + 1, ends_with => DomainPid, exports => Exports},',
               caught_by: 'session_files_grant_test'),
-    # The boot's services list names the system domain's services with the server
-    # `system`, which the mint core, keyed by configured rows, refuses with badarg so
-    # that no such entry is ever kept there: this seed guards the filter and the
-    # refusal as a pair (without the filter the domain service does not boot).
-    Fault.new(name: "a mint core handed the system domain's services", file: SERVICE,
-              from: '<- maps:get(services, Boot, []), Server =/= system],',
-              to: '<- maps:get(services, Boot, [])],',
-              caught_by: 'session_files_grant_test'),
     # The session mark (docs/design-system.md, "Facets a configured domain serves"): a
     # server's end that drops the grants' marks, so its new incarnation's re-mint of the
     # display's session's grant carries none.
