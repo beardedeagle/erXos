@@ -796,7 +796,7 @@ commit_case() ->
 %% over no block a cut before its last flush returns to: the blocks live
 %% at Mounted's checkpoint (its pack, the current copy of each NAT and SIT
 %% block and the main area blocks the SIT holds valid) and the walk's
-%% footprint, its end included (docs/design-f2fs.md, "The mount").
+%% footprint, its end included (docs/design-f2fs.md, "Mount").
 check_plan(Partition, #{superblock := #{segment0_blkaddr := Start}} = Mounted, Plan) ->
     Writes = lists:append(Plan),
     [fail(plan, Address) || {Address, _Block} = Write <- Writes,
