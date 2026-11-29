@@ -7,7 +7,8 @@ Bumble's second controller, standard input closed:
 
   gatt_peer.py scan --uuid UUID [--uuid UUID ...] TRANSPORT
   gatt_peer.py dump --table JSON TRANSPORT
-  gatt_peer.py exchange --table JSON --service NAME --rx NAME --tx NAME TRANSPORT
+  gatt_peer.py exchange --table JSON --service NAME --rx NAME --tx NAME
+                        --check NAME --slow NAME --indicated NAME TRANSPORT
 
 TRANSPORT is tcp-client:127.0.0.1:PORT. The harness derives every expected fact from
 abi/gatt's declarations (Erx::GattDecl) and passes it: the advertised UUIDs, and the
@@ -36,11 +37,17 @@ writes rx with each write a GATT client makes but the signed one: a Write Reques
 (Prepare and Execute Write, which Bumble's write_value makes of a value over MTU - 3
 octets), a write past rx's maximum, which must answer Prepare Queue Full and reach
 no handler, and a last Write Request. The echo sends back what it is given, so the octets
-back on tx show the handler saw each accepted write once, in order. Last it sends two
-Write Requests back to back, which ATT's sequential protocol forbids (Core 6.3 Vol 3
-Part F, 3.3.2): the link must end within END_SECONDS (erx_gatt_server, "a second
-request before the first's response ends the link"). An indication is not exchanged:
-no declaration the suite serves indicates.
+back on tx show the handler saw each accepted write once, in order. Then, on the
+exchange check's service (--check, abi/gatt/gattcheck.txt), it subscribes to the
+indications of --indicated and writes it with a Write Request: the handler indicates
+the value back and answers the write only once the indication is confirmed, which
+Bumble's client does as each indication arrives, so the write must answer without an
+error and exactly the value written must have been indicated, once. Last it sends two
+Write Requests of --slow back to back, which ATT's sequential protocol forbids (Core 6.3
+Vol 3 Part F, 3.3.2): the handler holds its answer to the first for a fixed time, so the
+second always arrives while the first waits on it, and the link must end within
+END_SECONDS (erx_gatt_server, "a second request before the first's response ends the
+link").
 
 Everything the radio sends is bounded before it is kept, as serial_peer.py bounds it,
 but for a read, which Bumble's long read gathers whole under the run's deadline and the
@@ -250,18 +257,47 @@ async def ended(connection, send):
         raise Failed(f'the link stayed up {END_SECONDS} s after a second request before the first\'s response') from None
 
 
-async def exchange(peer, connection, table, names):
-    service_name, rx_name, tx_name = names
-    service_table = one([s for s in table['services'] if s['name'] == service_name], f'services {service_name} given')
-    rx_table = one([c for c in service_table['characteristics'] if c['name'] == rx_name], f'characteristics {rx_name} given')
-    tx_table = one([c for c in service_table['characteristics'] if c['name'] == tx_name], f'characteristics {tx_name} given')
+def given(table, service_name, names):
+    """The service named service_name and its characteristics named names, as the harness gave them."""
+    service = one([s for s in table['services'] if s['name'] == service_name], f'services {service_name} given')
+    return service, [one([c for c in service['characteristics'] if c['name'] == name], f'characteristics {name} given')
+                     for name in names]
+
+
+async def discovered(peer, service, characteristics):
+    """The proxies of the given characteristics, each found once in the given service."""
+    proxy = one(await peer.discover_service(UUID(service['uuid'])), f'services {service["name"]}')
+    await peer.discover_characteristics(service=proxy)
+    return [one(proxy.get_characteristics_by_uuid(UUID(c['uuid'])), f'characteristics {c["name"]}') for c in characteristics]
+
+
+async def indication(peer, proxy, given_characteristic):
+    """Writes the longest value the characteristic takes, which its handler indicates back and
+    answers once the indication is confirmed; at most two indications are kept, each bounded."""
+    name, value = given_characteristic['name'], pattern(given_characteristic['max'], 9)
+    values = []
+
+    def indicated(octets):
+        if len(values) < 2:
+            values.append(bytes(octets[:len(value) + 1]))
+    await peer.subscribe(proxy, indicated, prefer_notify=False)
+    try:
+        await peer.write_value(proxy, value, with_response=True)
+    except ProtocolError as error:
+        raise Failed(f'the write of {name} answered {error.error_name}: its indication was not confirmed') from None
+    if values != [value]:
+        raise Failed(f'{len(values)} indications of {name} before its write\'s answer, '
+                     f'{sum(v == value for v in values)} of them the value written')
+
+
+async def exchange(peer, connection, table, arguments):
+    serial, (rx_table, tx_table) = given(table, arguments.service, (arguments.rx, arguments.tx))
+    check, (slow_table, indicated_table) = given(table, arguments.check, (arguments.slow, arguments.indicated))
+    rx_name = rx_table['name']
     mtu = await peer.request_mtu(MTU_ASKED)
     if not MTU_MIN <= mtu <= MTU_MAX:
         raise Failed(f'an MTU of {mtu}, outside {MTU_MIN}..{MTU_MAX}')
-    service = one(await peer.discover_service(UUID(service_table['uuid'])), f'services {service_name}')
-    await peer.discover_characteristics(service=service)
-    rx = one(service.get_characteristics_by_uuid(UUID(rx_table['uuid'])), f'characteristics {rx_name}')
-    tx = one(service.get_characteristics_by_uuid(UUID(tx_table['uuid'])), f'characteristics {tx_name}')
+    rx, tx = await discovered(peer, serial, (rx_table, tx_table))
     rx_max = rx_table['max']
     piece = mtu - 3
 
@@ -282,10 +318,14 @@ async def exchange(peer, connection, table, names):
     await peer.write_value(rx, last, with_response=True)
     await stream.drained(accepted)
 
-    # Two Write Requests back to back, past Bumble's one-request-at-a-time client.
+    slow, indicated = await discovered(peer, check, (slow_table, indicated_table))
+    await indication(peer, indicated, indicated_table)
+
+    # Two Write Requests back to back, past Bumble's one-request-at-a-time client, to the
+    # characteristic whose handler holds its answer, so the second meets the first unanswered.
     def send():
         for seed in (7, 8):
-            peer.gatt_client.send_gatt_pdu(bytes(ATT_Write_Request(attribute_handle=rx.handle, attribute_value=pattern(1, seed))))
+            peer.gatt_client.send_gatt_pdu(bytes(ATT_Write_Request(attribute_handle=slow.handle, attribute_value=pattern(1, seed))))
     await ended(connection, send)
 
 
@@ -304,7 +344,7 @@ async def run(arguments):
             await dump(peer, table)
             await asyncio.wait_for(connection.disconnect(), CONNECT_SECONDS)
         else:
-            await exchange(peer, connection, table, (arguments.service, arguments.rx, arguments.tx))
+            await exchange(peer, connection, table, arguments)
 
 
 def parser():
@@ -316,7 +356,7 @@ def parser():
     dumping.add_argument('--table', required=True)
     exchanging = modes.add_parser('exchange')
     exchanging.add_argument('--table', required=True)
-    for name in ('--service', '--rx', '--tx'):
+    for name in ('--service', '--rx', '--tx', '--check', '--slow', '--indicated'):
         exchanging.add_argument(name, required=True)
     for mode in (scan, dumping, exchanging):
         mode.add_argument('transport')

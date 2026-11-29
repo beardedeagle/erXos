@@ -13,14 +13,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   that text and moves with it.
 * [Low] fuzz drivers (`tools/fuzz/*.rb`): about ten drivers each declare their own `Fault` record;
   one shared definition would do.
-* [High] bluetooth, the echo cell's back-to-back Write Requests race the handler (`test/bt/peer/gatt_peer.py`
-  `exchange`, docs/design-bluetooth.md's stage 2 row): the peer sends two Write Requests of `rx` back to back and
-  expects the link to end, but `erx_gatt_server:arrive/3` can see an overlap only when the second arrives before the
-  handler has answered the first; on hvf-1cpu the echo's handler answers first, the server answers both writes
-  (Bumble logs two responses with no pending request), and the stage fails "the link stayed up 30 s" in each of two
-  runs. A server that answered the first before the second arrived is right by ATT, so the case needs a first request
-  whose answer waits on something the peer controls, or the row's outcome restated; until then the cell fails and its
-  seeded faults are not run.
 * [Medium] bluetooth, a facet that ends during the attach wait skips the successor wait
   (`erlang/apps/erx_bt_client/src/erx_gatt_service.erl`, `handle_continue`): the attach runs before the facet
   monitor's `DOWN` can be read, so a facet that ends while attach asks again exits the handler with the call's
@@ -195,11 +187,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   or let the environment import one shared peer module. Also: the reset row (stage 1's scan after the controller
   process is killed) has no seeded fault and shows only a new controller process's bring-up, not that the controller
   itself was reset; a peer that waits for advertising to stop and start again would show it.
-* [Medium] bluetooth, the stage 2 GATT peer's indication (`test/bt/peer/gatt_peer.py` exchange, docs/design-bluetooth.md
-  "On QEMU against Bumble"): the row names an indication and its confirmation, but no declaration the echo cell serves
-  indicates (`nus` notifies `tx`, `bondcheck` only reads), and no test declaration with `indicate` is designed.
-  Name one in the design (a characteristic of a test service the echo indicates, as `advcheck` is named for the
-  payload row), then indicate it from `erx_gatt_echo_test` and have the peer confirm it, with the row's seeded fault.
+* [Low] bluetooth, the exchange check's indication has no seeded fault (`test/bt/peer/gatt_peer.py` `indication`,
+  docs/design-bluetooth.md, "The exchange check"): the stage 2 row's one seeded fault is the queued second request.
+  Seed `erx_bt_link_core` answering an indication's caller before the phone's confirmation, with a peer that
+  withholds the confirmation for the hold, and confirm the write's answer then fails the stage.
 * [Medium] bluetooth, `bleuart`, root's shell over Nordic's UART service (docs/design-bluetooth.md, "The console";
   docs/design-login.md, build order 7): the `bleuart` release and `erx_bleuart` with its relay test, the login facet's
   `root_line`, `bleuart`'s holder row, the release-manifest refusal and `ble_grant`'s admission of a `start` row's

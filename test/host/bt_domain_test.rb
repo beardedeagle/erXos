@@ -33,14 +33,16 @@ class BtDomainTest < Minitest::Test
     refute_match(/^  parameter (rate|flow)/, source[source.index("facet line\n")..])
   end
 
-  # The echo domain's grant of ble names nus, which its handler attaches, and bondcheck,
-  # which runs no handler (docs/design-bluetooth.md, "The bond check"), and its row boots
-  # the test-only release that starts erx_gatt_echo_test.
-  def test_the_manifest_grants_ble_for_nus_and_bondcheck_to_the_echo_domain
+  # The echo domain's grant of ble names nus, which its handler attaches, bondcheck, which
+  # runs no handler (docs/design-bluetooth.md, "The bond check"), and gattcheck, which
+  # erx_gatt_echo_check attaches ("The exchange check"), and its row boots the test-only
+  # release that starts erx_gatt_echo_test.
+  def test_the_manifest_grants_ble_for_the_test_services_to_the_echo_domain
     source = Erx::BtDomain.manifest(PLATFORM.manifest_source(ROOT), platform: PLATFORM)
     grant = source[source.index("facet ble\n")..]
     assert grant.start_with?("facet ble\n  grantee @domain.echo\n  service @service.ble\n")
-    assert_equal ["  parameter services \"nus\"\n", "  parameter services \"bondcheck\"\n"], grant.lines.grep(/^  parameter /)
+    assert_equal %w[nus bondcheck gattcheck].map { |service| "  parameter services \"#{service}\"\n" },
+                 grant.lines.grep(/^  parameter /)
     assert_includes source, "domain echo\n"
     assert_includes source, "  release @artifact.#{Erx::BtDomain::ECHO_BOOT.name}\n"
     assert_includes Erx::BtDomain::ECHO_BOOT.applications, 'erx_gatt_echo_test'
@@ -163,12 +165,16 @@ class BtDomainTest < Minitest::Test
     table = JSON.parse(scripts.fetch(:dump).words.fetch(2))
     assert_equal Erx::BtDomain::NAME, table.fetch('name')
     assert_equal Erx::BtDomain::ECHO_SERVICES, table.fetch('services').map { |service| service.fetch('name') }
-    rx, tx = table.fetch('services').first.fetch('characteristics')
+    nus, bondcheck, gattcheck = table.fetch('services').map { |service| service.fetch('characteristics') }
+    rx, tx = nus
     assert_equal({ 'write' => 'open', 'write_without_response' => 'open' }, rx.fetch('access'))
     assert_equal [244, { 'notify' => 'open' }, nil], [rx.fetch('max'), tx.fetch('access'), tx.fetch('value')]
-    encrypted = table.fetch('services').last.fetch('characteristics').first
+    encrypted = bondcheck.first
     assert_equal ['encrypted', 'encrypted'.unpack1('H*')], [encrypted.fetch('access').fetch('read'), encrypted.fetch('value')]
-    assert_equal %w[--service nus --rx rx --tx tx], scripts.fetch(:exchange).words.last(6)
+    assert_equal %w[slow indicated], gattcheck.map { |characteristic| characteristic.fetch('name') }
+    assert_equal({ 'write' => 'open', 'indicate' => 'open' }, gattcheck.last.fetch('access'))
+    assert_equal %w[--service nus --rx rx --tx tx --check gattcheck --slow slow --indicated indicated],
+                 scripts.fetch(:exchange).words.last(12)
   end
 
   # The echo cell runs the scan, the dump, the exchange and the serial row after the echo's

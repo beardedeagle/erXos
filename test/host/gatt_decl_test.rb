@@ -189,7 +189,7 @@ class GattDeclTest < Minitest::Test
   # octet; a mismatch prints the module's answer.
   TERMS = <<~'ERLANG'
     Check = fun(Expected, Actual) -> io:format("~w~n", [Expected =:= Actual orelse Actual]) end,
-    Check([bondcheck, 'empty', 'end', nus], erx_gatt_decl:names()),
+    Check([bondcheck, 'empty', 'end', gattcheck, nus], erx_gatt_decl:names()),
     Check([nus], erx_gatt_decl:advertised()),
     Check(#{name => 'end', uuid => <<16#0F, 16#18>>,
             characteristics => [#{name => level, uuid => <<16#19, 16#2A>>, max => 20,

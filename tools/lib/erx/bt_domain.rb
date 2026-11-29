@@ -134,21 +134,24 @@ module Erx
     # memory is the Bluetooth domain's MEMORY, reused unmeasured. Its arguments are
     # MediumBoot's without the halt, so it stays up.
     #
-    # Its one facet is ble for nus and bondcheck, the bond check's service, which runs no
-    # handler (docs/design-bluetooth.md, "The bond check"): the grant names it so the
-    # Bluetooth domain serves it, and the echo attaches nus alone. The domain service makes it by introducing the two
+    # Its one facet is ble for nus, bondcheck, the bond check's service, which runs no
+    # handler (docs/design-bluetooth.md, "The bond check"), and gattcheck, the exchange
+    # check's ("The exchange check"): the grant names bondcheck so the Bluetooth domain
+    # serves it, and the echo app attaches nus and gattcheck. The domain service makes it by introducing the two
     # domains, so the echo's limits allow one connection (the Bluetooth domain's already
     # allow one) and the machine's max_connections grows by ECHO_CONNECTIONS (manifest). Its
     # quantities are the ble interface's, which abi/services/ble.txt states and the row
     # leaves out.
-    # The connections the echo domain's one facet, ble for nus and bondcheck, adds to the machine's
+    # The connections the echo domain's one facet, ble for its three services, adds to the machine's
     # max_connections (manifest).
     ECHO_CONNECTIONS = 1
     ECHO_DOMAIN = 'echo'
     # The services the echo domain's ble grant names (ECHO_ROWS), whose declarations stages 1
-    # and 2 check (GattRows), and the echo's serial service, its rx and its tx.
-    ECHO_SERVICES = %w[nus bondcheck].freeze
+    # and 2 check (GattRows); the echo's serial service, its rx and its tx; and the exchange
+    # check's service (abi/gatt/gattcheck.txt), its held write and its indication.
+    ECHO_SERVICES = %w[nus bondcheck gattcheck].freeze
     ECHO_SERIAL = { service: 'nus', rx: 'rx', tx: 'tx' }.freeze
+    ECHO_CHECK = { check: 'gattcheck', slow: 'slow', indicated: 'indicated' }.freeze
     ECHO_NODE = "#{ECHO_DOMAIN}@erxos".freeze
     ECHO_BOOT = ReleaseFiles.domain_boot('gatt_echo', applications: [*MediumBoot::DOMAIN_BOOT.applications, 'erx_bt_client',
                                                                      'erx_gatt_echo_test'], test: true)
@@ -335,14 +338,16 @@ module Erx
 
     # The line typed once the bring-up answered, in the same shell, whose PcWait and PcFind
     # it reuses: the wait for the echo domain, then BtEcho(K), which asks the echo domain
-    # every 100 ms, at most K times, whether its serial handler has attached nus, and
-    # answers attached or timeout. The handler, erx_gatt_serial, answers sys:get_state/2
-    # only once its init returned, which is after its attach succeeded, so a state means
-    # the registry has the handler the peer's writes reach. The question runs at the echo
-    # domain and answers a boolean, so no atom of its own crosses back.
+    # every 100 ms, at most K times, whether both its handlers have attached, the serial
+    # handler nus and erx_gatt_echo_check gattcheck, and answers attached or timeout. Each,
+    # an erx_gatt_service, answers sys:get_state/2 only once its init returned, which is
+    # after its attach succeeded, so a state means the registry has the handler the peer's
+    # writes reach. The question runs at the echo domain and answers a boolean, so no atom
+    # of its own crosses back.
     def self.echo_line = [
       "BtEchoDom=PcWait(#{ECHO_NODE},1200)",
-      "BtEchoRuns=fun()->case catch sys:get_state(erx_gatt_serial,500) of {'EXIT',_}->false;_->true end end",
+      'BtEchoRuns=fun()->lists:all(fun(BtH)->case catch sys:get_state(BtH,500) of {\'EXIT\',_}->false;_->true end end,' \
+      '[erx_gatt_serial,erx_gatt_echo_check]) end',
       "BtEcho=fun BtE(0)->timeout;BtE(BtK)->case catch erpc:call(#{ECHO_NODE},BtEchoRuns,1000) of " \
       'true->attached;_->timer:sleep(100),BtE(BtK-1) end end',
       "io:format(\"~0kp~n\",[{bt_echo,case BtEchoDom of timeout->{no_domain,PcFind(#{ECHO_NODE})};_->BtEcho(100) end}])"
@@ -602,8 +607,8 @@ module Erx
     # test/bt/peer/gatt_peer.py's modes as Serial scripts, each given as words the facts it
     # checks, derived from abi/gatt's declarations of the services the echo's grant names
     # (ECHO_SERVICES): scan the advertised services' UUIDs, before the reset and after it
-    # (rescan); dump the table and the domain's NAME; exchange the table and the echo's
-    # serial service (ECHO_SERIAL).
+    # (rescan); dump the table and the domain's NAME; exchange the table, the echo's
+    # serial service (ECHO_SERIAL) and the exchange check's service (ECHO_CHECK).
     module GattRows
       PEER = 'test/bt/peer/gatt_peer.py'
 
@@ -615,7 +620,7 @@ module Erx
         uuids = services.select(&:advertise).flat_map { |service| ['--uuid', uuid_text(service.uuid)] }
         scan = script('scan', uuids)
         { scan: scan, rescan: scan.with(stem: 'gatt-rescan'), dump: script('dump', ['--table', table]),
-          exchange: script('exchange', ['--table', table, *ECHO_SERIAL.flat_map { |key, name| ["--#{key}", name] }]) }.freeze
+          exchange: script('exchange', ['--table', table, *ECHO_SERIAL.merge(ECHO_CHECK).flat_map { |key, name| ["--#{key}", name] }]) }.freeze
       end
 
       # The declarations of ECHO_SERVICES, in that order.

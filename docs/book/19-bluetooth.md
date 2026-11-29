@@ -711,10 +711,14 @@ virtio-console port joined through a socket to one Bumble virtual
 controller, and checks that the bring-up reaches advertising. Bumble
 peers on a second socket scan, again after the controller's reset,
 discover the attribute table and read it, and write the serial service
-with requests, commands and long writes, with a seeded fault in each
-of those tests, such as
-advertising data built wrong, which must make the UUIDs vanish from the
-peer's scan; a peer that pairs is Designed.
+with requests, commands and long writes. A second test service,
+`gattcheck`, holds one characteristic whose handler answers a write
+only after a fixed hold, so two requests sent back to back meet, unless
+the second takes longer than the hold to arrive, and must end the link, and one it indicates on each write, answering
+the write only once the peer has confirmed the indication. Each of
+those tests but the indication's has a seeded fault, such as advertising data built wrong,
+which must make the UUIDs vanish from the peer's scan; a peer that
+pairs is Designed.
 Its pairing tests read a test service, `bondcheck`, whose three
 constant values need an encrypted link, an authenticated one and a
 kept bond, so one peer shows what an unpaired, a Just Works and a

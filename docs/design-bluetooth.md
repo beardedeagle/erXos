@@ -4296,6 +4296,28 @@ domain serves every service a `ble` row names
 and no shipped manifest serves it: the console over Nordic's UART service stays without a bond
 ([The console](#the-console)).
 
+**The exchange check.** What stage 2's exchange needs beyond the
+serial service's writes is shown on a second test service,
+`abi/gatt/gattcheck.txt`, which the echo domain's `ble` grant names
+beside `nus` and `bondcheck` and no shipped manifest serves:
+
+```text
+service gattcheck d971789b-7cd3-4ad5-9350-844c43b1fec9
+characteristic slow      d971789c-7cd3-4ad5-9350-844c43b1fec9 20  write open
+characteristic indicated d971789d-7cd3-4ad5-9350-844c43b1fec9 20  write open indicate open
+```
+
+Its handler, `erx_gatt_echo_check` in `erx_gatt_echo_test`, answers a
+write of `slow` only after a fixed hold, half of
+`bt_handler_timeout_ms`, so a second request the peer sends at once
+arrives while the first still waits on its answer unless it takes
+longer than the hold to reach the link; a handler that answered first would leave the server right by
+ATT to answer both. It answers a write of `indicated` by indicating the
+value written back on `indicated` to the writer's link, and answers the
+write `ok` only once `erx_gatt:indicate/4` has answered that the phone
+confirmed it, or an Application Error otherwise, so the write's answer
+tells the peer whether its confirmation reached the handler.
+
 The suite's manifest grants the control tree to root's session and the
 store's development grant to the `bt` row, and the harness drives a
 window as an administrator does, by typing `btpair display` or `btpair
@@ -4306,7 +4328,7 @@ peers:
 | --- | --- | --- | --- |
 | 1 | `test/bt/peer/gatt_peer.py scan`, which prints each report to its log as one JSON line, given the UUIDs the grant's declarations advertise | the advertised UUIDs appear; after a `reset`, made by killing the controller process, whose group's restart resets the line, and the bring-up they appear again; the name, which only the scan response carries, is read over GATT by stage 2's dump and seen in a phone's scanner on the board, since Bumble's controller reports each advertising PDU as ADV_IND and as SCAN_RSP, both with the advertising data (`bumble/controller.py:1210-1225`) | the advertising data built with the 16-bit list's type for 128-bit UUIDs: the UUIDs are missing |
 | 2 | `test/bt/peer/gatt_peer.py dump`, Bumble's GATT client discovering as `apps/gatt_dump.py` does (`Peer.discover_all`), not that script, whose output is for a person and carries the radio's values raw, given the table the harness derives from the grant's declarations | every service and characteristic of the table is discovered once, inside its service's handles, with its declared properties and a Client Characteristic Configuration exactly where it notifies or indicates; the GAP Device Name reads as the domain's name; `open` values read as declared; every other read, on a link with no key, answers Insufficient Authentication | the gate allows every read: the `encrypted` value is read |
-| 2 | `test/bt/peer/gatt_peer.py`: writes, a write past the maximum, a subscription, notifications, an indication and its confirmation, a long write | each answers as declared, the write past the maximum Prepare Queue Full; the handler sees each write once, in order, as the echo's octets back on `tx` show; two Write Requests sent back to back end the link | the link takes a second request before the handler answered the first |
+| 2 | `test/bt/peer/gatt_peer.py exchange`: on `nus`, writes, a write past the maximum, a subscription, notifications, a long write; on `gattcheck` ([the exchange check](#on-qemu-against-bumble)), a subscription to `indicated`'s indications and a write of it, then two Write Requests of `slow` sent back to back | each answers as declared, the write past the maximum Prepare Queue Full; the handler sees each write once, in order, as the echo's octets back on `tx` show; the write of `indicated` answers without an error once the value written has been indicated once and confirmed; the two Write Requests end the link | the link takes a second request before the handler answered the first: the link stays up |
 | 3 | `test/bt/peer/serial_peer.py`: 64 KiB through `erx_gatt_echo_test` with `write` with response | every byte comes back in order | `erx_gatt_serial:send/2` cutting at `Mtu` rather than `Mtu - 3` |
 | 3 | decision 7's echo package, `examples/echo`, declaring `gatt nus`, in the system partition of a medium whose `apps` row offers `ble` and `gatt nus` in place of the echo domain's grant, enabled, so it starts at boot; once it logs that it echoes, `serial_peer.py` | every byte comes back through the app | the session's `ble` row narrowed to no service (`erx_domain_core:granted/4`): the echo's serial handler stops `not_granted`, its session ends, and the cell fails at the echo's attach |
 | 3 | an app's grant, in a cell whose manifest offers `ble` and `gatt nus` in its `apps` row in place of the echo domain's grant: two test packages over `erx_gatt_echo_test`, `echo_a` and `echo_b`, each declaring `gatt nus`; `cp echo_a.app /apps/`, `service echo_a start`, then `serial_peer.py`; `cp echo_b.app /apps/`; `rm /apps/echo_a.app`, `cp echo_b.app /apps/`, `service echo_b start`, then `serial_peer.py` again | the bytes come back through `echo_a`; `echo_b`'s first copy fails with `EEXIST` and `/apps` holds no `echo_b.app`; after the removal its copy succeeds and the bytes come back through it | admission's check of the other apps' services removed: `echo_b`'s first copy succeeds |

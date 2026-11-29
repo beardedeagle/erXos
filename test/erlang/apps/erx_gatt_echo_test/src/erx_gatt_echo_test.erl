@@ -4,7 +4,8 @@
 -module(erx_gatt_echo_test).
 -moduledoc """
 Test only: the serial service's echo (docs/design-bluetooth.md, "On QEMU against
-Bumble"). The application's supervisor starts one process, registered under this
+Bumble"). The application's supervisor starts two processes: erx_gatt_echo_check, the
+handler of the exchange check's `gattcheck`, and one process, registered under this
 module's name, which starts erx_gatt_serial linked to itself and sends each
 `{serial, Conn, Bytes}` back with erx_gatt_serial:send/2, so a phone reads on `tx`
 every byte it wrote to `rx`, in order. A send that fails, to a phone that left or did
@@ -37,7 +38,8 @@ stop(_State) ->
 -doc false.
 init([]) ->
     {ok, {#{strategy => one_for_one, intensity => 5, period => 10},
-          [#{id => echo, start => {?MODULE, start_link, []}}]}}.
+          [#{id => echo, start => {?MODULE, start_link, []}},
+           #{id => check, start => {erx_gatt_echo_check, start_link, []}}]}}.
 
 -doc "Starts the echo, linked to the caller; it starts its serial handler once the facet comes.".
 -spec start_link() -> {ok, pid()} | {error, term()}.

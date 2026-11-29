@@ -1,0 +1,13 @@
+# Copyright (c) 2026, Stanislav Sedov <stas@deglitch.com>
+# SPDX-License-Identifier: BSD-2-Clause
+# gattcheck: the GATT exchange's test service (docs/design-bluetooth.md, "On QEMU against
+# Bumble", "The exchange check"), served only by the Bluetooth suite's echo cell, whose
+# handler is erx_gatt_echo_check in test/erlang/apps/erx_gatt_echo_test. A write of slow
+# is answered only after a fixed hold, so a second request the peer sends at once
+# arrives while the first waits on its answer, unless it takes longer than the hold. A write of indicated is answered once the
+# value written has been indicated back on indicated and the phone has confirmed it. 20 is
+# the longest value one indication carries at ATT's least MTU of 23 (ATT 3.4.7.2: ATT_MTU - 3).
+service gattcheck d971789b-7cd3-4ad5-9350-844c43b1fec9
+#              name      uuid                                 max accesses
+characteristic slow      d971789c-7cd3-4ad5-9350-844c43b1fec9 20  write open
+characteristic indicated d971789d-7cd3-4ad5-9350-844c43b1fec9 20  write open indicate open
