@@ -18,6 +18,7 @@ class BtPairPeerTest < Minitest::Test
   SHELL = { name: 'release-shell', pattern: /\A# /n, seconds: 60 }.freeze
 
   # The stand-in peer: argv is its mode, then what it does: `good` follows the protocol,
+  # `forgotten` a reconnection whose link erXos ends after its reads,
   # `garbage` says a line outside the grammar after `ready`, `silent` says nothing, `fail`
   # fails its pairing, `dropped` reports its link's end where its pairing was due,
   # `orphan` starts a child that would outlive it unless its group is ended.
@@ -26,7 +27,11 @@ class BtPairPeerTest < Minitest::Test
     events = IO.new(4, 'w')
     events.sync = true
     mode, behaviour = ARGV
-    level = mode == 'none' ? 'unauthenticated' : 'authenticated'
+    strangers = %w[stranger copier]
+    level = if strangers.include?(mode) then 'none'
+            elsif mode == 'none' || behaviour == 'forgotten' then 'unauthenticated'
+            else 'authenticated'
+            end
     case behaviour
     when 'silent' then sleep
     when 'orphan'
@@ -40,7 +45,7 @@ class BtPairPeerTest < Minitest::Test
     end
     if mode == 'reconnect'
       events.write("encrypted #{level}\n")
-    else
+    elsif !strangers.include?(mode)
       exit 2 unless control.gets == "pair\n"
     end
     if mode == 'keyboard'
@@ -54,9 +59,10 @@ class BtPairPeerTest < Minitest::Test
       events.write("disconnected 19\n")
       exit 1
     end
-    events.write("paired #{level}\n") unless mode == 'reconnect'
+    events.write("paired #{level}\n") unless mode == 'reconnect' || strangers.include?(mode)
     exit 2 unless control.gets == "read\n"
     events.write("read #{level}\n")
+    events.write("disconnected 22\n") if behaviour == 'forgotten'
     exit 2 unless control.gets == "end\n"
     events.write("passed\n")
   RUBY
@@ -225,6 +231,54 @@ class BtPairPeerTest < Minitest::Test
     end
   end
 
+  # A read at no level is a stranger's alone: no pairing or encryption says `none`.
+  def test_a_read_at_no_level_parses_and_no_pairing_or_encryption_takes_it
+    assert_equal Peer::Event.new(kind: :read, word: 'none'), Peer::Protocol.parse("read none\n")
+    %w[paired encrypted].each do |kind|
+      assert_raises(Erx::Error) { Peer::Protocol.parse("#{kind} none\n") }
+    end
+  end
+
+  # The forget row: at the nodisplay window's outcome its peer reconnects and holds its
+  # link while the shell forgets its bond; the shell's line lists the bonds left, the
+  # held link ends, and the stranger with its address and the copier with the display
+  # peer's then read nothing.
+  def test_the_forget_row_ends_the_held_link_then_strangers_read_nothing
+    bonds = kept_bonds
+    serve({ 'forgotten' => 'forgotten' }) do |peers|
+      points = forget_points(peers, bonds)
+      typed = console(points, ["bonded\n", "forgot #{ID} #{DISPLAY.address} random authenticated\n"])
+      assert_equal [Peer::Cells.forget_line(rows.last)], typed
+    end
+    protocols = %w[forgotten stranger copier].to_h { |name| [name, File.read(File.join(@directory, "#{name}.protocol"))] }
+    assert_includes protocols.fetch('forgotten'), '< "disconnected 22"'
+    assert_includes protocols.fetch('stranger'), '< "read none"'
+    assert_includes protocols.fetch('copier'), '< "read none"'
+  end
+
+  # The bonds the shell lists after the forget must hold the display bond and not the
+  # forgotten one.
+  def test_the_forget_row_fails_on_a_kept_bond_or_a_lost_one
+    { "forgot #{ID} #{DISPLAY.address} random authenticated #{ID.reverse} #{NODISPLAY.address} random " \
+      "unauthenticated\n" => /still lists the forgotten bond/,
+      "forgot\n" => /no longer lists the bond #{ID}/ }.each do |line, message|
+      serve({ 'forgotten' => 'forgotten' }) do |peers|
+        error = assert_raises(Erx::Error) { console(forget_points(peers, kept_bonds), ["bonded\n", line]) }
+        assert_match message, error.message
+      end
+    end
+  end
+
+  # The forget line types the forget of the bond whose address is the row's, then lists
+  # the bonds left on one line, within the console's typing bound.
+  def test_the_forget_line_names_the_row_s_address
+    line = Peer::Cells.forget_line(rows.last)
+    assert_includes line, "grep #{NODISPLAY.address} /svc/bluetooth/bonds"
+    assert_includes line, '> /svc/bluetooth/ctl'
+    assert line.end_with?("\r")
+    assert_operator line.bytesize, :<, 255
+  end
+
   # Closing the cell ends the peer's whole process group, a child it started included.
   def test_the_cell_s_end_ends_every_peer_s_process_group
     pid = nil
@@ -348,6 +402,20 @@ class BtPairPeerTest < Minitest::Test
     Peer::Peers.serve(spawner, &block)
   end
 
+  def kept_bonds
+    Peer::Cells::Bonds.new.tap do |bonds|
+      bonds.keep('display', Peer::Cells::Bond.new(id: ID, address: DISPLAY.address, type: 'random', level: 'authenticated'))
+      bonds.keep('nodisplay', Peer::Cells::Bond.new(id: ID.reverse, address: NODISPLAY.address, type: 'random',
+                                                    level: 'unauthenticated'))
+    end
+  end
+
+  def forget_points(peers, bonds)
+    outcome = { name: 'nodisplay-bonded', pattern: /\Abonded/n, seconds: 1, verify_seconds: 1, verify: ->(_line) {} }
+    copier = Peer::Identity.new(address: DISPLAY.address, address_type: 'random', keystore: '/cell/copier.json')
+    Peer::Cells.forget(outcome, peers: peers, row: rows.last, kept: rows.first, copier: copier, bonds: bonds)
+  end
+
   def deadline(seconds) = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
 
   def refused(stream, message)
@@ -359,10 +427,12 @@ class BtPairPeerTest < Minitest::Test
     end
   end
 
+  # behaviour is every peer's, or a Hash of some peers' by name, the rest `good`.
   def serve(behaviour, &block)
     spawner = lambda do |name, mode:, identity:, subscribe:, flags:|
       _ = [identity, subscribe, flags]
-      Peer::Session.spawn([RbConfig.ruby, @script, mode.to_s, behaviour], directory: @directory, stem: name)
+      own = behaviour.is_a?(Hash) ? behaviour.fetch(name, 'good') : behaviour
+      Peer::Session.spawn([RbConfig.ruby, @script, mode.to_s, own], directory: @directory, stem: name)
     end
     Peer::Peers.serve(spawner, &block)
   end

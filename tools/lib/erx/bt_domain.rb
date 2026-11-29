@@ -387,12 +387,14 @@ module Erx
     READY_SECONDS = 240
 
     # The pairing cell (docs/design-bluetooth.md, "On QEMU against Bumble", stage 4's
-    # display, nodisplay and reconnection rows): on a medium, whose data volume holds the
+    # display, nodisplay, reconnection, forget and copier rows): on a medium, whose data volume holds the
     # store's bt_state, so the bonds the windows make outlive the Bluetooth domain's
     # restart, root's session runs `btpair display` and then `btpair nodisplay` as an
     # administrator would, each window answered by its own pairing peer
     # (BtPairPeer::Cells.pairing), and then the refusal rows run (REFUSALS,
-    # BtPairPeer::Cells.refusals); the system's Erlang shell then ends the domain
+    # BtPairPeer::Cells.refusals), and the nodisplay row's bond is forgotten while its
+    # peer holds a link, after which a stranger and a copier connect
+    # (BtPairPeer::Cells.forget); the system's Erlang shell then ends the domain
     # (restart_line), whose one restart (PAIR_RESTARTS) brings up its successor, and the
     # display row's peer reconnects with its kept key (BtPairPeer::Cells.reconnect). The
     # apps row offers ble with PAIR_GATT, the bond check, so the domain serves it with no
@@ -407,7 +409,9 @@ module Erx
     SUCCESSOR_CONNECTIONS = 2
     SUCCESSOR_STORAGE_CONNECTIONS = 1
     # The rows' peers, each a static random address of its own and a key store in the
-    # cell's directory; the reconnection reuses the display row's.
+    # cell's directory; the reconnection reuses the display row's, the forget's held
+    # link and stranger the nodisplay row's, and the copier takes the display row's
+    # address with an empty key store of its own (copier).
     PAIR_PEERS = { 'display' => 'F0:E0:B1:00:00:01', 'nodisplay' => 'F0:E0:B1:00:00:02' }.freeze
     # The refusal rows (BtPairPeer::Cells.refusals), each with its peer's mode, flags and
     # window, the reason its window fails it with and the Pairing Failed reason the peer
@@ -589,11 +593,18 @@ module Erx
       end
     end
 
+    # The copier's identity: the display row's address, a key store of its own in
+    # directory, which no pairing fills.
+    def copier(directory)
+      BtPairPeer::Identity.new(address: PAIR_PEERS.fetch('display'), address_type: 'random',
+                               keystore: File.join(directory, 'copier.keys.json'))
+    end
+
     # The pairing cell's checkpoints: the production checkpoints, the last at the command
     # shell, then root_1's shell, which root's login gives the line, where the display and
     # nodisplay windows run (BtPairPeer::Cells.pairing) with the peers that peers starts,
-    # and then the refusal rows (BtPairPeer::Cells.refusals); the last window's outcome
-    # types Ctrl-G, whose menu's system shell runs the Erlang
+    # then the refusal rows (BtPairPeer::Cells.refusals) and the forget
+    # (BtPairPeer::Cells.forget), whose answer types Ctrl-G, whose menu's system shell runs the Erlang
     # shell and the restart line, and at its answer, the successor's facts, the display
     # row's peer reconnects (BtPairPeer::Cells.reconnect). points must end at the command
     # shell and type nothing there, since root_1 takes the line next.
@@ -607,8 +618,10 @@ module Erx
                seconds: SessionDomain::SESSION_SECONDS }.freeze
       paired = BtPairPeer::Cells.refusals(BtPairPeer::Cells.pairing([*points, root], peers: peers, rows: rows, bonds: bonds),
                                           peers: peers, bonded: rows.first, bonds: bonds, **refusal_rows(directory))
+      held, forgot = BtPairPeer::Cells.forget(paired.last, peers: peers, row: rows.last, kept: rows.first,
+                                                           copier: copier(directory), bonds: bonds)
       reconnect = BtPairPeer::Cells.reconnect(peers, name: RECONNECT, row: rows.first, bonds: bonds)
-      [*paired[0...-1], paired.last.merge(type: ProductionImage::Run::CTRL_G).freeze,
+      [*paired[0...-1], held, forgot.merge(type: ProductionImage::Run::CTRL_G).freeze,
        { name: 'menu', pattern: ProductionImage::Run::CTRL_G_MENU, seconds: 30, type: 's' }.freeze,
        { name: 'system-shell', pattern: ProductionImage::Run::MENU_LEFT, seconds: 30, type: ProductionImage::Run::ERL_LINE }.freeze,
        ProductionImage::Run::ERLANG_SHELL.merge(type: BtDomain.restart_line).freeze,

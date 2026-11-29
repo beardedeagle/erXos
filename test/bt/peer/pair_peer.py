@@ -9,6 +9,8 @@ second controller, standard input closed:
                --address-type random --keystore FILE [--subscribe] TRANSPORT
   pair_peer.py --reconnect --address ADDRESS --address-type random
                --keystore FILE [--subscribe] TRANSPORT
+  pair_peer.py --stranger|--copier --address ADDRESS --address-type random
+               --keystore FILE TRANSPORT
 
 TRANSPORT is tcp-client:127.0.0.1:PORT. ADDRESS is the peer's own static random
 address and FILE its Bumble key store (bumble/keys.py, JsonKeyStore), both explicit so
@@ -50,9 +52,18 @@ which must answer as the link's level allows (READABLE), and says `read LEVEL`.
 Reconnection (--reconnect): it says `ready`, waits for erXos's Security Request, and
 answers it by encrypting with the key its store kept, never by pairing: it refuses
 every pairing and fails if one starts. Once encrypted it says `encrypted LEVEL`, and at
-`read` reads the three as the kept key's level allows and says `read LEVEL`. With --subscribe it then subscribes to
+`read` reads the three as the kept key's level allows and Service Changed's configuration,
+which must read as the bond kept it, unconfigured, since no peer of the cell configures it
+but the copier, which is refused, and says `read LEVEL`. With --subscribe it then subscribes to
 nus tx's notifications and says `subscribed` once the subscription's Write Response
-has come. It holds the link until `end`, then disconnects, says `passed` and exits 0.
+has come. A stranger (--stranger) and a copier (--copier) never pair and never encrypt:
+the stranger, whose bond erXos has forgotten, says `ready` and at `read` reads the three,
+each answering Insufficient Authentication, not Insufficient Encryption, which shows its
+address no longer resolves to a bond (erx_gatt_gate:check/2), and says `read none`; the copier, a device
+with a bonded peer's address and an empty key store, says `ready` and at `read` writes
+Service Changed's configuration, which must be refused with Insufficient Encryption, and
+says `read none`. Every peer holds the link until `end`, then disconnects unless erXos
+ended the link first, says `passed` and exits 0.
 
 Any failure says `failed REASON` and exits 1; REASON names levels, counts and Bumble's
 error names, never the radio's bytes. A link that ends before `end` says
@@ -69,6 +80,8 @@ import sys
 
 from bumble.core import UUID, BaseBumbleError, ProtocolError
 from bumble.device import Device, Peer
+from bumble.gatt import (GATT_CLIENT_CHARACTERISTIC_CONFIGURATION_DESCRIPTOR, GATT_GENERIC_ATTRIBUTE_SERVICE,
+                         GATT_SERVICE_CHANGED_CHARACTERISTIC)
 from bumble.hci import Address, OwnAddressType
 from bumble.keys import JsonKeyStore
 from bumble.pairing import PairingConfig, PairingDelegate
@@ -91,8 +104,13 @@ READABLE = {
     'authenticated': frozenset({'encrypted', 'authenticated', 'bonded'}),
 }
 REFUSED = 'INSUFFICIENT_AUTHENTICATION'
-# A link erXos resolved to a bond whose key it does not hold (erx_gatt_gate:check/2).
+# A read on a link erXos resolved to a bond whose key it does not hold
+# (erx_gatt_gate:check/2), and a configuration write on a link whose key is not yet in use
+# (erx_gatt_server's write_level).
 UNENCRYPTED = 'INSUFFICIENT_ENCRYPTION'
+# Service Changed's configuration: indications (Part G, 3.3.3.3), and none.
+INDICATE = bytes([2, 0])
+UNCONFIGURED = bytes([0, 0])
 
 CONTROL_FD = 3
 EVENT_FD = 4
@@ -184,7 +202,8 @@ class Keyboard(PairingDelegate):
 
 
 class Refusing(PairingDelegate):
-    """A reconnection's delegate: it accepts no pairing and enters no number."""
+    """The delegate of a reconnection, a stranger and a copier: it accepts no pairing and
+    enters no number."""
 
     async def accept(self):
         return False
@@ -195,13 +214,14 @@ class Refusing(PairingDelegate):
 
 class Link:
     """What the connection reports: its end, said to the harness at once unless the peer
-    is ending it itself (ending), erXos's Security Request and any pairing that starts on
-    it."""
+    is ending it itself (ending), whether it has ended (down), erXos's Security Request and
+    any pairing that starts on it."""
 
     def __init__(self, connection, channel):
         self.security_request = asyncio.Event()
         self.pairing_started = False
         self.ending = False
+        self.down = False
         connection.on('disconnection', lambda reason: self.ended(channel, reason))
         connection.on('security_request', lambda _auth_req: self.security_request.set())
         connection.on('pairing_start', self.started)
@@ -210,6 +230,7 @@ class Link:
         self.pairing_started = True
 
     def ended(self, channel, reason):
+        self.down = True
         if not self.ending:
             channel.say(f'disconnected {int(reason)}')
 
@@ -335,6 +356,37 @@ async def reconnect(connection, link):
     return level
 
 
+async def service_changed(peer):
+    """Service Changed's configuration descriptor in erXos's GATT service."""
+    service = await one_service(peer, GATT_GENERIC_ATTRIBUTE_SERVICE, 'gatt')
+    characteristic = one_characteristic(service, GATT_SERVICE_CHANGED_CHARACTERISTIC, 'service changed')
+    await peer.discover_descriptors(characteristic)
+    descriptor = characteristic.get_descriptor(GATT_CLIENT_CHARACTERISTIC_CONFIGURATION_DESCRIPTOR)
+    if descriptor is None:
+        raise Failed('service changed has no configuration')
+    return descriptor
+
+
+async def configuration_kept(peer):
+    """Service Changed's configuration reads unconfigured, as the bond kept it."""
+    value = await asyncio.wait_for(peer.read_value(await service_changed(peer)), READ_SECONDS)
+    if bytes(value) != UNCONFIGURED:
+        raise Failed(f'service changed configuration read {len(value)} octets other than unconfigured')
+
+
+async def configuration_refused(peer):
+    """A write of Service Changed's configuration on a link with no key in use is
+    refused with Insufficient Encryption."""
+    descriptor = await service_changed(peer)
+    try:
+        await asyncio.wait_for(peer.write_value(descriptor, INDICATE, with_response=True), READ_SECONDS)
+    except ProtocolError as error:
+        if error.error_name != UNENCRYPTED:
+            raise Failed(f'service changed configuration answered {error.error_name}') from None
+        return
+    raise Failed('service changed configuration written on a link with no key in use')
+
+
 async def subscribe(peer):
     service = await one_service(peer, NUS, 'nus')
     # Bumble's subscribe returns once the configuration's Write Response has come.
@@ -345,7 +397,7 @@ async def run(args, channel):
     async with await open_transport(args.transport) as hci:
         device = Device.with_hci('pair-peer', Address(args.address, Address.RANDOM_DEVICE_ADDRESS), hci.source, hci.sink)
         device.keystore = JsonKeyStore(None, args.keystore)
-        if args.reconnect:
+        if args.reconnect or args.stranger or args.copier:
             delegate = Refusing()
         elif args.io == 'keyboard':
             delegate = Keyboard(channel)
@@ -368,6 +420,10 @@ async def run(args, channel):
             level = await reconnect(connection, link)
             channel.say(f'encrypted {level}')
             await channel.expect(b'read')
+        elif args.stranger or args.copier:
+            channel.say('ready')
+            level = 'none'
+            await channel.expect(b'read')
         else:
             await reads(peer, characteristics, 'none', UNENCRYPTED if args.copied else REFUSED)
             channel.say('ready')
@@ -375,16 +431,22 @@ async def run(args, channel):
                                    'authenticated' if args.io == 'keyboard' else 'unauthenticated')
         # A pairing run whose every pairing was refused ends at `end`, with nothing to read.
         if level is not None:
-            await reads(peer, characteristics, level)
+            if args.copier:
+                await configuration_refused(peer)
+            else:
+                await reads(peer, characteristics, level)
+            if args.reconnect:
+                await configuration_kept(peer)
             channel.say(f'read {level}')
             if args.subscribe:
                 await subscribe(peer)
                 channel.say('subscribed')
             await channel.expect(b'end')
-        if link.pairing_started and args.reconnect:
-            raise Failed('a pairing started on the reconnection')
-        link.ending = True
-        await asyncio.wait_for(connection.disconnect(), CONNECT_SECONDS)
+        if link.pairing_started and not args.io:
+            raise Failed('a pairing started on a link that must not pair')
+        if not link.down:
+            link.ending = True
+            await asyncio.wait_for(connection.disconnect(), CONNECT_SECONDS)
 
 
 async def session(args):
@@ -414,6 +476,8 @@ def arguments(argv):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--io', choices=('keyboard', 'none'))
     mode.add_argument('--reconnect', action='store_true')
+    mode.add_argument('--stranger', action='store_true')
+    mode.add_argument('--copier', action='store_true')
     parser.add_argument('--no-sc', action='store_true')
     parser.add_argument('--copied', action='store_true')
     parser.add_argument('--address', required=True)
@@ -425,8 +489,8 @@ def arguments(argv):
     parser.add_argument('--line-max', required=True, type=int, choices=range(32, 513), metavar='OCTETS')
     parser.add_argument('transport')
     args = parser.parse_args(argv[1:])
-    if args.reconnect and (args.no_sc or args.copied):
-        parser.error('--no-sc and --copied belong to a pairing, not to a reconnection')
+    if args.io is None and (args.no_sc or args.copied):
+        parser.error('--no-sc and --copied belong to a pairing (--io), not to a peer that does not pair')
     if not re.fullmatch(r'(?:[0-9A-F]{2}:){5}[0-9A-F]{2}', args.address) or int(args.address[:2], 16) & 0xC0 != 0xC0:
         parser.error('--address must be a static random address, AA:BB:CC:DD:EE:FF with its top two bits set')
     if not args.transport.startswith('tcp-client:127.0.0.1:'):

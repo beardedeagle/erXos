@@ -244,23 +244,26 @@ class BtDomainTest < Minitest::Test
     assert_equal %w[release-shell root_1-shell display-waiting display-passkey display-bonded nodisplay-waiting
                     nodisplay-bonded legacy-refused-waiting legacy-failed copied-refused-waiting copied-failed
                     repeat-refused-waiting repeat-refused-passkey repeat-failed repeat-wait repeat-waiting
-                    repeat-passkey repeat-bonded menu system-shell erlang-shell bt-restarted],
+                    repeat-passkey repeat-bonded forgot menu system-shell erlang-shell bt-restarted],
                  points.map { |point| point.fetch(:name) }
     assert_equal "btpair display\r", points[1].fetch(:type)
     assert_equal ["btpair nodisplay\r", "btpair nodisplay\r", "btpair display\r", "btpair display\r"],
                  points.values_at(6, 8, 10, 13).map { |point| point.fetch(:type) }
-    assert_equal Erx::ProductionImage::Run::CTRL_G, points[17].fetch(:type)
-    assert_equal Erx::BtDomain.restart_line, points[20].fetch(:type)
-    assert points.last.key?(:verify)
     rows = Erx::BtDomain.pair_rows('/cell')
+    assert_equal Erx::BtPairPeer::Cells.forget_line(rows.last), points[17].fetch(:type)
+    assert_equal Erx::ProductionImage::Run::CTRL_G, points[18].fetch(:type)
+    assert_equal Erx::BtDomain.restart_line, points[21].fetch(:type)
+    assert points.last.key?(:verify)
     assert_equal %w[authenticated unauthenticated], rows.map(&:level)
     refute_equal rows.first.identity.address, rows.last.identity.address
     refute_equal rows.first.identity.keystore, rows.last.identity.keystore
     assert(rows.all? { |row| row.identity.keystore.start_with?('/cell/') })
-    # The copied row's peer takes the display row's address with a key store of its own.
+    # The copied row's and the copier's peers take the display row's address, each with a
+    # key store of its own.
     refusals = Erx::BtDomain.refusal_rows('/cell')
-    assert_equal rows.first.identity.address, refusals.fetch(:copied).row.identity.address
-    keystores = [*rows, *refusals.values.map(&:row)].map { |row| row.identity.keystore }
+    copier = Erx::BtDomain.copier('/cell')
+    assert_equal [rows.first.identity.address] * 2, [refusals.fetch(:copied).row.identity.address, copier.address]
+    keystores = [*rows, *refusals.values.map(&:row)].map { |row| row.identity.keystore } << copier.keystore
     assert_equal keystores.uniq, keystores
   end
 

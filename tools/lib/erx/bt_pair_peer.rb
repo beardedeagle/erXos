@@ -9,7 +9,7 @@ require_relative 'process_group'
 module Erx
   # The harness's side of the pairing peer, test/bt/peer/pair_peer.py
   # (docs/design-bluetooth.md, "On QEMU against Bumble", stage 4), and the console steps
-  # of the stage's display, nodisplay and reconnection rows (Cells).
+  # of the stage's display, nodisplay, reconnection, forget and copier rows (Cells).
   #
   # The peer runs under the runner's deadline tool in a process group of its own, standard
   # input closed, standard output in STEM.out and standard error, where Bumble's warnings
@@ -31,11 +31,13 @@ module Erx
     KILL_AFTER_SECONDS = 10
     # How long the peer may take to exit once it said its last event.
     EXIT_SECONDS = 15
-    MODES = %i[keyboard none reconnect].freeze
+    MODES = %i[keyboard none reconnect stranger copier].freeze
     # A pairing peer's flags: a request without Secure Connections, and an address copied
     # from a bonded peer with an empty key store (pair_peer.py's docstring).
     FLAGS = { no_sc: '--no-sc', copied: '--copied' }.freeze
+    # A pairing's and an encryption's levels; a read's also `none`, a link with no key's.
     LEVELS = %w[authenticated unauthenticated].freeze
+    READ_LEVELS = [*LEVELS, 'none'].freeze
 
     # One peer's identity, reused whole by a reconnection: its static random address, the
     # address's type, stated rather than implied, and its own Bumble key store, an absolute
@@ -52,14 +54,15 @@ module Erx
     end
 
     # An event the peer said: kind, a Symbol, and its word: a level for paired, encrypted
-    # and read, an HCI reason for disconnected, Bumble's name of a Pairing Failed reason
-    # for refused, the reason for failed, nil for the rest.
+    # and read (READ_LEVELS), an HCI reason for disconnected, Bumble's name of a Pairing
+    # Failed reason for refused, the reason for failed, nil for the rest.
     Event = Data.define(:kind, :word)
 
     # The closed grammar of the peer's events and the harness's control lines.
     module Protocol
       PRINTABLE = /\A[ -~]*\n\z/n
       LEVEL = Regexp.union(LEVELS)
+      READ_LEVEL = Regexp.union(READ_LEVELS)
       CODE = /\A[0-9]{1,3}\z/n
       SMP_REASON = /\A[A-Z_]{1,48}\z/n
       REASON = /\A[ -~]{1,#{LINE_MAX - 'failed '.bytesize - 1}}\z/n
@@ -76,7 +79,8 @@ module Erx
 
         case bytes.chomp.split(/ /, 2)
         in ['ready' | 'subscribed' | 'passed' => kind] then Event.new(kind: kind.to_sym, word: nil)
-        in ['paired' | 'encrypted' | 'read' => kind, /\A#{LEVEL}\z/ => level] then Event.new(kind: kind.to_sym, word: level)
+        in ['paired' | 'encrypted' => kind, /\A#{LEVEL}\z/ => level] then Event.new(kind: kind.to_sym, word: level)
+        in ['read', /\A#{READ_LEVEL}\z/ => level] then Event.new(kind: :read, word: level)
         in ['disconnected', CODE => code] then Event.new(kind: :disconnected, word: code)
         in ['refused', SMP_REASON => reason] then Event.new(kind: :refused, word: reason)
         in ['failed', REASON => reason] then Event.new(kind: :failed, word: reason)
@@ -178,8 +182,9 @@ module Erx
         raise Error, "the peer #{@name} ended before it heard #{line.chomp.inspect}; see #{@files.fetch(:log)}"
       end
 
-      # The next event, which must be of kind; a `failed` event, the link's end, any other
-      # kind, the pipe's end or the deadline raises Error naming the peer's log.
+      # The next event, which must be of kind; a `failed` event, the link's end where kind
+      # is not :disconnected, any other kind, the pipe's end or the deadline raises Error
+      # naming the peer's log.
       def await(kind, seconds:)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
         line = @reader.line(deadline: deadline)
@@ -189,7 +194,7 @@ module Erx
         event = Protocol.parse(line)
         raise Error, "the peer #{@name} failed: #{event.word}; see #{@files.fetch(:log)}" if event.kind == :failed
         raise Error, "the peer #{@name}'s link ended, HCI reason #{event.word}, where #{kind} was due" if
-          event.kind == :disconnected
+          event.kind == :disconnected && kind != :disconnected
         raise Error, "the peer #{@name} said #{[event.kind, event.word].compact.join(' ')} where #{kind} was due" unless
           event.kind == kind
 
@@ -245,7 +250,7 @@ module Erx
         raise Error, "the peer #{name} already ran in this cell" if @sessions.key?(name)
         raise Error, "#{mode.inspect} is no peer mode" unless MODES.include?(mode)
         raise Error, "#{flags.inspect} are no pairing peer's flags" unless
-          flags.all? { |flag| FLAGS.key?(flag) } && (flags.empty? || mode != :reconnect)
+          flags.all? { |flag| FLAGS.key?(flag) } && (flags.empty? || %i[keyboard none].include?(mode))
 
         Thread.handle_interrupt(Object => :never) do
           @sessions[name] = @spawner.call(name, mode: mode, identity: identity, subscribe: subscribe, flags: flags)
@@ -260,9 +265,11 @@ module Erx
     module_function
 
     # The peer's command line: its mode, flags, identity and the controllers' peer port,
-    # under timeout_program with SECONDS and its kill's grace.
+    # under timeout_program with SECONDS and its kill's grace. Peers#start refuses a flag
+    # on a mode that does not pair.
     def argv(environment, root:, port:, mode:, identity:, subscribe:, timeout_program:, flags: [])
-      words = mode == :reconnect ? %w[--reconnect] : ['--io', mode.to_s, *flags.map { |flag| FLAGS.fetch(flag) }]
+      words = [*(%i[keyboard none].include?(mode) ? ['--io', mode.to_s] : ["--#{mode}"]),
+               *flags.map { |flag| FLAGS.fetch(flag) }]
       [timeout_program, '-k', KILL_AFTER_SECONDS.to_s, SECONDS.to_s,
        *environment.argv(File.join(root, SCRIPT), *words, '--address', identity.address,
                          '--address-type', identity.address_type, '--keystore', identity.keystore,
@@ -276,6 +283,9 @@ module Erx
     # go into the cell's Bonds, which a later step, the reconnection, reads as it runs.
     module Cells
       Bond = Data.define(:id, :address, :type, :level)
+      # The control tree's files (docs/design-bluetooth.md, "The control tree").
+      BONDS = '/svc/bluetooth/bonds'
+      CTL = '/svc/bluetooth/ctl'
       # One pairing row: the peer's name, mode and identity, the window's mode word and
       # the level its bond must have.
       Row = Data.define(:name, :mode, :identity, :window, :level)
@@ -307,6 +317,11 @@ module Erx
       WAITING_STEP = /\A(?:waiting\r*\n\z|#{ENDED})/n
       PASSKEY_STEP = /\A(?:passkey |#{ENDED})/n
       OUTCOME_STEP = /\A(?:bonded |#{ENDED})/n
+      # The forget line's answer: `forgot` and the bonds left, each a bonds record's four
+      # words (erx_bt_pair:format_bond/1), and nothing else.
+      RECORD = / [0-9a-f]{32} #{ADDRESS} (?:public|random) (?:#{Regexp.union(LEVELS)})/n
+      FORGOT_STEP = /\Aforgot(?:#{RECORD})*\r*\n\z/n
+      FORGOT = /\Aforgot((?:#{RECORD})*)\r*\n\z/n
       WAITING = /\Awaiting\r*\n\z/n
       PASSKEY = /\Apasskey ([0-9]{6}) (#{ADDRESS})\r*\n\z/n
       BONDED = /\Abonded ([0-9a-f]{32}) (#{ADDRESS}) (public|random) (#{Regexp.union(LEVELS)})\r*\n\z/n
@@ -330,6 +345,11 @@ module Erx
       # The reconnection's longest check: its connection, its encryption, its reads, its end
       # and exit.
       RECONNECT_SECONDS = (2 * STEP_SECONDS) + (2 * WINDOW_SECONDS) + EXIT_SECONDS
+      # The held reconnection before the forget: its connection, encryption and reads.
+      HOLD_SECONDS = (2 * STEP_SECONDS) + WINDOW_SECONDS
+      # The forget's check: the held link's end and its peer's, then the stranger's and the
+      # copier's runs, each a connection and its reads, end and exit; a window to spare.
+      FORGET_SECONDS = (3 * WINDOW_SECONDS) + EXIT_SECONDS + (2 * (STEP_SECONDS + (2 * WINDOW_SECONDS) + EXIT_SECONDS))
 
       module_function
 
@@ -465,6 +485,62 @@ module Erx
 
       # A passkey of six digits other than digits.
       def wrong(digits) = format('%06d', (digits.to_i + 1) % 1_000_000)
+
+      # The forget row and the copier row (docs/design-bluetooth.md, "On QEMU against
+      # Bumble"), after the cell's last window, whose outcome point is outcome: once its verify has
+      # run, row's peer reconnects as `forgotten` with its kept key and holds its link, and
+      # the point types forget_line. The answer, the bonds left, must list kept's bond and not
+      # row's; the held link must end, erXos having ended it; then a stranger with row's
+      # identity reads nothing, its key no longer erXos's, and the copier, kept's address with
+      # an empty key store, reads nothing either and is refused Service Changed's configuration
+      # (pair_peer.py). Answers the outcome point with the hold and the forget's point, which
+      # types nothing.
+      def forget(outcome, peers:, row:, kept:, copier:, bonds:)
+        held = -> { peers.fetch('forgotten') }
+        hold = lambda do |line|
+          outcome.fetch(:verify).call(line)
+          session = peers.start('forgotten', mode: :reconnect, identity: row.identity)
+          session.await(:ready, seconds: STEP_SECONDS)
+          at_level(session.await(:encrypted, seconds: STEP_SECONDS), row.level)
+          session.say(:read)
+          at_level(session.await(:read, seconds: WINDOW_SECONDS), row.level)
+        end
+        forgot = lambda do |line|
+          left(line, forgotten: bonds.fetch(row.name), kept: bonds.fetch(kept.name))
+          begin
+            held.call.await(:disconnected, seconds: WINDOW_SECONDS)
+          rescue Error => e
+            raise Error, "the held link did not end after the forget: #{e.message}"
+          end
+          held.call.finish(seconds: WINDOW_SECONDS)
+          { 'stranger' => [:stranger, row.identity], 'copier' => [:copier, copier] }.each do |name, (mode, identity)|
+            session = peers.start(name, mode: mode, identity: identity)
+            session.await(:ready, seconds: STEP_SECONDS)
+            read(session, 'none')
+          end
+        end
+        [outcome.merge(verify: hold, verify_seconds: outcome.fetch(:verify_seconds) + HOLD_SECONDS,
+                       type: forget_line(row)).freeze,
+         { name: 'forgot', pattern: FORGOT_STEP, seconds: WINDOW_SECONDS, verify_seconds: FORGET_SECONDS,
+           verify: forgot }.freeze]
+      end
+
+      # The line root's shell runs for the forget: the bond whose address is row's peer's,
+      # from the bonds file, forgotten through ctl, then `forgot` and the bonds left, as
+      # words on one line.
+      def forget_line(row)
+        "b=`{grep #{row.identity.address} #{BONDS}}; echo forget $b(1) > #{CTL}; echo forgot `{cat #{BONDS}}\r"
+      end
+
+      # The forget line's answer must list kept's bond and not forgotten's.
+      def left(line, forgotten:, kept:)
+        match = FORGOT.match(line.b)
+        raise Error, "the forget answered #{line.b.inspect}, not the bonds left" unless match
+
+        words = match[1].split
+        raise Error, "the bonds file still lists the forgotten bond #{forgotten.id}" if words.include?(forgotten.id)
+        raise Error, "the bonds file no longer lists the bond #{kept.id}, which nothing forgot" unless words.include?(kept.id)
+      end
 
       # The Bond a `bonded` line names, which must be row's peer's at row's level; Error with
       # the line escaped otherwise.
