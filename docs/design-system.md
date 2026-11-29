@@ -4512,9 +4512,17 @@ holder holds. Its requests are `{stop | start | restart, Unit}`, with
 through the holder's driver supervisor, which then leaves it stopped;
 `start` starts a stopped one; `restart` does both. The answer is `ok`,
 `{error, running}` for a start of a running driver, or `{error, failed}`
-when the driver did not start, which the driver's own log line explains;
-a unit the holder does not name, and a request of any other shape, is
-refused with `{error, badarg}`. The facet reaches only the driver
+when the driver did not start, which the driver's own log line explains.
+A unit the holder does not name, and a request of any other shape, is
+refused with `{error, badarg}`. A start that fails climbs to
+`domain_restart`: after its answer the facet ends its holder's top
+supervisor, and with it the domain, whose restart is the fresh try
+([design-recovery.md](design-recovery.md#restarts-are-paced)). So a
+driver's start asks nothing of a peer or of its device before it
+returns, and what it reaches afterwards fails as a fault of the running
+driver, paced by its hold
+([design-usb.md](design-usb.md#restarting-a-controller)); what still
+fails inside a start is a defect of the domain. The facet reaches only the driver
 processes of its holder's own units, through the supervisor that already
 restarts them after a crash, so it adds no authority over a device.
 Unlike a crash, a stop holds the driver down until a start: in between

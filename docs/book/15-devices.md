@@ -680,9 +680,13 @@ driver-control facet. What restarts is the controller's whole bus
 group: the controller process, the bus process and every function.
 The controller is reset and every port enumerated again, as after the
 controller's own failure. The input files and drive slots are kept
-apart from the group, so they stay: a held key reads as released, and
-a mounted stick ends as if it had been pulled out and mounts again under
-the same name. A reset comes at most once per controller hold, the
+apart from the group, so they stay: a held key reads as released, and a mounted stick ends as if it had been pulled out and mounts again,
+taking the lowest free drive as any stick does. The write answers once
+the new group has started; enumeration and mounts follow. A failure to
+reach the PCIe service or the controller while it starts is a fault of
+the running group, retried once per hold, so a reset never leaves USB
+down; `stop` stops only the driver and leaves the controller as it is
+until the next start resets it. A reset comes at most once per controller hold, the
 bound faults already meet. FreeBSD's `usbconfig reset` resets one
 device, not the controller, so the word stays the one `/dev` uses for
 every device

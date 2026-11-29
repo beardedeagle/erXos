@@ -1517,8 +1517,33 @@ So the three words act on the bus group through the supervisor that
 holds it: `stop` is `erx_usb`'s `terminate_child` of the group, `start`
 its `restart_child`, and `reset` both, which is the facet's `restart`.
 Neither counts toward `erx_usb`'s intensity of 0, which counts only
-restarts the supervisor makes after an end, so no word written to
-`ctl` ends the domain.
+restarts the supervisor makes after an end, so a word written to `ctl`
+ends the domain only through a start that fails, below.
+
+**A start does nothing that can fail.** The bus group starts the same
+way at boot, after a crash and after a word: its three processes
+start, and the controller's start returns before it asks anything of a
+peer or of the device. Opening its place with the device service's
+`pci` facet, opening its device record, attaching its interrupt line
+and `negotiate/2` all follow, in the controller's own loop
+([The controller process](#the-controller-process)). A failure of any
+of them is then a fault of a running group, as a host controller error
+is: the controller process ends, waits out its hold, and the group
+restarts, at most once per hold, until the step succeeds
+([Failure handling](#failure-handling)). The `pci` facet answers
+`{error, unavailable}` while the device service's PCIe side is down
+(`erx_domain/src/erx_devices_pci_core.erl:253-256`), so a `reset`
+written while the PCIe domain recovers answers `ok`, the controller
+asks again once per hold, and the controller is served again once the
+PCIe service answers; no failure of a peer or of the device leaves the
+group down. What can still fail inside the start is a process that
+cannot be started at all, a defect of the domain. The facet then
+answers `{error, failed}`, which the write shows as `eio`, and ends
+the domain after its answer, as every holder's facet does
+([design-system.md](design-system.md#the-holders-driver-control-facet)):
+a start that fails climbs to `domain_restart`, whose fresh try the
+domain service paces
+([design-recovery.md](design-recovery.md#restarts-are-paced)).
 
 **What a reset ends.** The bus group: the controller process, the bus
 process, the function supervisor and every function, the hubs' among
@@ -1529,10 +1554,15 @@ controller starts as at boot: it sends `open` for its place again, and
 its `negotiate/2` resets the controller and installs it again
 ([The controller process](#the-controller-process)), and the new bus
 process powers and enumerates every root port, every device under a
-fresh reference. A reset is therefore the same event as the
-controller's own failure ([Failure handling](#failure-handling), the
-row of a command not answered in 5 s), started by a write instead of a
-deadline.
+fresh reference.
+
+**What `ok` says.** A `reset` or `start` answers `ok` once the new
+group's processes have started: it acknowledges the driver's restart
+and nothing after it. The controller's install, each port's
+enumeration and each stick's mount follow in the new group's own
+loops, and nothing written to a mounted stick is flushed before the
+group ends; readers see each device arrive as at any attach, and the
+USB domain's port and device inspection records show how far it got.
 
 **What readers see.** Every reader sees a reset as every device on the
 controller unplugged and plugged in again:
@@ -1550,16 +1580,22 @@ controller unplugged and plugged in again:
   `eio` and `/media/diskN` holds only `status` and `ctl`; writes the
   medium had answered but not flushed may be gone, as at a removal
   ([design-drives.md](design-drives.md#failure-handling)). The drive's
-  grant is a place and stays, so when the stick enumerates again the
-  next walk mounts it afresh, from a fresh window, at the same `diskN`.
+  grant is a place and stays, so when the stick enumerates again its
+  medium, once ready, takes the lowest free drive, as at any attach
+  ([Media and drives](#media-and-drives)), and the next walk mounts it
+  afresh from a fresh window. The places keep the drives, not their
+  occupants: two sticks that come back in the other order swap names, so
+  a reader finds a returning stick by its identity, as after an unplug.
 
-**The ladder.** A reset is `driver_restart` taken by an operator
+**The ladder.** A reset is an explicit `driver_restart`, the top
+in-domain rung taken by an operator rather than climbed to
 ([design-recovery.md](design-recovery.md#the-ladder)). It skips the
 in-process rungs below it, and it ends every ladder of the group, the
 controller's, each port's and each medium's, since each is a value of
 a process it ends; the new group's ladders and restart histories start
-at the bottom, as after an operator's stop and start. It never climbs to
-`domain_restart`. Its pace is the controller's hold, which bounds every
+at the bottom, as after an operator's stop and start. It climbs to
+`domain_restart` only through a start that fails, above. Its pace is
+the controller's hold, which bounds every
 end of the controller process, whatever causes it
 ([The process tree](#the-process-tree)): a reset sooner than
 `usb_controller_hold_ms` after the controller's start returned waits
@@ -1570,15 +1606,23 @@ controller must let that wait finish, so the controller's `shutdown` in
 the bus group's child specification is derived from the hold, longer
 than it, never `brutal_kill`.
 
-**A stop.** `stop` holds the bus group down until a `start`, a `reset`
-or the domain's restart; in between every device on the controller is
-gone to its readers, as above, the drive shows `medium none`, and the
-controller is not served. Nothing more is done to it: the next start's
-reset makes whatever it did meanwhile matter to no one, as for every
-device ([design-system.md](design-system.md#drivers), "Resets"). An
+**A stop.** `stop` stops the driver and nothing else. It holds the bus
+group down until a `start`, a `reset` or the domain's restart, whose
+new incarnation starts every unit's driver; in between every device on
+the controller is gone to its readers, as above, the drive shows
+`medium none`, and the controller is not served. It promises no
+electrical quiescence: nothing is written to the controller, which may
+go on running, and writing the memory it was given, until the next
+start resets it, as for every device
+([design-system.md](design-system.md#drivers), "Resets"). That memory
+is the domain's, or, for a controller no IOMMU confines, the device's
+own for the boot and never reused ([Install](#install)), so nothing
+outside the domain sees the difference, and a stop, like every
+driver's end, touches no device. Within the domain's incarnation an
 operator's stop is final in the sense of
-[design-recovery.md](design-recovery.md#the-ladder): no rung or restart
-undoes it.
+[design-recovery.md](design-recovery.md#the-ladder): no rung and no
+automatic restart undoes it; only the domain's restart, which starts
+the domain afresh, does.
 
 **Status.** The directory's `status` is the device service's record of
 the controller, as for every device: its path, registers, interrupt
@@ -1696,9 +1740,9 @@ port path takes part in giving back the command's: a detach after the
 command is sent applies at once, invalidating the device's reference,
 functions and places, and leaves the turn with the command. The
 controller answers every Address Device ([The controller
-process](#the-controller-process), "A failed address"), and a command
-past its 5 s deadline fails the controller, whose restart restarts the
-bus, so the turn cannot hang. The answer is matched against the record
+process](#the-controller-process), "A failed address"), and a command past its 5 s deadline is aborted and answered, and one the
+controller cannot stop fails it ([The controller process](#the-controller-process),
+"Commands"), so the turn cannot hang. The answer is matched against the record
 before the device's reference is looked up, so it is never dropped as
 stale: for a detached device it gives back the turn and does nothing
 more, except that `{error, {tt_clear, _}}` still detaches the
@@ -2135,14 +2179,19 @@ process performs.
 
 **Start**, in the order of FreeBSD's `xhci_start_controller`
 (`xhci.c:304-454`), every wait a deadline of the core and every NIF call
-nonblocking:
+nonblocking. The process's start returns before the first step, and
+every step runs in its loop, so a refusal or failure of any step is a
+fault of the running process, which ends through its hold
+([Restarting a controller](#restarting-a-controller), "A start does
+nothing that can fail"):
 
 1. for a controller that is a PCIe function, whose device record names
    its place, send `open` for that place through the domain's `pci`
    facet before the device is opened, so its window decodes and the
    function masters nothing while the driver resets it
    ([design-pcie.md](design-pcie.md#who-programs-what-and-when)); a
-   refusal ends the start; a restarted controller sends it again;
+   refusal, `unavailable` while the PCIe service recovers among them,
+   ends the process; its restart sends it again;
 2. read the capability registers: the slot, interrupter and port counts,
    the scratchpad count, the page size, `AC64`, the context size;
 3. in the USB legacy support capability, set the OS-owned semaphore and
@@ -2196,8 +2245,20 @@ behind the reset change, both the end of a reset
 SuperSpeed link that failed to come up, behind the enable change.
 
 **Commands** run one at a time, each a post on the command queue whose
-completion is the next command's start. A command not answered in 5 s
-fails the controller: the process ends, and its restart resets it.
+completion is the next command's start. A command not answered in 5 s is aborted (xHCI 4.6.1.2, pp. 105-106): the
+process writes `CA` to `CRCR`, and the controller completes the command
+`Command Aborted`, or with its own completion if it finished meanwhile,
+and then reports `Command Ring Stopped`; the next command's doorbell
+restarts the ring at the TRB after it (4.6.1.1, p. 105). The command is
+answered `{error, timeout}`, and one that names a slot costs only that
+slot: the core tears the slot down and the bus core detaches its device,
+which its port enumerates again at its paced attempts, while every other
+device on the controller carries on
+([design-recovery.md](design-recovery.md#usb)). An aborted Enable Slot
+allocated no slot (4.6.3), so it fails only its enumeration. A ring that
+does not report `Command Ring Stopped` within 5 s of the abort fails the
+controller, as xHCI advises (p. 106): the process ends, and its restart
+resets it.
 
 **Events.** An interrupt is a hint: the process clears `USBSTS`'s event
 interrupt and `IMAN`'s interrupt pending, both write-one-to-clear, then
@@ -2280,7 +2341,8 @@ enqueue position lies past the whole aborted request, its setup, data
 and status stages alike, and the controller never resumes any part of
 it. At the last step's success the aborted request is answered
 `{error, timeout}` and EP0 is `open` again; a step that fails or passes
-its own 5 s fails the controller, as a command does.
+its own 5 s is aborted and costs only its slot, as any command naming a
+slot does ("Commands", above).
 
 **A failed address.** An Address Device that fails is cleaned up by the
 controller core before the bus core hears of it. The core first
@@ -2316,9 +2378,9 @@ core](#ports-hubs-and-devices-the-bus-core)). One still unposted when
 the bus core detaches its device is answered `{error, gone}` and never
 posted. One already posted is answered once it completes: with the
 address on success, the teardown of the detached device's slot
-following; after the cleanup above on failure. Its 5 s deadline holds
-either way, so a command the controller never completes fails the
-controller as any command does.
+following; after the cleanup above on failure. Its 5 s deadline holds either way, so a command the controller never
+completes is aborted and costs only its slot, as any command naming a
+slot does.
 
 **Teardown** of a detached device's slot is the core's alone, as is the
 reset of a pipe whose function ended: for each
@@ -2330,7 +2392,9 @@ buffers and blocks and clears its DCBAA entry. A stop that fails with a
 context state error, because the endpoint halted meanwhile (xHCI 4.6.9,
 p. 137), leaves the queue halted, which Disable Slot accepts as well. A
 teardown is at most 8 stops and one disable, each bounded by the
-command's 5 s; any other failure of either fails the controller. Since
+command's 5 s; any other failure of either, and a step that passes its
+5 s, fails the controller, since the teardown is already the slot's
+last rung. Since
 commands run one at a time, a teardown's step is posted only when no
 other command is in flight, and a command still waiting for the slot is
 either a step of a reset of one of its pipes, which are `draining`, or a
@@ -3939,7 +4003,8 @@ mounts, the same as if the medium had gone after the request.
 | a medium removed or changed | TEST UNIT READY, UNIT ATTENTION, the detach | the medium; its window ends | the media domain ends the medium's volumes; the next medium mounts at the next walk ([design-drives.md](design-drives.md#failure-handling)) |
 | a medium that cannot flush | the readiness SYNCHRONIZE CACHE | nothing: its flushes answer `no_flush` | none; the media domain mounts its volumes read-only, with `the medium cannot flush` on its `sN_ro_reason` |
 | a control transfer not answered in 5 s | the controller process's deadline | the transfer, answered `timeout` after Stop Endpoint and Set TR Dequeue Pointer past it | the caller's; EP0 is open again |
-| a command not answered in 5 s, an event that fails the form's checks, the controller's host system error, host controller error or halt while it runs, read from `USBSTS` on an interrupt or once a second, an all-ones read from a function that left the bus among them, a wait of the install past its deadline | the controller process | the controller process | the bus group restarts; `negotiate/2` resets the controller and returns every buffer; every device is enumerated again; places survive, so each input number carries `release` and each medium's windows end; the controller process lives at least its hold, `usb_controller_hold_ms`, so a controller that fails at every reset restarts at most once per hold, the places still served ([The process tree](#the-process-tree)) |
+| a command naming a slot not answered in 5 s | the controller process's deadline | the command, aborted and answered `timeout`; the slot's device | the core tears the slot down and the bus core detaches the device, which its port enumerates again at its paced attempts; every other device on the controller carries on ([design-recovery.md](design-recovery.md#usb)) |
+| a command ring that does not stop within 5 s of an abort, a teardown's step that fails or passes its 5 s, an event that fails the form's checks, the controller's host system error, host controller error or halt while it runs, read from `USBSTS` on an interrupt or once a second, an all-ones read from a function that left the bus among them, a wait of the install past its deadline | the controller process | the controller process | the bus group restarts; `negotiate/2` resets the controller and returns every buffer; every device is enumerated again; places survive, so each input number carries `release` and each medium's windows end; the controller process lives at least its hold, `usb_controller_hold_ms`, so a controller that fails at every reset restarts at most once per hold, the places still served ([The process tree](#the-process-tree)) |
 | a stream, the input tree's mint or the places end | `erx_usb_places_sup`, then `erx_usb`'s top supervisor, each of intensity 0 | the places, the top supervisor, the permanent application and the domain | the domain service restarts the domain, which holds its units again and runs every controller afresh. The domain ends rather than restart its places within itself because the places serve its input files, whose grants the domain service mints only for a new incarnation of the domain ([design-system.md](design-system.md#facets-a-configured-domain-serves)): places made again in the same incarnation would serve no reader |
 | a `reset` or `stop` written to the controller's `ctl` under `/dev` | the device service, through `usb_ctl` | the bus group: the controller, the bus, every function and every medium on the controller, never the places or the domain | for `reset` the group starts again at once, as after the controller's own failure, at most once per hold; for `stop` it stays down until a `start`, a `reset` or the domain's restart; a group whose start fails stays down, the write answered `eio` ([Restarting a controller](#restarting-a-controller)) |
 | a register access that aborts (the controller fell off its bus) | the kernel, on erXos's kernel; on Fiasco an SError ends the task of the next thread to enter user mode on its CPU, which need not be the USB domain's, and the controller's next deadline fails it | the USB domain, by the fault, on erXos's kernel; the controller process on Fiasco | the domain service restarts the domain, which gets its unit again; the display's readers see their files end and start again when the tree is granted again, and each drive's facet is minted again for the media domain, as for a block drive's domain |
@@ -4035,6 +4100,8 @@ targeted traces carry the longer sequences.
 | the HID function, `erx_usb_hid` with `erx_hid_core`'s plan, from a model device behind a stand-in of `erx_usb_pipe` through the places to the records a reader of the input tree decodes: a keyboard's attach and its requests, typing, removal with a key held, a stop mid-typing and the next instance, a refused descriptor on a boot keyboard, a report storm with no reader, and no free number | a transfer not posted again; one posted again before the stream took its records; SET_IDLE(0) not sent; a failed transfer posted again instead of ending; a refused descriptor kept in the report protocol |
 | the places, a property test over attach, detach, crash, a halted interrupt pipe and restart sequences | `release` skipped on a crash; the window process kept across media |
 | `usb_ctl` over `erx_usb` with stand-in controllers (`start_controllers/1`): `restart xhci` replaces the controller, the bus and every function, keeps the places' and the streams' pids, and leaves `release` in every occupied number; `stop` then `start` does the same with nothing running between; `start` of a running group answers `{error, running}`, unit `usb` `{error, badarg}` | the bus group's child id under `erx_usb` kept apart from its unit's name, `{controller, 0}`, which must make every request answer `{error, failed}` and fail it |
+| a `restart xhci` while the stand-in `pci` facet answers `{error, unavailable}`, as the device service does while the PCIe domain recovers, then `ok` from its fourth request on: the write answers `ok` at once, the controller asks once per `usb_controller_hold_ms`, the bus group restarts each time without exhausting `erx_usb_bus_sup`'s intensity, and the controller installs and its keyboard is enumerated once the facet answers | `open` moved back before the controller's start returns, which must make the write answer `{error, failed}` and leave the group down, and fail it |
+| a command naming a slot that the fake controller never completes, beside a second device whose transfers run: the core writes `CA`, answers the command `timeout` at `Command Ring Stopped`, tears down only that slot and restarts the ring with the next command, and the second device's transfers carry on; a ring that never reports `Command Ring Stopped` fails the controller 5 s after the abort | the timeout failing the controller at once, which must end the second device and fail it |
 | the hold across an operator's reset: a `restart xhci` sent at once after the controller's start returned answers no sooner than `usb_controller_hold_ms` after that start | the controller's `shutdown` set to `brutal_kill`, which must make the answer come sooner and fail it |
 | the BCM2711 bridge driver, against a model of its registers whose link can fall at any step and whose VL805 loses its firmware at every PERST# | the bus-0 rule removed; the link read after the access removed, so a value read across a fall is reported; the reset run on a link up with firmware present; the notification skipped after a reset; the 100 ms wait dropped; a bridge in reset taken as out of it, and a SerDes powered down taken as powered, so the model, which hangs on any other register of a bridge in those states, hangs |
 | the stack's own bounds, on the host, and in the QEMU suite on both phases for the cases QEMU can drive | the enumeration throttle removed, so the storm's attempts exceed 3 in 60 s |
@@ -4086,9 +4153,9 @@ Erlang ones run on the host's stock OTP, as the FAT decoders do:
   controller's `ctl` under `/dev` mid-typing, with a key held and a
   file open on a mounted stick
   ([Restarting a controller](#restarting-a-controller)): the held key
-  reads `release`, the open file answers `eio`, and afterwards keys
-  still arrive and the stick mounts again at the same `diskN` and reads
-  back the harness's hashes, which shows the interrupt delivered after
+  reads `release`, the open file answers `eio`, and afterwards keys still
+arrive and the stick mounts again, found by its identity rather than its drive's
+name, and reads back the harness's hashes, which shows the interrupt delivered after
   the install that follows a reset as well as after the first. Seeded:
   SET_CONFIGURATION skipped, which must fail the typing case; the
   install's `INTE` write dropped, which must fail it from the first key;
@@ -4292,26 +4359,6 @@ then settles three rules this design records:
   QEMU's tablet and every absolute pointer would be lost.
 * **UAS**: FreeBSD has no UAS driver at the pin to translate, and the
   specification is T10's, not obtained.
-
-## Open decisions
-
-* **A failed start after an operator's word.** When the bus group's
-  start fails after a `reset` or `start`, `restart_child` leaves the group
-  down and the write answers `eio`, so the controller stays unserved
-  until another word or the domain's restart; the group's own paced
-  restarts never see it. The alternative hands such a failure to the
-  domain's restart. Recommendation: keep it as designed. The
-  controller's start returns once it holds its device and interrupt,
-  and every step that touches the controller runs after, in its own
-  loop, where a failure is a fault of the running group and is paced as
-  any; what can fail before is local to the domain and a defect.
-* **A stopped controller left running.** A `stop` does nothing to the
-  controller, which may go on writing its own DMA memory unserved until
-  the next start resets it. The alternative clears its run bit in the
-  controller's `terminate/2`. Recommendation: keep it as designed: the
-  memory is the domain's, or for an unconfined controller the device's
-  for the boot and never reused, so nothing outside the domain sees the
-  difference, and no other driver's end touches its device.
 
 ## References
 

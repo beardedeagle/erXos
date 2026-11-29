@@ -517,10 +517,14 @@ what a reset may have cost.
 
 After a detach (a re-enumeration, a driver incarnation that finds a
 different medium, a domain restart) a returning device is a new device.
-Its name follows its place: a USB drive keeps its slot, an input device
-its number, as the USB design's places already outlive a bus restart.
-Because nothing is replayed, matching a returning device to its
-predecessor decides only names; no write waits on it. The survey's rule
+Its name is what its place gives any newcomer: a USB medium takes the
+lowest free drive, an input device the lowest free number
+([design-usb.md](design-usb.md#media-and-drives)). The places outlive
+a bus restart, so the names stay served, but no name is kept for the
+device that had it: two sticks that return in the other order swap
+drives, and a reader or a test finds a returning device by its identity.
+Because nothing is replayed, nothing matches a returning device to its
+predecessor and no write waits on one. The survey's rule
 (serial, else the same port within ten seconds, then a UUID check before
 replay) is not needed.
 
@@ -536,8 +540,8 @@ says which is right.
 | Part | In-process rungs | Above them | What clients keep |
 | --- | --- | --- | --- |
 | a control, interrupt or bulk transfer | `cancel` (stop the endpoint), `protocol_reset` (reset the endpoint) | the device's rungs | the device and its function |
-| a device | `device_reset`: port reset, re-addressing in the same slot, identity read back | detach and enumerate again, the port's attempts paced by the window rule and never disabled except by a final verdict | its place, its number or drive slot |
-| a command naming one slot (stop or reset endpoint, address or reset device) that times out | the slot's rungs: xHCI's command abort, then disabling the slot and enumerating its device again (the abort's behaviour is from memory, unverified against the xHCI specification) | `controller_reset` only when the command ring itself does not stop | every other device on the controller |
+| a device | `device_reset`: port reset, re-addressing in the same slot, identity read back | detach and enumerate again, the port's attempts paced by the window rule and never disabled except by a final verdict | its number or drive across `device_reset`; after a detach, the lowest free again, as at any attach |
+| a command naming one slot (stop or reset endpoint, address or reset device) that times out | the slot's rungs: xHCI's command abort, then disabling the slot and enumerating its device again (xHCI 4.6.1.2, pp. 105-106; [design-usb.md](design-usb.md#the-controller-process), "Commands") | `controller_reset` only when the command ring itself does not stop | every other device on the controller |
 | the controller | `controller_reset`: the controller's reset, then the PCIe function-level reset through the PCIe domain | `driver_restart`, held | every place |
 | a hub's port where the hub switches power | a power cycle of the port before detaching (which Pi 4 ports allow it is unverified) | as a device | as a device |
 | a Bulk-Only medium | the BOT engine's own steps, [design-usb.md](design-usb.md)'s: the stuck transfer cancelled, then the Bulk-Only reset recovery, each a `limit` deadline; the command sent again under a fresh tag within its attempt limit and its answer bound | the function's end, asking the bus for its port's reset | its mounts across a cancel, and across a reset recovery that finds its window clean; never across a port reset or any medium-ending event of [Identity](#identity) |

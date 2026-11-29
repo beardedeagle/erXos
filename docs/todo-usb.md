@@ -230,6 +230,31 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Planned features
 
+* [Medium] USB, restarting a controller through its `/dev` `ctl`
+  ([design-usb.md](design-usb.md#restarting-a-controller)), the implementation package; each change below is one the
+  design rests on and the code does not yet make:
+  * the bus groups `permanent` under `erx_usb`, not `transient` (`erx_usb/src/erx_usb.erl:82`), each with its
+    unit's name, `xhci`, as its child id, so the `usb_ctl` units map `#{xhci => {erx_usb, xhci}}` names it;
+  * the controller process traps exits, so the supervisor's shutdown runs its `terminate/2` and the hold's wait;
+    its `shutdown` derived from `usb_controller_hold_ms`, longer than it, never `brutal_kill`; and
+    `erx_usb_bus_sup`'s intensity derived from the hold over `usb_bus_restart_window_ms`
+    (`erx_usb/src/erx_usb_bus_sup.erl:49-50`);
+  * `erx_xhci:init/1` returns before anything fallible: the `pci` facet's `open`, `erx_device:open/1` and
+    `erx_irq_line:attach/2` (`erx_usb/src/erx_xhci.erl:64-70`) move into the controller's loop, where a failure
+    ends the process through its hold;
+  * the command abort: a command past its 5 s deadline writes `CA` and costs only its slot, and only a ring that
+    does not stop fails the controller, in place of ending the controller on every timed-out command
+    (`erx_usb/src/erx_xhci_core.erl:535-536`);
+  * `erx_driver_ctl`: after a `{error, failed}` answer the facet ends its holder's top supervisor, for every
+    holder ([design-system.md](design-system.md#the-holders-driver-control-facet));
+  * the `usb_ctl` mint, `erx_driver_ctl:start_mint/2`, a permanent child of `erx_usb` started before init's ready
+    report, and the `service usb_ctl` and `facet usb_ctl` rows in both board parts of the development manifest;
+  * `erx_devfs_core:shown/1` (`erx_domain/src/erx_devfs_core.erl:45-46`) shows every catalogued device, not only
+    `block` ones, so the controller has its `/dev` directory and `ctl`;
+  * the tests the design names: `usb_ctl` over stand-in controllers, the hold across a reset, a reset while the
+    `pci` facet answers `unavailable` and then returns, the command abort beside a running device, and the QEMU
+    suite's `reset` mid-typing.
+
 * [Low] USB mass storage, quirks the table cannot hold ([design-usb.md](design-usb.md#device-quirks)): the
   SCSI-layer quirk tables of FreeBSD (`scsi_da.c`), NetBSD and OpenBSD (`scsiconf.c`, OpenBSD's under a
   four-clause license) name devices by INQUIRY strings, and among them are devices that stall on SYNCHRONIZE
