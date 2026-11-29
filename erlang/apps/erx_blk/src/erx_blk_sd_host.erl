@@ -80,6 +80,10 @@ longer ends within blk_answer_ms of its acceptance, never issued, or
                      count := pos_integer(), capacity := pos_integer(),
                      accepted := integer()}
                  | #{op := flush, accepted := integer()}.
+%% What a request's worst case depends on: its op and, for a read or a write, its
+%% count. Every request() is one, and so is the bare op and count max_sectors/0 weighs.
+-type cost() :: #{op := read | write, count := pos_integer(), term() => term()}
+              | #{op := flush, term() => term()}.
 -type action() :: {issue, transfer | status} | read_block
                 | {write_block, non_neg_integer()} | {answer, ok}
                 | {answer, {error, {device, deadline}}} | {fail, term()}.
@@ -400,7 +404,7 @@ its answer, in milliseconds: a write of n blocks n x 500 ms of busy, a read of n
 blocks n x 100 ms, each with the host's 1 s, and a flush the host's 1 s alone
 (docs/design-storage.md, "Data model").
 """.
--spec worst_case_ms(request()) -> pos_integer().
+-spec worst_case_ms(cost()) -> pos_integer().
 worst_case_ms(#{op := write, count := Count}) -> Count * ?WRITE_BLOCK_MS + ?HOST_MS;
 worst_case_ms(#{op := read, count := Count}) -> Count * ?READ_BLOCK_MS + ?HOST_MS;
 worst_case_ms(#{op := flush}) -> ?HOST_MS.

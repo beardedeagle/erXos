@@ -87,9 +87,10 @@ Why a plan is refused: the layout's own refusal, or the readers' verdict on it
                  | {unmountable, iodata()}.
 
 %% What the command line asks for: the format's options but its time, the
-%% operand, -N, -C's size in bytes (0 when not given, as in FreeBSD) and -T.
+%% operand (undefined until the options are folded and the operands read), -N,
+%% -C's size in bytes (0 when not given, as in FreeBSD) and -T.
 -record(command, {options = #{} :: map(),
-                  file :: binary(),
+                  file :: binary() | undefined,
                   no_create = false :: boolean(),
                   create = 0 :: non_neg_integer(),
                   timestamp = none :: binary() | none}).
