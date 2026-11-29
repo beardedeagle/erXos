@@ -432,6 +432,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `erx_fs`. Run Dialyzer over the modules that take a handle, or have `erx_fs` own every reading of one,
   as `erx_fs:handle_tree/1` does, with a build check that no other module destructures it, as the
   `erx_ident` item of [todo-domains.md](todo-domains.md) has for identifiers.
+* [Low] files, a held alias reused (`erlang/apps/erx/src/erx_fs_waits.erl` `hold/2`): a second wait with an alias
+  already held replaces the first, so a keeper's refusal of the second answers and forgets the first. Fix: drop a
+  wait whose alias is held.
 * [Medium] storage and images, the development boot image is 68 MB (`kernel8.img` on the Pi 4 boot
   partition, 68,202,496 bytes) and stays in RAM for the whole boot; it also weighs on the Pi 4 secure-boot
   check item below. Three shrinks are open: 12.2 MB are byte-identical OTP files in both `system/lib` and

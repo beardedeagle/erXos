@@ -1996,9 +1996,11 @@ RAM less the reserve, the archive, the pool's pages and the root's image. Each t
 for the development manifest's 1.25 MiB of devices' memory, and each booted a kernel without the trace
 rings' array, for which `bootstrap` held 520 KiB, and 100 KiB for `sigma0`, so each kept 1,589,248 bytes
 besides the index, the contiguous pool and those extents; `test/host/manifest_check_test.rb` pins those
-boots. Boots of the production image at 704 and 768 MiB (the same host, HVF, 1 guest CPU, QEMU 11.1.3, the
-development kernel with the trace rings' 2 MiB array, for which `bootstrap` held 2.5 MiB) each took a 16 MiB
-contiguous pool and kept 1,425,408 bytes besides the index, the pool and the extents. QEMU `virt`'s
+boots. A boot of the production image at 704 MiB (the same host, HVF, 1 guest CPU, QEMU 11.1.3, the
+development kernel with the trace rings' 2 MiB array, for which `bootstrap` held 2.5 MiB) took a 16 MiB
+contiguous pool and kept 1,425,408 bytes besides the index, the pool and the extents. At 768 MiB that
+figure is derived, not measured: a boot there kept 4,149,248 bytes besides the index and its 16 MiB pool,
+less the 704 MiB boot's extents, 2.5 MiB for `bootstrap` and 100 KiB for `sigma0`. QEMU `virt`'s
 `root_withheld`, 1.875 MiB, errs high by 368 KiB over the development boots and by 528 KiB over the
 production boots, so the packer refuses an archive that would boot with less than that to spare, and never
 passes one that fails while the boot keeps no more than measured and `fiasco_reserve` is at least the

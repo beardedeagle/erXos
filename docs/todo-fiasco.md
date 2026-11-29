@@ -504,6 +504,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the root startup rule in [The Phase 1 manifest check](design-fiasco.md#the-phase-1-manifest-check)): the record's 1.5 MiB comes from a
   boot on QEMU's `raspi4b` alone. Measure what a production boot on the board keeps besides the index,
   the contiguous pool and the kernel's and `sigma0`'s extents, and set the record from it.
+* [Low] The archive rule on QEMU `virt`, `config/platforms/qemu-virt.json` (`root_withheld`, the root startup
+  rule in [The Phase 1 manifest check](design-fiasco.md#the-phase-1-manifest-check)): the record's 1.875 MiB
+  rests on 1-CPU HVF boots alone, and what it counts grows with the manifest. Measure it on the production
+  image suite's 4-CPU and narrow cells, and split it into a fixed part plus the terms the packer derives
+  from the manifest.
 * [Low] Fiasco kernel trace rings, `native_trace` ([The kernel's trace rings](design-fiasco.md#the-kernels-trace-rings)):
   the production image pins no thread, so its threads share CPU 0, the idle CPUs write no `switch`
   records, and the suite checks only the one ring that records. A check that every booted CPU's ring

@@ -46,9 +46,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   QEMU runs, then failed as expected when rerun alone, so the case depends on timing.
   The step that depends on timing has not been found; fix it so the seed fails on any host.
 
-* [Low] files, a held alias reused (`erlang/apps/erx/src/erx_fs_waits.erl` `hold/2`): a second wait with an alias
-  already held replaces the first, so a keeper's refusal of the second answers and forgets the first. Fix: drop a
-  wait whose alias is held.
 * [Low] bluetooth, one line keeper by construction (`erlang/apps/erx_uart/src/erx_uart_sup.erl` `members/0`):
   `erx_facet:serve/2` replaces an earlier name, so two line keepers would silently leave `line` to the last started. `members/0`
   refuses two line records of one peripheral but takes a pl011 and a virtio_mmio line record together; only `check_line_grants`'
