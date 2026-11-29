@@ -37,6 +37,7 @@ class ErxFatLoadTest < Minitest::Test
   ALLOC = 'erlang/apps/erx_fat/src/erx_fat_alloc.erl'
   PLAN = 'erlang/apps/erx_fat/src/erx_fat_plan.erl'
   MEDIUM = 'erlang/apps/erx_media/src/erx_media_medium.erl'
+  VOLUME = 'erlang/apps/erx_media/src/erx_media_volume.erl'
   # The volume's memory bound as erx_media_medium:spawn_options/0 sets it; a run at
   # MARGIN percent of it scales this passage alone, so the volume's own budgets, all
   # fractions of media_volume_bytes, must fit a quarter below the bound that kills it.
@@ -62,8 +63,11 @@ class ErxFatLoadTest < Minitest::Test
 
   # Each fault replaces one passage; the short run must fail in the named job, or, for
   # IMAGE, pass the driver and leave an image that fails fsimg's verify, fsck_msdos or
-  # the extract.
+  # the extract. A seeded run's volume commits only when a change meets its room, a
+  # sync or the finish, never on its 5 s timer (UNTIMED), so whether the run reaches
+  # the fault does not depend on the host's speed.
   IMAGE = 'image'
+  UNTIMED = ['-define(BATCH_DELAY_MS, 5000).', '-define(BATCH_DELAY_MS, 86400000).'].freeze
   FAULTS = [
     Fault.new(name: 'a cluster the batch allocated taken as free', path: ALLOC,
               from: 'not is_map_key(Cluster, Batch) andalso Value =:= ?FREE', to: 'Value =:= ?FREE',
@@ -74,7 +78,7 @@ class ErxFatLoadTest < Minitest::Test
     Fault.new(name: 'a held sector counted at its 512 bytes alone', path: ALLOC,
               from: '-define(HELD_SECTOR_BYTES, ((2 * ?SECTOR + 4 * ?HELD_SECTOR_WORDS * 8 + 1023) div 1024 * 1024)).',
               to: '-define(HELD_SECTOR_BYTES, ?SECTOR).',
-              caught_by: 'seq'),
+              caught_by: 'entries'),
     Fault.new(name: 'a FAT sector written to the first FAT alone', path: PLAN,
               from: 'Stride, Count}, Copy) when Copy < Count ->', to: 'Stride, Count}, Copy) when Copy < 1 ->',
               caught_by: IMAGE),
@@ -103,9 +107,7 @@ class ErxFatLoadTest < Minitest::Test
   FAULTS.each_with_index do |fault, index|
     define_method(:"test_seeded_fault_#{index}_is_caught") do
       skip 'a soak runs the load alone' if soak?
-      original = File.read(File.join(ROOT, fault.path))
-      assert_equal 1, original.scan(fault.from).size, "#{fault.name}: passage not found once"
-      outcome = load(SHORT, seed: DEFAULT_SEED, replaced: { fault.path => original.sub(fault.from) { fault.to } })
+      outcome = load(SHORT, seed: DEFAULT_SEED, replaced: seeded(fault))
       refute outcome.passed?, "#{fault.name}: the load passed"
       if fault.caught_by == IMAGE
         refute_match(/FAILED/, outcome.output, fault.name)
@@ -150,6 +152,19 @@ class ErxFatLoadTest < Minitest::Test
     medium = File.read(File.join(ROOT, MEDIUM))
     assert_equal 1, medium.scan(BOUND).size, 'the bound passage not found once'
     { MEDIUM => medium.sub(BOUND) { "#{BOUND} * #{percent} div 100" } }
+  end
+
+  # The module texts of Fault's run: the volume untimed, and the fault's passage
+  # replaced, in the same text when both are the volume module.
+  def seeded(fault)
+    untimed = replaced_once(VOLUME, File.read(File.join(ROOT, VOLUME)), *UNTIMED)
+    original = fault.path == VOLUME ? untimed : File.read(File.join(ROOT, fault.path))
+    { VOLUME => untimed, fault.path => replaced_once(fault.name, original, fault.from, fault.to) }
+  end
+
+  def replaced_once(name, text, from, to)
+    assert_equal 1, text.scan(from).size, "#{name}: passage not found once"
+    text.sub(from) { to }
   end
 
   def volumes

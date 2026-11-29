@@ -24,6 +24,10 @@ The jobs follow fio's shapes, sized from the volume:
   its end among them;
 * `interleave`: four files appended to in turn, in pieces of 1 byte to 32 KiB;
 * `truncate`: those files shrunk, extended and written across their ends;
+* `entries`: 1,200 files of one byte under names long enough that no two short
+  entries share a sector, and then each byte written again in place, which
+  publishes each file's entry and so fills a batch with directory images alone,
+  more than its room holds;
 * `files`: small files in a two-level tree of directories, created until the
   volume answers `enospc`, half removed or renamed (some onto a file that exists),
   and the volume filled again, which must take back what the removals freed;
@@ -73,6 +77,12 @@ mounts rather than waiting for the bound to end the volume.
 -define(LEAVES, 8).
 %% The least room the ballast leaves for the small files.
 -define(ROOM_MIN, 4194304).
+%% The entries job's files, spread over ENTRY_DIRS directories, 16 in each, so a
+%% create or a walk reads about 20 sectors of its directory, and their names' length
+%% in code units: 20 entries a name, more than a 512-byte sector's 16.
+-define(ENTRY_FILES, 1200).
+-define(ENTRY_DIRS, 75).
+-define(ENTRY_NAME, 240).
 
 -doc """
 Runs the load on the FAT32 image at Image, writes the manifest to Manifest, and
@@ -98,7 +108,7 @@ run(Image, Manifest, Seed, Ops) ->
     Ctx0 = #{proxy => Proxy, sectors => Sectors, cluster => cluster_bytes(Image), seed => Seed, ops => Ops,
              op => 0, job => "mount", results => #{}, files => #{}, dirs => #{}, held => #{}},
     Jobs = [fun mounted/1, fun seq/1, fun rand/1, fun mixed/1, fun interleaved/1, fun truncated/1,
-            fun small_files/1, fun remounted/1],
+            fun entries/1, fun small_files/1, fun remounted/1],
     Ctx = lists:foldl(fun(Job, C) -> Job(C) end, Ctx0, Jobs),
     finished(Ctx),
     ok = file:write_file(Manifest, manifest(Ctx)),
@@ -537,6 +547,50 @@ resized(Ctx, Path, Q, Size) ->
     C#{files := Files#{Path := model_truncate(maps:get(Path, Files), Size)}}.
 
 %% ---------------------------------------------------------------------------
+%% Entries: a batch of directory images alone
+%% ---------------------------------------------------------------------------
+
+%% The entries job: its files made, each with one byte, and synced; then each file's
+%% byte written again within its cluster, which takes no FAT entry and publishes the
+%% file's entry, so the batch holds one directory image for each file it changed,
+%% one sector each, and commits on `full` before those images pass the volume's
+%% memory bound; and every file read back.
+entries(Ctx) ->
+    C0 = made_dir([<<"entries">>], job(Ctx, "entries")),
+    C1 = lists:foldl(fun made_dir/2, C0, entry_dirs()),
+    C2 = fsync(lists:foldl(fun(Path, C) -> entry_made(C, Path) end, C1, entry_paths())),
+    C3 = fsync(lists:foldl(fun(Path, C) -> entry_rewritten(C, Path) end, C2, entry_paths())),
+    lists:foldl(fun(Path, C) -> verify_walked(C, Path) end, C3, entry_paths()).
+
+entry_dirs() -> [entry_dir(D) || D <- lists:seq(1, ?ENTRY_DIRS)].
+
+entry_dir(D) -> [<<"entries">>, <<"d", (integer_to_binary(D))/binary>>].
+
+entry_paths() -> [entry_dir(N rem ?ENTRY_DIRS + 1) ++ [entry_name(N)] || N <- lists:seq(1, ?ENTRY_FILES)].
+
+entry_name(N) ->
+    Head = <<"entry ", (integer_to_binary(N))/binary, " ">>,
+    <<Head/binary, (binary:copy(<<"x">>, ?ENTRY_NAME - byte_size(Head)))/binary>>.
+
+%% The file at Path made with one byte, and forgotten.
+entry_made(Ctx, Path) ->
+    {_, C} = new_file(Ctx, Path),
+    forgotten(fill_file(C, Path, 1, ?PIECE), Path).
+
+%% The file at Path walked to, its byte written again, and forgotten.
+entry_rewritten(Ctx = #{held := Held}, Path) ->
+    {Parent, Name} = split(Path),
+    #{dirs := #{Parent := Dir}} = Ctx,
+    {Q, C1} = walk(Ctx, Dir, Name, file),
+    {Bytes, C2} = bytes(C1#{held := Held#{Path => Q}}, 1),
+    forgotten(file_write(C2, Path, 0, Bytes), Path).
+
+%% Ctx with the held file at Path forgotten, by the volume and by the test.
+forgotten(Ctx = #{held := Held}, Path) ->
+    forget(Ctx, maps:get(Path, Held)),
+    Ctx#{held := maps:remove(Path, Held)}.
+
+%% ---------------------------------------------------------------------------
 %% Small files until the volume is full, then churn and fill again
 %% ---------------------------------------------------------------------------
 
@@ -548,13 +602,13 @@ ballast(Ctx) ->
     Left = volume_bytes(C0) * 9 div 10 - used_bytes(C0) - max(?ROOM_MIN, volume_bytes(C0) div 8),
     lists:foldl(fun(N, C) ->
                         Path = [<<"ballast">>, <<"b", (integer_to_binary(N))/binary, ".bin">>],
-                        {Q, C1} = new_file(C, Path),
-                        C2 = #{held := Held} = fill_file(C1, Path, file_cap(C1), ?PIECE),
-                        forget(C2, Q),
-                        C2#{held := maps:remove(Path, Held)}
+                        {_, C1} = new_file(C, Path),
+                        forgotten(fill_file(C1, Path, file_cap(C1), ?PIECE), Path)
                 end, C0, lists:seq(1, max(0, Left div file_cap(C0)))).
 
-%% The bytes the model's files and directories take on the volume, in clusters.
+%% The bytes the model's files and directories take on the volume, in clusters, at
+%% least: a directory is counted as one cluster, however far it has grown; the
+%% tenth of the volume ballast/1 leaves covers the rest.
 used_bytes(Ctx = #{files := Files, dirs := Dirs, cluster := Cluster}) ->
     Cluster * (map_size(Dirs) + lists:sum([clusters(model_size(Model), Ctx) || _ := Model <- Files])).
 
