@@ -718,15 +718,15 @@ Its register values are the
 
 `erx_pcie_walk` reads; it writes only the root ports, through the
 planner, the sizing sequence, only where [Sizing](#sizing) allows, and
-the command register of a function it reports `malformed`, which quiets
-it. For each host bridge, from the bridge's first bus:
+the command register of every function it does not hand on to placement,
+which quiets it. For each host bridge, from the bridge's first bus:
 
 1. **The root bus**, devices 0 to 31. For each device, function 0's
    vendor; absent ends the device. Its header type; the multifunction
    bit adds functions 1 to 7. A function of any number whose header
    type, read from its snapshot before `erx_pcie_cfg:parse/1`, is above
    1 is reported `unsupported` from its identity alone, without a parse,
-   since the parser takes only types 0 and 1.
+   since the parser takes only types 0 and 1, and quieted.
    The bridge driver's `access` answers `absent` for a place it does not
    reach, so the walk is the same for every bridge.
 2. **Each function** is read whole: its 256-byte configuration space, a
@@ -741,8 +741,8 @@ it. For each host bridge, from the bridge's first bus:
    as in step 1: a PCIe link reaches one device, and FreeBSD probes only
    slot 0 below a root port or downstream port (`pcib_maxslots`,
    `pci_pci.c:2373-2392`).
-   A type-1 header below a root port is reported `unsupported` and
-   nothing below it is read.
+   A type-1 header below a root port is reported `unsupported`, quieted,
+   and nothing below it is read.
 4. **The function's place** is its bus, device and function; its
    requester id is `bus << 8 | device << 3 | function`, derived, never
    stored.
@@ -750,18 +750,40 @@ it. For each host bridge, from the bridge's first bus:
 No step recurses and the topology has two levels, so the walk's length
 is bounded by 32 devices times 8 functions on the root bus and 8
 functions below each root port, at most `pcie_functions_max` functions per bridge
-reported ([Records](#records)); a function past the bound is logged and
-left as it is.
+reported ([Records](#records)); a function past the bound is checked
+for presence, its vendor and its command register read, and is logged
+and quieted.
 
-**A malformed function is quieted.** Every function the walk reports
-`malformed`, whether the parser refused its snapshot or its sizing or
-its structures refused it ([Sizing](#sizing)), gets one write: its
-command register with memory, I/O and bus master off and INTx disabled,
-from the command word every snapshot holds, which needs nothing the
-parser refused. Decoding the firmware left on would otherwise stay live
-at the BAR's address, which placement may hand to another function,
-and bus mastering would let the function reach memory no one gave it.
-It is the one route by which the walk reports a function `malformed`.
+**A function the walk does not hand on is quieted.** The walk hands a
+function on only as a read value, a `read` or `unplaced` outcome, which
+the enumerator places, or lowers to quiet by `erx_pcie_apply:quiet/2`
+([The plan](#the-plan)). Every other
+function ends quiet at the walk: one reported `malformed`, whether the
+parser refused its snapshot or its sizing or its structures refused it
+([Sizing](#sizing)); one reported `unsupported`, for its header type,
+its level, a root port's BAR or a root port past the bus range; and one
+past the bound. Each gets one write: its command register with memory,
+I/O and bus master off and INTx disabled, from the command word as the
+walk read it, which needs nothing the parser refused. Decoding the
+firmware left on would otherwise stay live at the BAR's address, which
+placement may hand to another function, and bus mastering would let
+the function reach memory no one gave it. It is the one route by which
+the walk reports a function that it does not hand on, and the only one
+by which it lists a function past the bound. A device that ignores its
+command register, or that answers all ones at offset 0 of its function
+read and so reads as absent, is outside this rule; confining its DMA
+rests on the IOMMU (FD12).
+
+Every type-1 header the walk does not number, whatever its outcome,
+keeps the windows and bus numbers firmware left it; the quieting write
+is enough for its windows,
+and nothing closes them. Its memory and I/O space switches are what
+let a bridge forward accesses to the functions below it, and its bus
+master switch what lets it forward their DMA ([Root ports](#root-ports),
+"Switches"), so with all three off no window it holds reaches anything
+below it, at any address placement hands out. Closing them as well
+would take a bridge's register layout to a function the walk does not
+take, for no access the command register does not already stop.
 
 **The parser** follows the capability list from offset `0x34` only when
 the status register's capability bit is set, and takes each pointer with
@@ -936,7 +958,7 @@ planner writes against, and keeps its own form.
 | --- | --- | --- |
 | `bridge` | u32 | the manifest device row of its host bridge |
 | `bus`, `device`, `function` | u8 each | its place; the requester id follows |
-| `state` | u8 | `ready`; `not_ready` (its bridge's `ready` held it back); `unplaced` (a memory BAR did not fit or did not size, or it appeared beside the bridge's layouts); `unsupported` (a header type, level or root-port BAR the walk does not take); `malformed` (its snapshot did not parse, a memory BAR's sizing mask has holes, or a structure a capability places in a BAR lies outside it or over another; the walk that finds it malformed quiets it) |
+| `state` | u8 | `ready`; `not_ready` (its bridge's `ready` held it back); `unplaced` (a memory BAR did not fit or did not size, or it appeared beside the bridge's layouts); `unsupported` (a header type, level, root-port BAR or bus range the walk does not take; the walk that finds it unsupported quiets it); `malformed` (its snapshot did not parse, a memory BAR's sizing mask has holes, or a structure a capability places in a BAR lies outside it or over another; the walk that finds it malformed quiets it) |
 | `vendor`, `device_id` | u16 each | its identity |
 | `class_code` | u32 | base class, subclass and programming interface, bits 23 to 0 |
 | `revision`, `header` | u8 each | revision; header type without the multifunction bit |

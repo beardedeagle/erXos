@@ -107,16 +107,15 @@ goes to the document of the subsystem its component pointer names.
 
 ## Security residuals
 
-* **[Medium] pcie, functions the walk reports but never turns off** (`erx_pcie_walk`). A
-  `malformed` function is quieted by the walk and an `unplaced` one by the enumerator
-  (`erx_pcie_apply:quiet/2`), but an `unsupported` one (a header type above 1, a root port
-  with a BAR or a bus range the walk does not take, a function below a root port's bus) and a
-  function past `pcie_functions_max` keep the command register firmware left them, so their
-  decoding or a root port's forwarding can stay live at addresses placement hands to another
-  function, and bus mastering stays on. The fix is one rule: every function whose outcome is
-  not a placeable read ends quiet, from the snapshot's command word, through the walk's one
-  quieting route; design-pcie.md "The walk" then states it. A device that ignores its command
-  register is not covered by any of this; DMA confinement rests on the IOMMU (FD12).
+* **[Low] pcie, the bus numbers of a root-bus bridge the walk does not number** (`erx_pcie_walk`).
+  Every type-1 header on the root bus the walk does not number, whatever its outcome, is
+  quieted, so it forwards no memory, I/O or DMA, but keeps the secondary and subordinate
+  bus numbers firmware left it. If a bridge forwards configuration accesses by those numbers whatever
+  its command register (unverified: no PCI-to-PCI bridge specification was read), a bus
+  firmware gave it that the walk then gives a numbered root port is claimed by both, and the
+  walk below that root port may read a function behind the quieted bridge as its own.
+  Closing the bus range with the quieting write of every root-bus type-1 header the walk
+  does not number would remove it.
 * **[Low] storage, a FAT name placed from a sector that reads differently twice** (`erx_fat_dir:place/5`). A placement scans the directory once and then builds the sectors it writes from a second read of each, so a device that answers a sector differently between the two can put a live long-name entry before a short-only name, which then lists under that long name, while the create answers the node of the name it asked for. No data is lost and the node names the entry written. Fixed by keeping the scanned bytes of the sectors the run lands in and building their images from them.
 * [High] erx_uart, the Raspberry Pi 4's console: Fiasco's polled write to the mini UART
   (`fiasco/kernel/src/lib/uart/uart_16550.cc`, `write`) reads `LSR`, clearing the overrun bit

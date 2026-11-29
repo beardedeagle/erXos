@@ -191,17 +191,46 @@ a_root_port_past_the_bus_range_is_unsupported_test() ->
     ?assertEqual({unsupported, bus_range}, outcome({0, 1, 0}, Result)),
     ?assertEqual([], Applied).
 
-functions_past_the_bound_are_listed_and_left_test() ->
+%% A function past the bound is listed and quieted, as a function the walk reports but
+%% does not place is: its command register ends with memory, I/O and bus master off
+%% and INTx disabled, and no function the walk reported is written.
+functions_past_the_bound_are_listed_and_quieted_test() ->
     Functions = [{{0, Device, Function}, endpoint(), endpoint_masks()}
                  || Device <- lists:seq(0, 4), Function <- lists:seq(0, 7)],
     Table = erx_pcie_model:new(Functions),
     {{done, Result}, _} = ecam_walk(later, open_bridge(255), Table),
     ?assertEqual(32, length(maps:get(found, Result))),
-    ?assertEqual([{0, 4, F} || F <- lists:seq(0, 7)], maps:get(past_bound, Result)),
+    Past = [{0, 4, F} || F <- lists:seq(0, 7)],
+    ?assertEqual(Past, maps:get(past_bound, Result)),
+    ?assertEqual([16#0400], lists:usort([erx_pcie_model:register(Table, P, {16#04, 2}) band 16#0407
+                                         || P <- Past])),
+    ?assertEqual(Past, lists:usort([P || {write, P, _} <- erx_pcie_model:hardware(Table)])),
     %% Device 4's probe reads its vendor and header type, then each function only
-    %% its vendor.
-    ?assertEqual([0, 16#0e], lists:usort([Offset || {read, {0, 4, _}, Offset}
-                                                     <- erx_pcie_model:hardware(Table)])).
+    %% its vendor and command register.
+    ?assertEqual([0, 16#04, 16#0e], lists:usort([Offset || {read, {0, 4, _}, Offset}
+                                                            <- erx_pcie_model:hardware(Table)])).
+
+%% An unsupported function of each reason is quieted as a malformed one is (the first
+%% with I/O decoding on as well), and the
+%% endpoint beside it on the root bus keeps its command register as it read.
+an_unsupported_function_is_quieted_beside_an_untouched_one_test() ->
+    Cases = [{header_type, later, 255, {0, 1, 0},
+              [{{0, 1, 0}, put(put(endpoint(), 16#0e, 1, 16#02), 16#04, 2, 16#0007), endpoint_masks()}]},
+             {below_root_port, later, 255, {1, 0, 0},
+              [root_port_at({0, 1, 0}), root_port_at({1, 0, 0})]},
+             {root_port_bar, placing, 255, {0, 1, 0},
+              [{{0, 1, 0}, root_port(), #{16#10 => 16#fffff000}}]},
+             {bus_range, later, 0, {0, 1, 0}, [root_port_at({0, 1, 0})]}],
+    Outcomes = [begin
+                    Table = erx_pcie_model:new(Functions ++ [single_at({0, 2, 0})]),
+                    Before = erx_pcie_model:register(Table, {0, 2, 0}, {16#04, 2}),
+                    {{done, Result}, _} = ecam_walk(Kind, open_bridge(Last), Table),
+                    {Reason, outcome(Place, Result),
+                     erx_pcie_model:register(Table, Place, {16#04, 2}) band 16#0407,
+                     erx_pcie_model:register(Table, {0, 2, 0}, {16#04, 2}) =:= Before}
+                end || {Reason, Kind, Last, Place, Functions} <- Cases],
+    ?assertEqual([{Reason, {unsupported, Reason}, 16#0400, true} || {Reason, _, _, _, _} <- Cases],
+                 Outcomes).
 
 a_link_down_stops_the_walk_test() ->
     Table = erx_pcie_model:new([single_at({0, 0, 0})]),
