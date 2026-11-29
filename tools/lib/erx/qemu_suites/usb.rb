@@ -13,8 +13,11 @@ require_relative '../qemu_gate'
 # USB domain may restart once, and a key typed after the domain's first incarnation is
 # killed must reach the display through the new input facet. A third is the off boot's: a
 # FAT32 stick written with no sync, then the machine's `halt`, after which the stick must
-# hold the write and be clean. Its boots carry a QMP socket
-# and a disk, which no remote host serves, so it does not declare offload. check_qemu builds the
+# hold the write and be clean. A fourth is the devices boot's, with no stick: a tablet and a
+# hub with a second keyboard behind it beside the keyboard, whose cells follow keys held and
+# released across devices plugged and unplugged, and a keyboard plugged into a port the
+# moment its last one left. Its boots carry a QMP socket
+# and the first three a disk, which no remote host serves, so it does not declare offload. check_qemu builds the
 # kernel before any suite runs, so this suite does not.
 cpus = [1]
 Erx::QemuGate.declare_suite(

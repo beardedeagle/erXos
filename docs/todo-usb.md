@@ -300,6 +300,34 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   nothing holds a drive's window before the media domain asks its grant for it (step 4 of the drives item in
   [todo-storage.md](todo-storage.md)). Move them to the media domain's walk of the drive once it serves media,
   and add a case that the medium is named `disk0`.
+* [Medium] USB, the `usb` QEMU suite's controller restart and its two seeds (`tools/lib/erx/usb_boot.rb`;
+  [design-usb.md](design-usb.md#qemu-suites)). The case of a `restart` written to the controller's `/dev` `ctl`
+  mid-typing has no file to write: erx_usb serves no controller tree, so nothing under `/dev` names the
+  controller, and the case waits on that tree. No section of design-usb.md defines it either (its only mention is
+  this suite case), so the tree, its `status` and its `ctl` with `restart`, wants a design section first: what
+  a `restart` ends, the controller's process and its devices' functions, and what a reader of `usb_input` sees
+  across it. The design's seeds, SET_CONFIGURATION skipped
+  (`erx_usb_bus_core`), which must fail the typing case, and the install's `INTE` write dropped (`erx_device.c`),
+  which must fail it from the first key, each need an image built from a seeded source, and nothing builds one:
+  ProductionImage packs the tree's own beams and ERTS, and the suites' only seeded builds are Fiasco's test
+  kernels (`Fiasco#build_test_kernel`), seeded device trees and seeded manifests. A seeded boot needs a build of the image from a
+  copy of the tree with one edit applied (a path, the text replaced and its replacement, as `MemdrawBuild::Seed`
+  states one), one per seed; the C seed rebuilds ERTS's device NIF too, so its boot costs a cross build.
+* [Low] USB, the `usb` QEMU suite's devices boot (`tools/lib/erx/usb_boot.rb`,
+  [design-usb.md](design-usb.md#qemu-suites)): QMP's `input-send-event` without `device` sends a key to one
+  keyboard of several, which QEMU's documentation leaves unnamed, so the boot keeps one keyboard on the bus at each
+  key after the first and does not hold a key on one keyboard while another is plugged in, which wants a key
+  routed to a named keyboard (the keyboard's `display` property and the command's `device`, which take a display
+  device the suite's plan does not have); and no case plugs or unplugs a device during the stick's writes, nor
+  unplugs one device while a key is held on another.
+* [Medium] USB, the `usb` QEMU suite's guest lines (`tools/lib/erx/usb_boot.rb`): the devices lines' readers of the
+  bus (`DV_DEVICES`'s DvChild and DvCore) copy enum_body's UbChild and UbCore, DvUntil and DvSeen are UbPoll's and
+  UbFpoll's poll loop written again, `DV_ARM` is a second tracer registered as `ub_tracer` beside follow_body's with
+  another protocol (`dv_get`, not `ub_get`), `TYPED` repeats `key_event`, and `QemuPlan` names a USB device both as a
+  `USB_DEVICES` string and as a `UsbDevice`. Emit each Erlang helper from one Ruby function, bound once at shell
+  level since the shell keeps bindings, keep one tracer, and give `UsbDevice` an optional port so it replaces the
+  strings. The line test parses each line alone; linting them in order with the shell's accumulated bindings
+  (`erl_lint:exprs/2`) would catch a binding one line leaves that a later one matches.
 * [Medium] USB, `abi/inspection.txt` ([design-usb.md](design-usb.md#failure-handling)): no `usb` kind. Declare
   `[usb, Controller]`, `[usb, Controller, ports, Route]`, `[usb, Controller, devices, Route]` and the other paths
   Failure handling lists, shown under `/proc/usb`, with the controller and bus processes that report them. The

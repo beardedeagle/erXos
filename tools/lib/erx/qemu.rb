@@ -234,9 +234,9 @@ module Erx
         valid = functions.is_a?(Hash) && !functions.empty? &&
                 functions.all? { |slot, device| slot.is_a?(Integer) && slot.between?(1, 31) && PCIE_DEVICES.include?(device) }
         raise Error, "PCIe functions are slots 1 to 31, each one of #{PCIE_DEVICES.join(', ')}" unless valid
-        unless usb.is_a?(Array) && usb.all? { |device| USB_DEVICES.include?(device) || (device.is_a?(Disk) && device.plain?) } &&
+        unless usb.is_a?(Array) && usb.all? { |device| USB_DEVICES.include?(device) || device.is_a?(UsbDevice) || (device.is_a?(Disk) && device.plain?) } &&
                (usb.empty? || functions.size == 1)
-          raise Error, "USB devices are each one of #{USB_DEVICES.join(', ')} or a raw, written disk with no serial, on a plan's one controller"
+          raise Error, "USB devices are each one of #{USB_DEVICES.join(', ')}, a UsbDevice or a raw, written disk with no serial, on a plan's one controller"
         end
 
         super(qmp_socket: qmp_socket.dup.freeze, functions: functions.dup.freeze, usb: usb.dup.freeze)
@@ -245,12 +245,13 @@ module Erx
       # One -device for each function, at its slot of the host bridge's bus, named by its slot,
       # then one for each USB device on the controller's bus, `<id>.0` in QEMU's naming
       # (docs/system/devices/usb.rst). A disk on the bus is a removable usb-storage stick over
-      # its raw image, its drive with no front end of its own; the n-th stick is named
+      # its raw image, its drive with no front end of its own; a UsbDevice is its model at its
+      # port, named by its id (UsbDevice#properties); the n-th stick is named
       # QemuPlan.usb_stick_id(n), which QMP's device_del takes, and its drive that name with
       # `drive` after it, which QMP's eject takes.
       def arguments
         controllers = functions.sort.flat_map { |slot, device| ['-device', "#{device},addr=#{slot},id=pcie#{slot}"] }
-        bus = "pcie#{functions.keys.first}.0"
+        bus = usb_bus
         numbers = usb.grep(Disk).each_with_index.to_h { |disk, number| [disk.object_id, number] }
         controllers + usb.flat_map do |device|
           case device
@@ -259,10 +260,32 @@ module Erx
             ['-drive', "if=none,id=#{id}drive,file=#{device.path},format=raw",
              '-device', "usb-storage,bus=#{bus},drive=#{id}drive,removable=on,id=#{id}"]
           in String then ['-device', "#{device},bus=#{bus}"]
+          in UsbDevice then ['-device', device.properties(bus).map { |key, value| key == 'driver' ? value : "#{key}=#{value}" }.join(',')]
           end
         end
       end
+
+      # The bus of the plan's one controller, as QEMU names it and device_add takes it. Pure.
+      def usb_bus = "pcie#{functions.keys.first}.0"
     end
+    # A USB device of model, one of USB_MODELS, at port of the controller's bus: a root port
+    # 1 to 4, or a port of a hub at a root port as `<root>.<port>`
+    # (docs/system/devices/usb.rst, "Physical port addressing"); QMP's device_del takes its
+    # id. A test plugs one in again at run time through Qmp#device_add with its properties.
+    UsbDevice = Data.define(:model, :id, :port) do
+      def initialize(model:, id:, port:)
+        raise Error, "a USB device's model is one of #{USB_MODELS.join(', ')}" unless USB_MODELS.include?(model)
+        raise Error, 'a USB device id is a lower-case name' unless id.is_a?(String) && id.match?(/\A[a-z][a-z0-9]{0,31}\z/)
+        raise Error, 'a USB port is 1 to 4, or a hub port 1 to 8 after one' unless port.is_a?(String) && port.match?(/\A[1-4](\.[1-8])?\z/)
+
+        super(model: model.dup.freeze, id: id.dup.freeze, port: port.dup.freeze)
+      end
+
+      # Its properties on bus, the controller's, as -device and device_add take them. Pure.
+      def properties(bus) = { 'driver' => model, 'bus' => bus, 'port' => port, 'id' => id }.freeze
+    end
+    # The models a UsbDevice may be.
+    USB_MODELS = %w[usb-kbd usb-tablet usb-hub].freeze
     # The PCIe devices a plan may attach.
     PCIE_DEVICES = %w[qemu-xhci].freeze
     # The USB devices a plan may attach to its controller.

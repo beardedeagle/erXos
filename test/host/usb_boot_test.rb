@@ -18,6 +18,7 @@ class UsbBootTest < Minitest::Test
            "#{Erx::UsbBoot::Stick::SECTORS} blocks of 512 bytes\r\n"
   ENDED = "1.9 notice domain 7 principal 1 usb: erx_usb_bot: medium LUN 0 ended: device\r\n"
   UNCHECKED = { verified: false, tree: nil }.freeze
+  BUS = 'pcie1.0'
 
   def setup
     @directory = Dir.mktmpdir('erx-usb-')
@@ -269,14 +270,15 @@ class UsbBootTest < Minitest::Test
   end
 
   # Only the restart cell's boot allows the USB domain a restart; the stick's and the off
-  # boot's keep none and are one manifest, so one image serves both.
+  # boot's and the devices boot's keep none and are one manifest, so one image serves them.
   def test_only_the_restart_boot_allows_the_usb_domain_a_restart
     source = Erx::UsbBoot.manifest_source(ROOT, platform: PLATFORM)
-    stick, restart, off = Erx::UsbBoot::BOOTS.map { |boot| boot.manifest.call(source) }
-    assert_equal %w[-restart -off], Erx::UsbBoot::BOOTS.drop(1).map(&:suffix)
+    stick, restart, off, devices = Erx::UsbBoot::BOOTS.map { |boot| boot.manifest.call(source) }
+    assert_equal %w[-restart -off -devices], Erx::UsbBoot::BOOTS.drop(1).map(&:suffix)
     assert_equal ["  restarts 0\n"], stick.lines - restart.lines
     assert_equal ["  restarts 1\n"], restart.lines - stick.lines
     assert_equal stick, off
+    assert_equal stick, devices
   end
 
   # Every boot keeps the development manifest's session template and the media facet it
@@ -297,12 +299,14 @@ class UsbBootTest < Minitest::Test
   # the Erlang shell the lines are typed at.
   def test_each_boot_goes_from_root_s_session_to_the_system_s_erlang_shell
     shell = { name: 'release-shell', pattern: /y/n, seconds: 30 }.freeze
-    Erx::UsbBoot::BOOTS.map(&:checkpoints).each do |checkpoints|
-      points = checkpoints.call([shell], socket: @socket, side: ->(_) {}, note: ->(_) {})
+    Erx::UsbBoot::BOOTS.each do |boot|
+      checkpoints = boot.checkpoints
+      first = boot.suffix == '-devices' ? Erx::UsbBoot.line(devices: Erx::UsbBoot::DEVICE_COUNT) : Erx::UsbBoot.line
+      points = checkpoints.call([shell], socket: @socket, bus: BUS, side: ->(_) {}, note: ->(_) {})
       assert_equal %w[release-shell root_1-shell menu system-shell erlang-shell usb-enum],
                    points.first(6).map { |point| point.fetch(:name) }
-      assert_equal [nil, "\a", 's', "erl\r", Erx::UsbBoot.line], points.first(5).map { |point| point[:type] }
-      assert_raises(Erx::Error) { checkpoints.call([shell.merge(type: "x\r")], socket: @socket, side: ->(_) {}, note: ->(_) {}) }
+      assert_equal [nil, "\a", 's', "erl\r", first], points.first(5).map { |point| point[:type] }
+      assert_raises(Erx::Error) { checkpoints.call([shell.merge(type: "x\r")], socket: @socket, bus: BUS, side: ->(_) {}, note: ->(_) {}) }
     end
   end
 
@@ -355,5 +359,80 @@ class UsbBootTest < Minitest::Test
                                                                   note: ->(_) {})
                 .last.fetch(:verify).call('{usb_retyped,<<"{[{typed,true}],[]}">>}')
     assert_equal ['-restart-second-key'], cells
+  end
+
+  # The devices boot's plan puts each device at its port, the second keyboard behind the
+  # hub's port 1, and a USB device of another model or at a port QEMU's addressing does not
+  # name is refused.
+  def test_the_devices_plan_puts_the_second_keyboard_behind_the_hub
+    plan = Erx::QemuPlan::Pcie.new(qmp_socket: @socket, functions: { 1 => 'qemu-xhci' }, usb: Erx::UsbBoot::DEVICE_PLUGS)
+    devices = plan.arguments.each_slice(2).filter_map { |flag, value| value if flag == '-device' }
+    assert_equal ['qemu-xhci,addr=1,id=pcie1', 'usb-kbd,bus=pcie1.0,port=1,id=usbkbd0', 'usb-tablet,bus=pcie1.0,port=2,id=usbtablet0',
+                  'usb-hub,bus=pcie1.0,port=3,id=usbhub0', 'usb-kbd,bus=pcie1.0,port=3.1,id=usbkbd1'], devices
+    assert_equal({ 'driver' => 'usb-kbd', 'bus' => BUS, 'port' => '3.1', 'id' => 'usbkbd2' }, Erx::UsbBoot::DEVICE_REPLUGGED.properties(BUS))
+    assert_raises(Erx::Error) { Erx::QemuPlan::UsbDevice.new(model: 'usb-mouse', id: 'm', port: '1') }
+    assert_raises(Erx::Error) { Erx::QemuPlan::UsbDevice.new(model: 'usb-kbd', id: 'k', port: '5') }
+    assert_raises(Erx::Error) { Erx::QemuPlan::UsbDevice.new(model: 'usb-kbd', id: 'k,x', port: '1') }
+  end
+
+  # Every line the devices boot types is an Erlang expression sequence the shell parses,
+  # inside the terminal's input bound.
+  def test_the_devices_lines_parse_inside_the_input_bound
+    lines = [Erx::UsbBoot.line(devices: Erx::UsbBoot::DEVICE_COUNT), Erx::UsbBoot.typed_line(body: Erx::UsbBoot.typed_body(pointed: true)),
+             Erx::UsbBoot.hub_line, Erx::UsbBoot.detached_line, Erx::UsbBoot.pressed_line, Erx::UsbBoot.held_line, Erx::UsbBoot.up_line,
+             Erx::UsbBoot.back_line, Erx::UsbBoot.reattached_line]
+    lines.each_with_index do |line, index|
+      assert_operator line.bytesize, :<, Erx::ABI::Generated.constant('tty_max_input')
+      File.binwrite(File.join(@directory, "line#{index}"), line.chomp("\r"))
+    end
+    program = "[begin {ok,B}=file:read_file(F),{ok,T,_}=erl_scan:string(binary_to_list(B)),{ok,_}=erl_parse:parse_exprs(T) end " \
+              "|| F<-filelib:wildcard(\"#{@directory}/line*\")],io:format(\"parsed\"),halt()."
+    output, status = Open3.capture2e('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-eval', program, stdin_data: '')
+    assert status.success?, output
+    assert_equal 'parsed', output
+  end
+
+  # Seeded: a held key passes held_released only when the record release, its function's
+  # end, follows its press in the records the display's tracer hands out; a keyboard
+  # unplugged with no release, or a release before the press, fails it.
+  def test_a_held_key_passes_only_once_its_release_follows_its_press
+    assert_equal ['held_released'], released_stages(['{key,down,46}', '{pointer,abs,1,2}', 'release'])
+    assert_equal [], released_stages(['{key,down,46}'])
+    assert_equal [], released_stages(['release', '{key,down,46}'])
+  end
+
+  def released_stages(records)
+    tracer = "register(ub_tracer,spawn(fun F()->receive {dv_get,P}->P!{dv_records,[#{records.join(',')}]},F() end end))"
+    body = Erx::UsbBoot.display_body('held_released', Erx::UsbBoot.released('c')).last.sub(',100),', ',2),')
+    program = "#{tracer},io:format(\"~p\", [begin #{body} end]), halt()."
+    output, status = Open3.capture2e('gtimeout', '-k', '10', '60', ENV.fetch('ERX_ERL'), '-noshell', '-eval', program,
+                                     stdin_data: '')
+    assert status.success?, output
+    Erx::UsbBoot.passed("{dv_back,#{output}}", tag: 'dv_back')
+  end
+
+  # Each boot's lines are methods of one module, so a line of one boot named as another's
+  # replaces it and the other boot types the wrong line: Ruby's warnings name none
+  # defined twice.
+  def test_no_line_of_one_boot_replaces_another_boots
+    output, status = Open3.capture2e(RbConfig.ruby, '-w', '-e', "require #{File.expand_path('../../tools/lib/erx/usb_boot', __dir__).dump}",
+                                     stdin_data: '')
+    assert status.success?, output
+    refute_match(/usb_boot\.rb:\d+: warning: method redefined/, output)
+    assert_includes Erx::UsbBoot.gone_line, '{usb_gone,'
+  end
+
+  # The devices boot types the hub line after the first key's answer and each devices line
+  # after the one before, and ends at the retyped answer, whose stage is its cell.
+  def test_the_devices_boot_ends_at_the_retyped_answer
+    cells = []
+    points = Erx::UsbBoot.device_checkpoints([{ name: 'release-shell' }], socket: @socket, bus: BUS,
+                                                                          side: ->(cell) { cells << cell }, note: ->(_) {})
+    assert_equal %w[usb-typed dv-hub dv-gone dv-pressed dv-held dv-up dv-back dv-retyped], points.map { |point| point[:name] }.last(8)
+    assert_equal [Erx::UsbBoot.hub_line, Erx::UsbBoot.detached_line, Erx::UsbBoot.pressed_line, Erx::UsbBoot.held_line, Erx::UsbBoot.up_line,
+                  Erx::UsbBoot.back_line, Erx::UsbBoot.reattached_line], points.last(8).first(7).map { |point| point.fetch(:type) }
+    refute points.last.key?(:type)
+    points.last.fetch(:verify).call('{dv_retyped,<<"{[{reattached_typed,true}],[]}">>}')
+    assert_equal ['-devices-reattached_typed'], cells
   end
 end

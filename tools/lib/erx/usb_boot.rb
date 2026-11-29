@@ -9,6 +9,7 @@ require_relative 'fat_second_opinion'
 require_relative 'fat_volume'
 require_relative 'fsimg'
 require_relative 'pcie_domain'
+require_relative 'qemu'
 require_relative 'session_domain'
 
 module Erx
@@ -73,7 +74,9 @@ module Erx
   # its keyboard described, and waits at the display until the follower reads the
   # usb_input tree on a grant other than the one it read before the kill. Then the harness
   # types the key again, and the last line (retyped_line) asks the new tracer for the
-  # records it saw. RESTART_SIDES names its cells.
+  # records it saw. RESTART_SIDES names its cells. The off boot's cells are OFF_SIDES's, and the
+  # devices boot's, of a tablet and a hub with a second keyboard behind it, DEVICE_SIDES's
+  # (device_checkpoints).
   module UsbBoot
     DOMAIN = 'usb'
     NODE = "#{DOMAIN}@erxos".freeze
@@ -110,8 +113,14 @@ module Erx
     OFF_STAGES = %w[off_mounted off_written].freeze
     OFF_HOST_STAGES = %w[off_ended off_froze off_clean off_verified off_extracted].freeze
     OFF_SIDES = OFF_STAGES.to_h { |stage| [stage, "-#{stage}"] }.freeze
+    # The devices boot's cells (DEVICE_PLUGS): the keyboard's stages over a bus of
+    # DEVICE_COUNT devices, and the tablet's position; then the devices' stages, from the
+    # keyboard behind the hub to the one plugged in after it on its port (device_checkpoints).
+    DEVICE_STAGES = %w[started connected addressed described typed pointed behind_hub root_detached pressed hub_typed
+                       added_held held_through_add held held_released new_reference reattached_typed].freeze
+    DEVICE_SIDES = DEVICE_STAGES.to_h { |stage| [stage, "-devices-#{stage}"] }.freeze
     SIDE_CELLS = [*[*STAGES, *STICK_STAGES, *HOST_STAGES, *OFF_STAGES, *OFF_HOST_STAGES].map { |stage| "-#{stage}" },
-                  *RESTART_SIDES.values.flat_map(&:values)].freeze
+                  *RESTART_SIDES.values.flat_map(&:values), *DEVICE_SIDES.values].freeze
     # The stick boot's cells, by the stage of its answers each is.
     STAGE_SIDES = [*STAGES, *STICK_STAGES].to_h { |stage| [stage, "-#{stage}"] }.freeze
 
@@ -303,12 +312,12 @@ module Erx
     RESTART_SECONDS = 120 + 90
 
     # The key the harness types, a, as the display's records name it: evdev's KEY_A.
-    KEY_A = 30
+    KEY_A = ABI::Generated::CODEC.member('evdev', 'key_a')
 
-    # The body of the fun the first line runs at the USB domain, one expression per element:
-    # it returns the stages, the function's peripheral words and what the stages were read
+    # The body of the fun the first line runs at the USB domain, one expression per element,
+    # for a bus of devices devices, the count it waits for: it returns the stages, the function's peripheral words and what the stages were read
     # from, as text.
-    ENUM_BODY = [
+    def self.enum_body(devices: DEVICES) = [
       'UbPe=[list_to_atom(UbP)||["function","usb",UbP|_]<-erx_device_record:records()]',
       # UbChild(Sup, Id): the child Id of Sup.
       'UbChild=fun(UbSu,UbId)->hd([UbP||{UbI,UbP,_,_}<-supervisor:which_children(UbSu),UbI=:=UbId]) end',
@@ -322,11 +331,11 @@ module Erx
       'UbPs=maps:get(ports,maps:get(root,maps:get(hubs,UbBc),#{}),#{}),UbDs=maps:values(maps:get(devices,UbBc)),' \
       '{[{started,is_tuple(UbPh) andalso element(1,UbPh)=:=running},' \
       '{connected,UbDs=/=[] orelse [UbX||UbX:=UbV<-UbPs,UbV=/=off,UbV=/=empty]=/=[]},' \
-      "{addressed,length([UbD||\#{slot:=UbSl}=UbD<-UbDs,is_integer(UbSl)])>=#{DEVICES}}," \
-      "{described,length([UbD||\#{descriptor:=UbDe}=UbD<-UbDs,UbDe=/=none])>=#{DEVICES}}]," \
+      "{addressed,length([UbD||\#{slot:=UbSl}=UbD<-UbDs,is_integer(UbSl)])>=#{devices}}," \
+      "{described,length([UbD||\#{descriptor:=UbDe}=UbD<-UbDs,UbDe=/=none])>=#{devices}}]," \
       '{UbPh,UbPs,[maps:with([speed,slot,descriptor],UbD)||UbD<-UbDs]}} ' \
       'catch UbC2:UbR2->{[],{UbC2,UbR2}} end end',
-      # UbPoll(K): looks every 200 ms at most K times until both descriptors are read.
+      # UbPoll(K): looks every 200 ms at most K times until every device's descriptor is read.
       'UbPoll=fun UbPo(0)->UbLook();UbPo(UbK)->case UbLook() of {[_,_,_,{described,true}],_}=UbL->UbL;' \
       '_->timer:sleep(200),UbPo(UbK-1) end end',
       '{UbStages,UbSeen}=UbPoll(150)',
@@ -375,15 +384,28 @@ module Erx
     ].join(',').freeze
 
     # The body of the fun the second line runs at the display domain: the records the
-    # tracer saw, as text, after which the tracing is off.
-    TYPED_BODY = [
+    # tracer saw, as text, after which the tracing is off. Given pointed, its stages hold
+    # pointed too, whether an absolute position, the tablet's, is among the records.
+    def self.typed_body(pointed: false) = [
       'ub_tracer!{ub_get,self()}',
       'UbRs=receive {ub_records,UbRe}->UbRe after 15000->[] end',
       'erlang:trace(all,false,[call])', 'erlang:trace_pattern({erx_winfs,input,2},false,[global])',
       "UbTyped=lists:member({key,up,#{KEY_A}},lists:dropwhile(fun(UbRd)->UbRd=/={key,down,#{KEY_A}} end,UbRs))",
-      'UbText=iolist_to_binary(io_lib:format("~0kP",[{[{typed,UbTyped}],UbRs},40]))',
+      "UbText=iolist_to_binary(io_lib:format(\"~0kP\",[{[{typed,UbTyped}#{pointed ? POINTED : ''}],UbRs},40]))",
       'binary:part(UbText,0,min(byte_size(UbText),2000))'
     ].join(',').freeze
+
+    # typed_body's pointed stage, after its typed one: an absolute position whose axes both
+    # lie in the middle quarter of a record's axis, where the tablet's position at the middle
+    # of QEMU's range lands once it is spread across the axis (docs/design-usb.md, "Pointer"),
+    # so a position passed through unspread, or spread from a misread logical range, fails it.
+    POINTED = begin
+      max = ABI::Generated.constant('input_axis_max')
+      low = max * 3 / 8
+      high = max * 5 / 8
+      ",{pointed,lists:any(fun({pointer,abs,UbX,UbY})->lists:all(fun(UbV)->UbV>=#{low} andalso UbV=<#{high} end," \
+        '[UbX,UbY]);(_)->false end,UbRs)}'
+    end.freeze
 
     # StOf(Module): the USB domain's processes started as Module's, by their initial call.
     STICK_OF = 'StOf=fun(StMo)->[StP||StP<-processes(),' \
@@ -635,20 +657,21 @@ MEDIA_BODY = [
 
     # The first line typed at the Erlang shell: the enumeration at the USB domain, and only
     # then the tracer and the follower's wait at the display domain, each bound in turn.
-    # Every variable starts with Ub or Pc (PcieDomain::WAIT).
-    def self.line = [
+    # Every variable starts with Ub or Pc (PcieDomain::WAIT). devices is the bus's device
+    # count, as enum_body takes it.
+    def self.line(devices: DEVICES) = [
       *PcieDomain::WAIT,
       "UbDomain=PcWait(#{NODE},1200)",
       AT,
-      "UbEnum=UbAt(#{NODE},fun()->#{ENUM_BODY} end)",
+      "UbEnum=UbAt(#{NODE},fun()->#{enum_body(devices: devices)} end)",
       "UbFollowed=UbAt(#{DISPLAY_NODE},fun()->#{follow_body} end)",
       'io:format("~0kp~n",[{usb_enum,UbEnum,UbFollowed}])'
     ].join(',').concat(".\r").freeze
 
     # The second line, typed once the key has been sent, its answer tagged tag. The shell
     # keeps the first line's bindings, UbAt among them.
-    def self.typed_line(tag: 'usb_typed') =
-      "io:format(\"~0kp~n\",[{#{tag},UbAt(#{DISPLAY_NODE},fun()->#{TYPED_BODY} end)}]).\r".freeze
+    def self.typed_line(tag: 'usb_typed', body: typed_body) =
+      "io:format(\"~0kp~n\",[{#{tag},UbAt(#{DISPLAY_NODE},fun()->#{body} end)}]).\r".freeze
 
     # The restart boot's line once the first key's records are read, each expression bound
     # in turn: UbPast, the grant the follower reads usb_input on; the first incarnation,
@@ -667,7 +690,7 @@ MEDIA_BODY = [
       'UbAgain=case UbFirst of none->none;_->UbNext(1200) end',
       'UbRestartedAll=iolist_to_binary(io_lib:format("~0kP",[{[{restarted,is_map(UbAgain)}],UbAgain},40]))',
       'UbRestarted=binary:part(UbRestartedAll,0,min(byte_size(UbRestartedAll),600))',
-      "UbEnumAgain=UbAt(#{NODE},fun()->#{ENUM_BODY} end)",
+      "UbEnumAgain=UbAt(#{NODE},fun()->#{enum_body} end)",
       "UbFollowedAgain=UbAt(#{DISPLAY_NODE},fun()->#{follow_body(past: 'UbPast')} end)",
       'io:format("~0kp~n",[{usb_restart,UbRestarted,UbFollowedAgain,UbEnumAgain}])'
     ].join(',').concat(".\r").freeze
@@ -741,12 +764,12 @@ MEDIA_BODY = [
 
     # The production checkpoints to the system's command shell; root's session's command
     # shell, which the console's login gives the line; through the Ctrl-G menu to the
-    # system's shell, where erl starts the Erlang shell; then the first line and its
-    # answer, after which the key is typed through socket, and the second line and its
-    # answer, after which next_line is typed. Each answer's text goes through note, and
+    # system's shell, where erl starts the Erlang shell; then the first line, first, and
+    # its answer, after which sends is called with socket, typing the key, and the second
+    # line, typed, and its answer, after which next_line is typed. Each answer's text goes through note, and
     # each stage of it that sides names through side as its cell. points must end at the
     # command shell and type nothing there, since root's session takes the line next.
-    def self.first_key(points, socket:, sides:, side:, note:, next_line:)
+    def self.first_key(points, socket:, sides:, side:, note:, next_line:, first: line, typed: typed_line, sends: method(:type_key))
       raise Error, 'the production checkpoints do not end at the shell' unless points.last.fetch(:name) == 'release-shell'
       raise Error, 'the production checkpoints type at the shell' if points.last.key?(:type)
 
@@ -754,12 +777,12 @@ MEDIA_BODY = [
        { name: 'menu', pattern: ProductionImage::Run::CTRL_G_MENU, seconds: 30, type: 's' }.freeze,
        { name: 'system-shell', pattern: ProductionImage::Run::MENU_LEFT, seconds: 30,
          type: ProductionImage::Run::ERL_LINE }.freeze,
-       ProductionImage::Run::ERLANG_SHELL.merge(type: line).freeze,
+       ProductionImage::Run::ERLANG_SHELL.merge(type: first).freeze,
        { name: 'usb-enum', pattern: /\A#{PcieDomain::PROMPT}\{usb_enum,/n, seconds: ANSWER_SECONDS,
          verify: lambda do |text|
            answer('usb_enum', sides: sides, side: side, note: note).call(text)
-           type_key(socket)
-         end, type: typed_line }.freeze,
+           sends.call(socket)
+         end, type: typed }.freeze,
        { name: 'usb-typed', pattern: /\A#{PcieDomain::PROMPT}\{usb_typed,/n, seconds: TYPED_SECONDS,
          verify: answer('usb_typed', sides: sides, side: side, note: note), type: next_line }.freeze]
     end
@@ -778,7 +801,7 @@ MEDIA_BODY = [
     # whose answer the stick's medium is ejected through socket, the fifth, after whose
     # answer the stick is unplugged, and the sixth. Each answer's stages are reported through side and
     # its text through note.
-    def self.checkpoints(points, socket:, side:, note:)
+    def self.checkpoints(points, socket:, side:, note:, **)
       stick_answer = ->(tag) { answer(tag, sides: STAGE_SIDES, side: side, note: note) }
       [*first_key(points, socket: socket, sides: STAGE_SIDES, side: side, note: note, next_line: stick_line),
        { name: 'usb-stick', pattern: /\A#{PcieDomain::PROMPT}\{usb_stick,/n, seconds: STICK_SECONDS,
@@ -801,7 +824,7 @@ MEDIA_BODY = [
     # answer the key is typed again through socket, and the retyped line. Each answer's
     # stages are reported through side as RESTART_SIDES names them, and its text through
     # note.
-    def self.restart_checkpoints(points, socket:, side:, note:)
+    def self.restart_checkpoints(points, socket:, side:, note:, **)
       [*first_key(points, socket: socket, sides: RESTART_SIDES.fetch(:first), side: side, note: note,
                           next_line: restart_line),
        { name: 'usb-restart', pattern: /\A#{PcieDomain::PROMPT}\{usb_restart,/n, seconds: RESTART_SECONDS,
@@ -817,25 +840,265 @@ MEDIA_BODY = [
     # system's shell's `halt` is typed, and the machine's end: its console line, within
     # SessionDomain's deadline for it, once the guest powers off. The off line's stages are
     # reported through side as OFF_SIDES names them, and its text through note.
-    def self.off_checkpoints(points, socket:, side:, note:)
+    def self.off_checkpoints(points, socket:, side:, note:, **)
       [*first_key(points, socket: socket, sides: {}, side: side, note: note, next_line: off_line),
        { name: 'usb-off', pattern: /\A#{PcieDomain::PROMPT}\{usb_off,/n, seconds: OFF_SECONDS,
          verify: answer('usb_off', sides: OFF_SIDES, side: side, note: note), type: OFF_HALT }.freeze,
        SessionDomain.machine_end_point('halt')].freeze
     end
 
-    # The three boots of each cell, each on the one FAT32 stick: the stick's, whose USB
+    # The devices boot (docs/design-usb.md, "QEMU suites"): no stick, and on the controller's
+    # bus a keyboard, a tablet and a usb-hub, a full-speed hub with a second keyboard behind
+    # it. Its first two lines are first_key's over DEVICE_COUNT devices, the tablet's
+    # position sent before the key, and the typed answer holding pointed. Then each of its
+    # lines answers what the harness did after the line before (device_checkpoints): the
+    # hub line, that the keyboard behind the hub is described, binding its reference
+    # DvRef, and the bus process DvBus, which every later USB stage requires unchanged
+    # (DV_SAME_BUS), and the tracer armed again at the display (DV_ARM); after the root
+    # keyboard is unplugged, the detached line, that the bus holds the other three; after a key
+    # is pressed on the hub's keyboard, now the only one, the pressed line, that it went
+    # down; after a second tablet is plugged in with it held, the held line, that the
+    # tablet is described and the key still held; after the
+    # key is released and another pressed, the up line, that the release arrived though a
+    # device was added under it, and the second press too; after the hub's keyboard is
+    # unplugged with that key held and another keyboard plugged into its port at once,
+    # the back line, that the held key was released and the port's new device has a
+    # reference other than DvRef; and after a key is typed on it, the retyped line, that
+    # its records reached the display. One keyboard at a time is on the bus whenever a
+    # key is sent after the first, so QEMU's routing of a key, which goes to one keyboard
+    # of several, never decides a stage.
+    DEVICE_KEYBOARD = QemuPlan::UsbDevice.new(model: 'usb-kbd', id: 'usbkbd0', port: '1')
+    DEVICE_HUB_KEYBOARD = QemuPlan::UsbDevice.new(model: 'usb-kbd', id: 'usbkbd1', port: '3.1')
+    DEVICE_PLUGS = [DEVICE_KEYBOARD, QemuPlan::UsbDevice.new(model: 'usb-tablet', id: 'usbtablet0', port: '2'),
+                    QemuPlan::UsbDevice.new(model: 'usb-hub', id: 'usbhub0', port: '3'), DEVICE_HUB_KEYBOARD].freeze
+    # The devices the enumeration waits for: the keyboards, the tablet and the hub.
+    DEVICE_COUNT = DEVICE_PLUGS.size
+    # What the harness plugs in at run time: a tablet while a key is held, and a keyboard
+    # into the hub keyboard's port as soon as that one is unplugged.
+    DEVICE_ADDED_TABLET = QemuPlan::UsbDevice.new(model: 'usb-tablet', id: 'usbtablet1', port: '4')
+    DEVICE_REPLUGGED = QemuPlan::UsbDevice.new(model: 'usb-kbd', id: 'usbkbd2', port: DEVICE_HUB_KEYBOARD.port)
+    # The keys the devices lines press after the first, as evdev names them and QEMU's
+    # qcodes: KEY_B, held across the tablet's plugging; KEY_C, held across the hub
+    # keyboard's unplugging; KEY_D, typed on the keyboard plugged in after it.
+    KEYS = %w[b c d].to_h { |qcode| [qcode, ABI::Generated::CODEC.member('evdev', "key_#{qcode}")] }.freeze
+    # The tablet's position, QEMU's absolute range's middle (InputEvent `abs`).
+    TABLET_AT = 0x4000
+
+    # The key qcode down or up, as one batch.
+    def self.key_event(qcode, down:) = [{ 'type' => 'key', 'data' => { 'down' => down, 'key' => { 'type' => 'qcode', 'data' => qcode } } }]
+
+    # The devices boot's first send: the tablet's position, both axes in one batch, then
+    # the key a typed.
+    def self.point_and_type(socket)
+      qmp(socket) do |client|
+        client.input_events(%w[x y].map { |axis| { 'type' => 'abs', 'data' => { 'axis' => axis, 'value' => TABLET_AT } } })
+      end
+      type_key(socket)
+    end
+
+    # The bus of the USB domain's controller 0 as the devices lines read it: DvBusPid() is
+    # its process, DvAll() its devices map, DvDescribed() each described device's reference
+    # and route, or the failure of the reading, and DvUntil(F, K) whether F() turns
+    # true, polled every 200 ms at most K times.
+    DV_DEVICES = 'DvChild=fun(DvSu,DvId)->hd([DvP||{DvI,DvP,_,_}<-supervisor:which_children(DvSu),DvI=:=DvId]) end,' \
+                 'DvCore=fun(DvPid,DvK)->hd([DvM||DvM<-tuple_to_list(sys:get_state(DvPid)),is_map(DvM),is_map_key(DvK,DvM)]) end,' \
+                 'DvBusPid=fun()->DvChild(DvChild(erx_usb,{controller,0}),bus) end,' \
+                 'DvAll=fun()->maps:get(devices,DvCore(DvBusPid(),devices)) end,' \
+                 'DvDescribed=fun()->try lists:sort([{DvR,DvRo}||DvR:=#{route:=DvRo,descriptor:=DvDe}<-DvAll(),DvDe=/=none]) ' \
+                 'catch DvCl:DvRe->[{DvCl,DvRe}] end end,' \
+                 'DvUntil=fun DvU(_,0)->false;DvU(DvF,DvK)->case DvF() of true->true;_->timer:sleep(200),DvU(DvF,DvK-1) end end'
+
+    # After the hub line, DV_DEVICES and DvSame(): whether the bus is still the process
+    # DvBus the hub line read. A reference is never reused within one bus process's life
+    # (erx_usb_bus_core), and a bus that crashed and restarted gives every device a fresh
+    # one, so every USB stage after the hub line holds only on the same bus, and a step
+    # that crashed it, which would then show releases, new references and typing on the
+    # new bus, fails.
+    DV_SAME_BUS = "#{DV_DEVICES},DvSame=fun()->try DvBusPid()=:=DvBus catch _:_->false end end".freeze
+
+    # The tracer at the display armed again, as follow_body arms it but keeping every
+    # record, at most 256, and handing them to whoever asks, as often as asked; the one
+    # follow_body started is ended first.
+    DV_ARM = [
+      'case whereis(ub_tracer) of undefined->ok;DvO->unregister(ub_tracer),exit(DvO,kill) end',
+      'DvTr=spawn(fun()->(fun DvL(DvA)->receive ' \
+      '{trace,_,call,{_,_,[<<"usb_input/",_/binary>>,DvR]}} when length(DvA)<256->DvL([DvR|DvA]);' \
+      '{dv_get,DvP}->DvP!{dv_records,lists:reverse(DvA)},DvL(DvA);_->DvL(DvA) end end)([]) end)',
+      'true=register(ub_tracer,DvTr)', 'erlang:trace_pattern({erx_winfs,input,2},true,[global])',
+      'DvN=erlang:trace(all,true,[call,{tracer,DvTr}])'
+    ].join(',').freeze
+
+    # The records the armed tracer holds at the display: DvGet() is them, DvAfter(A, B, Rs)
+    # whether B follows A in Rs, and DvSeen(F, K) whether F(DvGet()) turns true, polled
+    # every 200 ms at most K times.
+    DV_RECORDS = 'DvGet=fun()->ub_tracer!{dv_get,self()},receive {dv_records,DvRs}->DvRs after 5000->[] end end,' \
+                 'DvAfter=fun(DvA,DvB,DvRs)->lists:member(DvB,lists:dropwhile(fun(DvX)->DvX=/=DvA end,DvRs)) end,' \
+                 'DvSeen=fun DvS(DvF,0)->DvF(DvGet());DvS(DvF,DvK)->case DvF(DvGet()) of true->true;' \
+                 '_->timer:sleep(200),DvS(DvF,DvK-1) end end'
+
+    # The answer of a devices body: its stages, an Erlang list's elements, and what they
+    # were read from, seen, as text of at most 1000 bytes.
+    def self.dv_text(stages, seen) =
+      "DvTx=iolist_to_binary(io_lib:format(\"~0kP\",[{[#{stages}],#{seen}},40])),binary:part(DvTx,0,min(byte_size(DvTx),1000))"
+
+    # Whether qcode's release follows its press in the records DvRs, as a display body's
+    # condition. Pure.
+    def self.after(qcode) = "DvAfter(#{key(qcode, 'down')},#{key(qcode, 'up')},DvRs)"
+
+    # Whether the record release, a function's end releasing every key it held, follows
+    # qcode's press in the records DvRs, as a display body's condition. Pure.
+    def self.released(qcode) = "DvAfter(#{key(qcode, 'down')},release,DvRs)"
+
+    # Whether qcode is pressed in the records DvRs and nothing after its press, neither its
+    # own release nor the record release of an ended function, let it go, as a display
+    # body's condition. Pure.
+    def self.still_held(qcode) =
+      "case lists:dropwhile(fun(DvX)->DvX=/=#{key(qcode, 'down')} end,DvRs) of " \
+      "[_|DvHa]->not lists:member(#{key(qcode, 'up')},DvHa) andalso not lists:member(release,DvHa);[]->false end"
+
+    # Whether qcode's release follows its press in the records DvRs with no record release
+    # between them, so the function that saw the press is the one that saw the release, as
+    # a display body's condition. Pure.
+    def self.held_through(qcode) =
+      "case lists:dropwhile(fun(DvX)->DvX=/=#{key(qcode, 'down')} end,DvRs) of " \
+      "[_|DvHa]->case lists:splitwith(fun(DvX)->DvX=/=#{key(qcode, 'up')} end,DvHa) of " \
+      '{DvHb,[_|_]}->not lists:member(release,DvHb);_->false end;[]->false end'
+
+    # A key's records as the display's readers route them. Pure.
+    def self.key(qcode, edge) = "{key,#{edge},#{KEYS.fetch(qcode)}}"
+
+    # The hub line: at the USB domain whether a device behind a hub, a route of two ports,
+    # is described, within 20 s, and its reference, bound as DvRef from the tagged answer
+    # alone, so a failed call binds none, and the bus process, bound as DvBus the same way
+    # (DV_SAME_BUS); then the tracer armed again at the display.
+    def self.hub_line = [
+      "DvHub=UbAt(#{NODE},fun()->#{DV_DEVICES},DvHubs=fun()->[DvR||{DvR,[_,_]}<-DvDescribed()] end," \
+      'DvB=DvUntil(fun()->DvHubs()=/=[] end,100),' \
+      "{dv_hub_ok,begin #{dv_text('{behind_hub,DvB}', 'DvDescribed()')} end,case DvHubs() of [DvR0]->DvR0;_->none end," \
+      'DvBusPid()} end)',
+      'DvRef=case DvHub of {dv_hub_ok,_,DvR1,_}->DvR1;_->none end',
+      'DvBus=case DvHub of {dv_hub_ok,_,_,DvB1}->DvB1;_->none end',
+      "DvArmed=UbAt(#{DISPLAY_NODE},fun()->#{DV_ARM},DvN end)",
+      'io:format("~0kp~n",[{dv_hub,case DvHub of {dv_hub_ok,DvT,_,_}->DvT;_->DvHub end,DvArmed}])'
+    ].join(',').concat(".\r").freeze
+
+    # A line that prints, tagged tag, the answers of bodies, each a node and the body of the
+    # fun UbAt runs there.
+    private_class_method def self.dv_line(tag, bodies) =
+      "io:format(\"~0kp~n\",[{#{tag},#{bodies.map { |node, body| "UbAt(#{node},fun()->#{body} end)" }.join(',')}}]).\r".freeze
+
+    # A USB domain's body: whether the bus the hub line read holds count described devices
+    # within 20 s, as stage.
+    private_class_method def self.counted(stage, count) =
+      [NODE, "#{DV_SAME_BUS},DvC=DvUntil(fun()->length(DvDescribed())=:=#{count} end,100) andalso DvSame()," \
+             "#{dv_text("{#{stage},DvC}", 'DvDescribed()')}"]
+
+    # A display's body: whether the records turn to hold what condition, an expression of
+    # DvRs, says within 20 s, as stage.
+    def self.display_body(stage, condition) =
+      [DISPLAY_NODE, "#{DV_RECORDS},DvOk=DvSeen(fun(DvRs)->#{condition} end,100),#{dv_text("{#{stage},DvOk=:=true}", 'DvGet()')}"]
+
+    # The detached line: the root keyboard's three peers left on the bus.
+    def self.detached_line = dv_line('dv_gone', [counted('root_detached', DEVICE_COUNT - 1)])
+
+    # The pressed line: KEY_B down at the display from the hub's keyboard, now the only
+    # one, so the tablet the harness plugs in next arrives while the key is held.
+    def self.pressed_line = dv_line('dv_pressed', [display_body('pressed', "lists:member(#{key('b', 'down')},DvRs)")])
+
+    # The held line: the tablet plugged in with KEY_B held described beside the hub, its
+    # keyboard and the first tablet, on the same bus; then, at the display, KEY_B still
+    # held, neither released nor dropped by an ended function's release, so an add that
+    # ends the keyboard's function or drops its key fails hub_typed.
+    def self.held_line = dv_line('dv_held', [counted('added_held', DEVICE_COUNT),
+                                             display_body('hub_typed', still_held('b'))])
+
+    # The up line: KEY_B's release after its press with no function's release between
+    # them, and KEY_C's press.
+    def self.up_line = dv_line('dv_up', [
+      [DISPLAY_NODE, "#{DV_RECORDS},DvSeen(fun(DvRs)->#{after('b')} andalso " \
+                     "lists:member(#{key('c', 'down')},DvRs) end,100),DvRs=DvGet()," \
+                     "#{dv_text("{held_through_add,#{held_through('b')}}," \
+                                "{held,lists:member(#{key('c', 'down')},DvRs)}", 'DvRs')}"]
+    ])
+
+    # The back line: KEY_C released by its keyboard's unplugging, the record `release`
+    # that the ended function's input stream appends and the display's reader routes as
+    # it is (docs/design-usb.md, "HID reaches the display"; erx_usb_input_stream), after
+    # KEY_C's press; and, on the same bus, DvRef gone and a device behind the hub described
+    # again under another reference, with a function running, so the key the harness
+    # types next has a pipe to arrive on. A reading that fails mid-poll polls again.
+    def self.back_line = dv_line('dv_back', [
+      display_body('held_released', released('c')),
+      [NODE, "#{DV_SAME_BUS},DvNew=fun()->[DvR||{DvR,[_,_]}<-DvDescribed(),DvR=/=DvRef] end," \
+             'DvRun=fun()->try not is_map_key(DvRef,DvAll()) andalso ' \
+             "[DvR||DvR<-DvNew(),_:=\#{state:=running}<-maps:get(runs,maps:get(DvR,DvAll()),\#{})]=/=[] " \
+             'catch _:_->false end end,' \
+             'DvNw=DvRef=/=none andalso DvUntil(DvRun,100) andalso DvSame(),' \
+             "#{dv_text('{new_reference,DvNw}', '{DvRef,DvDescribed()}')}"]
+    ])
+
+    # The retyped line: KEY_D's press and release from the keyboard plugged in again.
+    def self.reattached_line = dv_line('dv_retyped', [display_body('reattached_typed', after('d'))])
+
+    # How long a devices line may take: each of its calls bounded by AT_SECONDS, and ten
+    # seconds more.
+    DV_SECONDS = (2 * AT_SECONDS) + 10
+
+    # The devices boot's checkpoints: first_key's, over DEVICE_COUNT devices with the
+    # tablet's position sent before the key, then each devices line, its answer's stages
+    # reported through side as DEVICE_SIDES names them and its text through note, after
+    # which the harness does through socket what the next line answers, plugging devices into
+    # bus, the controller's as QEMU names it.
+    def self.device_checkpoints(points, socket:, bus:, side:, note:)
+      keys = ->(*presses) { qmp(socket) { |client| presses.each { |qcode, down| client.input_events(key_event(qcode, down: down)) } } }
+      steps = [
+        ['dv_hub', -> { qmp(socket) { |client| client.device_del(DEVICE_KEYBOARD.id, settled: true) } }, detached_line],
+        ['dv_gone', -> { keys.call(['b', true]) }, pressed_line],
+        ['dv_pressed', -> { qmp(socket) { |client| client.device_add(DEVICE_ADDED_TABLET.properties(bus)) } }, held_line],
+        ['dv_held', -> { keys.call(['b', false], ['c', true]) }, up_line],
+        ['dv_up', lambda do
+          qmp(socket) do |client|
+            client.device_del(DEVICE_HUB_KEYBOARD.id, settled: true)
+            client.device_add(DEVICE_REPLUGGED.properties(bus))
+          end
+        end, back_line],
+        ['dv_back', -> { keys.call(['d', true], ['d', false]) }, reattached_line]
+      ]
+      [*first_key(points, socket: socket, sides: DEVICE_SIDES, side: side, note: note, next_line: hub_line,
+                          first: line(devices: DEVICE_COUNT), typed: typed_line(body: typed_body(pointed: true)),
+                          sends: method(:point_and_type)),
+       *steps.map do |tag, act, after|
+         device_point(tag, side: side, note: note).merge(verify: lambda do |text|
+           answer(tag, sides: DEVICE_SIDES, side: side, note: note).call(text)
+           act.call
+         end, type: after).freeze
+       end,
+       device_point('dv_retyped', side: side, note: note).freeze].freeze
+    end
+
+    # The checkpoint of the devices line tagged tag: its answer, its stages reported
+    # through side and its text through note.
+    private_class_method def self.device_point(tag, side:, note:) =
+      { name: tag.tr('_', '-'), pattern: /\A#{PcieDomain::PROMPT}\{#{tag},/n, seconds: DV_SECONDS,
+        verify: answer(tag, sides: DEVICE_SIDES, side: side, note: note) }
+
+    # The four boots of each cell, the first three each on the one FAT32 stick: the stick's, whose USB
     # domain is never restarted; the restart cell's, which allows it one restart; and the
-    # off boot's, the stick's manifest. Each names its directories' suffix, its manifest
-    # from manifest_source's text, its checkpoints and the host stages it reads back after
-    # the boot (host_passed, off_host_passed), or nil for none.
-    Boot = Data.define(:suffix, :manifest, :checkpoints, :host)
-    BOOTS = [Boot.new(suffix: '', manifest: ->(source) { manifest(source) }, checkpoints: method(:checkpoints),
+    # off boot's, the stick's manifest; and the devices boot's, the stick's manifest over
+    # DEVICE_PLUGS and no stick. Each names its directories' suffix, its manifest from
+    # manifest_source's text, its USB devices given the stick's image path, its checkpoints
+    # and the host stages it reads back after the boot (host_passed, off_host_passed), or
+    # nil for none.
+    Boot = Data.define(:suffix, :manifest, :usb, :checkpoints, :host)
+    STICK_PLUGS = ->(stick) { ['usb-kbd', QemuPlan::Disk.new(path: stick)] }
+    BOOTS = [Boot.new(suffix: '', manifest: ->(source) { manifest(source) }, usb: STICK_PLUGS, checkpoints: method(:checkpoints),
                       host: method(:host_passed)),
-             Boot.new(suffix: '-restart', manifest: ->(source) { manifest(source, restarts: 1) },
+             Boot.new(suffix: '-restart', manifest: ->(source) { manifest(source, restarts: 1) }, usb: STICK_PLUGS,
                       checkpoints: method(:restart_checkpoints), host: nil),
-             Boot.new(suffix: '-off', manifest: ->(source) { manifest(source) }, checkpoints: method(:off_checkpoints),
-                      host: method(:off_host_passed))].freeze
+             Boot.new(suffix: '-off', manifest: ->(source) { manifest(source) }, usb: STICK_PLUGS,
+                      checkpoints: method(:off_checkpoints), host: method(:off_host_passed)),
+             Boot.new(suffix: '-devices', manifest: ->(source) { manifest(source) }, usb: ->(_stick) { DEVICE_PLUGS },
+                      checkpoints: method(:device_checkpoints), host: nil)].freeze
 
     # Boots each of BOOTS under HVF at each CPU count. Returns { "<accel>-<n>cpu" =>
     # 'passed', and each side cell's "<accel>-<n>cpu-<side>" => 'passed' or 'failed' }.
@@ -890,9 +1153,9 @@ MEDIA_BODY = [
         boot = OutputDirectory.prepare(root: @root, path: path, mode: 0o700)
         socket = File.join(boot, 'qmp.sock')
         stick = File.join(boot, 'stick.img')
-        Stick.write(stick, root: @root, runner: @runner)
-        pcie = QemuPlan::Pcie.new(qmp_socket: socket, functions: { @xhci.slot => 'qemu-xhci' },
-                                  usb: ['usb-kbd', QemuPlan::Disk.new(path: stick)])
+        usb = kind.usb.call(stick)
+        Stick.write(stick, root: @root, runner: @runner) if usb.any?(QemuPlan::Disk)
+        pcie = QemuPlan::Pcie.new(qmp_socket: socket, functions: { @xhci.slot => 'qemu-xhci' }, usb: usb)
         passed = []
         points = ProductionImage::Run.checkpoints(built, root: @root, watchdog: MediumBoot::Run::WATCHDOG, cpus: count,
                                                          manifest_source: @manifests.fetch(kind),
@@ -900,7 +1163,7 @@ MEDIA_BODY = [
         Qemu.new(root: @root, runner: @runner, program: @qemu)
             .run(platform: @machine.platform, accel: accel, cpus: count, remote: remote, image: built.single,
                  memory_mib: @machine.memory_mib, directory: boot, pcie: pcie,
-                 checkpoints: kind.checkpoints.call(points, socket: socket, side: ->(side) { passed << side },
+                 checkpoints: kind.checkpoints.call(points, socket: socket, bus: pcie.usb_bus, side: ->(side) { passed << side },
                                                             note: ->(text) { @notes << "#{cell}: #{text}" }))
         return passed unless kind.host
 

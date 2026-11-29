@@ -12,8 +12,8 @@ module Erx
   # The harness's end of QEMU's machine protocol (QMP) on a UNIX socket QEMU listens on
   # (QemuPlan::Display): one JSON object per line, a greeting, a capabilities command, then
   # commands answered in order with a reply or an error, among events the client skips. It
-  # sends eleven commands: qmp_capabilities, screendump (format ppm), input-send-event,
-  # query-pci, eject, device_del, set_link, block_set_io_throttle, chardev-change,
+  # sends twelve commands: qmp_capabilities, screendump (format ppm), input-send-event,
+  # query-pci, eject, device_del, device_add, set_link, block_set_io_throttle, chardev-change,
   # chardev-remove and quit.
   #
   # QEMU is the peer, and what it says is untrusted all the same: every read is bounded
@@ -130,8 +130,26 @@ module Erx
     end
 
     # Unplugs the device QEMU names id, as a hand pulls it out; the guest sees it leave.
-    def device_del(id)
-      command('device_del', { 'id' => id })
+    # Given settled, it returns only once QEMU reports the removal complete, its
+    # DEVICE_DELETED event for id, after which the id and the device's port are free for
+    # device_add.
+    def device_del(id, settled: false)
+      seen = []
+      command('device_del', { 'id' => id }, events: seen)
+      return unless settled
+
+      deadline = Qmp.monotonic + @timeout
+      deleted = ->(event) { event['event'] == 'DEVICE_DELETED' && event['data'].is_a?(Hash) && event['data']['device'] == id }
+      return if seen.any?(&deleted)
+
+      MAX_SKIPPED_EVENTS.times { return if deleted.call(read_object(deadline: deadline)) }
+      raise ProtocolError, "QEMU sent more than #{MAX_SKIPPED_EVENTS} events before #{id}'s removal"
+    end
+
+    # Plugs in a device with properties, as -device takes them with driver among them
+    # (QemuPlan::UsbDevice#properties), as a hand puts it in; the guest sees it arrive.
+    def device_add(properties)
+      command('device_add', properties)
     end
 
     # Sets the link of the network device QEMU names name down or up, as a cable is pulled
@@ -263,15 +281,16 @@ module Erx
       File.unlink(path) if File.file?(path) && !File.symlink?(path)
     end
 
-    # Runs a command and returns its reply's value, skipping events; an error reply raises.
-    def command(name, arguments = nil, deadline: Qmp.monotonic + @timeout)
+    # Runs a command and returns its reply's value, skipping events, each kept in events
+    # when given; an error reply raises.
+    def command(name, arguments = nil, deadline: Qmp.monotonic + @timeout, events: nil)
       @next_id += 1
       request = { 'execute' => name, 'id' => @next_id }
       request['arguments'] = arguments if arguments
       write_line(JSON.generate(request))
       MAX_SKIPPED_EVENTS.succ.times do
         reply = read_object(deadline: deadline)
-        next if reply.key?('event')
+        next events&.push(reply) if reply.key?('event')
 
         unless reply['id'] == @next_id
           raise ProtocolError, "QEMU answered command #{@next_id} with id #{LineEscape.escape(reply['id'].inspect.byteslice(0, 40))}"
