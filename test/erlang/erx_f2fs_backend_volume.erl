@@ -12,10 +12,14 @@ model allowed fails at that reply and not after it. sync is an fsync of
 the root, remount an unmount and a fresh mount of what the device holds.
 The committed version is the checkpoint version a mount of the device's
 medium reads, and the durable listing a read-only volume's of it.
+journal/1 answers the medium the backend started on and every write and
+flush its devices served since, across remounts, for the power-cut
+harness (erx_f2fs_harness).
 """.
 -behaviour(erx_f2fs_interp).
 
 -export([start/1, request/2, committed/1, current/1, durable/1, stop/1]).
+-export([journal/1, listing/1]).
 
 -include("generated/erx_abi.hrl").
 
@@ -26,7 +30,17 @@ medium reads, and the durable listing a read-only volume's of it.
 start(Geometry) ->
     Medium = erx_f2fs_volume_tests:fresh(erx_f2fs_workload:geometry_sectors(Geometry)),
     {Volume, Device} = erx_f2fs_volume_tests:start_on(Medium, read_write),
-    {#{volume => Volume, device => Device, handles => #{}}, image_sha256(Medium)}.
+    {#{volume => Volume, device => Device, handles => #{}, origin => Medium, earlier => []},
+     image_sha256(Medium)}.
+
+-doc """
+The medium the backend started on and the journal of every write and flush
+served since, in order, through every device a remount started.
+""".
+-spec journal(map()) -> {term(), [term()]}.
+journal(#{device := Device, origin := Origin, earlier := Earlier}) ->
+    {_Medium, Journal} = gen_server:call(Device, journal),
+    {Origin, Earlier ++ Journal}.
 
 %% The SHA-256 of a medium's image: its size and its nonzero blocks in
 %% address order.
@@ -54,6 +68,8 @@ stop(#{volume := Volume, device := Device}) ->
     exit(Device, kill),
     ok.
 
+-doc "Volume's tree as a listing comparable to the model's.".
+-spec listing(pid()) -> erx_f2fs_listing:listing().
 listing(Volume) ->
     erx_f2fs_model:comparable(erx_f2fs_listing:of_tree(erx_f2fs_volume_tests:volume_reader(Volume, ?WHOLE_FILE))).
 
@@ -116,14 +132,14 @@ request(sync, #{volume := Volume} = Side) ->
     Reply = erx_f2fs:fsync(Handle, Volume),
     ok = erx_f2fs:clunk(Handle, Volume),
     {Reply, Side};
-request(remount, #{volume := Volume, device := Device}) ->
+request(remount, #{volume := Volume, device := Device, earlier := Earlier} = Side) ->
     Reply = erx_f2fs_volume:unmount(Volume),
-    {Medium, _Journal} = gen_server:call(Device, journal),
+    {Medium, Journal} = gen_server:call(Device, journal),
     erx_f2fs_volume_tests:stop(Volume),
     unlink(Device),
     exit(Device, kill),
     {Volume1, Device1} = erx_f2fs_volume_tests:start_on(Medium, read_write),
-    {Reply, #{volume => Volume1, device => Device1, handles => #{}}}.
+    {Reply, Side#{volume := Volume1, device := Device1, handles := #{}, earlier := Earlier ++ Journal}}.
 
 %% Fun of the volume's handle for workload handle H, or ebadf for a handle
 %% the volume does not hold.

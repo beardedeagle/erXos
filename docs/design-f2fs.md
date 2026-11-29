@@ -2596,19 +2596,21 @@ each partly written, and any subset of a block's sectors, not only a
 prefix. The discard stage adds discards to the model
 ([Discards](#discards)).
 
-The harness enumerates these states exhaustively:
+The writes between two flushes are a phase, and a cut before the later
+flush is answered keeps everything before the earlier one. For a phase
+of at most ten unflushed block writes, four in the host slice, the
+harness enumerates these states exhaustively:
 
-* every subset of up to ten unflushed block writes, each block kept or
-  lost whole;
+* every subset of its block writes, each block kept or lost whole;
 * every choice for every sector when the unflushed writes span at most
   16 sectors, two 4 KiB blocks, so every pair of partly written blocks
   with every subset of their sectors;
 * for each unflushed block, every subset of its sectors, with every
   other unflushed write kept, and again with every other lost.
 
-Beyond these it samples: states drawn from the model, every sector of
-every unflushed write chosen on its own, so that every state the model
-holds can be drawn. Each run reports, per workload, how many states it
+Beyond these it samples, in every phase and alone in a larger one:
+states drawn from the model, every sector of every unflushed write
+chosen on its own, so that every state the model holds can be drawn. Each run reports, per workload, how many states it
 enumerated and how many it sampled, and two partly written blocks among
 more than 16 unflushed sectors are covered by sampling alone. Each state is mounted
 read-only and then read-write and checked against the crash rule: the

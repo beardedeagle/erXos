@@ -1002,6 +1002,23 @@ design does not have, to be deleted so no side-by-side table can show it under s
   not reached; the backend folds the writes of a short answer into one reply and does not check that a
   short answer ends at the 64-block cap. The littlefs and `file` backends are further backends of the
   same interpreter.
+* [Medium] test, F2FS power-cut harness (`test/erlang/erx_f2fs_harness.erl`,
+  [design-f2fs.md](design-f2fs.md#the-power-cut-harness)): the host slice runs one fixed workload, the
+  stale-block one, and the table holds one seeded fault; the fixed workloads that reach C1-C9 and
+  C13-C18 and the other seeds come with the fixed-workload stage. The host runs' part
+  (`erx_f2fs_harness_tests:deep/0`) runs only under `ERX_F2FS_DEEP=1` of
+  `test/host/erx_f2fs_harness_test.rb`, not from `make check-oracle`; with one seed of each profile it
+  took 92 s of the host runs' 2 h on an Apple Silicon host under stock OTP's JIT emulator, and it runs
+  four of each. The recount checks `valid_block_count` against the SIT, which the same bookkeeping
+  wrote, and `valid_inode_count` against the tree's inodes; it does not count the blocks each inode
+  reaches, so a block a file reaches that the SIT marks free, or one marked valid that nothing reaches,
+  passes it, and its equality will refuse a Linux image whose `NEW_ADDR` slots the header counts. The
+  harness's journal phases and cut states duplicate the narrower `cuts/3` of
+  `erx_f2fs_volume_tests.erl`, which should become a caller of `erx_f2fs_harness:states/2`, and its
+  request loop repeats the interpreter's client fold; the every-sector family of a phase of two wholly
+  changed blocks is 65,536 states, about 17 minutes. A phase that writes one block twice is
+  refused, not modelled, which no write of the volume makes; the model has no discards and no `fsync`
+  states, which come with their stages.
 * [Medium] test, F2FS corpora (`test/erlang/erx_f2fs_corpus_tests.erl`): the corpus test checks
   features and segments per section, not `-a` or `-e cold`. The codec's fuzz target takes its
   superblock and checkpoint seeds from the corpus images, but not yet their NAT, SIT, summary, inode

@@ -30,7 +30,7 @@ request's states of progress (erx_f2fs_model:committed/2). The first
 disagreement is the run's failure, with the trace's index of the event.
 """.
 
--export([run/2, check/1, agree/2]).
+-export([run/2, check/1, agree/2, advance/2]).
 -export_type([trace/0, event/0, failure/0, cell/0]).
 
 -doc """
@@ -145,16 +145,8 @@ check(#{started := Started, events := Events, final := Final}) ->
         throw:{failed, _} = Failed -> Failed
     end.
 
-judged(#{index := Index, op := Op, reply := Reply, committed := Committed} = Event, {Model, Version}) ->
-    {Model1, Replies} = erx_f2fs_model:step(Op, Model),
-    lists:member(Reply, Replies) orelse throw({failed, {Index, Op, {reply, Reply, model, Replies}}}),
-    %% A version that moved where the model did not commit: a checkpoint of
-    %% the backend's own during Op or at its end.
-    Model2 = case Committed =/= Version andalso
-                 erx_f2fs_model:durable(Model1) =:= erx_f2fs_model:durable(Model) of
-                 true -> element(1, erx_f2fs_model:step(Op, erx_f2fs_model:committed(Model, Op)));
-                 false -> Model1
-             end,
+judged(#{index := Index, op := Op} = Event, {Model, Version}) ->
+    {Model2, Committed} = advance(Event, {Model, Version}),
     case Event of
         #{current := Current} -> listed(Index, Op, current, [erx_f2fs_model:tree(Model2)], Current);
         #{} -> ok
@@ -163,6 +155,25 @@ judged(#{index := Index, op := Op, reply := Reply, committed := Committed} = Eve
         #{durable := Durable} -> listed(Index, Op, durable, erx_f2fs_model:durable(Model2), Durable);
         #{} -> ok
     end,
+    {Model2, Committed}.
+
+-doc """
+The model after Event, from the model and the committed version before
+it: Op stepped, its reply one the model answers, and a version that moved
+where the model did not commit taken as a checkpoint of the backend's own
+during Op or at its end. A reply the model does not answer throws
+{failed, Failure}.
+""".
+-spec advance(event(), {erx_f2fs_model:model(), non_neg_integer()}) ->
+          {erx_f2fs_model:model(), non_neg_integer()}.
+advance(#{index := Index, op := Op, reply := Reply, committed := Committed}, {Model, Version}) ->
+    {Model1, Replies} = erx_f2fs_model:step(Op, Model),
+    lists:member(Reply, Replies) orelse throw({failed, {Index, Op, {reply, Reply, model, Replies}}}),
+    Model2 = case Committed =/= Version andalso
+                 erx_f2fs_model:durable(Model1) =:= erx_f2fs_model:durable(Model) of
+                 true -> element(1, erx_f2fs_model:step(Op, erx_f2fs_model:committed(Model, Op)));
+                 false -> Model1
+             end,
     {Model2, Committed}.
 
 %% Listing is one of Trees', or the run fails with its difference from the

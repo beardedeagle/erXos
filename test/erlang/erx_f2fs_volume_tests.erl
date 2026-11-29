@@ -25,6 +25,9 @@
 %% A volume on a fresh medium, its reader and its checkpoint version, for
 %% the interpreter's volume backend (erx_f2fs_backend_volume).
 -export([fresh/0, fresh/1, start_on/2, root_of/1, stop/1, volume_reader/1, volume_reader/2, version/1]).
+%% A medium's blocks, writes landed on it and its mount, for the power-cut
+%% harness (erx_f2fs_harness).
+-export([block/2, landed/2, mount_of/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include("generated/erx_abi.hrl").

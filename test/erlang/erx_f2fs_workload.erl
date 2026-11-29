@@ -36,7 +36,7 @@ The design's near-full profile, which meets the cleaner, waits for the
 cleaner (TODO.md); a run that answers enospc fails.
 """.
 
--export([generate/2, cells/0, geometry_sectors/1, profiles/0]).
+-export([generate/2, cells/0, geometry_sectors/1, profiles/0, payload/3]).
 -export_type([profile/0, geometry/0, cell/0]).
 
 -include("generated/erx_abi.hrl").
@@ -212,8 +212,11 @@ next(fsync_chains, #{open := Open, step := Step} = State) ->
 read_back(one_file, #{readable := [H | _]} = State) -> emit({read, H, 0, 64 * ?BLOCK}, State);
 read_back(_Profile, State) -> State.
 
-%% Size bytes written at Offset: each 8-byte word of the file holds its own
-%% offset in words, mixed with Tag, so no two blocks of a write read alike.
+-doc """
+Size bytes written at Offset: each 8-byte word of the file holds its own
+offset in words, mixed with Tag, so no two blocks of a write read alike.
+""".
+-spec payload(non_neg_integer(), non_neg_integer(), non_neg_integer()) -> binary().
 payload(Offset, Size, Tag) ->
     First = Offset div 8,
     Words = << <<(W bxor (Tag bsl 56)):64>> || W <- lists:seq(First, (Offset + Size - 1) div 8) >>,
