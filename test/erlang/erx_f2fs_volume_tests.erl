@@ -351,6 +351,23 @@ stop(Volume) ->
     unlink(Volume),
     exit(Volume, kill).
 
+%% A volume started over a recording device and stopped with it leaves no
+%% process behind: a window left running per volume takes the power-cut
+%% harness's host runs past the process limit.
+a_stopped_volume_leaves_no_process_test() ->
+    Medium = fresh(),
+    Cycle = fun() ->
+                    {Volume, Device} = start_on(Medium, read_only),
+                    stop(Volume),
+                    unlink(Device),
+                    exit(Device, kill)
+            end,
+    Cycle(),
+    Settled = fun() -> timer:sleep(200), erlang:system_info(process_count) end,
+    Before = Settled(),
+    lists:foreach(fun(_) -> Cycle() end, lists:seq(1, 20)),
+    ?assert(Settled() < Before + 5).
+
 %%% Refusals
 
 %% The first corpus image that mounts, its volume and device, and a path of
@@ -764,6 +781,9 @@ recorder(Medium, Failing) -> spawn_link(fun() -> recorder_loop(Medium, [], Faili
 
 recorder_loop(Medium, Journal, Failing) ->
     receive
+        {link, Window} ->
+            link(Window),
+            recorder_loop(Medium, Journal, Failing);
         {'$gen_call', From, {read, _Sector, _Count}} when Failing =:= read ->
             gen_server:reply(From, {error, eio}),
             recorder_loop(Medium, Journal, Failing);
@@ -822,8 +842,15 @@ start_on(Medium, Mode, Options) ->
 %% A window over Medium, through its own device or Device.
 window_on(Medium) -> window_on(Medium, recorder(Medium)).
 
+%% The window's link moves from the caller to Device, so the window ends with
+%% the device every stop kills: a window outlives its device's end by design,
+%% waiting to be bound again, and one left linked to a long-lived caller is
+%% a process per volume started, which a power-cut harness run of some
+%% 100,000 states takes past the process limit.
 window_on({Partition, _}, Device) ->
     {ok, Window} = erx_blk_window:start_link({data, 0, Partition * ?BLOCK div ?SECTOR}, Device, 64),
+    Device ! {link, Window},
+    unlink(Window),
     Window.
 
 %% Medium's checkpoint version, as a mount reads it.
