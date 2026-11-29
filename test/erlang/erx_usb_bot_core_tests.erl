@@ -1177,3 +1177,16 @@ sense_bytes(Code, Key, Asc, Ascq) ->
 %% The first Length bytes of a removable direct-access unit's INQUIRY data.
 inquiry_bytes(Length) ->
     binary:part(<<0, 16#80, 2, 2, 31, 0, 0, 0, "erXos   ", "test stick      ", "1.00">>, 0, Length).
+
+%% The issue limit gates a retry only for a request with a caller, who must be answered
+%% before it gives up: the function's own request, an INQUIRY of a unit slow to start, is
+%% sent again after a reset recovery that ends past it, so a recoverable stall does not
+%% leave the unit unserved.
+an_own_request_is_sent_again_past_the_issue_limit_test() ->
+    {Busy, [{command, Tag, _}]} = erx_usb_bot_core:step({request, {unit, 0}, none, {inquiry, 0}, 0}, 0, started()),
+    {Cancelling, [{reset_pipe, out}]} = erx_usb_bot_core:step(tick, 8000, Busy),
+    {Resetting, [class_reset]} = erx_usb_bot_core:step({reset_pipe, ok}, 12000, Cancelling),
+    {R2, [{reset_pipe, in}]} = erx_usb_bot_core:step({control, {ok, <<>>}}, 16000, Resetting),
+    {R3, [{reset_pipe, out}]} = erx_usb_bot_core:step({reset_pipe, ok}, 20000, R2),
+    {_Again, [{command, Retry, {inquiry, 0}}]} = erx_usb_bot_core:step({reset_pipe, ok}, 24000, R3),
+    ?assertNotEqual(Tag, Retry).

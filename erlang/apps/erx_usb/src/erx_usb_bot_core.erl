@@ -615,16 +615,23 @@ recovered(Now, State = #{op := #{stage := sense}}) ->
     sense_failed(Now, State).
 
 %% The operation's command sent again under a fresh tag while its request is not refused,
-%% it has retries left and the retry is within its issue limit, the last moment its issue
-%% allowance still ends within its answer bound; otherwise it is finished with the
-%% refusal, or with Reply. Its answer bound expire/2 has already decided.
+%% it has retries left and the retry is in time (in_time/3); otherwise it is finished with
+%% the refusal, or with Reply. Its answer bound expire/2 has already decided.
 retry(Reply, Medium, Now, State = #{op := Op = #{retries := Retries,
-                                               entry := Entry = #{request := Request, accepted := Accepted}}}) ->
-    case {refusal(Entry, State), Retries < ?ERX_USB_BOT_RETRIES andalso Now < issue_limit(Accepted)} of
+                                               entry := Entry = #{id := Id, request := Request,
+                                                                  accepted := Accepted}}}) ->
+    case {refusal(Entry, State), Retries < ?ERX_USB_BOT_RETRIES andalso in_time(Id, Accepted, Now)} of
         {none, true} -> send(Op#{stage := command, retries := Retries + 1}, command(Request), Now, State);
         {none, false} -> finish(Reply, Medium, Now, State);
         {Refused, _Retries} -> finish(Refused, Medium, Now, State)
     end.
+
+%% A retry of a request with a caller is in time within its issue limit, the last moment
+%% its issue allowance still ends within its answer bound, so the caller is answered before
+%% it gives up; the function's own requests, which no caller waits on, keep only their
+%% attempt limit and answer bound.
+in_time({unit, _Lun}, _Accepted, _Now) -> true;
+in_time(_Caller, Accepted, Now) -> Now < issue_limit(Accepted).
 
 stop(Reason, State) ->
     {State#{phase := stopped, until := none}, [{stop, Reason}]}.

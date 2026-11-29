@@ -54,7 +54,8 @@ longer ends within blk_answer_ms of its acceptance, never issued, or
 %% response whatever part of the last block's busy had passed when the controller sent it
 %% (4.6.2.2 b and the timeout reset below it, p.96); its read time a block (4.6.2.1,
 %% p.95); and the host's own time on a request, erXos's unmeasured allowance for the
-%% command and its response, the data on the bus, the interrupts, Auto CMD12 and CMD13. A flush is CMD13 alone: the card's cache is
+%% command and its response, the data on the bus, the interrupts, Auto CMD12 and CMD13.
+%% A flush is CMD13 alone: the card's cache is
 %% off and every write before it has waited for its programming, so it has the host's
 %% time only.
 -define(WRITE_BLOCK_MS, 500).

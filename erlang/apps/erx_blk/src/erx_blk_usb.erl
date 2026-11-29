@@ -78,7 +78,10 @@ handle_call({flush, Stamp}, From, M = #{lun := Lun}) when is_integer(Stamp) ->
     hand({From, Stamp}, {flush, Lun}, M);
 handle_call(info, _From, M = #{capacity := Capacity, flush := Flush, detail := Detail}) ->
     {reply, {ok, #{transport => usb_bot, capacity => Capacity, max_sectors => ?MAX_SECTORS, flush => Flush,
-                   detail => Detail}}, M}.
+                   detail => Detail}}, M};
+%% A call outside the transport contract is refused, not crashed on, as erx_blk_virtio's.
+handle_call(_Other, _From, M) ->
+    {reply, {error, bad_count}, M}.
 
 -doc false.
 handle_cast(_Request, M) ->

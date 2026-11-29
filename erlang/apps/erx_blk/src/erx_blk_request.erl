@@ -58,7 +58,7 @@ buffer_size() ->
 %% issued, and a command of it sent again, only before issue_by(Accepted, Allowance), so
 %% that its allowance, counted from that moment, still ends within the answer bound; at
 %% that moment or after, it is answered {device, deadline} unissued. An issued request
-% still not complete at answer_by(Accepted) is a failure of its device.
+%% still not complete at answer_by(Accepted) is a failure of its device.
 -spec accepted(integer(), integer()) -> integer().
 accepted(Stamp, Now) -> min(Stamp, Now).
 
