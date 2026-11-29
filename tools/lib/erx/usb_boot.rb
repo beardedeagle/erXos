@@ -224,17 +224,16 @@ module Erx
 
       # Whether every FAT copy of the image's layout volume holds layout's clean bit in FAT
       # entry 1, which the volume clears at its first change and sets again only at its
-      # finish (erx_media_volume). A FAT's size is the BPB's 16-bit count, or, where that
-      # is 0, as on FAT32, its 32-bit one. Pure.
+      # finish (erx_media_volume). A FAT32 BPB holds 0 in the 16-bit FAT size and the FAT's
+      # size in the 32-bit one; any other BPB is not clean. Pure.
       def clean?(bytes, layout: FAT32)
         volume = bytes.b.byteslice(VOLUME_START * SECTOR, layout.sectors * SECTOR)
         return false unless volume&.bytesize == layout.sectors * SECTOR
 
-        reserved, copies, short_sectors, long_sectors = volume.unpack('@14v C @22v @36V')
-        fat_sectors = short_sectors.zero? ? long_sectors : short_sectors
+        reserved, copies, fat16_sectors, fat_sectors = volume.unpack('@14v C @22v @36V')
         width = layout.entry_bytes
         entries = (0...copies).map { |copy| ((reserved + (copy * fat_sectors)) * SECTOR) + width }
-        reserved.positive? && copies.positive? && entries.all? do |at|
+        reserved.positive? && copies.positive? && fat16_sectors.zero? && fat_sectors.positive? && entries.all? do |at|
           at + width <= volume.bytesize && (volume.byteslice(at, width).unpack1(layout.entry) & layout.clean_bit) != 0
         end
       end

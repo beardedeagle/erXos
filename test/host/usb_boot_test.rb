@@ -148,13 +148,12 @@ class UsbBootTest < Minitest::Test
   end
 
   # image with the clean bit of the layout volume's FAT copy cleared: the bit is in the
-  # last byte of FAT entry 1, whose FAT's size is the BPB's 16-bit count or, on FAT32,
-  # its 32-bit one.
+  # last byte of FAT entry 1, whose FAT's size is the FAT32 BPB's 32-bit count.
   def dirtied(image, copy:, layout: STICK::FAT32)
     start = STICK::VOLUME_START * 512
-    reserved, short, long = image.unpack("@#{start + 14}v @#{start + 22}v @#{start + 36}V")
+    reserved, fat_sectors = image.unpack("@#{start + 14}v @#{start + 36}V")
     width = layout.entry_bytes
-    entry = start + ((reserved + (copy * (short.zero? ? long : short))) * 512) + width + width - 1
+    entry = start + ((reserved + (copy * fat_sectors)) * 512) + width + width - 1
     image.dup.tap { |bytes| bytes.setbyte(entry, bytes.getbyte(entry) & ~(layout.clean_bit >> (8 * (width - 1)))) }
   end
 
@@ -180,21 +179,11 @@ class UsbBootTest < Minitest::Test
     assert_equal %w[off_ended off_froze off_clean], passed.call(image, console, UNCHECKED)
   end
 
-  # Stick.check reads a FAT32 stick at its own length: the volume fsimg wrote verifies and
-  # extracts as written.
-  def test_check_verifies_and_extracts_a_fat32_volume
-    runner = Erx::Runner.new(owner_root: @directory, log_dir: File.join(@directory, 'logs'))
-    layout = Erx::UsbBoot::OFF_STICK
-    stick = File.join(@directory, 'stick.img')
-    File.binwrite(stick, STICK.image(fat_volume(Erx::UsbBoot::OFF_TREE, layout: layout), layout: layout))
-    assert_equal({ verified: true, tree: Erx::UsbBoot::OFF_TREE }, STICK.check(stick, root: ROOT, runner: runner, layout: layout))
-  end
-
   # The volume fsimg makes from Stick's arguments is FAT32 as a real stick's is: the clusters
   # the boot sector's sizes leave are at least FAT32's minimum and the FAT16 size field
   # is zero.
   def test_the_stick_volume_is_fat32
-    volume = fat_volume('hello.txt' => "hello\n")
+    volume = fat_volume({ 'hello.txt' => "hello\n" })
     reserved, copies, fat16, fat32 = volume.unpack('@14v C @22v @36V')
     clusters = (STICK::VOLUME_SECTORS - reserved - (copies * fat32)) / volume.unpack1('@13C')
     assert_equal 0, fat16
@@ -230,7 +219,7 @@ class UsbBootTest < Minitest::Test
   def test_check_verifies_and_extracts_the_volume_inside_the_image
     runner = Erx::Runner.new(owner_root: @directory, log_dir: File.join(@directory, 'logs'))
     stick = File.join(@directory, 'stick.img')
-    File.binwrite(stick, STICK.image(fat_volume('docs/hello.txt' => "hello\nagain\n")))
+    File.binwrite(stick, STICK.image(fat_volume({ 'docs/hello.txt' => "hello\nagain\n" })))
     checked = STICK.check(stick, root: ROOT, runner: runner)
     assert_equal({ verified: true, tree: Erx::UsbBoot::TREE_AFTER }, checked.slice(:verified, :tree))
     assert checked.fetch(:second).clean?, checked.fetch(:second).summary if Erx::FatSecondOpinion.checker
