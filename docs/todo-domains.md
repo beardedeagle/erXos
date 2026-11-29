@@ -119,6 +119,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Low] manifest compiler, `operations none` rows: a row granting an operation-checked service
+  (clock, install, login, pci, pci_bus: a callback that exports `operation/1`) with `operations none`
+  builds, and is refused only when the domain service mints it (`erx_facet:start/3`,
+  `{error, no_operations}`). It fails safe, granting nothing, but a build check keyed on whether the
+  service's interface in `abi/services` declares operations would refuse it at build time (`ble`
+  takes `operations none` by design).
 * [Low] domain service and inspector, `erx_domain_core:held/1`: the core keeps each held row's next
   start (`held := #{Row => Hold}`), but no inspection path shows it, where docs/design-recovery.md, "A
   domain is paced too", says the inspector shows when the next start is due. Declare it in

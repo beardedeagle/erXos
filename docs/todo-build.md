@@ -537,6 +537,11 @@ design does not have, to be deleted so no side-by-side table can show it under s
 
 ## Bugs by subsystem
 
+* [Low] host-test runners, `test/host/*_test.rb`: each runner lists by hand the EUnit modules it
+  compiles, so a module a tested module starts calling is missed until the runner fails with `undef`
+  (`erx_cmd_newfs_msdos_test.rb` lacked `erx_fault_plan` once `erx_ram_window` called it). The list is a
+  derived fact: compute each runner's modules from the calls of the modules it tests, or from one
+  table the runners share.
 * [Medium] Board principals sized by hand, `config/manifest/raspi4b-development.txt` (`principal ntpd`,
   `principal bleuart`): each principal's memory is written as one session of `limits session` and 1 MiB more,
   a derived fact declared by hand, so any change that grows `limits session` (development.txt, or a harness's
