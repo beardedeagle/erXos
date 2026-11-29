@@ -383,8 +383,10 @@ last_end() ->
 %% by a row that lists its write operation, which erx_log_facet has no operation/1 to
 %% check (erx_facet:start/3). b's ready answer carries a facet in front of log's
 %% process, bound to b and within the row's max_request, with the interface the
-%% manifest's {system, log} row states; a's carries none, and no grant reaches the mint
-%% core.
+%% manifest's {system, log} row states; a's carries none. Neither names a system-served
+%% grant among the facets still to come by installation, and no grant reaches the mint
+%% core, where no ready report would ever mint one: the system domain sends none (the
+%% split in booted/1).
 %% It starts the service itself: the trace of the domain pids goes to the process that
 %% asks for it, and EUnit runs a fixture's setup in another process than its test.
 served_test() ->
@@ -417,11 +419,16 @@ served_cleanup({Fake, Service, Log}) ->
 
 served() ->
     [PidA, PidB] = [domain_pid(Id) || Id <- [5, 6]],
-    Answers = answers([PidA, PidB], #{}),
-    ?assertEqual(#{}, maps:get(PidA, Answers)),
-    #{log := {?ERX_SERVICE_LOG, Facet}} = maps:get(PidB, Answers),
-    ?assertEqual([log], maps:keys(maps:get(PidB, Answers))),
+    #{PidA := A, PidB := {Facets, GrantedB}} = ready_answers([PidA, PidB], #{}),
+    #{log := {?ERX_SERVICE_LOG, Facet}} = Facets,
+    ?assertEqual([log], maps:keys(Facets)),
     ?assertMatch(#{grantee := 6, max_request := 64, in_flight := 2}, erx_facet:info(Facet)),
+    %% Neither answer names a system-served grant among those still to come by
+    %% installation, and the mint core holds none: the mint core mints a grant only
+    %% from its server row's ready report, and the system domain sends none. Each of
+    %% these checks alone fails when the split hands the mint core those grants.
+    ?assertEqual({#{}, []}, A),
+    ?assertEqual([], GrantedB),
     ?assertEqual(#{}, grants()).
 
 %% The manifest's drive windows reach the mint core as grants (docs/design-drives.md,
@@ -480,9 +487,9 @@ granted_names(Template) ->
     Started = setup(),
     try
         [PidA, PidB] = [domain_pid(Id) || Id <- [5, 6]],
-        #{PidA := A, PidB := B} = granted_answers([PidA, PidB], #{}),
+        #{PidA := A, PidB := B} = granted_answers([PidA, PidB]),
         {ok, {erx_domain, Id, _, _}} = erx_domain:start_session(1, #{}),
-        #{} = Session = granted_answers([domain_pid(Id)], #{}),
+        #{} = Session = granted_answers([domain_pid(Id)]),
         {A, B, maps:get(domain_pid(Id), Session)}
     after
         erlang:trace(new_processes, false, ['receive']),
@@ -490,18 +497,29 @@ granted_names(Template) ->
         cleanup(Started)
     end.
 
-%% The names each of Pids' ready answers carried, from the trace of their receives.
-granted_answers([], Answers) ->
+%% The {Name, Interface} pairs each of Pids' ready answers carried: the facets of
+%% configured domains the manifest grants it, which come later by installation.
+granted_answers(Pids) ->
+    maps:map(fun(_Pid, {_Facets, Granted}) -> Granted end, ready_answers(Pids, #{})).
+
+%% The facets each of Pids' ready answers carried: a spec's, the services' the system
+%% domain serves, and code_objects.
+answers(Pids) ->
+    maps:map(fun(_Pid, {Facets, _Granted}) -> Facets end, ready_answers(Pids, #{})).
+
+%% The ready answer each of Pids received, {Facets, Granted}, from the trace of its
+%% receives; another process's answer is passed over.
+ready_answers([], Answers) ->
     Answers;
-granted_answers(Pids, Answers) ->
+ready_answers(Pids, Answers) ->
     receive
-        {trace, Pid, 'receive', {_Ref, facets, _Facets, Granted}} ->
+        {trace, Pid, 'receive', {_Ref, facets, Facets, Granted}} ->
             case lists:member(Pid, Pids) of
-                true -> granted_answers(lists:delete(Pid, Pids), Answers#{Pid => Granted});
-                false -> granted_answers(Pids, Answers)
+                true -> ready_answers(lists:delete(Pid, Pids), Answers#{Pid => {Facets, Granted}});
+                false -> ready_answers(Pids, Answers)
             end;
         {trace, _, 'receive', _} ->
-            granted_answers(Pids, Answers)
+            ready_answers(Pids, Answers)
     after 2000 ->
             error({no_answer, Pids})
     end.
@@ -553,19 +571,6 @@ system_mounts(Grants) ->
         _ = [persistent_term:erase(Key) || Key <- [{erx_domain_fake_lib, boot}, {erx, facets}]]
     end.
 
-%% The ready answer each of Pids received, from the trace of its receives.
-answers([], Answers) ->
-    Answers;
-answers(Pids, Answers) ->
-    receive
-        {trace, Pid, 'receive', {_Ref, facets, Facets, _Granted}} ->
-            answers(lists:delete(Pid, Pids), Answers#{Pid => Facets});
-        {trace, _, 'receive', _} ->
-            answers(Pids, Answers)
-    after 2000 ->
-            error({no_answer, Pids})
-    end.
-
 %% A session's template granted inspect by the manifest, a service the system domain
 %% serves, finds the inspect facet in its ready answer, bound to the session and within
 %% the grant's limits; a template the manifest grants nothing finds none
@@ -575,7 +580,7 @@ session_inspect_test() ->
     Started = inspect_setup([{{template, 0}, inspect, system, #{in_flight => 2}}]),
     try
         {ok, {erx_domain, Id, _, _}} = erx_domain:start_session(1, #{}),
-        #{inspect := {?ERX_SERVICE_INSPECT, Facet}} = Facets = maps:get(domain_pid(Id), answers([domain_pid(Id)], #{})),
+        #{inspect := {?ERX_SERVICE_INSPECT, Facet}} = Facets = maps:get(domain_pid(Id), answers([domain_pid(Id)])),
         ?assertEqual([code_objects, inspect], lists:sort(maps:keys(Facets))),
         ?assertMatch(#{grantee := Id, in_flight := 2}, erx_facet:info(Facet))
     after
@@ -590,12 +595,12 @@ session_code_objects_test() ->
     Started = inspect_setup([]),
     try
         {ok, {erx_domain, Id, _, _}} = erx_domain:start_session(1, #{}),
-        #{code_objects := {?ERX_SERVICE_CODE_OBJECTS, Facet}} = Facets = maps:get(domain_pid(Id), answers([domain_pid(Id)], #{})),
+        #{code_objects := {?ERX_SERVICE_CODE_OBJECTS, Facet}} = Facets = maps:get(domain_pid(Id), answers([domain_pid(Id)])),
         ?assertEqual([code_objects], maps:keys(Facets)),
         ?assertMatch(#{grantee := Id, max_request := ?ERX_CODE_OBJECTS_MAX_REQUEST, in_flight := 4},
                      erx_facet:info(Facet)),
         {ok, {erx_domain, Made, _, _}} = erx_domain:create(#{boot => <<"base">>, name => <<"made">>, memory => 4096}),
-        ?assertEqual(#{}, maps:get(domain_pid(Made), answers([domain_pid(Made)], #{})))
+        ?assertEqual(#{}, maps:get(domain_pid(Made), answers([domain_pid(Made)])))
     after
         inspect_cleanup(Started)
     end.
@@ -625,7 +630,7 @@ session_files_grant_test() ->
     try
         {ok, {erx_domain, Id, _, _}} = erx_domain:start_session(1, #{}),
         DomainPid = domain_pid(Id),
-        #{start := {?ERX_SERVICE_FILES, {Grant, <<"test">>, rw}}} = Facets = maps:get(DomainPid, answers([DomainPid], #{})),
+        #{start := {?ERX_SERVICE_FILES, {Grant, <<"test">>, rw}}} = Facets = maps:get(DomainPid, answers([DomainPid])),
         ?assertEqual([code_objects, start], lists:sort(maps:keys(Facets))),
         ?assertEqual([Grant], [Child || {_, Child, _, _} <- supervisor:which_children(Grants)]),
         %% The grant exports itself to the session, after the session's start.
@@ -646,7 +651,7 @@ session_without_files_grant_test() ->
     Started = {_, _, Grants} = files_setup([{{template, 1}, start, system, #{max_request => 131072}}]),
     try
         {ok, {erx_domain, Id, _, _}} = erx_domain:start_session(1, #{}),
-        ?assertEqual([code_objects], maps:keys(maps:get(domain_pid(Id), answers([domain_pid(Id)], #{})))),
+        ?assertEqual([code_objects], maps:keys(maps:get(domain_pid(Id), answers([domain_pid(Id)])))),
         ?assertEqual([], supervisor:which_children(Grants))
     after
         files_cleanup(Started)
@@ -661,7 +666,7 @@ session_line_grant_test() ->
                                           [{{template, 0}, line, system, #{max_request => 131072}}]),
     try
         {ok, {erx_domain, Id, _, _}} = erx_domain:start_session(1, #{}),
-        #{line := {?ERX_SERVICE_LINE, {Grant, <<"test">>, rw}}} = maps:get(domain_pid(Id), answers([domain_pid(Id)], #{})),
+        #{line := {?ERX_SERVICE_LINE, {Grant, <<"test">>, rw}}} = maps:get(domain_pid(Id), answers([domain_pid(Id)])),
         ?assertEqual([Grant], [Child || {_, Child, _, _} <- supervisor:which_children(Grants)])
     after
         files_cleanup(Started)
@@ -679,7 +684,7 @@ session_machine_grant_test() ->
     erlang:trace(all, true, [call, {tracer, self()}]),
     try
         {ok, {erx_domain, Id, _, _}} = erx_domain:start_session(1, #{}),
-        #{machine := {?ERX_SERVICE_SVC, {_Grant, <<"machine">>, rw}}} = maps:get(domain_pid(Id), answers([domain_pid(Id)], #{})),
+        #{machine := {?ERX_SERVICE_SVC, {_Grant, <<"machine">>, rw}}} = maps:get(domain_pid(Id), answers([domain_pid(Id)])),
         ?assertEqual([<<"root">>], [Arg || {trace, _, call, {erx_machine_fs, init, [Arg]}} <- flush_traces()])
     after
         erlang:trace(all, false, [call]),

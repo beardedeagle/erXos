@@ -62,6 +62,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   held read-only; the interface would better come from one `{Server, Name} => Interface` map, which
   `erx_domain_srv` builds for the ready answer, and read-only from a declaration of `abi/services/input.txt`
   rather than from the Erlang that names `?ERX_SERVICE_INPUT`.
+* [Low] domain service, `erlang/apps/erx_domain/src/erx_domain_srv.erl` (`booted/1`, `minted_rows/1`): the
+  rule that a grant the system domain serves never reaches the mint core rests on three call-site filters on
+  `Server =:= system` (the grants split, the services list, a session's rows), and `erx_domain_mints:new/1`
+  and `session_ready` keep such a grant idle for ever instead of refusing it, so its grantee's ready answer
+  would name a facet that never comes. Only the split has a seeded fault. One owner of the split, the core
+  taking the whole lists and dropping `system` servers itself, would delete the three filters.
 * [Medium] `tools/lib/erx/manifest.rb`, [The host tool's front end](design-web.md#the-host-tools-front-end):
   the design says a release manifest that offers the host the `web` facet fails the manifest check. At run time
   the host link offers it only where the manifest's development flag is set and the system domain holds a facet of

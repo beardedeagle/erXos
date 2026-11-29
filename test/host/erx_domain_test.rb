@@ -234,6 +234,14 @@ class ErxDomainTest < Minitest::Test
     Fault.new(name: 'a served grant that drops its operations', file: SERVICE,
               from: 'Limits#{operations => maps:get(operations, Limits, [])}', to: 'maps:remove(operations, Limits)',
               caught_by: 'served_test'),
+    # The split of the manifest's grants: those the system domain serves are answered by the
+    # ready answers alone. Handed to the mint core as well, each is kept there as a grant of a
+    # configured domain's service that no ready report ever mints, and the grantee's ready
+    # answer names it among the facets still to come by installation, which never comes.
+    Fault.new(name: 'a system-served grant handed to the mint core as well', file: SERVICE,
+              from: 'grants => Minted, files => Files, windows => Windows,',
+              to: 'grants => System ++ Minted, files => Files, windows => Windows,',
+              caught_by: 'served_test'),
     # The system domain's namespace (docs/design-system.md, "A session takes the console"):
     # a wait answered before its files grant settles lets the start table read rc.conf
     # before the system domain's data grant is installed.
