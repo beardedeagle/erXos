@@ -10,6 +10,7 @@ require 'socket'
 require 'time'
 require 'timeout'
 require_relative 'erlang_apps'
+require_relative 'erx_net_host'
 require_relative 'error'
 require_relative 'generated'
 require_relative 'line_escape'
@@ -246,8 +247,9 @@ module Erx
         stage_dir = File.join(@output, 'stage')
         FileUtils.rm_rf(stage_dir)
         apps = File.join(@root, 'erlang/apps')
-        compile(File.join(stage_dir, 'erx_net/ebin'), %w[erx_net/src erx_net/portable].flat_map { |dir| Dir[File.join(apps, dir, '**/*.erl')].sort })
-        compile(File.join(stage_dir, 'erx_net_client/ebin'), Dir[File.join(apps, 'erx_net_client/src/**/*.erl')].sort,
+        stack = ErxNetHost.applications(root: @root)
+        compile(File.join(stage_dir, 'erx_net/ebin'), stack.fetch('erx_net'))
+        compile(File.join(stage_dir, 'erx_net_client/ebin'), stack.fetch('erx_net_client'),
                 pa: [File.join(stage_dir, 'erx_net/ebin')])
         compile(File.join(stage_dir, 'bench'), [File.join(@root, 'bench/erx_net_bench.erl')])
         FileUtils.cp_r(File.join(apps, 'erx_net/c_src'), File.join(stage_dir, 'erx_net/c_src'))

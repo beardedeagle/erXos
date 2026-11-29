@@ -25,10 +25,7 @@ require_relative '../../tools/lib/erx/erx_net_host'
 # a C compiler and ERX_ERL and ERX_ERLC.
 class ErxNetSlirpTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
-  APP = File.join(ROOT, 'erlang/apps/erx_net')
-  SOURCES = [*Dir[File.join(APP, 'src', '*.erl')].sort, *Dir[File.join(APP, 'portable', '*.erl')].sort,
-             *Dir[File.join(ROOT, 'erlang/apps/erx_net_client/src', '*.erl')].sort,
-             File.join(ROOT, 'test/erlang/erx_net_slirp_run.erl')].freeze
+  RUN = File.join(ROOT, 'test/erlang/erx_net_slirp_run.erl')
   # A hang guard only, for the stack's run and QEMU alike: far above a run on a quiet host,
   # which takes seconds, so that a loaded host's slow run is not taken for a hang.
   DEADLINE = 300
@@ -61,8 +58,8 @@ class ErxNetSlirpTest < Minitest::Test
   # erx_net in work with its library, and the stack's modules and the run in its ebin; the ebin.
   def compile(work)
     ebin = Erx::ErxNetHost.lay_out(work, erl: ENV.fetch('ERX_ERL'))
-    output, status = Open3.capture2e(ENV.fetch('ERX_ERLC'), *Erx::ErlangApps::FLAGS, '-I', File.join(APP, 'include'),
-                                     '-pa', ebin, '-o', ebin, *SOURCES, stdin_data: '')
+    output, status = Open3.capture2e(ENV.fetch('ERX_ERLC'), *Erx::ErlangApps::FLAGS, '-I', Erx::ErxNetHost::INCLUDE,
+                                     '-pa', ebin, '-o', ebin, *Erx::ErxNetHost.sources, RUN, stdin_data: '')
     assert status.success?, output
     ebin
   end

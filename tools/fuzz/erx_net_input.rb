@@ -19,7 +19,6 @@ module ErxNetInputFuzz
   ROOT = File.expand_path('../..', __dir__)
   APPLICATION = File.join(ROOT, 'erlang/apps/erx_net')
   SOURCE = File.join(APPLICATION, 'src/erx_net_input.erl')
-  PORTABLE_BYTES = File.join(APPLICATION, 'portable/erx_bytes.erl')
   ORACLE = File.join(ROOT, 'test/erlang/erx_net_pkt_oracle.erl')
   TARGET = File.join(ROOT, 'test/erlang/erx_net_input_fuzz.erl')
   DEADLINE_SECONDS = '600'
@@ -58,8 +57,8 @@ module ErxNetInputFuzz
                       "            end;\n" \
                       "        {Verdict, _} -> Verdict\n    end;\n",
               fault: 'taking port 68 for DHCP only after not_ours, by decoding again', caught: JUDGE),
-    Fault.new(exact: "classify({frame, Zone, Bytes}, \#{link := none} = View) ->\n",
-              faulty: "classify({frame, _, Bytes}, \#{link := none, ip6 := \#{zone := Zone}} = View) ->\n",
+    Fault.new(exact: "classify({looped, Zone, Bytes}, \#{link := none} = View) ->\n",
+              faulty: "classify({looped, _, Bytes}, \#{link := none, ip6 := \#{zone := Zone}} = View) ->\n",
               fault: 'giving a looped packet the zone of the loopback interface', caught: JUDGE),
     Fault.new(source: File.join(APPLICATION, 'src/erx_icmp4.erl'),
               exact: '<<_:Hl/unit:32, Upper/binary>> = Invoking,',
@@ -107,9 +106,9 @@ module ErxNetInputFuzz
       pkt_include = File.join(pkt, 'include')
       ebin = Erx::ErxNetHost.lay_out(work, erl: ENV.fetch('ERX_ERL'))
       compile(ebin, Dir[File.join(pkt, 'src', '*.erl')].sort, includes: ['-I', pkt_include])
-      others = Dir[File.join(APPLICATION, 'src', '*.erl')].sort.reject { |other| other == path }
-      compile(ebin, [module_path, *others, PORTABLE_BYTES, ORACLE, TARGET],
-              includes: ['-I', File.join(APPLICATION, 'include'), '-I', pkt_include])
+      others = Erx::ErxNetHost.sources.reject { |other| File.basename(other) == File.basename(path) }
+      compile(ebin, [module_path, *others, ORACLE, TARGET],
+              includes: ['-I', Erx::ErxNetHost::INCLUDE, '-I', pkt_include])
       Open3.capture2e('gtimeout', '-k', '10', DEADLINE_SECONDS, ENV.fetch('ERX_ERL'), '-noshell', '-pa', ebin,
                       '-run', 'erx_net_input_fuzz', 'run', seed.to_s, '-s', 'init', 'stop',
                       chdir: work, stdin_data: '')

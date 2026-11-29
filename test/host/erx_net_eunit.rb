@@ -26,17 +26,9 @@ require_relative '../fixtures/erlang_build'
 # the command that fetches it.
 module ErxNetEunit
   ROOT = File.expand_path('../..', __dir__)
-  APPLICATION = File.join(ROOT, 'erlang/apps/erx_net/src')
-  # The portable seam's modules, built only outside erXos (design-network-stack.md,
-  # "Two places, four seams"); compiled after src/, whose behaviours they implement.
-  PORTABLE = File.join(ROOT, 'erlang/apps/erx_net/portable')
-  CLIENT = File.join(ROOT, 'erlang/apps/erx_net_client/src')
-  # The client's erXos module, whose one call into erXos, `erx`, a test stands in for.
+  # The client's erXos modules, whose one call into erXos, `erx`, a test stands in for;
+  # compiled after the stack (Erx::ErxNetHost.sources).
   CLIENT_ERXOS = File.join(ROOT, 'erlang/apps/erx_net_client/erxos')
-  # The one module of erx the driver calls, its hold (design-recovery.md, "A driver lives
-  # at least its hold").
-  DRIVER_HOLD = File.join(ROOT, 'erlang/apps/erx/src/erx_driver_hold.erl')
-  INCLUDE = File.join(ROOT, 'erlang/apps/erx_net/include')
   TESTS = File.join(ROOT, 'test/erlang')
   DEADLINE = 300
   # EUnit's own timeouts, the 5 s a case gets by default included, are multiplied by this
@@ -82,14 +74,13 @@ module ErxNetEunit
       # The generated headers (the ABI's limits, the GENET register table), regenerated when
       # stale, so the modules compile against the checked-in abi/ and hw/ sources.
       Erx::Generated.ensure(root: ROOT)
-      includes = ['-I', Erx::Generated.path('erlang/apps/erx/include', root: ROOT), '-I', INCLUDE]
+      includes = ['-I', Erx::Generated.path('erlang/apps/erx/include', root: ROOT), '-I', Erx::ErxNetHost::INCLUDE]
       if pkt
         tree = Erx::Dependencies.new(root: ROOT, runner: nil).fetched_tree('pkt')
         includes += ['-I', File.join(tree, 'include')]
         erlc(ebin, Dir[File.join(tree, 'src', '*.erl')].sort, includes: includes)
       end
-      stack = [APPLICATION, PORTABLE, CLIENT, CLIENT_ERXOS].flat_map { |dir| Dir[File.join(dir, '**', '*.erl')].sort } +
-              [DRIVER_HOLD]
+      stack = [*Erx::ErxNetHost.sources, *Dir[File.join(CLIENT_ERXOS, '*.erl')].sort]
       application = [*stack, *sources.map { |path| File.join(ROOT, path) }]
                     .map { |source| faulty_copy(work, source, fault) }
       compiled = [*application, *(extra + modules).map { |name| File.join(TESTS, "#{name}.erl") }]
