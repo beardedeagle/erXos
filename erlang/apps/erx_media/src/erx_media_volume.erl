@@ -793,11 +793,12 @@ numbered(_Past) -> {none, enfile}.
 
 %% The volume's files as its mount left them: an EROFS image's tree, its paths under
 %% the mount number, which keeps no table of nodes; or the FAT server's mount with its
-%% batch, the root named first. A tree whose root no longer reads serves no files.
-serving({erofs, Fs}, #{mount := Mount} = State) ->
+%% batch, the root named first. A tree whose root no longer reads serves no files, and
+%% its outcome says so.
+serving({erofs, Fs}, #{mount := Mount, outcome := Outcome} = State) ->
     case erx_media_erofs:tree(Fs, Mount bsl ?NODE_BITS) of
         {ok, Tree} -> State#{fat => none, erofs => Tree};
-        {error, _} -> State#{fat => none}
+        {error, Posix} -> State#{fat => none, outcome := Outcome#{mount := {none, {failed, Posix}}}}
     end;
 serving(Fat, #{outcome := Outcome} = State) ->
     Batch = case Outcome of #{mount := rw} -> erx_fat_dir:new(Fat); #{} -> read_only end,

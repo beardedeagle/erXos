@@ -13,8 +13,10 @@ and the files of a drive's EROFS volume, rooted at the image's root
   operation asks the decoder for the file below it (erx_erofs, `{Nid,
   Names}`), so a node holds nothing of the image and nothing is kept per
   node: a tree is a value that never changes. A walk names one entry of a
-  directory and refuses `.` and `..` before the decoder is asked, so no
-  node lies outside the subtree the tree roots at.
+  directory and refuses `.` and `..` before the decoder is asked. An entry
+  names whatever inode the image gives it, so on the `system` tree it is the
+  hash-checked image, whose packer writes no entry leading out of `apps/`,
+  that keeps every node below `apps/`.
 * **Kinds.** A tree serves the file types new/3 names and answers `enotsup`
   for any other: the `system` tree directories and regular files, all the
   packer writes there, and a volume symbolic links as well, served as links

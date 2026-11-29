@@ -863,6 +863,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   return), the flush that admits a writing open, `in_flight` raised to 9, the raw request check with
   short reads at the end and requests split to the window's size and its fuzz target, and the host and
   `usb` cases. `fsck_fat` needs it.
+* [Medium] storage, one entry a drive's EROFS tree cannot serve makes its directory unlistable
+  (`erx_erofs_tree:entries/2`): the listing decodes every entry's inode and fails whole at the first
+  `enotsup`, so a FIFO, a device node, a chunked or a compressed inode hides its siblings, where the
+  design answers `enotsup` only when that one file is reached. The fix: the decoder answers a
+  directory's entries with their inode numbers and dirent types (`erx_erofs:list_dir/2`), the listing
+  is built from them, and only a walk, getattr or open of the entry answers `enotsup`; it also removes
+  the re-lookup of each name the watch list in [todo-performance.md](todo-performance.md) records.
 * [Low] storage, compressed EROFS images on drives ([design-drives.md](design-drives.md#erofs-unauthenticated)):
   the media domain serves uncompressed EROFS volumes only and refuses a compressed one by name. LZ4 first,
   then LZMA, DEFLATE and Zstandard, the other algorithms EROFS defines, would make the images Linux's

@@ -175,6 +175,8 @@ open({volume, Pid, dir, Dir}, _Flags, _Fs) ->
         {error, _} = Refused ->
             Refused
     end;
+open({volume, _Pid, link, _Link}, _Flags, _Fs) ->
+    {error, eloop};
 open({volume, Pid, file, File}, Flags, _Fs) ->
     {ok, file_handle(Pid, File, Flags)}.
 
