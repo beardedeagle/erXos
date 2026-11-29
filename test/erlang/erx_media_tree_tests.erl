@@ -572,3 +572,62 @@ finish_volume() ->
     Monitor = monitor(process, Pid),
     ok = sys:terminate(Pid, shutdown),
     receive {'DOWN', Monitor, process, Pid, _} -> ok end.
+
+%% A stick ---------------------------------------------------------------------
+%% holding an EROFS image (docs/design-drives.md, "EROFS, unauthenticated"), the
+%% fixtures tools/erofs_fixtures.rb wrote (erx_erofs_tests:fixture/1).
+
+%% Its volume, at sector 2048 of an MBR, is served read-only from the image's root: files read as the image holds
+%% them, a link is a link, whose text readlink answers, which no open opens and no walk
+%% passes, every change answers erofs, and status shows the superblock's volume name and
+%% UUID as sN_label and sN_serial.
+an_erofs_stick_is_served_read_only_from_its_root_test() ->
+    Image = erx_erofs_tests:fixture("compact"),
+    #{grant := Grant} = Tree = start(mbr([{16#83, ?START, sectors(Image)}], [{?START, Image}])),
+    try
+        S1 = [<<"disk0">>, <<"s1">>],
+        ?assertEqual({ok, erx_erofs_tests:contents(100, 1)}, contents(Grant, S1 ++ [<<"small">>], 2)),
+        ?assertEqual({ok, erx_erofs_tests:contents(10, 4)},
+                     contents(Grant, S1 ++ [<<"a">>, <<"b">>, <<"c">>, <<"leaf">>], 2)),
+        ?assertEqual({ok, erx_erofs_tests:contents(12388, 3)}, read_all(Grant, S1 ++ [<<"big">>], 2)),
+        {ok, _} = call(Grant, {walk, 1, 3, S1}),
+        Names = names(Grant, 3, 4),
+        ?assertEqual(lists:sort([<<"a">>, <<"big">>, <<"block">>, <<"empty">>, <<"many">>, <<"small">>,
+                                 <<"small-again">>, <<"to-b">>, <<"to-small">>]), lists:sort(Names)),
+        {ok, [{LinkType, 0, LinkPath}]} = call(Grant, {walk, 3, 5, [<<"to-small">>]}),
+        ?assertEqual(?ERX_P9_QTSYMLINK, LinkType),
+        ?assertEqual(mount_number(qid_path(Grant, S1, 6)), mount_number(LinkPath)),
+        ?assertEqual({ok, <<"small">>}, call(Grant, {readlink, 5})),
+        ?assertMatch({ok, #{mode := Mode}} when Mode band ?ERX_P9_S_IFMT =:= ?ERX_P9_S_IFLNK,
+                     call(Grant, {getattr, 5, 16#7ff})),
+        ?assertEqual({error, eloop}, call(Grant, {lopen, 5, 0})),
+        ?assertEqual({error, enotdir}, call(Grant, {walk, 5, 6, [<<"x">>]})),
+        ?assertEqual({error, einval}, call(Grant, {readlink, 3})),
+        ?assertMatch({ok, [_]}, call(Grant, {walk, 3, 6, [<<"small">>]})),
+        ?assertEqual({error, erofs}, call(Grant, {lopen, 6, ?ERX_P9_O_WRONLY})),
+        ?assertEqual({error, erofs}, call(Grant, {setattr, 6, ?SET0#{valid => ?ERX_P9_SETATTR_VALID_SIZE}})),
+        ?assertEqual({error, erofs}, call(Grant, {setattr, 5, ?SET0#{valid => ?ERX_P9_SETATTR_VALID_MTIME}})),
+        {ok, []} = call(Grant, {walk, 3, 7, []}),
+        ?assertEqual({error, erofs}, call(Grant, {lcreate, 7, <<"n">>, ?ERX_P9_O_WRONLY, 8#644, 0})),
+        ?assertEqual({error, erofs}, call(Grant, {mkdir, 3, <<"d">>, 8#755, 0})),
+        ?assertEqual({error, erofs}, call(Grant, {unlinkat, 3, <<"small">>, 0})),
+        ?assertEqual({error, erofs}, call(Grant, {renameat, 3, <<"small">>, 3, <<"s">>})),
+        {ok, Status} = contents(Grant, [<<"disk0">>, <<"status">>], 8),
+        ?assertMatch({_, _}, binary:match(Status, <<"s1\terofs\ns1_mount\tro\ns1_ro_reason\terXos does not write erofs\n">>)),
+        ?assertMatch({_, _}, binary:match(Status, <<"s1_label\tFSIMG\ns1_serial\t6572786f-732d-6572-6f66-732d74657374\n">>))
+    after
+        stop(Tree)
+    end.
+
+%% An image that declares compression is refused by name: its volume serves no files,
+%% and its status says why in the decoder's words.
+a_compressed_erofs_stick_is_refused_by_name_test() ->
+    #{grant := Grant} = Tree = start(erx_erofs_tests:fixture("lz4")),
+    try
+        {ok, _} = call(Grant, {walk, 1, 2, [<<"disk0">>]}),
+        ?assertEqual({error, eio}, call(Grant, {walk, 2, 4, [<<"s1">>]})),
+        {ok, Status} = contents(Grant, [<<"disk0">>, <<"status">>], 3),
+        ?assertMatch({_, _}, binary:match(Status, <<"s1\terofs\ns1_mount\tnone failed erofs: compressed images are not supported\n">>))
+    after
+        stop(Tree)
+    end.

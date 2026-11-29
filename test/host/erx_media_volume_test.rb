@@ -21,8 +21,8 @@ class ErxMediaVolumeTest < Minitest::Test
   APPLICATIONS = %w[erx erx_files erx_domain erx_fat erx_media].freeze
   MODULES = %w[erx_media_volume_tests erx_media_tree_tests erx_media_volume_write_tests].freeze
   # Helpers the suites call: erx_crash_run's fsck judge, erx_fault_plan for the window's
-  # faults, fsimg's verify and its port.
-  HELPERS = %w[erx_fat_alloc_tests erx_fault_plan erx_ram_window erx_crash_run].freeze
+  # faults, fsimg's verify and its port, and the EROFS reader's fixtures and their tree.
+  HELPERS = %w[erx_fat_alloc_tests erx_fault_plan erx_ram_window erx_crash_run erx_erofs_tests].freeze
   # The suites.
   TESTS = (MODULES + HELPERS).map { |name| "test/erlang/#{name}.erl" }.freeze
   MEDIUM = 'erlang/apps/erx_media/src/erx_media_medium.erl'
@@ -175,7 +175,15 @@ class ErxMediaVolumeTest < Minitest::Test
               caught_by: 'nothing_mounts_after_the_freeze_test'),
     Fault.new(name: 'a raw process started after the freeze', path: DRIVE,
               from: '        true -> {error, erofs};', to: '        true -> new_raw(Held);',
-              caught_by: 'no_raw_access_starts_after_the_freeze_test')
+              caught_by: 'no_raw_access_starts_after_the_freeze_test'),
+    Fault.new(name: "an EROFS volume's block source handed the volume's placed read", path: VOLUME,
+              from: 'blocks => erx_media_blocks:source(medium_read(Proxy), Volume, RunMax)}',
+              to: 'blocks => erx_media_blocks:source(fun(First, Count) -> read_run(Proxy, Volume, First, Count) end, ' \
+                  'Volume, RunMax)}',
+              caught_by: 'an_erofs_stick_is_served_read_only_from_its_root_test'),
+    Fault.new(name: "a drive's EROFS tree made without links", path: 'erlang/apps/erx_media/src/erx_media_erofs.erl',
+              from: '-define(KINDS, [directory, regular, symlink]).', to: '-define(KINDS, [directory, regular]).',
+              caught_by: 'an_erofs_stick_is_served_read_only_from_its_root_test')
   ].freeze
 
   def self.images
@@ -211,7 +219,8 @@ class ErxMediaVolumeTest < Minitest::Test
   def eunit(replaced, board:, second: { 'ERX_FAT_KEEP' => nil })
     Dir.mktmpdir('erx-media-volume-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
-      env = { 'ERX_FAT_IMAGES' => self.class.images, 'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT), **second }
+      env = { 'ERX_FAT_IMAGES' => self.class.images, 'ERX_EROFS_FIXTURES' => File.join(ROOT, 'test/fixtures/erofs'),
+              'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT), **second }
       env['ERX_SKIP_BOARD'] = '1' unless board
       ErlangBuild.capture_eunit(env,
                                 'gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',

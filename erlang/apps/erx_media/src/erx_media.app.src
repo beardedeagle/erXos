@@ -10,7 +10,7 @@
 {application, erx_media,
  [{description, "erXos drives"},
   {vsn, "1"},
-  {modules, [erx_media_app, erx_media_blocks, erx_media_drive, erx_media_durability, erx_media_medium, erx_media_probe, erx_media_raw, erx_media_raw_barrier, erx_media_raw_tree, erx_media_sup, erx_media_table, erx_media_tree,
+  {modules, [erx_media_app, erx_media_blocks, erx_media_drive, erx_media_erofs, erx_media_durability, erx_media_medium, erx_media_probe, erx_media_raw, erx_media_raw_barrier, erx_media_raw_tree, erx_media_sup, erx_media_table, erx_media_tree,
               erx_media_volume]},
   {registered, [erx_media_sup]},
   {mod, {erx_media_app, []}},

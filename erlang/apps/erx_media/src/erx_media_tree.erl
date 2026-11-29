@@ -17,8 +17,10 @@ so no link a medium holds is ever followed through it.
   and `sN` for each volume the table serves, whatever its outcome. An MBR's extended
   entry has no volume and shows only in `status`.
 * `sN` is volume N's root, reached through its volume process (erx_media_volume),
-  which waits for its mount and answers `eio` for a volume that mounted no files. No
-  node is ever a link: every attribute is a directory's or a regular file's. Every
+  which waits for its mount and answers `eio` for a volume that mounted no files. A
+  link is served only as a link, which an EROFS volume holds: its attributes are a
+  link's, readlink answers its text, the medium's bytes as they are, the grant opens
+  no fid at it and no walk passes it. Every
   request on a volume's node goes to the process the node names, so an old fid never
   reaches the next medium's files; a read is a waiting request whose keeper is that
   process, and every other operation a call that ends when it answers or ends.
@@ -49,7 +51,7 @@ within the volume in its low 40 (erx_media_volume:path/0); the root, each `diskN
 
 -include("generated/erx_abi.hrl").
 
--export([init/1, root/1, walk/3, forget/2, getattr/2, open/3, read/4, readdir/4, statfs/1, clunk/2,
+-export([init/1, root/1, walk/3, forget/2, getattr/2, open/3, read/4, readdir/4, readlink/2, statfs/1, clunk/2,
          write/4, make/4, setattr/3, unlink/4, rename/5, fsync/2]).
 -export([setattr_changes/1]).
 -export([status/3]).
@@ -61,7 +63,7 @@ within the volume in its low 40 (erx_media_volume:path/0); the root, each `diskN
 %% A node: the root, a drive's directory, its status or ctl, or a node of volume Pid,
 %% its kind and its qid path, by which the volume holds it.
 -type node_() :: root | raw | {drive | status | ctl, non_neg_integer()}
-               | {volume, pid(), dir | file, erx_media_volume:path()}.
+               | {volume, pid(), dir | file | link, erx_media_volume:path()}.
 
 %% ---------------------------------------------------------------------------
 %% The erx_fs callbacks
@@ -119,6 +121,9 @@ getattr({status, N}, _Fs) -> erx_fs_node:attr(qid({status, N}), file, 8#444);
 getattr({ctl, N}, _Fs) -> erx_fs_node:attr(qid({ctl, N}), file, 8#200);
 getattr({volume, Pid, _Kind, Node}, _Fs) ->
     case erx_media_volume:attr(Pid, Node) of
+        %% An EROFS volume's attributes, whole, as its tree gives them.
+        {ok, #{qid := _} = Attr, _Path} ->
+            {ok, Attr};
         {ok, #{kind := Kind, size := Size, mtime := Mtime, read_only := ReadOnly}, Path} ->
             {ok, Attr} = erx_fs_node:attr(qid(Kind, Path), Kind, mode(Kind, ReadOnly)),
             {ok, Attr#{size := Size, blocks := (Size + 511) div 512, mtime_sec := Mtime, ctime_sec := Mtime}};
@@ -200,7 +205,8 @@ answered(ok, Value) -> {ok, Value};
 answered({error, _} = Refused, _Value) -> Refused.
 
 dirent_type(dir) -> ?ERX_P9_DT_DIR;
-dirent_type(file) -> ?ERX_P9_DT_REG.
+dirent_type(file) -> ?ERX_P9_DT_REG;
+dirent_type(link) -> ?ERX_P9_DT_LNK.
 
 -doc false.
 read({text, Text}, Offset, Count, _Fs) ->
@@ -217,6 +223,11 @@ read({entries, _}, _Offset, _Count, _Fs) ->
 -doc false.
 readdir(Handle, Offset, Max, _Fs) ->
     erx_fs_node:readdir(Handle, Offset, Max).
+
+%% A link's text as its volume answers it; any other node is no link.
+-doc false.
+readlink({volume, Pid, link, Path}, _Fs) -> erx_media_volume:readlink(Pid, Path);
+readlink(_Node, _Fs) -> {error, einval}.
 
 %% `eject`, compared as bytes, its trailing newline optional ("Commands").
 -doc false.
@@ -281,6 +292,7 @@ changed_attrs(Pid, Kind, Path, Changes) ->
         {{error, _} = Refused, _} -> Refused;
         {{ok, none, Attrs}, _} -> attrs_changed(Pid, Path, Attrs);
         {{ok, _Size, _Attrs}, dir} -> {error, eisdir};
+        {{ok, _Size, _Attrs}, link} -> {error, einval};
         {{ok, Size, Attrs}, file} ->
             case erx_media_volume:truncate(Pid, Path, Size) of
                 ok -> attrs_changed(Pid, Path, Attrs);
@@ -484,4 +496,5 @@ qid({status, N}) -> qid(file, 4 * N + 2);
 qid({ctl, N}) -> qid(file, 4 * N + 3).
 
 qid(dir, Path) -> {?ERX_P9_QTDIR, 0, Path};
-qid(file, Path) -> {0, 0, Path}.
+qid(file, Path) -> {0, 0, Path};
+qid(link, Path) -> {?ERX_P9_QTSYMLINK, 0, Path}.

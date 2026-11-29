@@ -73,9 +73,13 @@ at most ?TABLE_MAX nodes, a removed file's among them, as many as fit an eighth 
 the volume's memory bound, and evicts none: a walk, create or mkdir that would add
 one to a full table answers `enfile` and changes nothing.
 
-The formats served are FAT16 and FAT32, through the FAT server (erx_fat); no other
-format falls back to another. Every byte of the volume is untrusted, and its label
-reaches no sink here: the media tree shows it through the field escape.
+The formats served are FAT16 and FAT32, through the FAT server (erx_fat), and EROFS,
+through its volume module (erx_media_erofs), which reads the image through the
+volume's block source (erx_media_blocks) over the window proxy, holds no table of
+nodes and answers every change `erofs`; no format falls back to another. Every byte
+of the volume is untrusted, and its label, serial and link texts reach no sink here:
+the media tree shows them through the field escape, and a client reads a link's text
+as the bytes they are.
 
 Its last request is finish/1 ("Finishing a volume"), the volume's one admission
 barrier: the process takes its requests one at a time, so every request sent before
@@ -107,7 +111,7 @@ number answers `enfile`.
 -behaviour(gen_server).
 
 -export([start_link/2, outcome/1, reading/2, writable/4, ro_reason/1, new_mounts/0, freeze_mounts/0, frozen/0]).
--export([root/1, root_path/1, walk/3, attr/2, list/2, finish/1]).
+-export([root/1, root_path/1, walk/3, attr/2, list/2, readlink/2, finish/1]).
 -export([create/3, create/4, mkdir/3, write/4, append/3, truncate/3, setattr/3, remove/3, rmdir/3, unlink_node/4, rename/5, fsync/1,
          forget/2]).
 -export([format_status/1]).
@@ -153,16 +157,19 @@ number answers `enfile`.
                | {none, format | unknown | {flush, atom()} | {failed, term()}}.
 -type outcome() :: #{format := erx_media_probe:name() | unknown, mount := mount(),
                      fat => erx_fat_read:fat_type(), label => binary() | none,
-                                          serial => non_neg_integer() | none}.
+                     serial => non_neg_integer() | binary() | none}.
 -type path() :: 0..16#ffffffffffffffff.
 %% The reads a volume's decision makes (reading/2): one sector, a run of sectors in
-%% one request, the most sectors a run may hold, and the mount's one flush.
+%% one request, the most sectors a run may hold, the mount's one flush, and the
+%% volume's block source for an EROFS image, which the volume's process gives and
+%% newfs_msdos, whose sectors hold FAT alone, does not.
 -type reads() :: #{read := erx_media_probe:read_sector(),
                    read_run := fun((non_neg_integer(), pos_integer()) -> {ok, binary()} | {error, term()}),
                    run_max := pos_integer(),
-                   flush := fun(() -> ok | {error, term()})}.
-%% A node as the media tree holds it: its kind and qid path beside the FAT node itself.
--type named() :: {ok, dir | file, path()}.
+                   flush := fun(() -> ok | {error, term()}),
+                   blocks => erx_erofs:source()}.
+%% A node as the media tree holds it: its kind and qid path beside the format's node.
+-type named() :: {ok, dir | file | link, path()}.
 -type errno() :: enoent | enotdir | eisdir | eio | enfile | erofs | erx_fat_dir:error().
 
 -doc """
@@ -224,8 +231,12 @@ walk(Pid, Dir, Name) -> call(Pid, {walk, Dir, Name, self()}).
 attr(Pid, Path) -> call(Pid, {attr, Path}).
 
 -doc "Directory Dir's entries, in the volume's order: each name, its kind and its qid path.".
--spec list(pid(), path()) -> {ok, [{binary(), dir | file, path()}]} | {error, errno()}.
+-spec list(pid(), path()) -> {ok, [{binary(), dir | file | link, path()}]} | {error, errno()}.
 list(Pid, Dir) -> call(Pid, {list, Dir}).
+
+-doc "The text of the link at Path, which only an EROFS volume serves.".
+-spec readlink(pid(), path()) -> {ok, binary()} | {error, errno()}.
+readlink(Pid, Path) -> call(Pid, {readlink, Path}).
 
 -doc """
 Finishes the volume Pid: `ok` once every request before it is answered and what a
@@ -377,14 +388,16 @@ handle_continue(mount, #{proxy := Proxy, volume := #{length := Length} = Volume}
             %% and the batches' writes.
             RunMax = erx_media_medium:run_sectors(erx_media_medium:window(Proxy, info)),
             Mounting = State#{run_max => RunMax},
+            %% The block source takes the medium's own read and places each run
+            %% itself, so it is never handed read_run, whose runs are placed already.
             Reads = #{read => fun(Sector) -> read_run(Proxy, Volume, Sector, 1) end,
                       read_run => fun(First, Count) -> read_run(Proxy, Volume, First, Count) end,
                       run_max => RunMax,
-                      flush => fun() -> erx_media_medium:window(Proxy, flush) end},
-            {Outcome, Fat} = reading(Reads, Length),
+                      flush => fun() -> erx_media_medium:window(Proxy, flush) end,
+                      blocks => erx_media_blocks:source(medium_read(Proxy), Volume, RunMax)},
+            {Outcome, Files} = reading(Reads, Length),
             log_mount(Volume, Outcome, erlang:monotonic_time(millisecond) - Started),
-            Batch = case Outcome of #{mount := rw} -> erx_fat_dir:new(Fat); #{} -> read_only end,
-            {noreply, named_root(Mounting#{outcome => Outcome, mount => Mount, fat => Fat, batch => Batch})};
+            {noreply, serving(Files, Mounting#{outcome => Outcome, mount => Mount})};
         {none, Why} ->
             Outcome = #{format => unknown, mount => {none, {failed, Why}}},
             {noreply, State#{outcome => Outcome, mount => {none, Why}, fat => none}}
@@ -401,6 +414,8 @@ handle_call(_Request, _From, #{finished := true} = State) ->
     {reply, {error, eio}, State};
 handle_call(finish, _From, State) ->
     {reply, finished(State), State#{finished := true}};
+handle_call(Request, _From, #{erofs := Tree} = State) ->
+    {reply, erx_media_erofs:request(Request, Tree), State};
 handle_call(_Files, _From, #{fat := none} = State) ->
     {reply, {error, eio}, State};
 handle_call(Request, _From, State) ->
@@ -427,6 +442,9 @@ handle_cast(_Other, State) ->
 -doc false.
 handle_info(?ERX_FS_WAIT({_Grant, Alias}, _Request), #{finished := true} = State) ->
     Alias ! ?ERX_FS_ANSWER(Alias, {error, eio}),
+    {noreply, State};
+handle_info(?ERX_FS_WAIT({_Grant, Alias}, {read, Path, Offset, Count}), #{erofs := Tree} = State) ->
+    Alias ! ?ERX_FS_ANSWER(Alias, erx_media_erofs:read(Path, Offset, Count, Tree)),
     {noreply, State};
 handle_info(?ERX_FS_WAIT({_Grant, Alias}, {read, Path, Offset, Count}), State) ->
     {Answer, Next} = try fat_read(Path, Offset, Count, State)
@@ -773,6 +791,18 @@ new_mount() ->
 numbered(Mount) when Mount < 1 bsl ?MOUNT_BITS -> {ok, Mount};
 numbered(_Past) -> {none, enfile}.
 
+%% The volume's files as its mount left them: an EROFS image's tree, its paths under
+%% the mount number, which keeps no table of nodes; or the FAT server's mount with its
+%% batch, the root named first. A tree whose root no longer reads serves no files.
+serving({erofs, Fs}, #{mount := Mount} = State) ->
+    case erx_media_erofs:tree(Fs, Mount bsl ?NODE_BITS) of
+        {ok, Tree} -> State#{fat => none, erofs => Tree};
+        {error, _} -> State#{fat => none}
+    end;
+serving(Fat, #{outcome := Outcome} = State) ->
+    Batch = case Outcome of #{mount := rw} -> erx_fat_dir:new(Fat); #{} -> read_only end,
+    named_root(State#{fat => Fat, batch => Batch}).
+
 %% The root named first, so its number is 0, held by the mount.
 named_root(#{fat := none} = State) -> State;
 named_root(#{fat := Fat} = State) -> element(2, named_node(erx_fat:root(Fat), mount, State)).
@@ -859,13 +889,15 @@ The media domain's decision for a volume of Length sectors read through Reads: t
 probe's answer (erx_media_probe:format/3), and, when it selects FAT16 or FAT32, the
 FAT server's mount (erx_fat:mount/3) under the writable rule (writable/4), with the
 volume's flags (erx_fat_alloc:writable/1) and the ownership check
-(erx_fat:check/1). It answers the outcome and the mount when the outcome serves
-files, `none` otherwise. The volume's process calls it over its proxy, and
+(erx_fat:check/1); when it selects EROFS, the decoder's mount over the reads' block
+source (erx_media_erofs:mount/1), read-only by the rule's first condition, its
+refusal shown in the decoder's words. It answers the outcome and the mount, the FAT
+server's or `{erofs, Fs}`, when the outcome serves files, `none` otherwise. The volume's process calls it over its proxy, and
 newfs_msdos over the sectors a format writes, so the mount and the formatter run one
 decision. The selected format is the volume's one reading, and the FAT type shown
 is the one the mount read, since the medium answers each read afresh.
 """.
--spec reading(reads(), non_neg_integer()) -> {outcome(), erx_fat:fat() | none}.
+-spec reading(reads(), non_neg_integer()) -> {outcome(), erx_fat:fat() | {erofs, erx_erofs:fs()} | none}.
 reading(#{read := Read} = Reads, Length) ->
     mounted(erx_media_probe:format(Read, Length, ?WRITTEN), Reads, Length).
 
@@ -884,6 +916,14 @@ mounted({ok, #{format := fat, also := Also, fat := Type}},
     end;
 mounted({ok, #{format := fat, fat := Type}}, _Reads, _Length) ->
     {#{format => fat, fat => Type, mount => {none, format}}, none};
+mounted({ok, #{format := erofs, also := Also}}, #{blocks := Blocks, flush := Flush}, _Length) ->
+    case erx_media_erofs:mount(Blocks) of
+        {ok, Fs, #{label := Label, serial := Serial}} ->
+            Mount = writable(erofs, Also, Flush, fun() -> ok end),
+            {#{format => erofs, label => Label, serial => Serial, mount => Mount}, {erofs, Fs}};
+        {error, Diagnostic} ->
+            {#{format => erofs, mount => {none, {failed, Diagnostic}}}, none}
+    end;
 mounted({ok, #{format := unknown}}, _Reads, _Length) ->
     {#{format => unknown, mount => {none, unknown}}, none};
 mounted({ok, #{format := Format}}, _Reads, _Length) ->
@@ -926,6 +966,11 @@ checked(Fat) ->
 %% A mount the writable rule refused, for a flush that failed, serves no files.
 served({none, _Reason}, _Fat) -> none;
 served(_Mount, Fat) -> Fat.
+
+%% The medium's own read through the proxy: Count sectors from the medium's sector
+%% Lba, unplaced, for the block source, which places each run itself.
+medium_read(Proxy) ->
+    fun(Lba, Count) -> erx_media_medium:window(Proxy, {read, Lba, Count}) end.
 
 %% Count of the volume's sectors from First, read through the proxy at their place on
 %% the medium in one request.
