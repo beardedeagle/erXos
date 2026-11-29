@@ -78,6 +78,69 @@ stale_block_workload() ->
      {close, a},
      sync].
 
+%% The namespace's rows: renames, links, a truncate into a partial block
+%% and a raise past it, an fsync of a new file and of an old one beside an
+%% overwrite, a file unlinked while open, written and fsynced as an orphan
+%% the checkpoint lists (C15), then closed, which frees it before the next
+%% checkpoint (C16), and an unlink no checkpoint covers (C17); then a
+%% directory grown past one dentry block.
+namespace_rows_after_a_cut_test_() ->
+    {timeout, 600, fun() -> report(namespace, erx_f2fs_harness:run(slice(), namespace_workload(40))) end}.
+
+namespace_workload(Names) ->
+    Pay = fun erx_f2fs_workload:payload/3,
+    [{mkdir, [<<"d">>], 8#755},
+     {create, a, [<<"d">>, <<"a">>], 8#644},
+     {write, a, 0, Pay(0, ?BLOCK + 10, 1)},
+     {create, b, [<<"b">>], 8#600},
+     {write, b, 0, Pay(0, 3 * ?BLOCK, 2)},
+     {fsync, b},
+     {link, [<<"b">>], [<<"d">>, <<"c">>]},
+     {rename, [<<"d">>, <<"a">>], [<<"e">>]},
+     {truncate, [<<"b">>], ?BLOCK + 7},
+     {unlink, [<<"e">>]},
+     {write, a, 2 * ?BLOCK, Pay(2 * ?BLOCK, 100, 3)},
+     {fsync, a},
+     {close, a},
+     {chmod, [<<"b">>], 8#640},
+     {unlink, [<<"d">>, <<"c">>]},
+     {write, b, 0, Pay(0, 200, 4)},
+     {truncate, [<<"b">>], 5 * ?BLOCK + 1},
+     {fsync, b},
+     {close, b},
+     {symlink, <<"b">>, [<<"s">>]},
+     {mkdir, [<<"g">>], 8#755}]
+    ++ lists:append([[{create, {g, I}, [<<"g">>, name(I)], 8#644}, {close, {g, I}}] || I <- lists:seq(1, Names)])
+    ++ [sync].
+
+%% A long name, so that few fill a dentry block.
+name(I) -> iolist_to_binary(io_lib:format("~3..0b-~s", [I, binary:copy(<<"n">>, 60)])).
+
+%% A file of more than a section's blocks, fsynced, closed, unlinked and
+%% synced, so that commit frees what it held; then a file of as many
+%% blocks, whose writes the log places in free sections again (C1, C6).
+freed_section_after_a_cut_test_() ->
+    {timeout, 600, fun() -> report(freed_section, erx_f2fs_harness:run(slice_wide(), freed_section_workload())) end}.
+
+%% The slice's settings for workloads of large phases, sampled less.
+slice_wide() -> (slice())#{samples => 4}.
+
+freed_section_workload() ->
+    Pay = fun erx_f2fs_workload:payload/3,
+    [{create, a, [<<"a">>], 8#644},
+     {write, a, 0, Pay(0, 600 * ?BLOCK, 1)},
+     {fsync, a},
+     {close, a},
+     {unlink, [<<"a">>]},
+     sync,
+     {create, b, [<<"b">>], 8#644},
+     {write, b, 0, Pay(0, 600 * ?BLOCK, 2)}].
+
+%% The format over a volume holding a file: every cut leaves the earlier
+%% volume, no valid superblock or the empty volume, as its phase allows.
+a_cut_format_test_() ->
+    {timeout, 600, fun() -> report(format, erx_f2fs_harness:format(slice(), stale_block_workload())) end}.
+
 report(Name, #{phases := Phases, enumerated := Enumerated, sampled := Sampled}) ->
     io:format(user, "harness ~s: ~b phases, ~b states enumerated, ~b sampled~n",
               [Name, Phases, Enumerated, Sampled]).
@@ -85,8 +148,8 @@ report(Name, #{phases := Phases, enumerated := Enumerated, sampled := Sampled}) 
 %%% The host runs
 
 -doc """
-The host runs' part of the harness: the fixed workloads with up to ten
-unflushed block writes enumerated whole, and the generator's workloads
+The host runs' part of the harness: the stale-block workload with up to
+ten unflushed block writes enumerated whole, and the generator's workloads
 under the fsync_chains and general profiles at the small geometry.
 """.
 -spec deep() -> ok.

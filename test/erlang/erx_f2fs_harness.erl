@@ -43,10 +43,17 @@ a cut during that checkpoint, each of its phases kept whole and in
 `mount_samples` drawn states, gives the same tree again (C14).
 
 A failing state is named by its request, its phase and its mask, which
-reproduce it from the workload whatever schedule made the writes.
+reproduce it from the workload whatever schedule made the writes. Every
+read-only mount runs over a device that fails every write and flush, so a
+read-only mount that writes fails the state it mounts.
+
+format/2 cuts the format instead ("The crash states as the oracle", the
+format's row): its three phases over an earlier volume a workload leaves,
+each state of the first mounting as the earlier volume or not at all, of
+the second not at all, and of the third not at all or as the empty volume.
 """.
 
--export([run/2, states/2]).
+-export([run/2, format/2, states/2]).
 -export_type([options/0, report/0]).
 
 -define(BLOCK, 4096).
@@ -146,6 +153,53 @@ under_way(#{closes := open}, Requests) -> lists:last(Requests);
 under_way(#{closes := Closes}, Requests) ->
     hd([Request || #{ends := Ends} = Request <- Requests, Ends >= Closes]).
 
+%%% Cutting the format
+
+-doc """
+The format's plan at Options' geometry cut over the volume Workload
+leaves, every state of each phase checked against the format's row: the
+report, or an error naming the first state the row refuses.
+""".
+-spec format(options(), [erx_f2fs_model:op()]) -> report().
+format(#{geometry := Geometry, seed := Seed} = Options, Workload) ->
+    {_Requests, Origin, Journal} = recorded(Geometry, Workload),
+    Earlier = landed(lists:last(phases(Origin, Journal))),
+    Plan = erx_f2fs_volume_tests:format_plan(erx_f2fs_workload:geometry_sectors(Geometry)),
+    %% The plan's phases, numbered as the plan numbers them, without the
+    %% open one after the last flush, which holds no write.
+    Phases = lists:droplast(phases(Earlier, lists:append([[{write, Blocks}, flush] || Blocks <- Plan]))),
+    Request = #{index => format, op => format},
+    process_flag(trap_exit, true),
+    Fail = fun(Number, Mask) -> fun(Why) -> failed(Request, Number, Mask, Why) end end,
+    Fresh = listed(landed(lists:last(Phases)), Fail(none, none)),
+    [Root] = erx_f2fs_model:acceptable(erx_f2fs_model:new(), {next, none}),
+    Empty = erx_f2fs_model:listing(Root),
+    erx_f2fs_listing:diff(Empty, Fresh) =:= [] orelse (Fail(none, none))({not_empty, erx_f2fs_listing:diff(Empty, Fresh)}),
+    Expected = #{1 => listed(Earlier, Fail(none, none)), 2 => none, 3 => Fresh},
+    lists:foldl(fun({Number, #{writes := Writes} = Phase}, #{enumerated := E, sampled := S} = Report) ->
+                        rand:seed(exsss, {Seed, Number, 1}),
+                        {Enumerated, Sampled} = states(Writes, Options),
+                        [format_cut_checked(state(Phase, Mask), maps:get(Number, Expected), Fail(Number, Mask))
+                         || Mask <- Enumerated ++ Sampled],
+                        Report#{enumerated := E + length(Enumerated), sampled := S + length(Sampled)}
+                end, #{phases => length(Phases), enumerated => 0, sampled => 0}, lists:enumerate(Phases)).
+
+%% A cut format's state: no valid superblock, or the one tree its phase
+%% allows, none in the second phase. A crash of the mount or of the read
+%% fails the state, as in state_checked/6: a refusal is the mount's answer,
+%% a crash never is.
+format_cut_checked(Medium, Allowed, Fail) ->
+    try
+        case mounted(Medium) of
+            {error, _Refused} -> ok;
+            {ok, Version} when Allowed =:= none -> Fail({mounted, Version});
+            {ok, _Version} -> same(Allowed, listed(Medium, Fail), format_cut, Fail)
+        end
+    catch
+        error:{cut_failed, _} = Failed -> error(Failed);
+        Class:Reason:Stack -> Fail({crashed, Class, Reason, Stack})
+    end.
+
 %%% Checking a phase
 
 phase_checked(Number, #{prefix := Prefix, writes := Writes} = Phase, Request, Options, Report) ->
@@ -163,12 +217,13 @@ phase_checked(Number, #{prefix := Prefix, writes := Writes} = Phase, Request, Op
     #{enumerated := E, sampled := S} = Report,
     Report#{enumerated := E + length(Enumerated), sampled := S + length(Sampled)}.
 
-%% Medium's checkpoint version, or the reason its mount failed.
+%% Medium's checkpoint version, or the failure the mount refused it with;
+%% a crash of the mount is no refusal and propagates.
 mounted(Medium) ->
     try erx_f2fs_volume_tests:mount_of(Medium) of
         #{checkpoint := #{checkpoint_ver := Version}} -> {ok, Version}
     catch
-        error:Reason -> {error, Reason}
+        error:{refused, Failure} -> {error, Failure}
     end.
 
 -doc """
@@ -262,7 +317,7 @@ state_checks(Request, Opened, Medium, Options, Number, Mask, Fail) ->
                   {error, Failure} -> Fail({unmountable, Failure})
               end,
     Trees = trees(Request, Opened, Version, Fail),
-    Listing = listed(Medium, read_only),
+    Listing = listed(Medium, Fail),
     Diffs = [erx_f2fs_listing:diff(erx_f2fs_model:listing(T), Listing) || T <- Trees],
     lists:member([], Diffs) orelse Fail({read_only, hd(Diffs)}),
     {Volume, Device} = erx_f2fs_volume_tests:start_on(Medium, read_write),
@@ -274,7 +329,7 @@ state_checks(Request, Opened, Medium, Options, Number, Mask, Fail) ->
     same(Listing, Written, read_write, Fail),
     mounted(After) =:= {ok, Version + 1} orelse Fail({second_mount, mounted(After), Version + 1}),
     recounted(After, Listing, Fail),
-    same(Listing, listed(After, read_only), second_mount, Fail),
+    same(Listing, listed(After, Fail), second_mount, Fail),
     #{seed := Seed, mount_samples := Samples} = Options,
     rand:seed(exsss, {Seed, Number, Mask + 2}),
     [mount_cut_checked(Cut, Version, Listing, Fail)
@@ -301,7 +356,7 @@ trees(#{model := Model, op := Op, before := Before, 'after' := After}, Opened, V
 %% state had or the checkpoint's.
 mount_cut_checked(Medium, Version, Listing, Fail) ->
     case mounted(Medium) of
-        {ok, V} when V =:= Version; V =:= Version + 1 -> same(Listing, listed(Medium, read_only), mount_cut, Fail);
+        {ok, V} when V =:= Version; V =:= Version + 1 -> same(Listing, listed(Medium, Fail), mount_cut, Fail);
         Other -> Fail({mount_cut_version, Other, Version})
     end.
 
@@ -323,15 +378,20 @@ recounted(Medium, Listing, Fail) ->
                 valid_inode_count => length(Directories) + length(Classes)},
     Counted =:= Recount orelse Fail({counters, Counted, recount, Recount}).
 
-%% Medium's tree through a volume in Mode.
-listed(Medium, Mode) ->
-    {Volume, Device} = erx_f2fs_volume_tests:start_on(Medium, Mode),
-    Listing = erx_f2fs_backend_volume:listing(Volume),
-    erx_f2fs_volume_tests:stop(Volume),
-    unlink(Device),
-    exit(Device, kill),
-    Listing.
+%% Medium's tree through a read-only volume over a device that fails every
+%% write and flush, so a read-only mount that writes fails the state.
+listed(Medium, Fail) ->
+    case erx_f2fs_volume_tests:start_on(Medium, read_only, #{failing => writes_and_flushes}) of
+        {ok, Volume, Device} ->
+            Listing = erx_f2fs_backend_volume:listing(Volume),
+            erx_f2fs_volume_tests:stop(Volume),
+            unlink(Device),
+            exit(Device, kill),
+            Listing;
+        {error, Why} ->
+            Fail({read_only_mount, Why})
+    end.
 
--spec failed(map(), pos_integer(), non_neg_integer() | none, term()) -> no_return().
+-spec failed(map(), pos_integer() | none, non_neg_integer() | none, term()) -> no_return().
 failed(#{index := Index, op := Op}, Number, Mask, Why) ->
     error({cut_failed, #{request => Index, op => Op, phase => Number, mask => Mask, failure => Why}}).

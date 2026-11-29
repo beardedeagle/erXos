@@ -528,7 +528,9 @@ enumerates every combination of up to ten whole writes, every sector
 choice over two blocks, and every subset of each block's sectors,
 samples beyond, and reports which states it sampled. Each state is
 mounted and checked: every file holds bytes some write put there, or
-zeros, and a second mount gives the same tree. Each property has a
+zeros, and a second mount gives the same tree. A read-only mount runs
+over a device that refuses every write, so one that writes is caught.
+Each property has a
 seeded fault the harness must catch, such as a record's first flush
 dropped ([design-f2fs.md, The power-cut
 harness](../design-f2fs.md#the-power-cut-harness)). The harness is

@@ -25,6 +25,9 @@
 %% A volume on a fresh medium, its reader and its checkpoint version, for
 %% the interpreter's volume backend (erx_f2fs_backend_volume).
 -export([fresh/0, fresh/1, start_on/2, root_of/1, stop/1, volume_reader/1, volume_reader/2, version/1]).
+%% A volume over a device that answers as told from the start, and the
+%% format's plan, for the power-cut harness (erx_f2fs_harness).
+-export([start_on/3, format_plan/1]).
 %% A medium's blocks, writes landed on it and its mount, for the power-cut
 %% harness (erx_f2fs_harness).
 -export([block/2, landed/2, mount_of/1]).
@@ -752,10 +755,12 @@ landed({Partition, Blocks}, Writes) -> {Partition, maps:merge(Blocks, maps:from_
 
 %% A block device over Medium that also writes and flushes, recording every
 %% write and flush in the order it served them, for the crash states; once
-%% told to fail reads, writes or flushes, it answers each eio and records
-%% nothing; once told {slow, Ms}, it serves each read Ms milliseconds a
-%% block late.
-recorder(Medium) -> spawn_link(fun() -> recorder_loop(Medium, [], none) end).
+%% told to fail reads, writes or flushes, or writes_and_flushes for both,
+%% flushes, it answers each eio and records nothing; once told {slow, Ms},
+%% it serves each read Ms milliseconds a block late. It starts as Failing.
+recorder(Medium) -> recorder(Medium, none).
+
+recorder(Medium, Failing) -> spawn_link(fun() -> recorder_loop(Medium, [], Failing) end).
 
 recorder_loop(Medium, Journal, Failing) ->
     receive
@@ -771,7 +776,7 @@ recorder_loop(Medium, Journal, Failing) ->
             gen_server:reply(From, {ok, << <<(block(Medium, A))/binary>>
                                            || A <- lists:seq(First, First + Count * ?SECTOR div ?BLOCK - 1) >>}),
             recorder_loop(Medium, Journal, Failing);
-        {'$gen_call', From, {write, _Sector, _Bytes}} when Failing =:= write ->
+        {'$gen_call', From, {write, _Sector, _Bytes}} when Failing =:= write; Failing =:= writes_and_flushes ->
             gen_server:reply(From, {error, eio}),
             recorder_loop(Medium, Journal, Failing);
         {'$gen_call', From, {write, Sector, Bytes}} ->
@@ -779,7 +784,7 @@ recorder_loop(Medium, Journal, Failing) ->
             Blocks = [{Sector * ?SECTOR div ?BLOCK + I, binary:part(Bytes, I * ?BLOCK, ?BLOCK)}
                       || I <- lists:seq(0, byte_size(Bytes) div ?BLOCK - 1)],
             recorder_loop(landed(Medium, Blocks), [{write, Blocks} | Journal], Failing);
-        {'$gen_call', From, flush} when Failing =:= flush ->
+        {'$gen_call', From, flush} when Failing =:= flush; Failing =:= writes_and_flushes ->
             gen_server:reply(From, {error, eio}),
             recorder_loop(Medium, Journal, Failing);
         {'$gen_call', From, flush} ->
@@ -795,12 +800,24 @@ recorder_loop(Medium, Journal, Failing) ->
 
 %% A volume over Medium in Mode, and its device.
 start_on(Medium, Mode) ->
-    ok = erx_fs_version:init(),
-    Device = recorder(Medium),
-    {ok, Volume} = erx_f2fs_volume:start_link(window_on(Medium, Device),
-                                              #{allowance => ?ALLOWANCE, mode => Mode,
-                                                period => ?LONG_PERIOD}),
+    {ok, Volume, Device} = start_on(Medium, Mode, #{}),
     {Volume, Device}.
+
+%% A volume over Medium in Mode whose device starts answering as failing
+%% says (recorder/2), none unless given; or the start's error.
+start_on(Medium, Mode, Options) ->
+    ok = erx_fs_version:init(),
+    Device = recorder(Medium, maps:get(failing, Options, none)),
+    case erx_f2fs_volume:start_link(window_on(Medium, Device),
+                                    #{allowance => ?ALLOWANCE, mode => Mode,
+                                      period => ?LONG_PERIOD}) of
+        {ok, Volume} ->
+            {ok, Volume, Device};
+        {error, _} = Error ->
+            unlink(Device),
+            exit(Device, kill),
+            Error
+    end.
 
 %% A window over Medium, through its own device or Device.
 window_on(Medium) -> window_on(Medium, recorder(Medium)).
@@ -815,9 +832,11 @@ version(Medium) ->
     Version.
 
 %% Medium's mount, erx_f2fs_mount's answer.
+%% A refusal raises {refused, Failure}, so a caller tells it from a crash.
 mount_of({Partition, _} = Medium) -> mount_of(Medium, erx_f2fs_mount:mount(Partition, ?ALLOWANCE, #{}), #{}).
 
 mount_of(_Medium, {ok, Mounted}, _Given) -> Mounted;
+mount_of(_Medium, {error, Failure}, _Given) -> error({refused, Failure});
 mount_of({Partition, _} = Medium, {need, Addresses}, Given) ->
     Given1 = maps:merge(Given, maps:from_list([{A, block(Medium, A)} || A <- Addresses])),
     mount_of(Medium, erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given1), Given1).
@@ -1718,11 +1737,16 @@ a_failed_write_or_flush_ends_the_volume_with_eio_test_() ->
 fresh() -> fresh(?ERX_MEDIUM_DATA_SECTORS_MIN).
 
 fresh(Sectors) ->
+    {Sectors * ?SECTOR div ?BLOCK,
+     lists:foldl(fun({Address, Block}, Blocks) -> Blocks#{Address => Block} end, #{},
+                 lists:append(format_plan(Sectors)))}.
+
+%% The format's plan of fresh/1's volume of Sectors: its three phases.
+format_plan(Sectors) ->
     Geometry = #{start => ?ERX_MEDIUM_DATA_START, sectors => Sectors},
     {ok, Plan} = erx_f2fs_format:plan(Geometry, #{version => 16#2468ace1, uuid => binary:copy(<<16#5a>>, 16),
                                                   time => 1700000000}),
-    {Sectors * ?SECTOR div ?BLOCK,
-     lists:foldl(fun({Address, Block}, Blocks) -> Blocks#{Address => Block} end, #{}, lists:append(Plan))}.
+    Plan.
 
 root_of(Volume) ->
     {ok, <<"data">>, Root, _} = erx_f2fs:root(Volume),

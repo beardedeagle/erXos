@@ -2634,7 +2634,11 @@ tree is a base with `fsync` states, so every block of every file holds
 bytes some write put there or zeros (F2-R4); the counters equal a
 recount; a second mount after the read-write mount's checkpoint gives
 the same tree; and a cut during that mount checkpoint gives the same
-tree again (C14). Its fixed workloads reach every row erXos's own writes
+tree again (C14). Every read-only mount runs over a device that fails
+every write and flush, so a read-only mount that writes fails its state
+(F2-R5). A cut of the format runs the format's three phases over the
+volume a workload leaves, each state checked against the format's row
+above. Its fixed workloads reach every row erXos's own writes
 can leave (C1-C9, C13-C18): creates, writes of every size and alignment,
 truncates to and from partial blocks, large truncates and unlinks of
 large files with checkpoints between their steps, each file extended

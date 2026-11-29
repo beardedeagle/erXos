@@ -1008,9 +1008,26 @@ design does not have, to be deleted so no side-by-side table can show it under s
   short answer ends at the 64-block cap. The littlefs and `file` backends are further backends of the
   same interpreter.
 * [Medium] test, F2FS power-cut harness (`test/erlang/erx_f2fs_harness.erl`,
-  [design-f2fs.md](design-f2fs.md#the-power-cut-harness)): the host slice runs one fixed workload, the
-  stale-block one, and the table holds one seeded fault; the fixed workloads that reach C1-C9 and
-  C13-C18 and the other seeds come with the fixed-workload stage. The host runs' part
+  [design-f2fs.md](design-f2fs.md#the-power-cut-harness)): the host slice runs the stale-block,
+  namespace (C15-C17) and freed-section workloads and the format's cut, and the table holds three
+  seeded faults. Missing fixed workloads: large truncates and unlinks of large files with checkpoints
+  between their steps, and each file extended after the restart, with the seed "the size raise without
+  its truncate": the volume checkpoints inside a request only on its timer or a room round, so no
+  fixed workload places one between a truncate's steps, and a file of the 65 nodes a second step
+  needs spans 265 MiB, which each state's listing would hash; concurrent `fsync`s; directory growth
+  past several levels (the slice grows one past its first block); a volume filled until the cleaner
+  runs, which waits on the cleaner: at the small geometry, four files filled in turn in 64-block
+  writes to 1,536 blocks, two of them closed, unlinked and synced, a fifth file's writes answer
+  `enospc` after 448 blocks with the cleaner never due; and Linux images with chains, which come
+  with replay. The seed "the pairs installed last first" does not
+  apply: the volume answers a write past 64 blocks short and the client writes the rest as writes
+  of its own, so a checkpoint between them commits a prefix. The seed "prefree sections freed at the
+  last block's write, before its flush" cannot be planted: the volume adopts a commit, and with it
+  the free set, only after that flush, in the one process that sends every write, so no write
+  follows the last block before its flush is answered; the freed-section workload reaches C1 and C6
+  without a seed, and nothing checks from the journal that its second file's writes land in the
+  freed section. Of the fixed workloads the host runs run the stale-block one alone, not
+  the namespace, freed-section or format cases. The host runs' part
   (`erx_f2fs_harness_tests:deep/0`) runs only under `ERX_F2FS_DEEP=1` of
   `test/host/erx_f2fs_harness_test.rb`, not from `make check-oracle`; with one seed of each profile it
   took 92 s of the host runs' 2 h on an Apple Silicon host under stock OTP's JIT emulator, and it runs

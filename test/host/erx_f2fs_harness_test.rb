@@ -15,6 +15,7 @@ require_relative '../fixtures/erlang_build'
 class ErxF2fsHarnessTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   VOLUME = 'erlang/apps/erx_f2fs/src/erx_f2fs_volume.erl'
+  FORMAT = 'erlang/apps/erx_f2fs/src/erx_f2fs_format.erl'
   CASES = 'test/erlang/erx_f2fs_harness_tests.erl'
   TESTS = [*%w[test/erlang/erx_f2fs_corpus.erl test/erlang/erx_f2fs_listing.erl
                test/erlang/erx_f2fs_volume_tests.erl test/erlang/erx_f2fs_model.erl
@@ -49,7 +50,30 @@ class ErxF2fsHarnessTest < Minitest::Test
                                      "                             end) of")
              ],
              caught_by: 'no_stale_block_after_a_cut_test_',
-             failure: /cut_failed.*failure =>\s*\{read_only,/m)
+             failure: /cut_failed.*failure =>\s*\{read_only,/m),
+    # The format's superblocks written with the body, so a cut of the second phase that keeps
+    # them and loses part of the body mounts a volume the format never finished.
+    Seed.new(fault: 'the superblocks written in the second phase',
+             source: FORMAT,
+             edits: [
+               Edit.new(anchor: "                               ++ root(Layout, Super, Version, Time, Zero)),\n" \
+                                '              [{1, SuperBlock}, {0, SuperBlock}]]}',
+                        replacement: "                               ++ root(Layout, Super, Version, Time, Zero))\n" \
+                                     "              ++ [{1, SuperBlock}, {0, SuperBlock}],\n" \
+                                     '              []]}')
+             ],
+             caught_by: 'a_cut_format_test_',
+             failure: /cut_failed.*failure =>\s*\{mounted,/m),
+    # A read-only mount that takes the read-write path writes its mount checkpoint, which the
+    # harness's read-only mounts refuse: their device fails every write and flush.
+    Seed.new(fault: 'a read-only mount that writes its mount checkpoint',
+             source: VOLUME,
+             edits: [
+               Edit.new(anchor: "writable(read_only, _Role, _Volume) ->\n    false;",
+                        replacement: "writable(read_only, _Role, _Volume) ->\n    true;")
+             ],
+             caught_by: 'no_stale_block_after_a_cut_test_',
+             failure: /cut_failed.*failure =>\s*\{read_only_mount,/m)
   ].freeze
 
   def test_harness_cases_pass
