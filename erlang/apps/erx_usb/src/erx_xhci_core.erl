@@ -370,17 +370,20 @@ deadline; running, with the time USBSTS is next read.
 -type result() :: {ok, binary()} | {error, term()}.
 -doc """
 Who an answer goes to: the bus process for one of its requests; a function
-process for one of its requests; the reset of a pipe whose step it is; the
-translator's clear, with the hub's reference and who its answer goes
-to; the failed Address Device a translator's clear follows, with the
-command's answer; or no one, for a request its abort answers.
+process for one of its requests; the reset of a pipe whose step it is; a
+translator's clear, with the hub's reference and whom the clear is for;
+or no one, for a request its abort answers.
 """.
 -type requester() :: {bus, erx_usb_bus_link:request()}
                    | {pipe, From :: pid(), erx_usb_pipe:request()}
                    | {step, pipe(), ref()}
-                   | {tt_clear, Hub :: ref(), Then :: requester()}
-                   | {failed_address, requester(), Failed :: {error, term()}}
+                   | {tt_clear, Hub :: ref(), Then :: clear_for()}
                    | aborted.
+-doc """
+Whom a translator's clear is for: the reset whose step it is, or the failed
+Address Device it follows, with that command's answer.
+""".
+-type clear_for() :: {step, pipe(), ref()} | {failed_address, requester(), Failed :: {error, term()}}.
 
 -type step() :: stop_endpoint | reset_endpoint | set_tr_dequeue | drop_add | clear_tt | clear_halt.
 -doc """
@@ -1417,7 +1420,7 @@ finish(Pipe, Outcome, Acc = {#{pipes := Pipes}, _}) ->
 %% Ends a reset whose CLEAR_TT_BUFFER failed, a fault of the translator's
 %% hub rather than of the controller, which the bus has already been told
 %% of (answer/3): the pipe, EP0 too, is left uncleared, so only its device's
-%% detach takes it out (ask_reset/4); the requests waiting on EP0 are
+%% detach takes it out (ask_reset/4); the requests waiting on the pipe are
 %% answered uncleared, and the reset's caller the clear's failure.
 translator_failed(Pipe, Failed, Acc = {#{pipes := Pipes}, _}) ->
     #{Pipe := #{state := {resetting, #{requester := Requester}}}} = Pipes,
@@ -1448,13 +1451,13 @@ endpoint_clear(#{address := EpAddress}) ->
 
 %% Answers
 
-%% Answers Requester with Answer: the bus process's and a function's requests
-%% in the messages their modules spell; a reset's step continues its reset; a
-%% translator's clear passes its answer on, and its failure, whoever the
-%% clear is for and whether or not that one still listens, first tells the
-%% bus the hub's translator failed, so every failed clear is reported once;
-%% the clear after a failed Address Device answers that command's answer, or
-%% the clear's failure; an aborted request's own completion is dropped, since
+%% Answers Requester with Answer. The bus process's and a function's requests
+%% are answered in the messages their modules spell. A reset's step continues
+%% its reset. A translator's clear passes its answer on to whom it is for;
+%% on a failure it first tells the bus the hub's translator failed, whether
+%% or not that one still listens, so every failed clear is reported once.
+%% The clear after a failed Address Device answers that command's answer, or
+%% the clear's failure. An aborted request's own completion is dropped, since
 %% its abort answers it.
 answer({bus, Request}, Answer, Acc) ->
     emit({bus, erx_usb_bus_link:reply(Request, Answer)}, Acc);

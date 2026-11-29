@@ -90,9 +90,10 @@ class ErxXhciCoreSeedsTest < Minitest::Test
                      "                    answer(Requester, {error, uncleared}, Acc);\n",
              replacement: '',
              catching_case: EXPLORED),
-    Seed.new(fault: 'a failed translator clear leaving its pipe halted, so a reset reopens it',
+    Seed.new(fault: 'a failed translator clear leaving a bulk pipe halted, so a reset reopens it',
              anchor: 'answer(asked_by(Requester), Failed, set_pipe(Pipe, uncleared, Acc)).',
-             replacement: 'answer(asked_by(Requester), Failed, set_pipe(Pipe, halted, Acc)).',
+             replacement: 'answer(asked_by(Requester), Failed, ' \
+                          'set_pipe(Pipe, case Pipe of {_, ?EP0} -> uncleared; _ -> halted end, Acc)).',
              catching_case: EXPLORED),
     Seed.new(fault: "a failed translator clear of a detached device's reset left unreported",
              anchor: "answer({tt_clear, Hub, Then}, {error, Reason}, Acc) ->\n",

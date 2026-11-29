@@ -1050,11 +1050,12 @@ settled(Pipe, Needed, Facts, M) ->
     end.
 
 %% From M, with every later answer a success, every caller is answered, every failed
-%% clear reported to the bus, and a detached device's slot disabled, within 100 events. A transfer still posted on a ring that
-%% does not run, a caller's or a reset's request, waits for the pipe's next reset, which
-%% a caller's failure brings in the system (the bus detaches a device whose control pipe
-%% fails), so the drain resets each pipe of a device still attached that holds one, or
-%% holds a caller's post, and has no caller's reset outstanding.
+%% clear reported to the bus, and a detached device's slot disabled, within 100 events.
+%% A transfer still posted on a ring that does not run, a caller's or a reset's request,
+%% waits for the pipe's next reset, which a caller's failure brings in the system (the bus
+%% detaches a device whose control pipe fails), so the drain resets each pipe of a device
+%% still attached that holds one, or holds a caller's post, and has no caller's reset
+%% outstanding.
 pipe_drained(M) -> drained(M, 100).
 
 drained(#{callers := Callers, detached := Detached, disabled := Disabled, untold := 0}, _Budget)

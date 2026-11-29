@@ -2340,7 +2340,7 @@ removal have one owner:
 | --- | --- | --- |
 | `open` | accepted | a transfer that halts: `halted`; `reset_pipe`: `resetting`; detach: `draining` |
 | `halted` | `{error, halted}` | `reset_pipe`: `resetting`; detach: `draining` |
-| `uncleared` | `{error, uncleared}` | `reset_pipe` is refused `{error, uncleared}`; detach: `draining` |
+| `uncleared` | `{error, uncleared}`, and `reset_pipe` too | detach only: `draining` |
 | `resetting` | `{error, resetting}`, but EP0's wait their turn | the last step's success: `open`; a failed CLEAR_TT_BUFFER: `uncleared`, whatever the endpoint's type, the bus told the translator's hub failed and the requester answered `{error, {tt_clear, Reason}}`; any other step's failure: `halted`, the requester answered with it, but EP0's fails the controller; detach: `draining`, the requester answered `{error, gone}`, the step in flight's answer then stale: a request step names the device's reference, so its answer, which a CLEAR_TT_BUFFER on the hub's EP0 can bring after the slot is disabled and enabled again, never reaches the next device's reset |
 | `draining` | `{error, gone}` | the slot's disable done: the pipe is gone |
 
@@ -2438,7 +2438,11 @@ queue drops and adds it without a clear and would open it again. Only
 the device's detach takes the pipe out of `uncleared`, to `draining`,
 and the bus core's rule for the report brings that detach. The answer
 is not `{error, halted}`, which tells a function that a reset recovers
-the pipe: `uncleared` says that none will. So a hub
+the pipe: `uncleared` says that none will. A bulk pipe whose own clear
+succeeded but whose CLEAR_FEATURE(ENDPOINT_HALT) meets its device's EP0
+left `uncleared` fails its reset `{error, uncleared}` too and stays
+`halted`: its own buffer is clear, and its next reset meets the same EP0
+until the detach. So a hub
 that fails every clear, however often a device behind it halts, costs
 only its own subtree, at its port's paced attempts.
 
@@ -4179,7 +4183,7 @@ sink shows it.
 | `erx_device:post/4`, `complete/2`, `queue_state/2`, TRB form | `{error, broken}` | an event failed the form's checks, until `negotiate/2` |
 | `erx_device:post/4`, `complete/2`, `queue_state/2`, TRB form shapes | `{error, einval}` | the device is not an xHCI controller, or no `negotiate/2` has begun on it |
 | `erx_usb_pipe` calls | `{error, gone}` | the pipe's device has detached |
-| `erx_usb_pipe` calls | `{error, halted}`, `{error, uncleared}`, `{error, resetting}`, `{error, stopped}` | the pipe halted and has not been reset; a failed translator clear left it uncleared until its device detaches, so no reset is tried; a reset is running; the transfer was still posted when a reset restarted the ring |
+| `erx_usb_pipe` calls | `{error, halted}`, `{error, uncleared}`, `{error, resetting}`, `{error, stopped}` | the pipe halted and has not been reset; a failed translator clear left it uncleared until its device detaches, and its resets are refused; a reset is running; the transfer was still posted when a reset restarted the ring |
 | `erx_usb_pipe` interrupt and bulk posts | `{error, full}` | the pipe's queue already holds as many transfers as it has buffers, four on an interrupt queue and two on a bulk one; the caller posts again after a completion ([Refusals](#the-controller-process)) |
 | `erx_usb_pipe` calls | `{error, stall}`, `{error, timeout}`, `{error, {controller, Code}}` | the endpoint halted on this transfer; no answer in 5 s; any other completion code |
 | a drive grant's `window` | `{error, no_medium}` | the drive holds no ready medium |
