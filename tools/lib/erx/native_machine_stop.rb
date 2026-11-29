@@ -3,9 +3,11 @@
 # frozen_string_literal: true
 
 require_relative 'boot_image'
+require_relative 'bounded_file'
 require_relative 'build_kind'
 require_relative 'crash_frame'
 require_relative 'fiasco'
+require_relative 'fiasco_toolchain'
 require_relative 'platform'
 require_relative 'qemu'
 require_relative 'runner'
@@ -21,12 +23,20 @@ module Erx
   # without letting go: it never answers, the leader's bounded take of the lock fails,
   # and the report must still be printed, its first line naming CPU 3 and the lock
   # not taken. CPU 1 waits for that lock with interrupts masked, so only the check
-  # of the stop word in the lock's wait can answer for it: it must be `waiting`. The
-  # machine then ends by a reset. A kernel without the stop prints its panic and
+  # of the stop word in the lock's wait can answer for it: it must be `waiting`, its
+  # entry naming the lock's address, which the judge finds in the test kernel's
+  # symbols. The machine then ends by a reset. In the `leader-wait` run the leader's
+  # reset prints too, so its own wait for that lock must run out and say so. The
+  # `spin-held` run is the leader-wait run on a spinlock of the test kernel's instead
+  # (erx_test_stop_spin_lock), whose pass sleeps in wfe until an event: CPU 1 waits
+  # on it, and the leader's wait on it ends only because each of its passes sets the
+  # event the next one waits for. A kernel without the stop prints its panic and
   # records no CPU entries, or none at all; one whose stop waits for the lock prints
   # nothing.
   module NativeMachineStop
     MEMORY_MIB = 512
+    # The most of llvm-nm's listing of a test kernel the judge reads.
+    SYMBOLS_BYTES = 64 << 20
     CPUS = 4
     LEADER = 2
     # The seeded panic's message (fiasco/kernel/src/kern/app_cpu_thread.cpp).
@@ -41,12 +51,16 @@ module Erx
     # A run's end: the reset's line, or for leader-wait the leader's bounded
     # wait for the printf lock CPU 3 holds, after which it parks and the
     # harness ends the guest at that line.
-    Variant = Data.define(:name, :defines, :states, :census_line, :end_line) do
-      def initialize(end_line: CrashFrame::RESET_LINE, **fields) = super
+    # lock is the symbol of the lock a CPU the variant has `waiting` waits on.
+    Variant = Data.define(:name, :defines, :states, :census_line, :end_line, :lock) do
+      def initialize(end_line: CrashFrame::RESET_LINE, lock: nil, **fields) = super
       def machine_end? = end_line == CrashFrame::RESET_LINE
     end
 
     LOCK_HELD_CENSUS = /^erx: kernel stop: census incomplete: unanswered( \d)* 3\b[^\n]*; console lock not taken\r?$/n
+    SPIN_HELD_CENSUS = /^erx: kernel stop: census incomplete: unanswered( \d)* 3\b[^\n]*; console lock taken\r?$/n
+    # The printf lock, a file-static word of kern/libc_backend_lock.cc.
+    PRINTF_LOCK = '__libc_backend_printf_spinlock'
 
     VARIANTS = [
       Variant.new(name: 'stopped', defines: ['-DERX_TEST_MACHINE_STOP'].freeze,
@@ -54,12 +68,17 @@ module Erx
       Variant.new(name: 'lock-held',
                   defines: ['-DERX_TEST_MACHINE_STOP', '-DERX_TEST_MACHINE_STOP_LOCK_HELD'].freeze,
                   states: [nil, 'waiting', 'leader', 'unanswered'].freeze,
-                  census_line: LOCK_HELD_CENSUS),
+                  census_line: LOCK_HELD_CENSUS, lock: PRINTF_LOCK),
       Variant.new(name: 'leader-wait',
                   defines: ['-DERX_TEST_MACHINE_STOP', '-DERX_TEST_MACHINE_STOP_LOCK_HELD',
                             '-DERX_TEST_MACHINE_STOP_LEADER_WAIT'].freeze,
                   states: [nil, 'waiting', 'leader', 'unanswered'].freeze,
-                  census_line: LOCK_HELD_CENSUS, end_line: END_LOCK_WAIT)
+                  census_line: LOCK_HELD_CENSUS, end_line: END_LOCK_WAIT, lock: PRINTF_LOCK),
+      Variant.new(name: 'spin-held',
+                  defines: ['-DERX_TEST_MACHINE_STOP', '-DERX_TEST_MACHINE_STOP_SPIN_HELD',
+                            '-DERX_TEST_MACHINE_STOP_LEADER_WAIT'].freeze,
+                  states: [nil, 'waiting', 'leader', 'unanswered'].freeze,
+                  census_line: SPIN_HELD_CENSUS, end_line: END_LOCK_WAIT, lock: 'erx_test_stop_spin_lock')
     ].freeze
 
     module_function
@@ -128,8 +147,46 @@ module Erx
       in_a_row && (seqs.size == share || (seqs.size < share && seqs.fetch(0, 2) == 2))
     end
 
-    # Holds one run's serial log to the stop. Raises on the first disagreement.
-    def judge(serial, variant: VARIANTS.first)
+    # Each CPU the variant has `waiting` waits on the variant's lock: its entry's aux is
+    # that lock's address among the test kernel's symbols (kernel_symbols).
+    def lock_problems(record, variant, symbols)
+      return [] unless variant.lock
+      return ["no single symbol #{variant.lock}"] unless symbols[variant.lock]
+
+      address = symbols.fetch(variant.lock)
+      entries = record.fetch('cpus', [])
+      variant.states.each_with_index.filter_map do |state, cpu|
+        aux = entries.fetch(cpu, {}).fetch('aux', 0)
+        next unless state == 'waiting' && aux != address
+
+        format('cpu %<cpu>d lock 0x%<aux>x, not %<lock>s at 0x%<address>x', cpu: cpu, aux: aux,
+                                                                             lock: variant.lock, address: address)
+      end
+    end
+
+    # The test kernel's symbols, name => address, from llvm-nm's POSIX listing of its
+    # ELF with symbols (fiasco.debug): one line per symbol, its name, type and address
+    # in hex. A file-static C++ variable goes by its C name, without the internal
+    # linkage's mangling _ZL<length>, and a name the listing gives twice has no address.
+    def kernel_symbols(listing)
+      listing.each_line.each_with_object({}) do |line, symbols|
+        name, _type, value = line.split
+        next unless value&.match?(/\A\h{1,16}\z/)
+
+        key = c_name(name)
+        symbols[key] = symbols.key?(key) ? nil : value.to_i(16)
+      end
+    end
+
+    def c_name(name)
+      match = /\A_ZL(\d{1,4})(.+)\z/.match(name)
+      match && match[2].size == match[1].to_i ? match[2] : name
+    end
+    private_class_method :c_name
+
+    # Holds one run's serial log to the stop, and each waiting CPU's lock to the test
+    # kernel's symbols. Raises on the first disagreement.
+    def judge(serial, variant: VARIANTS.first, symbols: {})
       result = CrashFrame.read(serial)
       raise Error, "machine stop #{variant.name}: #{CrashFrame.report(result).join(' / ')}" unless result.status == :valid
 
@@ -141,6 +198,7 @@ module Erx
       problems << "ncpus #{record.fetch('ncpus', 0)}" unless record.fetch('ncpus', 0) == CPUS
       problems.concat(state_problems(states, variant))
       problems.concat(trace_problems(record, states))
+      problems.concat(lock_problems(record, variant, symbols))
       problems << "no #{variant.machine_end? ? 'reset' : 'end lock wait'}" unless variant.end_line.match?(serial)
       problems.concat(text_problems(serial, variant, states))
       raise Error, "machine stop #{variant.name}: the record's #{problems.join('; ')} disagree" unless problems.empty?
@@ -178,7 +236,17 @@ module Erx
                      .run(platform: @platform, accel: accel, cpus: CPUS, remote: remote, image: image.single,
                           memory_mib: MEMORY_MIB, checkpoints: NativeMachineStop.checkpoints(variant),
                           machine_end: variant.machine_end?)
-        NativeMachineStop.judge(File.binread(File.expand_path(report.fetch('serial_log'), @root)), variant: variant)
+        NativeMachineStop.judge(File.binread(File.expand_path(report.fetch('serial_log'), @root)), variant: variant,
+                                symbols: symbols(kernel, variant))
+      end
+
+      # The symbols of the test kernel's ELF with symbols, which its build leaves
+      # beside it.
+      def symbols(kernel, variant)
+        nm = FiascoToolchain.new(compiler: @compiler, linker: @linker).program('nm')
+        result = @runner.run([nm, '--defined-only', '--format=posix', "#{kernel}.debug"],
+                             name: "machine-stop-#{variant.name}-symbols", deadline: 60)
+        NativeMachineStop.kernel_symbols(BoundedFile.read(result.fetch('log'), maximum: SYMBOLS_BYTES))
       end
     end
   end

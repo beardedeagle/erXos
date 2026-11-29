@@ -65,7 +65,6 @@ IMPLEMENTATION:
 #include "cpu.h"
 #include "entry_frame.h"
 #include "erx_console_ring.h"
-#include "erx_stop_offsets.h"
 #include "ipi.h"
 #include "mem.h"
 #include "platform_control.h"
@@ -75,18 +74,12 @@ IMPLEMENTATION:
 
 // The registers a stop records for the CPU that runs it, and the routine,
 // in kern/arm/64/ivt.S, that saves them at its call site, moves to stack_top
-// and calls body(arg) there, never to return.
+// and calls body(arg) there, never to return. It stores at the offsets the
+// build generates from erx_stop_regs (erx/core/abi_stop_offsets.h, which
+// Makeconf gives that module alone).
 extern "C" [[noreturn]] void
 erx_machine_stop_switch(erx_stop_regs_t *regs, void *stack_top,
                         void (*body)(void *), void *arg);
-// The offsets kern/arm/64/ivt.S stores at, from kern/arm/64/erx_stop_offsets.h,
-// which assembly cannot take from the generated layout, held to it here.
-static_assert(offsetof(erx_stop_regs_t, regs) == 0 && ERX_REGS_OFF_GPR == STOP_GPR(0)
-              && STOP_GPR(1) == 8 && ERX_REGS_OFF_SP == STOP_SP && ERX_REGS_OFF_PC == STOP_PC
-              && ERX_REGS_OFF_STATE == STOP_STATE
-              && ERX_STOP_REGS_OFF_SPACE_ROOT == STOP_SPACE_ROOT
-              && ERX_STOP_REGS_OFF_CAUSE == STOP_CAUSE && ERX_STOP_REGS_OFF_ADDR == STOP_ADDR,
-              "ivt.S stores a stopped CPU's registers at the ABI's offsets");
 
 // The two system registers a stop request reads live: the space's translation
 // root, as erx_machine_stop_switch records it, and the user's stack pointer,
@@ -120,15 +113,33 @@ enum { Panic_stack_bytes = Context_base::Size, Message_bytes = 512 };
 static_assert(Panic_stack_bytes >= 2 * ERX_PAGE_SIZE, "a panic stack is two pages at least");
 
 // The leader's last step begun, which the end line of a lock wait that runs
-// out names, so a wait before the record shows where the leader was.
-static char const *erx_stop_step_word = "claim";
-static size_t erx_stop_step_length = 5;
-
-template<size_t N> static void
-erx_stop_begin(char const (&word)[N])
+// out names, so a wait before the record shows where the leader was: one
+// pointer to the step's word and its length, so one store publishes both.
+struct Step_word
 {
-  erx_stop_step_word = word;
-  erx_stop_step_length = N - 1;
+  char const *text;
+  size_t length;
+};
+
+template<size_t N> static constexpr Step_word
+step_word(char const (&text)[N])
+{
+  return Step_word{text, N - 1};
+}
+
+static constexpr Step_word Step_claim = step_word("claim");
+static constexpr Step_word Step_census = step_word("census");
+static constexpr Step_word Step_lock = step_word("lock");
+static constexpr Step_word Step_record = step_word("record");
+static constexpr Step_word Step_report = step_word("report");
+static constexpr Step_word Step_reset = step_word("reset");
+
+static Step_word const *erx_stop_begun = &Step_claim;
+
+static void
+erx_stop_begin(Step_word const &step)
+{
+  erx_stop_begun = &step;
 }
 // A report line's bytes, its newline and terminator included.
 enum { Say_bytes = 160 };
@@ -265,7 +276,7 @@ erx_stop_publish(unsigned cpu, erx_stop_cpu_state_t state,
 erx_stop_end(unsigned cpu, bool say = true)
 {
   static char const line[] = "erx: end reset\n";
-  erx_stop_begin("reset");
+  erx_stop_begin(Step_reset);
   if (say)
     Erx_console_ring::write_uart(line, sizeof(line) - 1);
   // Fiasco finds the current CPU through the stack pointer, which on a panic
@@ -500,20 +511,20 @@ erx_stop_lead(void *arg)
   // The leader's own slot, for a reader of the slots; the census counts none
   // of the leader's.
   erx_stop_publish(cpu, ERX_STOP_CPU_STATE_LEADER, regs, 0);
-  erx_stop_begin("census");
+  erx_stop_begin(Step_census);
   erx_stop_leader_t const leader = erx_stop_census(cpu);
   // The console's lock, a bounded number of tries, kept to the machine's
   // end; a leader that failed while it held the lock holds it already. A
   // CPU that did not answer may hold it for good, so a failed take prints
   // without it, best effort, and never waits. It is taken before the
   // message is formatted, so a trap there finds the lock its own.
-  erx_stop_begin("lock");
+  erx_stop_begin(Step_lock);
   bool const locked = __libc_backend_printf_take_bounded(ERX_STOP_LOCK_TRIES) != 0;
   // The message is formatted once every CPU is asked, so an argument that
   // faults is a nested stop after the census, not before it.
   int const length = vsnprintf(erx_stop_message, sizeof(erx_stop_message),
                                entry->format, *entry->args);
-  erx_stop_begin("record");
+  erx_stop_begin(Step_record);
   Erx_console_ring::close_at_stop();
 
   static erx_crash_cpu_t cpus[ERX_CRASH_CPUS];
@@ -554,7 +565,7 @@ erx_stop_lead(void *arg)
   input.message = erx_stop_message;
   input.message_length = length < 0 ? 0 : (size_t(length) < sizeof(erx_stop_message) ? size_t(length) : sizeof(erx_stop_message) - 1);
   (void)erx_crash_record_write(&input, erx_crash_buffer, erx_crash_scratch);
-  erx_stop_begin("report");
+  erx_stop_begin(Step_report);
   erx_stop_report(input, regs.regs, leader, locked);
   erx_crash_frame_write(erx_crash_buffer, ERX_CRASH_END_FAULT);
   erx_stop_end(cpu);
@@ -844,7 +855,8 @@ erx_machine_stop_lock_wait(void const *lock)
     }
   static char const line[] = "erx: end lock wait at ";
   Erx_console_ring::write_uart(line, sizeof(line) - 1);
-  Erx_console_ring::write_uart(erx_stop_step_word, erx_stop_step_length);
+  Step_word const *const step = erx_stop_begun;
+  Erx_console_ring::write_uart(step->text, step->length);
   Erx_console_ring::write_uart("\n", 1);
   erx_stop_park();
 }

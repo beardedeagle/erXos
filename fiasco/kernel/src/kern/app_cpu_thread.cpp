@@ -2,9 +2,10 @@
 // machine (docs/design-debugger.md, "Stopping every CPU"); and a test kernel's
 // seeded panic on CPU 2 (ERX_TEST_MACHINE_STOP, tools/lib/erx/native_machine_stop.rb),
 // with CPU 3 holding the printf lock and CPU 1 waiting for it under
-// ERX_TEST_MACHINE_STOP_LOCK_HELD, and CPU 2's reset then printing under
-// ERX_TEST_MACHINE_STOP_LEADER_WAIT,
-// which no other kernel builds.
+// ERX_TEST_MACHINE_STOP_LOCK_HELD, or the same with a spinlock of its own
+// under ERX_TEST_MACHINE_STOP_SPIN_HELD, and CPU 2's reset then waiting for
+// that lock under ERX_TEST_MACHINE_STOP_LEADER_WAIT, which no other kernel
+// builds.
 INTERFACE [mp]:
 
 #include "kernel_thread.h"
@@ -43,18 +44,36 @@ IMPLEMENTATION [mp]:
 #include "spin_lock.h"
 #include "warn.h"
 
+#ifdef ERX_TEST_MACHINE_STOP_SPIN_HELD
+// The spin-held test kernel only: the spinlock CPU 3 holds for good, whose
+// address CPU 1's entry must give, by this name in the kernel's symbols.
+Spin_lock<Mword> erx_test_stop_spin_lock asm("erx_test_stop_spin_lock");
+#endif
+
 #ifdef ERX_TEST_MACHINE_STOP_LEADER_WAIT
 #include "pm.h"
 
-// The leader-wait test kernel only: CPU 2's shutdown hook, which the stop's
-// reset runs, prints through printf as a reset that fails does, while CPU 3
-// holds the printf lock for good, so the leader's end waits on that lock.
+// The leader-wait test kernels only: CPU 2's shutdown hook, which the stop's
+// reset runs, prints through printf as a reset that fails does, or under
+// ERX_TEST_MACHINE_STOP_SPIN_HELD takes the spinlock, as platform_reset_dt's
+// mapping takes one, while CPU 3 holds that lock for good, so the leader's
+// end waits on it.
 struct Erx_test_reset_line : Cpu_pm_callbacks
 {
   void pm_on_suspend(Cpu_number) override {}
   void pm_on_resume(Cpu_number) override {}
   void pm_on_shutdown(Cpu_number cpu) override
-  { printf("erx: machine stop seed: the reset's line on cpu %u\n", cxx::int_value<Cpu_number>(cpu)); }
+  {
+#ifdef ERX_TEST_MACHINE_STOP_SPIN_HELD
+    // Declared here too: Fiasco's preprocess puts this class ahead of the
+    // lock's definition.
+    extern Spin_lock<Mword> erx_test_stop_spin_lock asm("erx_test_stop_spin_lock");
+    (void)cpu;
+    (void)erx_test_stop_spin_lock.test_and_set();
+#else
+    printf("erx: machine stop seed: the reset's line on cpu %u\n", cxx::int_value<Cpu_number>(cpu));
+#endif
+  }
 };
 
 static Erx_test_reset_line erx_test_reset_line;
@@ -169,6 +188,19 @@ App_cpu_thread::bootstrap(Mword resume)
       while (Timer::system_clock() < 2950000)
         Proc::pause();
       (void)__libc_backend_printf_lock();
+      for (;;)
+        Proc::pause();
+    }
+#endif
+#ifdef ERX_TEST_MACHINE_STOP_SPIN_HELD
+  // And CPU 3 takes the test kernel's spinlock just before that panic and
+  // never lets go, with interrupts masked, and CPU 1 then waits for it, with
+  // interrupts masked, so it answers the stop only from the lock's wait.
+  if (!resume && (ccpu == Cpu_number(3) || ccpu == Cpu_number(1)))
+    {
+      while (Timer::system_clock() < (ccpu == Cpu_number(3) ? 2900000 : 2950000))
+        Proc::pause();
+      (void)erx_test_stop_spin_lock.test_and_set();
       for (;;)
         Proc::pause();
     }

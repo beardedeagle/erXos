@@ -54,6 +54,42 @@ class NativeMachineStopTest < Minitest::Test
     assert_equal ['trace empty'], M.trace_problems(record({}), STOPPED)
   end
 
+  # The judge's hold on a waiting CPU's lock (docs/design-debugger.md, "The record's CPU
+  # entries"): its aux is the address of the lock the variant names, from llvm-nm's
+  # listing, in which a file-static C++ variable carries the _ZL mangling.
+  LISTING = "_ZL30__libc_backend_printf_spinlock d ffff00008004a0a8 8\n" \
+            "erx_test_stop_spin_lock B ffff000080052000 8\n_ZL3abcd d ffff000080000000 8\nmain T 1000\n"
+  SPIN = M::VARIANTS.find { |variant| variant.name == 'spin-held' }
+
+  def entries(aux)
+    { 'cpus' => [0, aux, 0, 0].each_with_index.map { |word, cpu| { 'cpu' => cpu, 'aux' => word } } }
+  end
+
+  def test_the_listing_gives_each_symbol_by_its_c_name
+    symbols = M.kernel_symbols(LISTING)
+    assert_equal 0xffff00008004a0a8, symbols.fetch(M::PRINTF_LOCK)
+    assert_equal 0xffff000080052000, symbols.fetch('erx_test_stop_spin_lock')
+    assert_equal 0xffff000080000000, symbols.fetch('_ZL3abcd')
+    assert_equal 0x1000, symbols.fetch('main')
+  end
+
+  def test_a_waiting_cpu_on_the_variants_lock_passes
+    assert_empty M.lock_problems(entries(0xffff000080052000), SPIN, M.kernel_symbols(LISTING))
+    assert_empty M.lock_problems(entries(0), M::VARIANTS.first, {})
+  end
+
+  # Seeds: the lock's address not recorded, another lock's, and a kernel without the symbol.
+  def test_a_waiting_cpu_on_another_address_is_named
+    symbols = M.kernel_symbols(LISTING)
+    [0, 0xffff00008004a0a8].each do |aux|
+      assert_equal [format('cpu 1 lock 0x%x, not erx_test_stop_spin_lock at 0xffff000080052000', aux)],
+                   M.lock_problems(entries(aux), SPIN, symbols)
+    end
+    assert_equal ['no single symbol erx_test_stop_spin_lock'], M.lock_problems(entries(0), SPIN, {})
+    twice = M.kernel_symbols("_ZL23erx_test_stop_spin_lock b ffff000080060000 8\n#{LISTING}")
+    assert_equal ['no single symbol erx_test_stop_spin_lock'], M.lock_problems(entries(0xffff000080052000), SPIN, twice)
+  end
+
   def test_a_record_newer_than_the_stop_is_named
     assert_includes M.trace_problems(record({ 0 => [0] }, time_ns: UPTIME + 1), STOPPED), '1 trace records newer than the stop'
   end

@@ -281,9 +281,9 @@ resume_trigger_exception_after_pf_trampoline:
 	b	.Lret_from_exception
 #endif
 
-// The offsets of erx_stop_regs that the stop's switch stores at, which
-// erx_machine_stop.cpp holds to the generated layout.
-#include "erx_stop_offsets.h"
+// The stop's switch stores at the offsets of erx_stop_regs, ERX_STOP_REGS_OFF_*,
+// which the build generates from the layout into erx/core/abi_stop_offsets.h
+// and gives this module alone, with -include (Makeconf's ASFLAGS_ivt).
 
 // erx_machine_stop_switch(regs, stack_top, body, arg): saves the call site's
 // registers into regs (an erx_stop_regs_t: x0 to x30, sp, the return address
@@ -292,24 +292,24 @@ resume_trigger_exception_after_pf_trampoline:
 // body(arg), which never returns.
 .global erx_machine_stop_switch
 erx_machine_stop_switch:
-	stp	x0, x1, [x0, #STOP_GPR(0)]
-	stp	x2, x3, [x0, #STOP_GPR(2)]
-	stp	x4, x5, [x0, #STOP_GPR(4)]
-	stp	x6, x7, [x0, #STOP_GPR(6)]
-	stp	x8, x9, [x0, #STOP_GPR(8)]
-	stp	x10, x11, [x0, #STOP_GPR(10)]
-	stp	x12, x13, [x0, #STOP_GPR(12)]
-	stp	x14, x15, [x0, #STOP_GPR(14)]
-	stp	x16, x17, [x0, #STOP_GPR(16)]
-	stp	x18, x19, [x0, #STOP_GPR(18)]
-	stp	x20, x21, [x0, #STOP_GPR(20)]
-	stp	x22, x23, [x0, #STOP_GPR(22)]
-	stp	x24, x25, [x0, #STOP_GPR(24)]
-	stp	x26, x27, [x0, #STOP_GPR(26)]
-	stp	x28, x29, [x0, #STOP_GPR(28)]
-	str	x30, [x0, #STOP_GPR(30)]
+	stp	x0, x1, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(0)]
+	stp	x2, x3, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(2)]
+	stp	x4, x5, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(4)]
+	stp	x6, x7, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(6)]
+	stp	x8, x9, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(8)]
+	stp	x10, x11, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(10)]
+	stp	x12, x13, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(12)]
+	stp	x14, x15, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(14)]
+	stp	x16, x17, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(16)]
+	stp	x18, x19, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(18)]
+	stp	x20, x21, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(20)]
+	stp	x22, x23, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(22)]
+	stp	x24, x25, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(24)]
+	stp	x26, x27, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(26)]
+	stp	x28, x29, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(28)]
+	str	x30, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(30)]
 	mov	x9, sp
-	str	x9, [x0, #STOP_SP]
+	str	x9, [x0, #ERX_STOP_REGS_OFF_REGS_SP]
 	mrs	x9, nzcv
 	mrs	x10, daif
 	orr	x9, x9, x10
@@ -317,12 +317,12 @@ erx_machine_stop_switch:
 	orr	x9, x9, x10
 	mrs	x10, spsel
 	orr	x9, x9, x10
-	str	x30, [x0, #STOP_PC]
-	str	x9, [x0, #STOP_STATE]
+	str	x30, [x0, #ERX_STOP_REGS_OFF_REGS_PC]
+	str	x9, [x0, #ERX_STOP_REGS_OFF_REGS_STATE]
 	mrs	x9, EL(TTBR0)
-	str	x9, [x0, #STOP_SPACE_ROOT]
-	str	xzr, [x0, #STOP_CAUSE]
-	str	xzr, [x0, #STOP_ADDR]
+	str	x9, [x0, #ERX_STOP_REGS_OFF_SPACE_ROOT]
+	str	xzr, [x0, #ERX_STOP_REGS_OFF_CAUSE]
+	str	xzr, [x0, #ERX_STOP_REGS_OFF_ADDR]
 	mov	sp, x1
 	mov	x29, #0
 	mov	x0, x3

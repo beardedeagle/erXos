@@ -589,6 +589,24 @@ module Erx
         layout.fields.map { |field| "#define #{prefix}_OFF_#{field.name.upcase} #{field.offset}" }
       end
 
+      # A layout's offsets for assembly, which cannot take them from a C
+      # declaration: plain #defines, one per field that holds no layout, a
+      # held layout's fields under its field's name, and an array's a macro
+      # of the element's index. ERX_STOP_REGS_OFF_REGS_GPR(n) is the offset
+      # of erx_stop_regs.regs.gpr[n].
+      def assembly_offsets(layout, prefix: "#{constant(layout.name)}_OFF", base: 0)
+        layout.fields.flat_map do |field|
+          name = "#{prefix}_#{field.name.upcase}"
+          offset = base + field.offset
+          case [field.type, field.array?]
+          in [Layout, false] then assembly_offsets(field.type, prefix: name, base: offset)
+          in [Layout, true] then raise SchemaError, "#{layout.name}.#{field.name}: no assembly offsets for an array of layouts"
+          in [_, true] then ["#define #{name}(n) (#{offset} + (n) * #{field.type.size})"]
+          in [_, false] then ["#define #{name} #{offset}"]
+          end
+        end
+      end
+
       # The record and the assertions that pin its size, alignment and
       # offsets to the ABI file's.
       def layout_definition(layout, neutral: false)

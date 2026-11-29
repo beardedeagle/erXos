@@ -335,6 +335,36 @@ class AbiGenerationTest < Minitest::Test
     end
   end
 
+  # The stop's offsets for assembly (kern/arm/64/ivt.S's erx_machine_stop_switch) are
+  # plain #defines an assembler takes, and each names the offset the C seam's layout
+  # gives the same field, so ivt.S stores where erx_stop_regs_t has its fields.
+  def test_the_stop_offsets_for_assembly_match_the_stop_seam
+    offsets = @plan.files.fetch('include/erx/core/abi_stop_offsets.h')
+    Dir.mktmpdir('erx-abi-stop-offsets-') do |directory|
+      FileUtils.mkdir_p(File.join(directory, 'erx/core'))
+      File.write(File.join(directory, 'erx/core/abi_stop.h'), @plan.files.fetch('include/erx/core/abi_stop.h'))
+      File.write(File.join(directory, 'erx/core/abi_stop_offsets.h'), offsets)
+      File.write(File.join(directory, 'store.S'), "#include <erx/core/abi_stop_offsets.h>\n" \
+                                                  "\tstp x0, x1, [x0, #ERX_STOP_REGS_OFF_REGS_GPR(0)]\n" \
+                                                  "\tstr x9, [x0, #ERX_STOP_REGS_OFF_ADDR]\n")
+      gprs = (0...31).map { |n| "offsetof(erx_stop_regs_t, regs.gpr[#{n}]) == ERX_STOP_REGS_OFF_REGS_GPR(#{n})" }
+      fields = { 'regs.sp' => 'REGS_SP', 'regs.pc' => 'REGS_PC', 'regs.state' => 'REGS_STATE',
+                 'space_root' => 'SPACE_ROOT', 'cause' => 'CAUSE', 'addr' => 'ADDR' }
+                 .map { |member, macro| "offsetof(erx_stop_regs_t, #{member}) == ERX_STOP_REGS_OFF_#{macro}" }
+      File.write(File.join(directory, 'both.c'), "#include <erx/core/abi_stop.h>\n#include <erx/core/abi_stop_offsets.h>\n" \
+                                                 "_Static_assert(#{[*gprs, *fields].join(" && \\\n  ")}, \"offsets\");\n")
+      runner = Erx::Runner.new(owner_root: directory, log_dir: File.join(directory, 'logs'), timeout_program: 'gtimeout')
+      begin
+        runner.run(['clang', '--target=aarch64-none-elf', '-I', directory, '-c', '-o', File.join(directory, 'store.o'),
+                    File.join(directory, 'store.S')], name: 'store', deadline: 60)
+        runner.run(['clang', '-std=c17', '-Wall', '-Wextra', '-Werror', '-pedantic', '-I', directory,
+                    '-fsyntax-only', File.join(directory, 'both.c')], name: 'both', deadline: 60)
+      rescue Erx::CommandError => error
+        flunk(File.binread(error.result.fetch('log')))
+      end
+    end
+  end
+
   # The boot, crash and stop seams spell each value as include/erx/abi.h does, so C
   # that includes all three builds warning-free, in C17 and in musl's C99, where a
   # repeated typedef is an error; the boot seam stays valid C++ for bootstrap and

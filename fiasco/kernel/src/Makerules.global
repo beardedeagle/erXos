@@ -1,5 +1,7 @@
 # -*- makefile  -*-
 # vi:set ft=make:
+# Modified by erXos: the assembler rules take a module's own ASFLAGS_<module>,
+# as the compiler rules take CFLAGS_<module> and CXXFLAGS_<module>.
 
 #
 # Makerules for the sources of Fiasco
@@ -66,7 +68,7 @@ cc_flgs = $(CPPFLAGS) $(call comp_cc_flgs,$(1)) $(call comp_cc_opt_flgs,$(1)) \
           $(call comp_prof_flgs,$(1)) $(call comp_inst_flgs,$(1)) \
           $(call comp_nobuiltin,$(1)) $(call comp_nocov,$(1)) \
           $(CXXFLAGS_$(basename $(notdir $(2))))
-as_flgs = $(CPPFLAGS) $(ASFLAGS)
+as_flgs = $(CPPFLAGS) $(ASFLAGS) $(ASFLAGS_$(basename $(notdir $(1))))
 
 
 ###
@@ -109,7 +111,7 @@ endif
 %.o:	%.S
 	$(COMP_MESSAGE)
 	$(VERBOSE)$(CC) -c -MD -MP -MF .$*.S.d.new -o $@ $(call as_flgs,\
-	  ) $< $(COLLECT_REDIR)
+	  $*) $< $(COLLECT_REDIR)
 	@mv .$*.S.d.new .$*.S.d
 
 %.i:	%.c
@@ -122,7 +124,7 @@ endif
 
 %.i:	%.S
 	$(COMP_MESSAGE)
-	$(VERBOSE)$(CC) -E -dD -o $@ $(as_flgs) $< $(COLLECT_REDIR)
+	$(VERBOSE)$(CC) -E -dD -o $@ $(call as_flgs,$*) $< $(COLLECT_REDIR)
 
 %.lds:	%.ld
 	$(COMP_MESSAGE)

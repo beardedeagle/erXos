@@ -54,6 +54,7 @@ module Erx
         files['include/erx/core/abi_crash.h'] = CallEmitter.crash_seam(schema)
         files['include/erx/core/abi_boot.h'] = CallEmitter.boot_seam(schema)
         files['include/erx/core/abi_stop.h'] = CallEmitter.stop_seam(schema)
+        files['include/erx/core/abi_stop_offsets.h'] = CallEmitter.stop_offsets_seam(schema)
         # The kernel trace rings number one per CPU the Fiasco kernel is configured for.
         defconfig = Kconfig.read(File.join(root, Kconfig::FIASCO_KERNEL_DEFCONFIG))
         files['include/erx/core/abi_trace.h'] = CallEmitter.trace_seam(schema, rings: Kconfig.max_cpus(defconfig))

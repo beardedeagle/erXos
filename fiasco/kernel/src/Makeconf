@@ -400,3 +400,7 @@ ERX_CORE_ARCHIVE ?=
 ERX_CORE_INCLUDE ?=
 KERNEL_EXTRA_LIBS += $(ERX_CORE_ARCHIVE)
 ERX_GLUE_CXXFLAGS = $(if $(ERX_CORE_INCLUDE),-I$(ERX_CORE_INCLUDE))
+# ivt.S, an inherited module, takes one header of the seam and no include
+# directory: the generated offsets of a stopped CPU's registers, at which its
+# stop routines store (tools/lib/erx/abi_emit_calls.rb, stop_offsets_seam).
+ASFLAGS_ivt += $(if $(ERX_CORE_INCLUDE),-include $(ERX_CORE_INCLUDE)/erx/core/abi_stop_offsets.h)

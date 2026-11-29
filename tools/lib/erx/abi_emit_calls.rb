@@ -647,6 +647,16 @@ module Erx
          '#endif /* ERX_CORE_ABI_STOP_H */', ''].join("\n")
       end
 
+      # The offsets of a stopped CPU's registers for the stop's switch in
+      # kern/arm/64/ivt.S, which stores at them (CEmitter.assembly_offsets):
+      # plain #defines, so an assembler includes it, and the only header of
+      # the seam an inherited module takes (fiasco/kernel/src/Makeconf).
+      def stop_offsets_seam(schema)
+        [CEmitter::NOTICE, '#ifndef ERX_CORE_ABI_STOP_OFFSETS_H', '#define ERX_CORE_ABI_STOP_OFFSETS_H', '',
+         *CEmitter.assembly_offsets(schema.types.fetch('erx_stop_regs')),
+         '', '#endif /* ERX_CORE_ABI_STOP_OFFSETS_H */', ''].join("\n")
+      end
+
       # What the trace rings' seam headers (include/erx/core/trace_kernel.h and
       # trace_ring.h) need of the ABI (docs/design-fiasco.md, "The kernel's trace rings"):
       # the record's and the ring's extents, the record's sequence terminal,

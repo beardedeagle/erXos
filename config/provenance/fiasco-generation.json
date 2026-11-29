@@ -6,7 +6,7 @@
     "config/fiasco/user.defconfig": "a21e9c2bbb12b9eb4749380fd532dc8abd691dbd5bfc0e224e921c29988e518d",
     "fiasco/bootstrap/server/src/Make.rules": "ebb5d208ab9ff919c5d25fb4e84761b107f8f0934f402eeea92d9a701b848ebe",
     "fiasco/bootstrap/server/src/build.pl": "14dfbddca3e348880d5c3e82e1047f1afc1a806bb6d115917d222a2c5bdb1e0c",
-    "fiasco/kernel/src/Makeconf": "fbc8d397377a1072b672d3339e1a8783aeff961f8ac82791d2294abdb773eedf",
+    "fiasco/kernel/src/Makeconf": "d136e85d8602c73802c97307bc5e37b993cbe0ff518fc68c48e034f586bb354a",
     "fiasco/kernel/src/Makefile": "75d45f33825c1b4c88deb7a076b50270e3a8150a03cfcce591aa6367c86929e0",
     "fiasco/kernel/src/Makefile.sub1": "a7ab2a6b1f5c04f88ad6ba39af3b231c62df41fac0c7cd68b390f5e6ecc7f137",
     "fiasco/kernel/src/Makefile.sub2": "d199ec8e75526924e480384cecc1f1ef17a211c215862bb009fe9ee996d23f4a",
