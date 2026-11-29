@@ -1044,7 +1044,8 @@ static void
 service_exception(const l4_exc_regs_t *regs, uint32_t task)
 {
 	const erx_fault_t fault = { .kind = erx_fiasco_exception_kind(regs->err),
-	    .cause = (uint32_t)regs->err, .addr = regs->pfa, .pc = regs->pc, .thread = SERVICE_THREAD_UNKNOWN, .space = task };
+	    .cause = (uint32_t)regs->err, .addr = erx_fiasco_exception_addr(regs->err, regs->pfa),
+	    .pc = regs->pc, .thread = SERVICE_THREAD_UNKNOWN, .space = task };
 
 	service_fault(task, &fault);
 }

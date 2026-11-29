@@ -286,10 +286,19 @@ erx_stop_end(unsigned cpu, bool say = true)
   Platform_control::system_reboot_from(Cpu_number(cpu < Config::Max_num_cpus ? cpu : 0));
 }
 
+// The counter read in program order: reads of it may occur speculatively and
+// out of order, so the first ISB keeps it from being read before the
+// instructions ahead of it, such as the census's loads that decide whether to
+// read it, and the second keeps what follows from running ahead of it (DDI
+// 0487 M.d, D12.2.2, Example D12-3). Ordering it after earlier stores would
+// need a DSB too (Example D12-4); the census needs no such order.
 static uint64_t
 erx_stop_clock_ns()
 {
-  return Timer::system_clock() * 1000;
+  Mem::isb();
+  uint64_t const us = Timer::system_clock();
+  Mem::isb();
+  return us * 1000;
 }
 
 // The CPUs whose slots name them as having published for themselves.

@@ -19,4 +19,10 @@
  */
 erx_fault_kind_t	erx_fiasco_exception_kind(uint64_t syndrome);
 
+/*
+ * The fault address of an exception Fiasco reports, from its syndrome and the record's
+ * pfa: the address or zero, as erx_fault_t's addr is.
+ */
+uint64_t	erx_fiasco_exception_addr(uint64_t syndrome, uint64_t pfa);
+
 #endif /* ERX_FIASCO_EXCEPTION_H */

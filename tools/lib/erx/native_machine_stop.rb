@@ -18,7 +18,8 @@ module Erx
   # the boot, when every CPU has been admitted and the system runs. Its crash record
   # must name CPU 2 as the leader of a census over four CPUs. In the `stopped` run
   # each of the other three is stopped: it took the debug interrupt, published the
-  # registers that interrupt found, and parked. In the `lock-held` run CPU 3 takes
+  # registers that interrupt found, and parked, or it answered from the wait for RCU's
+  # lock that the request itself can cause (RCU_STATE). In the `lock-held` run CPU 3 takes
   # the console's printf lock just before the panic and spins with interrupts masked
   # without letting go: it never answers, the leader's bounded take of the lock fails,
   # and the report must still be printed, its first line naming CPU 3 and the lock
@@ -45,15 +46,18 @@ module Erx
     # The leader's wait runs out in its reset, which the end line names.
     END_LOCK_WAIT = /^erx: end lock wait at reset\r?$/n
 
-    # One test kernel: its defines, the state each CPU must have, by number, or nil
-    # where `stopped`, `waiting` or `unanswered` is right, and the census line the
-    # report must begin with, if any.
+    # One test kernel: its defines, the state each CPU must have, by number, or the
+    # states one of which it must have, or nil where `stopped`, `waiting` or
+    # `unanswered` is right, and the census line the report must begin with, if any.
     # A run's end: the reset's line, or for leader-wait the leader's bounded
     # wait for the printf lock CPU 3 holds, after which it parks and the
     # harness ends the guest at that line.
-    # lock is the symbol of the lock a CPU the variant has `waiting` waits on.
-    Variant = Data.define(:name, :defines, :states, :census_line, :end_line, :lock) do
-      def initialize(end_line: CrashFrame::RESET_LINE, lock: nil, **fields) = super
+    # lock is the symbol of the object holding the lock that a CPU waits on where the
+    # variant allows it `waiting`, and nil spares it.
+    # handled is whether at least one CPU must be `stopped`, so that the request's
+    # handler is shown publishing a CPU that took it.
+    Variant = Data.define(:name, :defines, :states, :census_line, :end_line, :lock, :handled) do
+      def initialize(end_line: CrashFrame::RESET_LINE, lock: nil, handled: false, **fields) = super
       def machine_end? = end_line == CrashFrame::RESET_LINE
     end
 
@@ -61,10 +65,19 @@ module Erx
     SPIN_HELD_CENSUS = /^erx: kernel stop: census incomplete: unanswered( \d)* 3\b[^\n]*; console lock taken\r?$/n
     # The printf lock, a file-static word of kern/libc_backend_lock.cc.
     PRINTF_LOCK = '__libc_backend_printf_spinlock'
+    # Rcu::_rcu, the global RCU state (kern/rcupdate.cpp), whose member _lock is a
+    # spinlock. On Arm a CPU that the stop's request wakes from tickless idle takes it
+    # with interrupts masked, in Context::leave_tickless_idle's Rcu::leave_idle, before
+    # the request's handler runs (Kernel_thread::idle_op), so two idle CPUs the request
+    # wakes at once contend for it, and the one that waits parks `waiting` on it.
+    RCU_STATE = '_ZN3Rcu4_rcuE'
+    # A CPU that answered the census.
+    ANSWERED = %w[stopped waiting].freeze
 
     VARIANTS = [
       Variant.new(name: 'stopped', defines: ['-DERX_TEST_MACHINE_STOP'].freeze,
-                  states: %w[stopped stopped leader stopped].freeze, census_line: nil),
+                  states: [ANSWERED, ANSWERED, 'leader', ANSWERED].freeze, census_line: nil, lock: RCU_STATE,
+                  handled: true),
       Variant.new(name: 'lock-held',
                   defines: ['-DERX_TEST_MACHINE_STOP', '-DERX_TEST_MACHINE_STOP_LOCK_HELD'].freeze,
                   states: [nil, 'waiting', 'leader', 'unanswered'].freeze,
@@ -108,11 +121,12 @@ module Erx
     def state_problems(states, variant)
       return ["ncpus #{states.size}"] unless states.size == CPUS
 
-      states.each_with_index.filter_map do |state, cpu|
+      problems = states.each_with_index.filter_map do |state, cpu|
         wanted = variant.states.fetch(cpu)
-        allowed = wanted ? [wanted] : %w[stopped waiting unanswered]
+        allowed = Array(wanted || %w[stopped waiting unanswered])
         "cpu #{cpu} #{state}" unless allowed.include?(state)
       end
+      variant.handled && !states.include?('stopped') ? [*problems, 'no cpu stopped'] : problems
     end
 
     # The record's trace tail (docs/design-debugger.md, "The record's trace tail"): the
@@ -147,34 +161,36 @@ module Erx
       in_a_row && (seqs.size == share || (seqs.size < share && seqs.fetch(0, 2) == 2))
     end
 
-    # Each CPU the variant has `waiting` waits on the variant's lock: its entry's aux is
-    # that lock's address among the test kernel's symbols (kernel_symbols).
-    def lock_problems(record, variant, symbols)
-      return [] unless variant.lock
+    # Each CPU in states that is `waiting` where the variant allows it waits on the variant's
+    # lock: its entry's aux, the lock's address, lies in that symbol's object among the test
+    # kernel's symbols (kernel_symbols), the lock itself or the object it is a member of.
+    def lock_problems(record, states, variant, symbols)
+      return [] unless variant.lock && states.each_with_index.any? { |state, cpu| state == 'waiting' && variant.states.fetch(cpu) }
       return ["no single symbol #{variant.lock}"] unless symbols[variant.lock]
 
-      address = symbols.fetch(variant.lock)
+      object = symbols.fetch(variant.lock)
       entries = record.fetch('cpus', [])
-      variant.states.each_with_index.filter_map do |state, cpu|
+      states.each_with_index.filter_map do |state, cpu|
         aux = entries.fetch(cpu, {}).fetch('aux', 0)
-        next unless state == 'waiting' && aux != address
+        next unless state == 'waiting' && variant.states.fetch(cpu) && !object.cover?(aux)
 
-        format('cpu %<cpu>d lock 0x%<aux>x, not %<lock>s at 0x%<address>x', cpu: cpu, aux: aux,
-                                                                             lock: variant.lock, address: address)
+        format('cpu %<cpu>d lock 0x%<aux>x, not in %<lock>s at 0x%<address>x', cpu: cpu, aux: aux,
+                                                                                lock: variant.lock, address: object.begin)
       end
     end
 
-    # The test kernel's symbols, name => address, from llvm-nm's POSIX listing of its
-    # ELF with symbols (fiasco.debug): one line per symbol, its name, type and address
-    # in hex. A file-static C++ variable goes by its C name, without the internal
+    # The test kernel's symbols, name => the addresses of its object, from llvm-nm's POSIX
+    # listing of its ELF with symbols (fiasco.debug): one line per symbol, its name, type,
+    # address and size in hex, a symbol without a size an empty object. A file-static C++ variable goes by its C name, without the internal
     # linkage's mangling _ZL<length>, and a name the listing gives twice has no address.
     def kernel_symbols(listing)
       listing.each_line.each_with_object({}) do |line, symbols|
-        name, _type, value = line.split
-        next unless value&.match?(/\A\h{1,16}\z/)
+        name, _type, value, size = line.split
+        next unless value&.match?(/\A\h{1,16}\z/) && (size.nil? || size.match?(/\A\h{1,16}\z/))
 
         key = c_name(name)
-        symbols[key] = symbols.key?(key) ? nil : value.to_i(16)
+        address = value.to_i(16)
+        symbols[key] = symbols.key?(key) ? nil : address...(address + (size || '0').to_i(16))
       end
     end
 
@@ -198,7 +214,7 @@ module Erx
       problems << "ncpus #{record.fetch('ncpus', 0)}" unless record.fetch('ncpus', 0) == CPUS
       problems.concat(state_problems(states, variant))
       problems.concat(trace_problems(record, states))
-      problems.concat(lock_problems(record, variant, symbols))
+      problems.concat(lock_problems(record, states, variant, symbols))
       problems << "no #{variant.machine_end? ? 'reset' : 'end lock wait'}" unless variant.end_line.match?(serial)
       problems.concat(text_problems(serial, variant, states))
       raise Error, "machine stop #{variant.name}: the record's #{problems.join('; ')} disagree" unless problems.empty?
