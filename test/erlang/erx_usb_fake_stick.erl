@@ -7,7 +7,8 @@ A model USB flash drive for erx_usb_fake_xhci: one logical unit, or as
 many as a card reader's, each a 128-sector medium held in memory, by
 default fixed, of 512-byte blocks and direct access, or of the shape the
 test gives each unit (new/1); swap/1 takes every unit's medium out and
-puts another in, which each unit reports as UNIT ATTENTION. It speaks Bulk-Only Transport (BOT 1.0, 5
+puts another in, which each unit reports as UNIT ATTENTION, and swap/2
+puts in media of the shapes it gives. It speaks Bulk-Only Transport (BOT 1.0, 5
 and 6) and the SCSI commands the mass-storage function sends. The units
 share the one command state and the one pending sense, as they share the
 interface.
@@ -39,7 +40,7 @@ properties of the device, not faults of one transfer.
 
 -include("generated/erx_abi.hrl").
 
--export([new/1, lie_about_residue/1, wedge/1, swap/1, units/1, fault/2, reset/1, port_reset/1, bulk_out/2, bulk_in/2]).
+-export([new/1, lie_about_residue/1, wedge/1, swap/1, swap/2, units/1, fault/2, reset/1, port_reset/1, bulk_out/2, bulk_in/2]).
 -export_type([answer/0]).
 
 %% A transfer's answer as the controller gives it, or a fault's form of one (the moduledoc).
@@ -70,6 +71,10 @@ wedge(Stick) -> Stick#{wedged := true}.
 swap(Stick = #{media := Media}) ->
     Stick#{media := maps:map(fun(_Lun, _Old) -> binary:copy(<<16#ee>>, ?BLOCKS * ?BLOCK) end, Media),
            attention := maps:keys(Media)}.
+
+%% As swap/1, the new media of Shapes, one for each unit, as new/1 takes them.
+swap(Stick = #{shapes := Old}, Shapes) when length(Shapes) =:= map_size(Old) ->
+    swap(Stick#{shapes := maps:from_list(lists:zip(lists:seq(0, length(Shapes) - 1), Shapes))}).
 
 units(#{media := Media}) -> map_size(Media).
 
@@ -147,7 +152,7 @@ command(Tag, Length, <<?ERX_SCSI_OP_REQUEST_SENSE, _/binary>>, _Lun, Stick = #{s
 command(Tag, Length, <<?ERX_SCSI_OP_INQUIRY, _/binary>>, Lun, Stick) ->
     Shape = shape(Lun, Stick),
     Removable = case Shape of #{removable := true} -> 1; #{} -> 0 end,
-    Device = <<0:3, (maps:get(type, Shape, 0)):5, Removable:1, 0:7>>,
+    Device = <<(maps:get(qualifier, Shape, 0)):3, (maps:get(type, Shape, 0)):5, Removable:1, 0:7>>,
     data_in(Tag, Length, <<Device/binary, 2, 2, 31, 0, 0, 0, "erXos   ", "Model stick     ", "1.0 ">>, Stick);
 command(Tag, Length, <<?ERX_SCSI_OP_READ_CAPACITY_10, _/binary>>, Lun, Stick) ->
     data_in(Tag, Length, <<(?BLOCKS - 1):32, (maps:get(block_length, shape(Lun, Stick), ?BLOCK)):32>>, Stick);
@@ -156,8 +161,8 @@ command(Tag, Length, <<?ERX_SCSI_OP_READ_10, 0, Sector:32, 0, Count:16, 0>>, Lun
 command(Tag, Length, <<?ERX_SCSI_OP_WRITE_10, 0, Sector:32, 0, Count:16, 0>>, Lun, Stick) when Length =:= Count * ?BLOCK ->
     Stick#{phase := {data_out, Tag, Length, Lun, Sector}}.
 
-%% A unit's shape, its `type`, `block_length` and `removable` as the test gave them, each
-%% absent one the model's default: direct access, 512-byte blocks, fixed.
+%% A unit's shape, its `qualifier`, `type`, `block_length` and `removable` as the test gave
+%% them, each absent one the model's default: connected, direct access, 512-byte blocks, fixed.
 shape(Lun, #{shapes := Shapes}) -> maps:get(Lun, Shapes).
 
 data_in(Tag, Length, Bytes, Stick) ->

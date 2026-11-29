@@ -38,7 +38,7 @@ the calls below.
 
 -include("generated/erx_abi.hrl").
 
--export([start_link/1, init/3, plug/3, unplug/2, replace/3, fail_status_transfer/2, stick_fault/3, wedge_stick/2, swap_medium/2,
+-export([start_link/1, init/3, plug/3, unplug/2, replace/3, fail_status_transfer/2, stick_fault/3, wedge_stick/2, swap_medium/2, swap_medium/3,
          swap_on_reset/3, log/1, bus/1]).
 
 %% The controller start erx_usb_bus_sup takes. The fake registers as Name before its
@@ -58,6 +58,7 @@ fail_status_transfer(Name, Hub) -> call(Name, {fail_status_transfer, Hub}).
 stick_fault(Name, Place, Fault) -> call(Name, {stick_fault, Place, Fault}).
 wedge_stick(Name, Place) -> call(Name, {wedge_stick, Place}).
 swap_medium(Name, Place) -> call(Name, {swap_medium, Place}).
+swap_medium(Name, Place, Shapes) -> call(Name, {swap_medium, Place, Shapes}).
 swap_on_reset(Name, Place, Thing) -> call(Name, {swap_on_reset, Place, Thing}).
 log(Name) -> call(Name, log).
 bus(Name) -> call(Name, bus).
@@ -122,6 +123,8 @@ test({wedge_stick, Place}, S) ->
     {ok, put_stick(Place, erx_usb_fake_stick:wedge(stick(Place, S)), S)};
 test({swap_medium, Place}, S) ->
     {ok, put_stick(Place, erx_usb_fake_stick:swap(stick(Place, S)), S)};
+test({swap_medium, Place, Shapes}, S) ->
+    {ok, put_stick(Place, erx_usb_fake_stick:swap(stick(Place, S), Shapes), S)};
 test({swap_on_reset, Place, Thing}, S = #{swaps := Swaps}) ->
     {ok, S#{swaps := Swaps#{Place => Thing}}};
 test(log, S = #{log := Log}) ->

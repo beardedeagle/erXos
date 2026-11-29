@@ -335,13 +335,14 @@ a_transport_crash_ends_only_its_medium_test() ->
     end).
 
 %% An interface of another shape ends its function unusable (docs/design-usb.md, "The
-%% BOT engine", "An interface of another shape"): a unit whose INQUIRY names another
-%% peripheral type, or whose READ CAPACITY names blocks of other than 512 bytes, is
-%% refused, and once every unit is, the function ends with the bus core's final end,
-%% never restarted nor its port reset.
+%% BOT engine", "An interface of another shape"): a unit whose INQUIRY names a qualifier
+%% other than 0 or another peripheral type, or a fixed unit whose READ CAPACITY names
+%% blocks of other than 512 bytes, is refused, and once every unit is, the function ends
+%% with the bus core's final end, never restarted nor its port reset.
 an_interface_of_another_shape_ends_unusable_test_() ->
     {timeout, 10,
      [fun() -> ends_unusable([#{type => 5}], {not_direct_access, 5}) end,
+      fun() -> ends_unusable([#{qualifier => 1}], {qualifier, 1}) end,
       fun() -> ends_unusable([#{block_length => 2048}], {block_length, 2048}) end,
       fun() -> ends_unusable([#{type => 5}, #{block_length => 4096}], {block_length, 4096}) end]}.
 
@@ -374,6 +375,37 @@ a_card_reader_serves_the_unit_it_can_test() ->
         ?assertEqual([Transport], transports()),
         ?assertEqual({ok, binary:copy(<<0>>, 512)}, erx_blk:read(Transport, 0, 1))
     end).
+
+%% A removable unit's block length is its medium's (docs/design-usb.md, "An interface of
+%% another shape"): a one-slot reader given a 4096-byte card leaves the card unserved,
+%% polled by TEST UNIT READY alone, the function running; a second such card is counted,
+%% not logged (R6); and the 512-byte card put in after them is served.
+a_removable_units_medium_of_another_length_is_unserved_test_() ->
+    {timeout, 10, fun() ->
+        Other = #{removable => true, block_length => 4096},
+        with_bus(#{[1] => {stick, [Other]}}, fun() ->
+            NotServed = "erx_usb_bot: medium LUN 0 not served: blocks of 4096 bytes",
+            {ok, Lines} = erx_pcie_log_capture:logged(fun() ->
+                configured([1]),
+                wait(fun() -> {messages, Queued} = process_info(self(), messages),
+                              lists:member({logged, NotServed}, Queued)
+                     end),
+                [Function] = functions(erx_usb_bot),
+                %% Past a poll that answers ready, the unit still holds the medium.
+                timer:sleep(?ERX_USB_BOT_POLL_MS + 500),
+                ?assertMatch(#{units := #{0 := other_length}, other_media := #{0 := 1}}, bot_facts(Function)),
+                ?assertEqual([], transports()),
+                ok = erx_usb_fake_xhci:swap_medium(?FAKE, [1], [Other]),
+                wait(fun() -> maps:get(other_media, bot_facts(Function)) =:= #{0 => 2} end),
+                ok = erx_usb_fake_xhci:swap_medium(?FAKE, [1], [#{removable => true}]),
+                Transport = transport(),
+                ?assertEqual({ok, binary:copy(<<16#ee>>, 512)}, erx_blk:read(Transport, 0, 1)),
+                ?assertEqual([Function], functions(erx_usb_bot)),
+                ok
+            end),
+            ?assertEqual([NotServed, "erx_usb_bot: medium LUN 0 ready: 128 blocks of 512 bytes as disk0"], Lines)
+        end)
+    end}.
 
 %% A removable unit whose medium is swapped reports UNIT ATTENTION at its next poll, which
 %% ends the old medium, its transport and window with it, and the unit's readiness
@@ -848,6 +880,12 @@ parent(Pid) ->
 %% that ended it.
 read_or_exit(Transport) ->
     try erx_blk:read(Transport, 0, 1) catch exit:Reason -> {exit, Reason} end.
+
+%% A BOT function's facts as its status shows them (erx_usb_bot's format_status/1).
+bot_facts(Function) ->
+    {status, Function, _Module, Items} = sys:get_status(Function),
+    [Facts] = [State || {data, Data} <- lists:last(Items), {"State", State} <- Data],
+    Facts.
 
 %% The one transport, once its medium is ready.
 transport() ->
