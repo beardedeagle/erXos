@@ -68,7 +68,8 @@ read-write volume take view/1, the volume as the state holds it: a dirty
 node or dentry block is read as the block the next checkpoint writes for
 it, and a data
 block's owner is judged against the state's summaries, so a read sees
-every change since the checkpoint and no summary a commit replaced.
+every change since the checkpoint and no summary a commit replaced. A
+frozen volume reads frozen_view/1, the same volume with nothing to change.
 """.
 
 -export([nat/2, inode/3, file_ref/1, ref_nid/1, largest_ref/0, presented/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
@@ -76,6 +77,7 @@ every change since the checkpoint and no summary a commit replaced.
          free_sections/1, charge/1, charge_bound/0, room/2, cut_free/3, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
          change/4, max_size/1, hold/4, release/4, release_grant/2, unheld_orphans/1]).
 -export([closed/1, segment/3, held_node/3, value_slot/2, victim/1, put_victim/2]).
+-export([frozen_view/1]).
 -export_type([nat/0, node_ref/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, state/0, node_value/0,
               epoch/0, change/0, setattr_changes/0]).
 
@@ -1278,6 +1280,16 @@ counts, which statfs reads in place of the last checkpoint's.
 view(#state{volume = Volume, nodes = Nodes, summaries = Summaries, dentries = Dentries,
             counts = Counts}) ->
     Volume#{dirty => Nodes, dirty_dentries => Dentries, held => Summaries, counts => Counts}.
+
+-doc """
+The volume as a frozen volume's State holds it, its epoch clean once the
+freezing checkpoint committed (docs/design-f2fs.md, "Freezing"): view/1's
+volume without the dirty nodes, a read-only one to erx_f2fs_request, which
+answers every mutation on it erofs.
+""".
+-spec frozen_view(state()) -> volume().
+frozen_view(#state{nodes = Nodes, dentries = Dentries} = State) when Nodes =:= #{}, Dentries =:= #{} ->
+    maps:remove(dirty, view(State)).
 
 -doc """
 The block a node's value is written as: its footer and its body, an

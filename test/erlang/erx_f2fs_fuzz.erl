@@ -36,7 +36,7 @@
 %% log's segment (`kind`), whose summary entry names that slot, its node and
 %% its index (`owner`). A commit, a read-write mount carried through
 %% erx_f2fs_core:state/2, which rebuilds the node logs' summaries from their
-%% footers when the pack holds none ([F 31]), and erx_f2fs_plan:checkpoint/2,
+%% footers when the pack holds none ([F 31]), and erx_f2fs_plan:checkpoint/3,
 %% starts from erx_f2fs_format's fresh volume or the same volume after a
 %% checkpoint of erXos's own, with one block it reads mutated: each stage keeps
 %% the need loop's rules, the plan writes whole blocks at distinct addresses
@@ -747,7 +747,7 @@ commit(Partition, Medium, Change) ->
                                     Partition, Medium, Given1, ?MOUNT_ROUNDS)),
         {{ok, Plan, Committed}, Given3} ?=
             shaped(checkpoint, need_loop(checkpoint,
-                                         fun(G) -> erx_f2fs_plan:checkpoint(Change(Mounted, State), G) end,
+                                         fun(G) -> erx_f2fs_plan:checkpoint(Change(Mounted, State), ordinary, G) end,
                                          Partition, Medium, Given2, ?MOUNT_ROUNDS)),
         {ok, Plan, Committed, Mounted, Given3}
     else

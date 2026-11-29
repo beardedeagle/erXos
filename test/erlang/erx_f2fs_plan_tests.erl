@@ -18,7 +18,9 @@ and writes a sector whole or not at all, mounts to the old checkpoint or
 the new one. set_node keeps the counters and i_blocks through creating,
 moving and freeing nodes, and a dirty dentry block goes to the warm data
 log. A write stays within the space the volume offers, and the room
-rule bounds the epoch by the matching blocks the walk passes.
+rule bounds the epoch by the matching blocks the walk passes. An unmount
+checkpoint sets UMOUNT and carries the node logs' summaries, which an
+ordinary one does not.
 """.
 
 -include_lib("eunit/include/eunit.hrl").
@@ -76,8 +78,10 @@ state(Mounted, Medium) ->
     {ok, State} = need(fun(Blocks) -> erx_f2fs_core:state(Mounted, Blocks) end, Medium),
     State.
 
-checkpoint(State, Medium) ->
-    {ok, Plan, Committed} = need(fun(Blocks) -> erx_f2fs_plan:checkpoint(State, Blocks) end, Medium),
+checkpoint(State, Medium) -> checkpoint(State, ordinary, Medium).
+
+checkpoint(State, Kind, Medium) ->
+    {ok, Plan, Committed} = need(fun(Blocks) -> erx_f2fs_plan:checkpoint(State, Kind, Blocks) end, Medium),
     {Plan, Committed}.
 
 %% The root's names, as a mount of Medium lists them.
@@ -561,7 +565,7 @@ cut_need(Delta, Expected) ->
             end,
     Before = dirtied(State, Nodes, Root),
     Need = erx_f2fs_plan:need(Before),
-    {ok, [Tables, _Last], Committed} = need(fun(B) -> erx_f2fs_plan:checkpoint(Before, B) end, Medium, #{}, 64),
+    {ok, [Tables, _Last], Committed} = need(fun(B) -> erx_f2fs_plan:checkpoint(Before, ordinary, B) end, Medium, #{}, 64),
     Cut = written(Medium, [Tables]),
     %% The walk reads one chain block a round.
     {ok, #{checkpoint := #{checkpoint_ver := Version}} = CutMounted} =
@@ -603,3 +607,55 @@ drained(State, Count, Mounted) ->
         true -> drained(to_tail(State, ?WARM_DATA, 0, Mounted), Count, Mounted);
         false -> State
     end.
+
+%%% The unmount checkpoint
+
+%% An unmount checkpoint (docs/design-f2fs.md, "Checkpoints", step 3 and
+%% the flags) sets UMOUNT and writes the three node logs' summaries in its
+%% pack after the data logs', three blocks more than an ordinary
+%% checkpoint of the same state, which sets no UMOUNT and writes none. A
+%% mount of what it leaves reads the node logs' summaries from the pack,
+%% and they equal, at every valid block of the logs' segments, those the
+%% committed state holds (erx_f2fs_volume_tests compares them with the
+%% footers of the nodes a workload wrote; the copies of the root here all
+%% carry the root's nid in their footers); every crash state of it mounts
+%% to the old checkpoint or the new one, and the mount checkpoint after it
+%% clears UMOUNT. The state is a fresh volume's with twenty dirty nodes, so
+%% the warm node log's segment holds the nodes the unmount wrote.
+an_unmount_checkpoint_carries_umount_and_the_node_summaries_test_() ->
+    {timeout, 300,
+     fun() ->
+             {Partition, Formatted} = Image = fresh(),
+             {ok, Mounted} = mount(Image),
+             {MountPlan, _} = checkpoint(state(Mounted, Formatted), Formatted),
+             Medium = written(Formatted, MountPlan),
+             {ok, #{root := Root} = Remounted} = mount({Partition, Medium}),
+             Before = dirtied(state(Remounted, Medium), 20, Root),
+             {Ordinary, _} = checkpoint(Before, Medium),
+             {ok, #{checkpoint := OrdinaryHeader, node_summaries := none}} =
+                 mount({Partition, written(Medium, Ordinary)}),
+             ?assertEqual(0, maps:get(ckpt_flags, OrdinaryHeader) band ?ERX_F2FS_CP_UMOUNT),
+             {Plan, Committed} = checkpoint(Before, unmount, Medium),
+             check_plan(Remounted, Before, Plan, Committed),
+             crash_states({Partition, Medium}, Remounted, Plan),
+             After = written(Medium, Plan),
+             {ok, #{checkpoint := Header, node_summaries := [_, _, _]} = Unmounted} = mount({Partition, After}),
+             ?assertNotEqual(0, maps:get(ckpt_flags, Header) band ?ERX_F2FS_CP_UMOUNT),
+             ?assertEqual(maps:get(cp_pack_total_block_count, OrdinaryHeader) + 3,
+                          maps:get(cp_pack_total_block_count, Header)),
+             Packed = valid_node_summaries(state(Unmounted, After), Unmounted),
+             ?assertEqual(valid_node_summaries(Committed, Unmounted), Packed),
+             ?assert(length(lists:append([Entries || {_Segno, Entries} <- Packed])) >= 20),
+             {Again, _} = checkpoint(state(Unmounted, After), After),
+             {ok, #{checkpoint := AgainHeader, node_summaries := none}} = mount({Partition, written(After, Again)}),
+             ?assertEqual(0, maps:get(ckpt_flags, AgainHeader) band ?ERX_F2FS_CP_UMOUNT)
+     end}.
+
+%% Each node log's summary entries at its segment's valid blocks, by
+%% segment, as State holds them, the logs and the SIT a mount's.
+valid_node_summaries(State, #{logs := Logs, sit := Sit}) ->
+    #{summaries := Summaries} = erx_f2fs_core:epoch(State),
+    [{Segno, [lists:nth(I + 1, Entries)
+              || {I, 1} <- lists:enumerate(0, [B || <<B:1>> <= maps:get(valid_map, element(Segno + 1, Sit))])]}
+     || {Type, Segno, _, _} <- Logs, Type >= ?ERX_F2FS_LOG_HOT_NODE,
+        {_, Entries} <- [lists:keyfind(Segno, 1, Summaries)]].

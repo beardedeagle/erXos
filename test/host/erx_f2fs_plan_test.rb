@@ -84,7 +84,11 @@ class ErxF2fsPlanTest < Minitest::Test
     Seed.new(fault: "a read-write volume's statfs counting the last checkpoint's blocks", file: REQUEST,
              anchor: 'true -> {erx_f2fs_mount:offered(Volume), maps:get(counts, Volume)};',
              replacement: 'true -> {erx_f2fs_mount:offered(Volume), Header};',
-             case_name: 'set_slot_clears_only_what_the_summary_confirms_test_')
+             case_name: 'set_slot_clears_only_what_the_summary_confirms_test_'),
+    Seed.new(fault: 'UMOUNT set on an ordinary checkpoint', file: PLAN,
+             anchor: '                               ordinary -> 0;',
+             replacement: '                               ordinary -> ?ERX_F2FS_CP_UMOUNT;',
+             case_name: 'an_unmount_checkpoint_carries_umount_and_the_node_summaries_test_')
   ].freeze
 
   def test_eunit_cases_pass

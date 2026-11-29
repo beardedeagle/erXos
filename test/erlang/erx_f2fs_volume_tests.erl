@@ -9,7 +9,9 @@
 %% straight from the image, names, sizes, modes, links, the first MiB of
 %% each file's contents and
 %% symlink targets; each callback's refusal; erofs for every mutation; the
-%% mount's refusals; and the cache's bound over a whole tree's reads.
+%% mount's refusals; the cache's bound over a whole tree's reads; and, read-write,
+%% the unmount and freezing checkpoints, UMOUNT and the node summaries in
+%% the pack, and a frozen volume's erofs.
 %% oracle_images/1 gives the F2FS oracle guest's test
 %% (test/host/f2fs_oracle_guest_test.rb) the corpus images, and
 %% oracle_verdicts/1 judges Linux's observation of each against erXos's by
@@ -888,11 +890,11 @@ a_write_survives_fsync_unmount_and_every_cut_test_() ->
              ?assertEqual(New, contents(Volume, Handle)),
              ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
              {After, Journal} = gen_server:call(Device, journal),
-             ?assertEqual(V0 + 2, version(After)),
+             ?assertEqual(V0 + 3, version(After)),
              ?assertEqual(New, file_on(After, Path)),
              cuts(Medium, Journal, fun(Crashed) ->
                                            V = version(Crashed),
-                                           ?assert(V >= V0 andalso V =< V0 + 2),
+                                           ?assert(V >= V0 andalso V =< V0 + 3),
                                            Expected = case V >= V0 + 2 of
                                                           true -> New;
                                                           false -> Old
@@ -924,6 +926,118 @@ landings(Writes, Medium) ->
            end,
     [[], Writes] ++ [Writes -- [W] || W <- Writes] ++ [[Torn(W) | Writes -- [W]] || W <- Writes] ++
         [[W || W <- Writes, rand:uniform(2) =:= 1] || _ <- lists:seq(1, 4)].
+
+%%% Unmounting and freezing
+
+%% An unmount writes an unmount checkpoint even when its epoch changed
+%% nothing (docs/design-f2fs.md, "Checkpoints"): the medium it leaves has
+%% UMOUNT set and the node logs' summaries in its pack, and a read-write
+%% mount of it writes its mount checkpoint, which clears UMOUNT. After a
+%% workload of creates the pack's summaries equal, at every valid block of
+%% the node logs' segments, those a mount rebuilds from the footers.
+an_unmount_leaves_umount_and_the_node_summaries_test_() ->
+    {timeout, 120,
+     fun() ->
+             Medium = fresh(),
+             V0 = version(Medium),
+             {Volume, Device} = start_on(Medium, read_write),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {After, _Journal} = gen_server:call(Device, journal),
+             ?assertEqual(V0 + 2, version(After)),
+             ?assert(unmounted(After)),
+             {Again, AgainDevice} = start_on(After, read_write),
+             {Remounted, _} = gen_server:call(AgainDevice, journal),
+             ?assertEqual(V0 + 3, version(Remounted)),
+             ?assertNot(unmounted(Remounted)),
+             stop(Again),
+             {Made, _} = made_on(After, fun(Volume1, Root) ->
+                                                D = directory(Volume1, Root, <<"d">>),
+                                                [file(Volume1, Dir, Name) || Dir <- [Root, D],
+                                                                             Name <- [<<"a">>, <<"b">>]]
+                                        end),
+             ?assert(unmounted(Made)),
+             Packed = valid_node_summaries(Made, pack),
+             ?assertEqual(valid_node_summaries(Made, footers), Packed),
+             ?assert(length(lists:append([Entries || {_Segno, Entries} <- Packed])) >= 6)
+     end}.
+
+%% Each node log's summary entries at its segment's valid blocks on Medium,
+%% by segment, as a read-write mount's state holds them: read from the
+%% pack, or rebuilt from the blocks' footers.
+valid_node_summaries(Medium, From) ->
+    #{logs := Logs, sit := Sit} = Mounted = mount_of(Medium),
+    Given = case From of
+                pack -> Mounted;
+                footers -> Mounted#{node_summaries := none}
+            end,
+    {ok, State} = on_medium(Medium, fun(Blocks) -> erx_f2fs_core:state(Given, Blocks) end, #{}),
+    #{summaries := Summaries} = erx_f2fs_core:epoch(State),
+    [{Segno, [lists:nth(I + 1, Entries)
+              || {I, 1} <- lists:enumerate(0, [B || <<B:1>> <= maps:get(valid_map, element(Segno + 1, Sit))])]}
+     || {Type, Segno, _, _} <- Logs, Type >= ?ERX_F2FS_LOG_HOT_NODE,
+        {_, Entries} <- [lists:keyfind(Segno, 1, Summaries)]].
+
+%% A pure step run through its need loop over Medium's blocks.
+on_medium(Medium, Step, Given) ->
+    case Step(Given) of
+        {need, Addresses} ->
+            on_medium(Medium, Step, maps:merge(Given, maps:from_list([{A, block(Medium, A)} || A <- Addresses])));
+        Answer ->
+            Answer
+    end.
+
+%% A freezing checkpoint (docs/design-f2fs.md, "Freezing") commits what the
+%% epoch holds as an unmount checkpoint, and from its commit the volume
+%% answers every mutation erofs, serves reads, writes nothing on its ticks,
+%% and answers a second freeze, a checkpoint and its unmount at once with
+%% nothing written. A checkpoint without a freeze is an ordinary one.
+a_frozen_volume_answers_every_mutation_erofs_test_() ->
+    {timeout, 120,
+     fun() ->
+             {Medium, Path, _Mounted, _File} = writable_file(fun any_size/1),
+             V0 = version(Medium),
+             Old = file_on(Medium, Path),
+             {Volume, Device} = start_timed(Medium, ?TEST_PERIOD),
+             {ok, Handle} = erx_f2fs:open(node(Volume, Path), ?ERX_P9_O_RDWR, Volume),
+             ?assertEqual({ok, 3, 0}, erx_f2fs:write(Handle, 0, <<"abc">>, Volume)),
+             ?assertEqual(ok, erx_f2fs_volume:checkpoint(Volume, #{freeze => false})),
+             {Ordinary, _} = gen_server:call(Device, journal),
+             ?assertEqual(V0 + 2, version(Ordinary)),
+             ?assertNot(unmounted(Ordinary)),
+             ?assertEqual({ok, 3, 3}, erx_f2fs:write(Handle, 3, <<"def">>, Volume)),
+             ?assertEqual(ok, erx_f2fs_volume:checkpoint(Volume, #{freeze => true})),
+             {Frozen, Journal} = gen_server:call(Device, journal),
+             ?assert(unmounted(Frozen)),
+             Expected = overwritten(Old, 0, <<"abcdef">>),
+             ?assertEqual(Expected, file_on(Frozen, Path)),
+             Root = root_of(Volume),
+             File = node(Volume, Path),
+             ?assertEqual([{error, erofs} || _ <- lists:seq(1, 7)],
+                          [erx_f2fs:write(Handle, 0, <<"x">>, Volume),
+                           erx_f2fs:open(File, ?ERX_P9_O_RDWR, Volume),
+                           erx_f2fs:make(Root, <<"new">>, {file, 8#644, 0}, Volume),
+                           erx_f2fs:make(Root, <<"new">>, {directory, 8#755, self()}, Volume),
+                           erx_f2fs:setattr({open, Handle}, #{valid => 0}, Volume),
+                           erx_f2fs:unlink(Root, lists:last(Path), file, Volume),
+                           erx_f2fs:rename(Root, <<"a">>, Root, <<"b">>, Volume)]),
+             ?assertEqual(Expected, contents(Volume, Handle)),
+             ?assertEqual([], idle_writes(Volume, Device)),
+             ?assertEqual(ok, erx_f2fs_volume:checkpoint(Volume, #{freeze => true})),
+             ?assertEqual(ok, erx_f2fs_volume:checkpoint(Volume, #{freeze => false})),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             ?assertEqual({Frozen, Journal}, gen_server:call(Device, journal))
+     end}.
+
+%% Whether Medium's checkpoint is an unmount checkpoint: UMOUNT set and the
+%% three node logs' summaries in its pack.
+unmounted(Medium) ->
+    case mount_of(Medium) of
+        #{checkpoint := #{ckpt_flags := Flags}, node_summaries := [_, _, _]} ->
+            Flags band ?ERX_F2FS_CP_UMOUNT =/= 0;
+        #{checkpoint := #{ckpt_flags := Flags}, node_summaries := none} ->
+            ?assertEqual(0, Flags band ?ERX_F2FS_CP_UMOUNT),
+            false
+    end.
 
 %%% The checkpoint timer
 
@@ -1648,13 +1762,13 @@ namespace_changes_survive_fsync_unmount_and_every_cut_test_() ->
              Expected = namespace_workload(Volume, root_of(Volume)),
              ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
              {After, Journal} = gen_server:call(Device, journal),
-             ?assertEqual(V0 + 2, version(After)),
+             ?assertEqual(V0 + 3, version(After)),
              ?assertEqual(Expected, paths_on(After)),
              cuts(Medium, Journal, fun(Crashed) ->
                                            V = version(Crashed),
-                                           ?assert(V >= V0 andalso V =< V0 + 2),
+                                           ?assert(V >= V0 andalso V =< V0 + 3),
                                            Paths = case V of
-                                                       _ when V =:= V0 + 2 -> Expected;
+                                                       _ when V >= V0 + 2 -> Expected;
                                                        _ -> []
                                                    end,
                                            ?assertEqual({V, Paths}, {V, paths_on(Crashed)})
@@ -1724,13 +1838,13 @@ links_symlinks_and_appends_survive_fsync_unmount_and_every_cut_test_() ->
              Expected = links_workload(Volume, root_of(Volume)),
              ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
              {After, Journal} = gen_server:call(Device, journal),
-             ?assertEqual(V0 + 2, version(After)),
+             ?assertEqual(V0 + 3, version(After)),
              ?assertEqual(Expected, linked_paths_on(After)),
              cuts(Medium, Journal, fun(Crashed) ->
                                            V = version(Crashed),
-                                           ?assert(V >= V0 andalso V =< V0 + 2),
+                                           ?assert(V >= V0 andalso V =< V0 + 3),
                                            Linked = case V of
-                                                        _ when V =:= V0 + 2 -> Expected;
+                                                        _ when V >= V0 + 2 -> Expected;
                                                         _ -> {[], []}
                                                     end,
                                            ?assertEqual({V, Linked}, {V, linked_paths_on(Crashed)})
@@ -1981,7 +2095,8 @@ digested(Paths) ->
 %% The nid churn's rounds in one mount, and every crash state of what the
 %% volume wrote mounts at one of its checkpoints with the paths that
 %% checkpoint committed: the empty root at the mounted one and the mount
-%% checkpoint, each fsync's from it on.
+%% checkpoint, each fsync's from it on, and the unmount checkpoint the
+%% last fsync's.
 freed_nids_return_at_the_next_commit_and_survive_every_cut_test_() ->
     {timeout, 900,
      fun() ->
@@ -1991,7 +2106,7 @@ freed_nids_return_at_the_next_commit_and_survive_every_cut_test_() ->
              Snapshots = nid_churn_workload(Volume, root_of(Volume)),
              ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
              {After, Journal} = gen_server:call(Device, journal),
-             Last = V0 + 1 + length(Snapshots),
+             Last = V0 + 2 + length(Snapshots),
              ?assertEqual(Last, version(After)),
              ?assertEqual(lists:last(Snapshots), digested(paths_on(After))),
              cuts(Medium, Journal, fun(Crashed) ->
@@ -1999,7 +2114,7 @@ freed_nids_return_at_the_next_commit_and_survive_every_cut_test_() ->
                                            ?assert(V >= V0 andalso V =< Last),
                                            Expected = case V - V0 of
                                                           N when N =< 1 -> [];
-                                                          N -> lists:nth(N - 1, Snapshots)
+                                                          N -> lists:nth(min(N - 1, length(Snapshots)), Snapshots)
                                                       end,
                                            ?assertEqual({V, Expected}, {V, digested(paths_on(Crashed))})
                                    end)

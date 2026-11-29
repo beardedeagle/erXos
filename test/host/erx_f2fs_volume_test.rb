@@ -196,7 +196,7 @@ class ErxF2fsVolumeTest < Minitest::Test
              anchor: "                            read_only_because({orphans_without_room, Left}),\n" \
                      '                            {ok, State}',
              replacement: "                            read_only_because({orphans_without_room, Left}),\n" \
-                          '                            checkpoint(Freed)',
+                          '                            commit(Freed, ordinary)',
              caught_by: 'a_mount_with_no_room_to_free_its_orphans_mounts_read_only_test_'),
     Seed.new(fault: "a move's next part run on the state before its first", source: VOLUME,
              anchor: '        {_Done, State1} -> moved(Next, State1)',
@@ -225,8 +225,12 @@ class ErxF2fsVolumeTest < Minitest::Test
              caught_by: 'an_unsynced_write_is_in_the_checkpoint_the_timer_takes_test_'),
     Seed.new(fault: 'a checkpoint tick writing over a clean epoch', source: VOLUME,
              anchor: 'tick_taken(State) -> committed(ticked(State)).',
-             replacement: 'tick_taken(State) -> checkpoint(ticked(State)).',
+             replacement: 'tick_taken(State) -> commit(ticked(State), ordinary).',
              caught_by: 'an_idle_clean_volume_writes_nothing_test_'),
+    Seed.new(fault: 'a frozen volume keeping its writable state', source: VOLUME,
+             anchor: '{ok, (maps:without([core, tick], Committed))',
+             replacement: '{ok, (maps:without([tick], Committed))',
+             caught_by: 'a_frozen_volume_answers_every_mutation_erofs_test_'),
     Seed.new(fault: 'a tick that falls due during a request waits for its answer', source: VOLUME,
              anchor: 'case erlang:read_timer(Tick) of',
              replacement: 'case Tick of',

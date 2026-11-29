@@ -31,7 +31,9 @@ otherwise, with a log line naming why. A read-write mount builds
 erx_f2fs_core's state and writes the mount checkpoint before it serves
 anything ("Read-write mounts: the mount checkpoint"). Its requests read
 the state's view, and every change is held in the state until an fsync,
-unmount/1 or the checkpoint timer runs erx_f2fs_plan's checkpoint: each
+checkpoint/2, unmount/1 or the checkpoint timer runs erx_f2fs_plan's
+checkpoint, an unmount checkpoint for a freeze or an unmount and an
+ordinary one otherwise: each
 phase's blocks written, contiguous ones as one request, all sent at
 once, then a flush, and the committed state adopted only once the last
 flush is answered
@@ -44,7 +46,11 @@ offers answers enospc having changed nothing. Every block written joins the cach
 whatever it held at that address, so no read and no plan takes a block
 older than the medium's. A write or flush the window refuses ends the
 volume with eio: until the last flush, the medium holds the committed
-checkpoint whole, and the restart mounts it.
+checkpoint whole, and the restart mounts it. A freeze leaves a read-only
+volume behind its unmount checkpoint ("Freezing"): it reads the committed
+state, answers every mutation erofs, keeps no holds and runs no timer, so
+nothing it does writes again; its orphans are listed in that checkpoint,
+for the next mount to free.
 
 A read-write volume runs the checkpoint timer of "What is durable when":
 a tick every period from its mount, 30 s unless start_link is given
@@ -84,7 +90,7 @@ counter that can draw no more fails the mount, or refuses the step, eio.
 """.
 -behaviour(gen_server).
 
--export([start_link/2, call/2, unmount/1]).
+-export([start_link/2, call/2, checkpoint/2, unmount/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -include("generated/erx_abi.hrl").
@@ -124,14 +130,28 @@ start_link(Window, #{allowance := Allowance} = Options) when is_pid(Window) ->
                                     maps:get(period, Options, ?TIMER_PERIOD)}, []).
 
 -doc """
-Unmounts Volume: a read-write volume writes a checkpoint of everything it
-holds first. ok, or eio when that checkpoint failed; the volume ends either way.
+Checkpoints Volume, the durability facet's call (docs/design-f2fs.md, "The
+interface"): ok once the checkpoint's last flush is answered, or eio, the
+volume ending, when a write or flush failed. Without a freeze a read-write
+volume writes an ordinary checkpoint of what its epoch changed, if
+anything. With one it writes an unmount checkpoint, whether or not the
+epoch changed anything, and is frozen from its commit: it answers every
+mutation erofs, as a read-only volume does, and writes nothing more
+("Freezing"). A read-only or frozen volume answers ok at once.
+""".
+-spec checkpoint(pid(), #{freeze := boolean()}) -> ok | {error, eio}.
+checkpoint(Volume, #{freeze := Freeze}) when is_boolean(Freeze) -> call(Volume, {checkpoint, Freeze}).
+
+-doc """
+Unmounts Volume: a read-write volume first writes an unmount checkpoint,
+as a freeze does. ok, or eio when that checkpoint failed; the volume ends
+either way.
 """.
 -spec unmount(pid()) -> ok | {error, eio}.
 unmount(Volume) -> call(Volume, unmount).
 
--doc "Request, or unmount, on Volume, eio once the volume has ended.".
--spec call(pid(), erx_f2fs_request:request() | unmount) -> term().
+-doc "Request, checkpoint or unmount on Volume, eio once the volume has ended.".
+-spec call(pid(), erx_f2fs_request:request() | {checkpoint, boolean()} | unmount) -> term().
 call(Volume, Request) ->
     try gen_server:call(Volume, Request, infinity) catch exit:_ -> {error, eio} end.
 
@@ -197,7 +217,7 @@ mounted(#{volume := Volume} = State, true, Blocks) ->
                 {ok, #{stuck := [], core := Reaped} = Freed} ->
                     case erx_f2fs_core:unheld_orphans(Reaped) of
                         [] ->
-                            case checkpoint(Freed) of
+                            case commit(Freed, ordinary) of
                                 {ok, Committed} -> {ok, Committed};
                                 {error, eio} -> {error, eio}
                             end;
@@ -241,12 +261,19 @@ refused({error, Failure}) ->
 
 -doc false.
 handle_call(unmount, _From, #{core := _} = State) ->
-    case committed(State) of
-        {ok, Committed} -> {stop, normal, ok, Committed};
+    case frozen(State) of
+        {ok, Frozen} -> {stop, normal, ok, Frozen};
         {error, eio} -> {stop, eio, {error, eio}, State}
     end;
 handle_call(unmount, _From, State) ->
     {stop, normal, ok, State};
+handle_call({checkpoint, Freeze}, _From, #{core := _} = State) ->
+    case checkpointed(Freeze, State) of
+        {ok, State1} -> {reply, ok, State1};
+        {error, eio} -> {stop, eio, {error, eio}, State}
+    end;
+handle_call({checkpoint, _Freeze}, _From, State) ->
+    {reply, ok, State};
 handle_call(Request, {Grant, _Tag}, State) ->
     case moved(erx_f2fs_request:start(Request, reader(State)), State) of
         {ended, Reply, State1} ->
@@ -458,7 +485,29 @@ moved({then, Step}, #{cache := #{blocks := Cached} = Cache} = State) ->
 committed(#{core := Core} = State) ->
     case erx_f2fs_core:changed(Core) of
         false -> {ok, State};
-        true -> checkpoint(State)
+        true -> commit(State, ordinary)
+    end.
+
+%% The durability facet's checkpoint: with a freeze the freezing one,
+%% without one an ordinary checkpoint if the epoch changed anything.
+checkpointed(true, State) -> frozen(State);
+checkpointed(false, State) -> committed(State).
+
+%% The freezing checkpoint of State (docs/design-f2fs.md, "Freezing"), which
+%% an unmount writes too: an
+%% unmount checkpoint of whatever its epoch holds, and from its commit a
+%% read-only volume, reading the committed state through
+%% erx_f2fs_core:frozen_view/1, with no tick and no holds, since no file
+%% on it loses a name and no write follows.
+frozen(#{core := _} = State) ->
+    case commit(State, unmount) of
+        {ok, #{core := Core, tick := Tick, monitors := Monitors} = Committed} ->
+            _ = erlang:cancel_timer(Tick),
+            _ = [demonitor(Monitor, [flush]) || Monitor <- maps:values(Monitors)],
+            {ok, (maps:without([core, tick], Committed))#{volume := erx_f2fs_core:frozen_view(Core),
+                                                         monitors := #{}}};
+        {error, eio} ->
+            {error, eio}
     end.
 
 %% A write or a change tried on the state by Attempt: a write's blocks
@@ -507,7 +556,7 @@ attempted(Attempt, State, Try) ->
 %% The step tried again after a checkpoint, when the first try found no
 %% room and the state holds something to commit.
 made_room(Attempt, #{core := Core} = State, first) ->
-    case erx_f2fs_core:changed(Core) andalso checkpoint(State) of
+    case erx_f2fs_core:changed(Core) andalso commit(State, ordinary) of
         false -> {{error, enospc}, State};
         {ok, Committed} -> attempted(Attempt, Committed, second);
         {error, eio} -> {ended, {error, eio}, State}
@@ -576,10 +625,11 @@ written_and_adopted(Core, Writes, Reply, State) ->
 
 %%% Checkpoints and writes
 
-%% The checkpoint of State's core: the plan, each phase written and then
-%% flushed, and the committed state adopted after the last flush.
-checkpoint(#{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
-    {Answer, Blocks, Read} = need_loop(fun(Given) -> erx_f2fs_plan:checkpoint(Core, Given) end,
+%% The checkpoint of Kind of State's core (erx_f2fs_plan:kind()): the plan,
+%% each phase written and then flushed, and the committed state adopted
+%% after the last flush.
+commit(#{core := Core, cache := #{blocks := Cached} = Cache} = State, Kind) ->
+    {Answer, Blocks, Read} = need_loop(fun(Given) -> erx_f2fs_plan:checkpoint(Core, Kind, Given) end,
                                        Cached, [], State),
     State1 = State#{cache := trimmed(Cache#{blocks := Blocks}, Read)},
     case Answer of

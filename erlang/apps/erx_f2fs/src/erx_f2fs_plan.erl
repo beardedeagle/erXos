@@ -24,26 +24,30 @@ whole into the copy the committed version bitmap does not select, its
 bit flipped ([F 34], [F 38]); the SSA block of every unpublished summary
 whose segment is not one of the new checkpoint's logs ([F 45]); and the
 new pack, in the pack the committed checkpoint is not in, but for its
-last block. The second phase is that last block, the header's copy
+last block: the header, its payload, the orphan blocks, the current data
+logs' three summaries and, at an unmount checkpoint, the current node
+logs' three ([F 20]). The second phase is that last block, the header's copy
 ([F 22]). The volume writes only two logs, warm node and warm data
 (docs/design-f2fs.md, "Scope: features and forms"), so every node goes
 to the first and every dentry block to the second.
 
 The header carries the version one above the committed one, the
-counters, the six logs' next blocks, every log LFS, CRC_RECOVERY, and
-ORPHAN_PRESENT exactly when orphans exist, FSCK and QUOTA_NEED_FSCK when
-the committed checkpoint had them, and the free segments: those with no
-valid block that are not a log's ([T 74]). The journals are empty and
-the pack's three data summaries are the current data logs' in the
-normal form; the node logs' summaries are rebuilt from their footers by
-the next read-write mount ([F 31]).
+counters, the six logs' next blocks, every log LFS, CRC_RECOVERY,
+ORPHAN_PRESENT exactly when orphans exist, UMOUNT exactly at an unmount
+checkpoint, FSCK and QUOTA_NEED_FSCK when the committed checkpoint had
+them, and the free segments: those with no valid block that are not a
+log's ([T 74]). The journals are empty and the pack's summaries are in
+the normal form. After an ordinary checkpoint the node logs' summaries
+are rebuilt from their footers by the next read-write mount ([F 31]); an
+unmount checkpoint, the volume's last write, carries them, as Linux's
+does.
 
 A failure is {Structure, Rule}, a NAT block's read failing its decoder,
 or {space, no_free_section} when a log cannot take a section.
 """.
 
--export([checkpoint/2, need/1]).
--export_type([plan/0]).
+-export([checkpoint/3, need/1]).
+-export_type([plan/0, kind/0]).
 
 -include("generated/erx_abi.hrl").
 
@@ -54,6 +58,12 @@ or {space, no_free_section} when a log cannot take a section.
 -define(LOGS_PER_KIND, 3).
 %% The flags a checkpoint keeps from the one before it ([R 27]).
 -define(KEPT_FLAGS, (?ERX_F2FS_CP_FSCK bor ?ERX_F2FS_CP_QUOTA_NEED_FSCK)).
+
+-doc """
+What a checkpoint is: ordinary, or the unmount checkpoint a freeze or an
+unmount writes, after which the volume writes nothing.
+""".
+-type kind() :: ordinary | unmount.
 
 -doc "A plan's phases, each the blocks it writes in address order, a flush after each.".
 -type plan() :: [[{non_neg_integer(), binary()}]].
@@ -89,18 +99,18 @@ taken(Free, {ok, Left}) -> Free - Left;
 taken(Free, {error, enospc}) -> Free + 1.
 
 -doc """
-The checkpoint of State from Blocks, the blocks read so far: {ok, Plan,
-Committed}, the state once Plan's last flush is answered, {need,
+The checkpoint of State of Kind from Blocks, the blocks read so far: {ok,
+Plan, Committed}, the state once Plan's last flush is answered, {need,
 Addresses} naming the NAT and SSA blocks it needs, or {error, Failure}.
 """.
--spec checkpoint(erx_f2fs_core:state(), erx_f2fs_core:blocks()) ->
+-spec checkpoint(erx_f2fs_core:state(), kind(), erx_f2fs_core:blocks()) ->
           {ok, plan(), erx_f2fs_core:state()} | {need, [non_neg_integer()]} |
           {error, term()}.
-checkpoint(State0, Blocks) ->
+checkpoint(State0, Kind, Blocks) ->
     try
         #{dentries := Dentries, nodes := Dirty} = erx_f2fs_core:epoch(State0),
         {DentryWrites, State1} = lists:mapfoldl(fun(D, S) -> dentry(D, S, Blocks) end, State0, Dentries),
-        {Leaves, Indirect} = lists:partition(fun({_, {Kind, _, _}}) -> Kind =/= indirect;
+        {Leaves, Indirect} = lists:partition(fun({_, {NodeKind, _, _}}) -> NodeKind =/= indirect;
                                                 (_) -> true end, Dirty),
         {NodeWrites, State2} = lists:mapfoldl(fun(N, S) -> node(N, S, Blocks) end, State1,
                                               Leaves ++ Indirect),
@@ -108,10 +118,10 @@ checkpoint(State0, Blocks) ->
             erx_f2fs_core:epoch(State2),
         {NatWrites, NatBitmap} = nat(Epoch, Blocks),
         {SitWrites, SitBitmap} = sit(Epoch),
-        Header = header(Epoch, NatBitmap, SitBitmap),
+        Header = header(Epoch, Kind, NatBitmap, SitBitmap),
         NewPack = other_pack(Super, Pack),
         PackBlocks = erx_f2fs_codec:encode_pack(Super, Header, maps:get(orphans, Epoch),
-                                                data_summaries(Epoch)),
+                                                pack_summaries(Epoch, Kind)),
         {Body, [{Last, Copy}]} = lists:split(length(PackBlocks) - 1, lists:enumerate(NewPack, PackBlocks)),
         Phase1 = lists:keysort(1, DentryWrites ++ NodeWrites ++ NatWrites ++ SitWrites ++
                                   ssa(Epoch) ++ Body),
@@ -198,16 +208,26 @@ ssa(#{volume := #{superblock := #{ssa_blkaddr := Ssa, main_blkaddr := Main}, sit
 summary_type(#{type := Type}) when Type >= ?ERX_F2FS_LOG_HOT_NODE -> ?ERX_F2FS_SUMMARY_NODE;
 summary_type(#{}) -> ?ERX_F2FS_SUMMARY_DATA.
 
-%% The current data logs' summaries, hot, warm and cold, in the normal form.
-data_summaries(#{volume := #{superblock := #{main_blkaddr := Main}}, logs := Logs,
-                 summaries := Summaries}) ->
-    [erx_f2fs_codec:encode_summary_block(element(2, lists:keyfind((A - Main) div ?BLOCKS_PER_SEG, 1,
-                                                                   Summaries)),
-                                         ?ERX_F2FS_SUMMARY_DATA)
-     || A <- lists:sublist(Logs, ?LOGS_PER_KIND)].
+%% The pack's summaries in the normal form: the current data logs', hot,
+%% warm and cold, and at an unmount checkpoint the current node logs' after
+%% them ([F 20]).
+pack_summaries(#{logs := Logs} = Epoch, Kind) ->
+    {Data, Node} = lists:split(?LOGS_PER_KIND, Logs),
+    DataSummaries = [log_summary(Epoch, A, ?ERX_F2FS_SUMMARY_DATA) || A <- Data],
+    NodeSummaries = case Kind of
+                        ordinary -> [];
+                        unmount -> [log_summary(Epoch, A, ?ERX_F2FS_SUMMARY_NODE) || A <- Node]
+                    end,
+    DataSummaries ++ NodeSummaries.
+
+%% The summary block of the log whose next block is Address; every log's
+%% segment has its entry in the state, from the mount on (erx_f2fs_core).
+log_summary(#{volume := #{superblock := #{main_blkaddr := Main}}, summaries := Summaries}, Address, Type) ->
+    {_Segno, Entries} = lists:keyfind((Address - Main) div ?BLOCKS_PER_SEG, 1, Summaries),
+    erx_f2fs_codec:encode_summary_block(Entries, Type).
 
 header(#{volume := #{superblock := #{main_blkaddr := Main}, checkpoint := Committed, sit := Sit},
-         logs := Logs, counts := Counts, orphans := Orphans}, NatBitmap, SitBitmap) ->
+         logs := Logs, counts := Counts, orphans := Orphans}, Kind, NatBitmap, SitBitmap) ->
     #{checkpoint_ver := Version, ckpt_flags := Flags, cur_node_segno := NodeSegnos,
       cur_node_blkoff := NodeOffsets, cur_data_segno := DataSegnos,
       cur_data_blkoff := DataOffsets, alloc_type := Alloc} = Committed,
@@ -228,6 +248,10 @@ header(#{volume := #{superblock := #{main_blkaddr := Main}, checkpoint := Commit
                            case Orphans of
                                [] -> 0;
                                _ -> ?ERX_F2FS_CP_ORPHAN_PRESENT
+                           end bor
+                           case Kind of
+                               ordinary -> 0;
+                               unmount -> ?ERX_F2FS_CP_UMOUNT
                            end,
                        checksum_offset => (1 bsl ?ERX_F2FS_LOG_BLOCK_SIZE) - 4,
                        nat_version_bitmap => NatBitmap, sit_version_bitmap => SitBitmap}).

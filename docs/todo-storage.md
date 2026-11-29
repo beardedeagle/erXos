@@ -1047,8 +1047,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   freeing included, and never regains room by itself; its charge has no record's part, which fsync
   records must add, with their blocks in need's chain, when they are built; no volume case drives a
   write past the space to enospc,
-  only the core's plan cases; unmount writes an ordinary checkpoint, without UMOUNT or the node summaries,
-  and the design's `checkpoint(Volume, #{freeze := boolean()})` is not built; the write move's
+  only the core's plan cases; the write move's
   allocation and pairing sit in erx_f2fs_volume rather than the pure step; erx_f2fs_plan's `ino/2`
   copies erx_f2fs_core's; the walk
   reruns the whole mount per block it reads

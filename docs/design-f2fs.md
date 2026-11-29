@@ -1141,8 +1141,8 @@ whole from the state at its start:
 The header carries the new version, one above the committed one, the
 counts, the six logs' positions, all `alloc_type` LFS, and the flags:
 `CRC_RECOVERY` always, `ORPHAN_PRESENT` exactly when orphan blocks are
-written, `UMOUNT` only on a freezing checkpoint, after which no write
-follows, `FSCK` once the volume has met a malformed structure, never
+written, `UMOUNT` only on an unmount checkpoint, a freeze's or an
+unmount's, after which no write follows, `FSCK` once the volume has met a malformed structure, never
 cleared ([R 27]), and `FSCK` and `QUOTA_NEED_FSCK` when the mounted
 checkpoint had them; erXos sets no other flag. The CRC covers the header
 as [F 51] says, with `checksum_offset` 4092. `free_segment_count` is
@@ -1267,9 +1267,12 @@ A freezing checkpoint ([design-storage.md](design-storage.md#interfaces))
 reaches the volume after `erx_fs` has closed mutation admission and every
 grant has finished the writes it admitted. The volume writes an unmount
 checkpoint, `UMOUNT` set and node summaries in the pack, and from its
-commit answers every mutation `erofs`. A checkpoint without a freeze, the
-vault's, is an ordinary checkpoint. Both answer only once their flush is
-answered, so the trial's read-only mount and the next normal mount both
+commit answers every mutation `erofs`. An unmount writes the same
+checkpoint before the volume ends. Both write it whether or not the epoch
+changed anything, so the medium a freeze or an unmount leaves always ends
+in an unmount checkpoint. A checkpoint without a freeze, the
+vault's, is an ordinary checkpoint. Each answers only once its last flush
+is answered, so the trial's read-only mount and the next normal mount both
 find every write the service acknowledged, with an empty chain. The room
 rule keeps a checkpoint possible at every moment, so a freeze never waits
 on the cleaner.
