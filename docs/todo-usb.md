@@ -186,6 +186,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   so `{disabled, reset_disabled}` and `unsupported_speed` are reached by no case, and it checks no route or
   translator parameter of Address Device. With one external hub it cannot reach a hub given up while a port below it holds the
   turn and another hub could reset; `a_hub_given_up_keeps_its_childs_turn_test` covers that case alone.
+* [Low] USB, a controller whose event ring never empties (`erx_xhci_core`, drained/2; design-usb.md, "Events"):
+  its passes are paused and continued forever, so the process still serves its mailbox, but with no command in
+  flight and no error or halt in `USBSTS` nothing fails it, and no rung of design-recovery.md's ladder covers an
+  endless flood. Decide whether a flood past some rate is a fault that restarts the controller.
 * [Low] USB, the core's and the NIF's device context indexes (`erx_xhci_core` dci/1, `erx_device_nif.c`
   decode_endpoint): both follow 4.5.1 (p. 96) for every pipe a claim admits, but decode_endpoint also takes a
   `control` endpoint, indexed 2n + 1, which the core would key 2n + direction. No claim makes one; dropping the

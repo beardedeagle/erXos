@@ -19,8 +19,8 @@ messages queued before it are taken before the pass reads on
 (docs/design-usb.md, "Events"). A message of
 any other shape, a timer already superseded among them, is not an event and is
 dropped. Every sender is a process of the USB domain itself (its bus process,
-its functions, the line's owner), so no message crosses a domain and none
-arrives as `{erx_origin, D, Msg}`.
+its functions, the line's owner, the process itself), so no message crosses a
+domain and none arrives as `{erx_origin, D, Msg}`.
 
 **Actions** are performed in the order the core gives them. Those the device
 NIF answers give the core its next event: a register read gives `{read,

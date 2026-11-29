@@ -133,10 +133,10 @@ a_pass_ends_before_the_next_message_is_taken_test() ->
     ?assertMatch({port_done, root, 1, {ok, _Words, _Speed}}, bus_answer()),
     stop(Controller).
 
-%% A pass held at its bound goes on through the mailbox: the bus's request, which came
+%% A pass paused at its bound goes on through the mailbox: the bus's request, which came
 %% during the pass, is taken after the 32nd full batch and before the pass reads on, and
 %% the line is acknowledged once, after the empty batch.
-a_pass_held_at_its_bound_lets_a_waiting_message_run_first_test() ->
+a_pass_paused_at_its_bound_lets_a_waiting_message_run_first_test() ->
     Controller = running(),
     Controller ! {erx_irq, device(), ?IRQ_LINE},
     {read, usbsts} = play(?EINT),

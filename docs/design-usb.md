@@ -2268,32 +2268,44 @@ asserted. Each `complete/2` writes `ERDP` with its event handler busy
 bit (EHB), which clears it (xHCI 5.5.2.3.3, p. 428), so the write that
 empties the ring leaves EHB clear, and the next event turns the ring
 non-empty, an edge that sets `IMAN`'s interrupt pending once the
-moderation counter allows (4.17.5, p. 296). A pass reads at most
-`xhci_events_per_interrupt` events, two wraps of the event ring,
-between two messages the process takes, so a device that floods the
-ring cannot hold back the requests and deadline messages in its
-mailbox. At that bound the pass is **held**: the line stays
-unacknowledged, and the process sends itself one **continue message**,
-`{erx_xhci, continue}`, and returns to its mailbox, so every message
-queued before it is taken first; the continue then resumes the pass,
-with a bound of its own, as the specification's own handler
-reschedules itself to process the remaining events (4.17.2, Figure
-4-24, pp. 292-293). A held pass has sent its one continue and reaches
-no bound until it is resumed, so at most one is ever queued. The line
-is acknowledged only when a batch comes back empty, so what a pass
-reaches its bound with is read whether or not the controller would set
-interrupt pending again for it: 4.17.2 reads as though it would, once
-EHB is clear and the ring not empty (p. 290, Figure 4-22 p. 291), and
-4.17.5's list (p. 296) names only the edges that set it, the ring
-turning non-empty and the moderation counter reaching 0
-([the survey of other drivers](research-xhci-event-ring.md)). An
-interrupt that reaches the process while a pass is held **joins** it:
-it starts no second pass, and the held pass's one acknowledgement
-answers it, so passes never overlap. FreeBSD's `xhci_interrupt_poll`
-writes `ERDP` once, at the end of a pass, so the controller cannot
-refill the ring behind it and its two-wrap guard (`xhci.c:1138`,
-`:1167-1176`) never stops a pass on a conforming controller; erXos
-writes it after every batch, so its bound is reached under a floodof events. An
+moderation counter allows (4.17.5, p. 296).
+
+**A paused pass.** Between two messages the process takes, a pass
+reads on until the first batch that brings it to
+`xhci_events_per_interrupt` events, two wraps of the event ring, so a
+device that floods the ring cannot hold back the requests and deadline
+messages in its mailbox. At that bound the pass is **paused**: the line
+stays unacknowledged, and the process sends itself one **continue
+message**, `{erx_xhci, continue}`, and returns to its mailbox, so every
+message queued before it is taken first; the continue then resumes the
+pass, with a bound of its own. The specification's own handler
+reschedules itself the same way to process the remaining events
+(4.17.2, Figure 4-24, pp. 292-293), though it keeps EHB set while it
+does, where erXos clears it after every batch. A paused pass has sent
+its one continue and reaches no bound until it is resumed, so at most
+one of the process's own is ever queued. The line is acknowledged
+only when a batch comes back empty, so what a pass reaches its bound
+with is read whether or not the controller would set interrupt pending
+again for it: 4.17.2 reads as though it would, once EHB is clear and
+the ring not empty (p. 290, Figure 4-22 p. 291), and 4.17.5's list
+(p. 296) names only the edges that set it, the ring turning non-empty
+and the moderation counter reaching 0
+([the survey of other drivers](research-xhci-event-ring.md)). The
+unacknowledged line delivers nothing more while a pass is paused, as a
+device line stays masked from a delivery to its acknowledgement; an
+interrupt that reaches a paused pass anyway **joins** it: it starts no
+second pass, and the paused pass's one acknowledgement answers it, so
+passes never overlap. Whether an MSI on Fiasco can be delivered twice
+before its acknowledgement is unverified.
+
+FreeBSD's `xhci_interrupt_poll` writes `ERDP` once, at the end of a
+pass, so the controller cannot refill the ring behind it; by the
+survey's arithmetic on its code (an inference, not a measurement), its
+two-wrap guard (`xhci.c:1138`, `:1167-1176`) never stops a pass on a
+conforming controller. erXos writes `ERDP` after every batch, so its
+bound is reached under a flood of events.
+
+An
 interrupt before the controller runs is held, not
 acknowledged: a line the firmware left asserted, as the VL805's INTx
 may be, stays masked until the install has reset the controller, and
@@ -4104,7 +4116,7 @@ targeted traces carry the longer sequences.
 | the bus process, its supervision tree and the hub function, run whole under `erx_usb`'s top supervisor on the host against a fake controller speaking `erx_usb_bus_link` and `erx_usb_pipe`: a root port's device, a hub with a device plugged in behind it, a hub's removal, a device replaced before its port is read, a function's end and restart within its bounds, a start that fails, a hub function's restart, a report from an ended instance, a controller's failure, a controller that fails at every reset restarting at most once per hold without exhausting its group's intensity, a bus group's abnormal end ending the top supervisor, and the controllers started after the mint has named itself and init has reported | a start that fails sending no end; a detach leaving its device's functions running; a report passed on with the running instance's number whoever sent it; a hub port's connection change cleared by the wrong feature; a connection change on a port still connected not detaching its occupant; the controller's hold removed, so a controller that fails at every reset exhausts its group's intensity |
 | `erx_xhci_core`'s pipe machine, teardown, control abort and failed address, explored to a fixed point over every queue state the NIF reports and every answer of each step, EP0 and other endpoints, behind a translator and not | `reset_pipe` issuing Reset Endpoint on a stopped queue; a stopped EP0 dropped and added; the abort answered after Stop Endpoint alone, so the next request finds EP0 stopped; the translator's clear skipped; Disable Slot issued before the stops answer; an Address Device whose device detached while it was posted left unanswered; a detached reference left bound, so a request reaches its slot's next device; a reset step's answer taken by a later reset of a pipe of the same name on a slot enabled again |
 | `erx_xhci_core`'s start, explored to a fixed point with and without a legacy support capability over every answer of the BIOS's semaphore and of the install and an interrupt at any time, the clock moving to each deadline; a run that has not ended always has a next step | the install called while the BIOS still owns the controller; the BIOS's semaphore never polled again; an interrupt before the controller runs acknowledged at once, or with a failure |
-| `erx_xhci_core`'s root ports and interrupt pass: every PORTSC write over many words, every change bit cleared by the name it shows as, a host system error, a pass bounded at two wraps of the event ring, `USBSTS` read once a second while running, each of those, a host controller error, a halt and an all-ones read failing the controller on an interrupt and on that read | a PORTSC write keeping the change and enable bits it read; the configuration error change behind no clear; a host system error ignored; a host controller error ignored; a halt ignored; a running controller's status never read between interrupts; an interrupt pass not bounded |
+| `erx_xhci_core`'s root ports and interrupt pass: every PORTSC write over many words, every change bit cleared by the name it shows as, a host system error, a pass paused at two wraps of the event ring and continued through the mailbox, an interrupt joining a paused pass, the level line explored under both readings of interrupt pending (4.17.2 and 4.17.5) with no event lost, no ack without a delivery, at most one continue queued and every turn bounded, `USBSTS` read once a second while running, each of those, a host controller error, a halt and an all-ones read failing the controller on an interrupt and on that read | a PORTSC write keeping the change and enable bits it read; the configuration error change behind no clear; a host system error ignored; a host controller error ignored; a halt ignored; a running controller's status never read between interrupts; an interrupt pass not bounded; a paused pass sending no continue or two; the line acknowledged at the bound; an interrupt during a paused pass starting a second pass; the interrupter's pending bit left set when the line is acknowledged, or cleared only after the ring is read |
 | the TRB form, `erx_device_trb_form`, in C on the host, explored to a fixed point over rings of six TRBs and a link, two slots, two queues each, one buffer a queue, events of every code and kind, stops, resets, dequeue moves, drops and disables, so ring wrap and slot reuse are reachable; then traces of 100,000 transfers with random completions and 1,000 slot reuses; then under AddressSanitizer | a short data-stage event treated as completing, so the status event names no transfer and breaks the form; the stop span narrowed to the oldest transfer's first TRB and the enqueue position, so a completion followed by its forced event breaks the form; the enqueue position left on the link after a post that ends before it; the ledger's endpoint state left `stopped` by a transfer's publication, so Disable Slot passes the check with a queue running; the drop test accepting `halted`, so a drop-and-add after a consumed halting error passes the check and the model takes a drop the specification leaves undefined; the TRB pointer's range check removed |
 | the publication, in C on the host, against a model controller that takes a TRB the moment its cycle bit matches | the first TRB's cycle word written with the other TRBs |
 | the releases, in C on the host, against the model controller writing each event's Dwords as separate stores, Dword 3 last, and running any transfer whose TRBs are live when its endpoint's doorbell rings | the acquisition reading events whole in its first phase, so a torn event releases another transfer's buffer; only the second phase's clean and invalidate removed, over a first-phase line holding the previous lap's pointer and the current cycle word, so the stale pointer releases another transfer's buffer; a command's retired holdings taken at its completion with no endpoint closed, so a transfer posted during Set TR Dequeue Pointer is returned while the model runs it |

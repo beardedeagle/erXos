@@ -1431,24 +1431,26 @@ the_status_of_a_running_controller_is_read_each_second_test() ->
 
 %% A pass reads at most 1024 events, two wraps of the 512-entry event ring, between two
 %% messages the process takes: batches of 32 port events ask for more until the 32nd,
-%% which holds the pass and asks the process to continue it through its mailbox, the line
-%% left unacknowledged. An interrupt while the pass is held joins it; `continue` resumes it
+%% which pauses the pass and asks the process to continue it through its mailbox, the line
+%% left unacknowledged. An interrupt while the pass is paused joins it; `continue` resumes it
 %% with a bound of its own, and an empty batch then acknowledges the line, once.
 an_interrupt_pass_is_bounded_test() ->
     {S1, _} = erx_xhci_core:step(interrupt, 0, running()),
     {S2, _} = erx_xhci_core:step({read, #{usbsts => 16#8, iman => 3}}, 0, S1),
-    Held = bound_reached(S2),
-    ?assertEqual({Held, []}, erx_xhci_core:step(interrupt, 0, Held)),
-    {Resumed, [complete]} = erx_xhci_core:step(continue, 0, Held),
+    Paused = bound_reached(S2),
+    ?assertEqual({Paused, []}, erx_xhci_core:step(interrupt, 0, Paused)),
+    %% The status read's deadline is served while the pass is paused, its line left alone.
+    ?assertMatch({_, [{read, [usbsts]}]}, erx_xhci_core:step(expired, 1000, Paused)),
+    {Resumed, [complete]} = erx_xhci_core:step(continue, 0, Paused),
     {Again, [complete]} = erx_xhci_core:step(continue, 0, bound_reached(Resumed)),
     {Idle, [ack]} = erx_xhci_core:step({completed, {ok, []}}, 0, Again),
-    %% Only a held pass is continued; the next interrupt begins a new pass.
+    %% Only a paused pass is continued; the next interrupt begins a new pass.
     ?assertMatch({_, [{fail, {unexpected, continue}}]}, erx_xhci_core:step(continue, 0, Again)),
     ?assertMatch({_, [{fail, {unexpected, continue}}]}, erx_xhci_core:step(continue, 0, Idle)),
     ?assertMatch({_, [{read, [usbsts, iman]}]}, erx_xhci_core:step(interrupt, 0, Idle)).
 
 %% The 32 full batches of one part of a pass: each of the first 31 asks for more, and the
-%% 32nd holds the pass, its last action the continue, with neither ack nor complete.
+%% 32nd pauses the pass, its last action the continue, with neither ack nor complete.
 bound_reached(S0) ->
     Batch = {completed, {ok, lists:duplicate(32, {port, 1})}},
     S31 = lists:foldl(fun(_, S) ->
@@ -1483,11 +1485,12 @@ bound_reached(S0) ->
 %% The platform: its interrupt controller delivers an asserted line only while it is
 %% unmasked, masking it until the core's ack. The process's order is kept (erx_xhci's
 %% moduledoc): a step's actions are performed in order and their answers stepped before
-%% the answers still waiting; the continue a held pass sends goes to the end of the
+%% the answers still waiting; the continue a paused pass sends goes to the end of the
 %% mailbox; and the line is taken only when nothing is left to perform, step or take.
 %%
-%% The controller writes ?LEVEL_EVENTS single events and one burst of a pass's bound,
-%% each at any point between two actions, so a pass reaches xhci_events_per_interrupt
+%% The controller writes ?LEVEL_EVENTS single events and one burst of a pass's bound and a
+%% batch more, each at any point between two actions, so a pass reaches
+%% xhci_events_per_interrupt, and a turn without a bound would read past the turn's limit,
 %% with events still on the ring (the core sees only counts, so the ring's 512 entries are
 %% not modelled). The properties: at every interrupt no more interrupts have been taken
 %% than events written, or the line storms; every ack answers a delivery; the mailbox
@@ -1500,19 +1503,19 @@ bound_reached(S0) ->
 %% abi/formats/xhci.txt's xhci_events_per_interrupt.
 -define(LEVEL_BOUND, 1024).
 
-%% Each reading reaches a pass held at its bound with events on the ring.
+%% Each reading reaches a pass paused at its bound with events on the ring.
 a_level_line_neither_storms_nor_loses_an_event_test() ->
     lists:foreach(fun(Reading) ->
                           Seen = level_explore([level_start(Reading)], #{}),
-                          ?assert(lists:any(fun(#{held_at_bound := Held}) -> Held end, maps:keys(Seen)))
+                          ?assert(lists:any(fun(#{paused_at_bound := Paused}) -> Paused end, maps:keys(Seen)))
                   end, [edges, conditions]).
 
 %% `turn_read` counts the events read since the process last took a message, and
-%% `held_at_bound` records a pass held at its bound with events on the ring.
+%% `paused_at_bound` records a pass paused at its bound with events on the ring.
 level_start(Reading) ->
     #{core => running(), reading => Reading, ip => 0, ehb => 0, counter => stopped, ring => 0,
       masked => false, todo => [], answers => [], queue => [], mailbox => [], left => ?LEVEL_EVENTS,
-      burst => true, made => 0, taken => 0, turn_read => 0, held_at_bound => false}.
+      burst => true, made => 0, taken => 0, turn_read => 0, paused_at_bound => false}.
 
 level_explore([], Seen) ->
     Seen;
@@ -1532,7 +1535,7 @@ level_next(M) ->
 %% written while it has not been, and a loaded moderation counter stopping.
 level_controller(M = #{left := Left, burst := Burst, counter := Counter}) ->
     [level_written(1, M#{left := Left - 1}) || Left > 0] ++
-        [level_written(?LEVEL_BOUND, M#{burst := false}) || Burst] ++
+        [level_written(?LEVEL_BOUND + ?LEVEL_BATCH, M#{burst := false}) || Burst] ++
         [level_signal(true, M#{counter := stopped}) || Counter =:= counting].
 
 %% Events written: an edge when the ring was empty.
@@ -1582,8 +1585,8 @@ level_perform(complete, M = #{ring := Ring, turn_read := Turn}) ->
     Turn + Read < ?LEVEL_BOUND + ?LEVEL_BATCH orelse error({unbounded_turn, M}),
     {level_signal(false, M#{ring := Ring - Read, ehb := 0, turn_read := Turn + Read}),
      [{completed, {ok, lists:duplicate(Read, {port, 1})}}]};
-level_perform(continue, M = #{mailbox := [], ring := Ring, held_at_bound := Held}) ->
-    {M#{mailbox := [continue], held_at_bound := Held orelse Ring > 0}, []};
+level_perform(continue, M = #{mailbox := [], ring := Ring, paused_at_bound := Paused}) ->
+    {M#{mailbox := [continue], paused_at_bound := Paused orelse Ring > 0}, []};
 level_perform(continue, M) ->
     error({continues_pile_up, M});
 level_perform(ack, M = #{masked := true}) ->

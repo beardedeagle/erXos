@@ -153,19 +153,20 @@ complete/2 with `{completed, Result}`: each transfer's or command's
 completion is handled as `{complete, Tag, Code, Extra}` and each port's
 event goes to the bus process as `{port_event, Port}`; a non-empty batch
 asks to `complete` again, and an empty one to `ack` the line, so a
-level-triggered line is left deasserted (4.17.3, pp. 293-294). A pass reads
-at most `xhci_events_per_interrupt` events, two wraps of the event ring,
-between two messages the process takes (docs/design-usb.md, "Events"): the
-batch that reaches the bound asks to `continue` instead, and the pass is
-held, its line unacknowledged, until the process feeds the core `continue`
-from its mailbox, behind every message queued before it; the pass then
-reads on with a bound of its own. So the line is acknowledged only once a
+level-triggered line is left deasserted (4.17.3, pp. 293-294). Between two
+messages the process takes, a pass reads on until the first batch that brings
+it to `xhci_events_per_interrupt` events, two wraps of the event ring
+(docs/design-usb.md, "Events"): that batch asks to `continue` instead, and the
+pass is paused, its line unacknowledged, until the process feeds the core
+`continue` from its mailbox, behind every message queued before it; the pass
+then reads on with a bound of its own. So the line is acknowledged only once a
 batch comes back empty, whichever reading of 4.17.2 (p. 290) and 4.17.5
 (p. 296) the controller follows (docs/research-xhci-event-ring.md). An
-`interrupt` while a pass is held joins it: it reads nothing and owes no
-`ack` of its own. The process feeds the core no event between a `complete`
-and its `{completed, Result}`, and a held pass asks for one `continue`
-only, so passes never overlap and at most one `continue` is queued.
+`interrupt` that reaches a paused pass, which its unacknowledged line does not
+deliver, joins it: it reads nothing and owes no `ack` of its own. The process feeds the core no event between a `complete`
+and its `{completed, Result}`, and a paused pass asks for one `continue`
+only, so passes never overlap and at most one `continue` of the process's own is
+queued.
 
 **Decoders.** completion/1 names a completion code from
 abi/formats/xhci.txt; command_answer/3 and transfer_result/2 turn a
@@ -401,14 +402,14 @@ deadline; `command` the one command in flight, with its deadline;
 operations whose PORTSC read is awaited, oldest first; `line` the interrupt
 line: `idle`, `held` by an interrupt before the controller runs and owed its
 `ack`, `{draining, Events}` while a pass reads the event ring, Events read since
-the pass began or was continued, or `continuing` while a pass is held at its bound;
+the pass began or was continued, or `paused` while a pass waits at its bound for its continue;
 `reported` the PORTSC change bits each root port's last `get_status`
 reported and no clear has written since; `attached` whether the bus
 process has attached; `now`, only while a step runs, the time of the event
 it handles, which a control transfer's deadline counts from.
 """.
 -opaque state() :: #{phase := phase(),
-                     line := idle | held | {draining, Events :: non_neg_integer()} | continuing,
+                     line := idle | held | {draining, Events :: non_neg_integer()} | paused,
                      capabilities := none | capabilities(),
                      port_ops := [{port_no(), port_op(), requester()}],
                      reported := #{port_no() => non_neg_integer()},
@@ -527,7 +528,7 @@ event({read, Words}, Now, Acc) ->
     read(lists:sort(maps:to_list(Words)), Now, Acc);
 event({negotiated, Result}, Now, Acc = {#{phase := {installing, _, calling}}, _}) ->
     negotiated(Result, Now, Acc);
-event(interrupt, _Now, Acc = {#{line := continuing}, _}) ->
+event(interrupt, _Now, Acc = {#{line := paused}, _}) ->
     Acc;
 event(interrupt, _Now, Acc = {#{phase := {running, _}}, _}) ->
     emit({read, [usbsts, iman]}, Acc);
@@ -539,7 +540,7 @@ event({completed, {error, Reason}}, _Now, Acc) ->
     emit({fail, {complete, Reason}}, Acc);
 event({completed, _Batch}, _Now, Acc) ->
     emit({fail, {unexpected, completed}}, Acc);
-event(continue, _Now, Acc = {#{line := continuing}, _}) ->
+event(continue, _Now, Acc = {#{line := paused}, _}) ->
     emit(complete, set_line({draining, 0}, Acc));
 event(expired, Now, Acc) ->
     command_expired(Now, phase_expired(Now, control_expired(Now, Acc)));
@@ -670,13 +671,13 @@ status_fault(Status) ->
     end.
 
 %% A batch of Count events handled: an empty batch ends the pass and
-%% acknowledges the line; one that reaches the bound holds the pass until the
+%% acknowledges the line; one that reaches the bound pauses the pass until the
 %% process continues it from its mailbox; any other reads on.
 drained(Count, Acc = {#{line := {draining, Before}}, _}) ->
     Events = Before + Count,
     if
         Count =:= 0 -> emit(ack, set_line(idle, Acc));
-        Events >= ?ERX_XHCI_EVENTS_PER_INTERRUPT -> emit(continue, set_line(continuing, Acc));
+        Events >= ?ERX_XHCI_EVENTS_PER_INTERRUPT -> emit(continue, set_line(paused, Acc));
         true -> emit(complete, set_line({draining, Events}, Acc))
     end.
 
