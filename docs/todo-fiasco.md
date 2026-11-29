@@ -104,17 +104,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
      the `native_kernel_trap` seed; the check of the stop word in the printf lock's wait, by `waiting` in
      the cell's `lock-held` run; and the drain's positions fixed at the close, by the console ring's race
      cases; the leader's bounded lock waits, decided by `erx_machine_stop_lock_pass` and setting the event on each pass so a spinlock's `wfe` never sleeps, with the step it had begun on the end line, by the cell's `leader-wait` run (the printf lock's wait), its `spin-held` run (a spinlock's, CPU 1 `waiting` on it with the lock's address checked against the test kernel's symbols) and the core's `lock pass` check; `ivt.S`'s stop offsets, generated from the layout (`erx/core/abi_stop_offsets.h`, which Fiasco's assembler rule gives that module alone); the report's message through
-     `erx_crash_message_text`, by the seed's tab and escape): the leader's bound counted in time rather than passes, since a pass that never sleeps is short and a reset without PSCI may wait on a spinlock a running CPU holds briefly; a check that the leader's passes never sleep: with `erx_machine_stop_wake` dropped from them the `spin-held` run still passes under HVF and under TCG, whose `wfe` does not wait for an event, so only a board run (the Pi 4) can fail it; the image showing CPU 3's program counter in the seeded loop and `whatis` naming the seeded lock (design-debugger.md's verification row, with part 2: CPU 3 is `unanswered`, so the record has no registers of its own); the
+     `erx_crash_message_text`, by the seed's tab and escape): the leader's bound counted in time rather than passes, since a pass that never sleeps is short and a reset without PSCI may wait on a spinlock a running CPU holds briefly; a check that the leader's passes never sleep: with `erx_machine_stop_wake` dropped from them the `spin-held` run still passes under HVF and under TCG, whose `wfe` does not wait for an event, so only a board run (the Pi 4) can fail it, and the suite has no board form yet: it needs boot images of the four test kernels with the Raspberry Pi 4's bootstrap (`Fiasco::BOARD_BOOTSTRAPS`; the kernel's configuration is the same), a netboot stage of each, and a walk like `board_run.rb`'s that points the link at the stage, reboots the board, reads its console until the stop's reset line or a deadline, points the link back however it ends, and hands the console's log to `NativeMachineStop.judge`, and a fifth variant to be written, whose define drops `erx_machine_stop_wake` from the leader's passes and whose run must fail; the census's clock read in program order as the binding asks: `erx_stop_clock_ns` reads `CNTVCT_EL0` through `Timer::system_clock` with no ISB around it (reads of it can occur speculatively and out of order, DDI 0487 M.d, D12.2.2, Examples D12-3 and D12-4), and with `Mem::isb()` on each side the cell's `stopped` run fails twice in two runs under HVF, CPU 1 `waiting` on a lock inside `Rcu::_rcu` (its entry's aux), so why the cell's `stopped` states depend on that timing comes first; the image showing CPU 3's program counter in the seeded loop and `whatis` naming the seeded lock (design-debugger.md's verification row, with part 2: CPU 3 is `unanswered`, so the record has no registers of its own); the
      platform control object's shutdown that names the root's cause; one routine for the depth that the claim and the stop request still count on their own (the
      admission and a lock's wait share `erx_stop_park_here`); cells for a
-     nested stop and the brief form's report, a kernel trap's among them; the census's clock read in program
-     order as the binding asks (an ISB around `CNTVCT_EL0`, which the glue cannot write while only listed
-     functions hold inline assembly); a trap's fault address for a kept class whose `ESR_EL1.FnV` is set, which
-     `get_fault_pfa` makes all ones where the ABI says the address or zero, and the class set's two facts not
-     checked against the Arm ARM's own `FAR_EL1` text (Arm's open register data has no descriptions): that
-     `FAR_EL1` holds a watchpoint's address, and that `ELR_EL1` holds a misaligned pc, as
-     [design-arch-aarch64.md](design-arch-aarch64.md)'s SError row, which names `FAR_EL1`, needs checking too,
-     against a copy of DDI 0487 fetched for it (the tree holds none); every development boot is one of a kernel without the
+     nested stop and the brief form's report, a kernel trap's among them; every development boot is one of a kernel without the
      object, and a boot checks that `sigma0` ignores its object-naming calls failing (P9);
   2. `tools/erx debug` over crash records and memory images (its `trace` reads a record's trace tail), the debug bundle with its layout table and
      walkers, and the harness's image and report on a failing QEMU run;
@@ -986,6 +979,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `Thread::transfer_fpu` (`thread.cpp`) still saves and restores the
   current thread's registers without turning the unit on; the design
   does not build it.
+
+* [Medium] `liberx/backend/fiasco/service.c`, a domain's fault record: Fiasco's `get_fault_pfa` (`kern/arm/64/thread-arm-64.cpp`) gives all ones as the address of an abort whose `ESR_EL1.FnV` is set, and `service_exception` copies the frame's `pfa` into the record's `addr` for every class, so a synchronous external abort in a domain reports an UNKNOWN address as a real one; the record's `addr` follows the class and `FnV` rule of [design-arch-aarch64.md](design-arch-aarch64.md#exception-and-interrupt-entry), as the machine stop's `stop_fault_addr` does.
 
 ## Security residuals
 

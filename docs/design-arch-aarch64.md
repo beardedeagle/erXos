@@ -257,7 +257,12 @@ syndrome come from `ESR_EL1` and the faulting instruction from `ELR_EL1`;
 its address comes from `FAR_EL1` only for the classes whose `FAR_EL1` is the
 fault's address, instruction and data aborts and watchpoints, and is zero
 for every other class, whose `FAR_EL1` may hold an address another domain's
-fault left. These fill the fault record's `cause`, `addr` and `pc` ([design-kernel.md](design-kernel.md#threads-and-faults)). A data
+fault left. It is zero too for an abort or watchpoint whose `ESR_EL1.FnV`
+is set: `FAR_EL1` is then UNKNOWN (DDI 0487 M.d, D24.2.47, `FAR_EL1`'s `VA`
+field, and D24.2.44, the `FnV` bit of the aborts' and the watchpoint's
+syndromes). A PC
+alignment fault needs no address of its own: `ELR_EL1` and `FAR_EL1` both
+hold the misaligned pc (D1.4.10.1, `RMVTQT`). These fill the fault record's `cause`, `addr` and `pc` ([design-kernel.md](design-kernel.md#threads-and-faults)). A data
 or instruction abort from EL0 is a memory fault when its fault status code
 (`ESR_EL1`'s `DFSC` or `IFSC`) is a translation fault or a permission
 fault at any level, with the access from `ESR_EL1.WnR` for a data abort
@@ -1129,7 +1134,7 @@ the file records.
 | An SError presumed to be a thread's | the exit window or EL0 | the thread stopped | a fault record of kind `async_error`, shown as a presumption |
 | An SError a posted write reports after its window | the next window, or EL0 | the thread there stopped, or a log line, unless an error record names the source | a fault record that may name the wrong thread |
 | A corrected or restartable SError (`CE`, `UEO`) | `ESR_EL1.AET` | nothing | a log line |
-| An uncontainable or unrecoverable SError (`UC`, `UEU`) | `ESR_EL1.AET` | the machine | a panic report with `ESR_EL1`, `FAR_EL1`, `ELR_EL1` and registers |
+| An uncontainable or unrecoverable SError (`UC`, `UEU`) | `ESR_EL1.AET` | the machine | a panic report with `ESR_EL1`, `ELR_EL1` and registers; no `FAR_EL1`, which an SError does not set (DDI 0487 M.d, D24.2.47) |
 | A `CMD_SYNC` that misses `ERX_IOMMU_SYNC_NS`, or a command error in `SMMU_GERROR` | the driver's poll | the SMMU failed, and the pages whose invalidation it owed kept from reuse | a log line naming the SMMU; `ERX_EDEAD` from calls on its windows |
 | A window whose device faults past `ERX_DMA_FAULTS` records in a period | the event queue's drain | the stream's entry set to abort | the quarantine in the window's inspection, and its fault IRQ object fired |
 

@@ -666,7 +666,13 @@ static_assert(sizeof(Trap_state) == sizeof(Return_frame),
 // its frame's pf_address is a stale stack word (BRK) or a FAR_EL1 another
 // domain's fault may have left, and the record leaves the machine. PC
 // alignment's address is the pc and SP alignment's the stack pointer, both
-// in the record already.
+// in the record already: a PC alignment fault leaves the misaligned pc in
+// ELR_EL1 and FAR_EL1 alike (DDI 0487 M.d, D1.4.10.1, RMVTQT), and SP
+// alignment is not a class that sets FAR_EL1 (D24.2.47, FAR_EL1's VA field).
+// A kept class whose ESR_EL1.FnV is set gets zero too: FAR_EL1 is then
+// UNKNOWN (D24.2.47; D24.2.44, the aborts' and the watchpoint's ISS, FnV),
+// and Fiasco's get_fault_pfa has made pf_address all ones, which the ABI's
+// "the address or zero" does not allow.
 enum Erx_stop_ec : unsigned
 {
   Ec_unknown = 0x00, Ec_iabt_lower = 0x20, Ec_iabt_same = 0x21, Ec_pc_align = 0x22,
@@ -675,12 +681,12 @@ enum Erx_stop_ec : unsigned
 };
 
 static constexpr Mword
-stop_fault_addr(unsigned ec, Mword pf_address)
+stop_fault_addr(unsigned ec, bool far_not_valid, Mword pf_address)
 {
   bool far_is_fault = ec == Ec_iabt_lower || ec == Ec_iabt_same
                       || ec == Ec_dabt_lower || ec == Ec_dabt_same
                       || ec == Ec_watch_lower || ec == Ec_watch_same;
-  return far_is_fault ? pf_address : 0;
+  return far_is_fault && !far_not_valid ? pf_address : 0;
 }
 
 // The trap's frame is the leader's registers, the exception's syndrome and
@@ -692,14 +698,19 @@ Erx_machine_stop::trap(Trap_state const *ts, char const *what)
 {
   // Here, not beside stop_fault_addr: Fiasco's preprocessor places a free
   // function's definition after the file-scope code that follows it.
-  static_assert(stop_fault_addr(Ec_dabt_same, 0x1000) == 0x1000
-                && stop_fault_addr(Ec_iabt_lower, 0x1000) == 0x1000
-                && stop_fault_addr(Ec_watch_same, 0x1000) == 0x1000,
+  static_assert(stop_fault_addr(Ec_dabt_same, false, 0x1000) == 0x1000
+                && stop_fault_addr(Ec_iabt_lower, false, 0x1000) == 0x1000
+                && stop_fault_addr(Ec_watch_same, false, 0x1000) == 0x1000,
                 "an abort or a watchpoint keeps its fault address");
-  static_assert(stop_fault_addr(Ec_brk, 0x1000) == 0 && stop_fault_addr(Ec_unknown, 0x1000) == 0
-                && stop_fault_addr(Ec_pc_align, 0x1000) == 0
-                && stop_fault_addr(Ec_sp_align, 0x1000) == 0,
+  static_assert(stop_fault_addr(Ec_brk, false, 0x1000) == 0
+                && stop_fault_addr(Ec_unknown, false, 0x1000) == 0
+                && stop_fault_addr(Ec_pc_align, false, 0x1000) == 0
+                && stop_fault_addr(Ec_sp_align, false, 0x1000) == 0,
                 "a BRK, an unknown class or an alignment fault records no fault address");
+  static_assert(stop_fault_addr(Ec_dabt_same, true, ~Mword{0}) == 0
+                && stop_fault_addr(Ec_iabt_lower, true, ~Mword{0}) == 0
+                && stop_fault_addr(Ec_watch_same, true, ~Mword{0}) == 0,
+                "an abort or a watchpoint whose FAR_EL1 is not valid records no fault address");
   Proc::cli();
   erx_stop_regs_t regs = {};
   for (unsigned r = 0; r < 31; ++r)
@@ -716,7 +727,7 @@ Erx_machine_stop::trap(Trap_state const *ts, char const *what)
   regs.space_root = live.space_root;
   unsigned ec = ts->esr.ec().get();
   regs.cause = ts->esr.raw();
-  regs.addr = stop_fault_addr(ec, ts->pf_address);
+  regs.addr = stop_fault_addr(ec, ts->esr.pf_fnv(), ts->pf_address);
   erx_fault_t fault = {};
   fault.cause = uint32_t(ts->esr.raw());
   fault.addr = regs.addr;
