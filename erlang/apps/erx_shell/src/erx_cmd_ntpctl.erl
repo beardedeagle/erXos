@@ -29,16 +29,15 @@ the sample's age:
 
     ntpctl: stepped +1234.567 s from ntpd's sample of 192.0.2.7 (refused as panic, 12 s old)
 
-`-s status` and `-s peers` write ntpd's own record, `/proc/ntp`, in the
-form OpenBSD's ntpctl(8) takes (usr.sbin/ntpd/ntpctl.8), with erXos's
-attributes; while that node answers no value, they write its status and
-exit 1, and never make one up.
+`-s status` and `-s peers` are to write ntpd's own words from its tree,
+`/svc/ntpd/status` (docs/design-app-trees.md), which ntpd does not serve
+yet; until it does they say so and exit 1, and never make a value up.
 
 A reply is network input that anyone on the path can forge: erx_ntp_wire
 decodes it within its bounds, the nonce and the connected socket keep an
 off-path host out, and every name and address written passes the field
 escape (erx_text:escape_field/1). parse/1, ntpd_sample/3, stepped/2 and
-show/2 are the pure decisions; run/2 reads the inspector, asks the servers,
+are the pure decisions; run/2 reads the inspector, asks the servers,
 sets and writes.
 """.
 
@@ -52,7 +51,7 @@ sets and writes.
 -erx_needs([inspect, net]).
 
 -export([run/2]).
--export([parse/1, ntpd_sample/3, stepped/2, show/2]).
+-export([parse/1, ntpd_sample/3, stepped/2]).
 -export_type([request/0]).
 
 -doc """
@@ -197,56 +196,10 @@ seconds(Ns) ->
     Sign = if Ns < 0, Ms > 0 -> $-; true -> $+ end,
     [Sign, integer_to_binary(Ms div 1000), $., io_lib:format("~3..0b", [Ms rem 1000])].
 
--doc """
-What `-s Which` writes from Answer, `/proc/ntp`'s: ntpd's state, or, when
-no attribute holds a value, the line saying why, `ntpd is not running` when
-each says ntpd is unavailable.
-""".
--spec show(status | peers, erx_inspector:answer()) -> {ok, iodata()} | {error, binary()}.
-show(_Which, {error, Reason}) ->
-    {error, <<"/proc/ntp: ", (atom_to_binary(Reason))/binary>>};
-show(Which, {ok, #{attrs := Attrs}}) ->
-    Values = [Value || _Key := {_Reporter, Value} <- Attrs],
-    case [ok || {ok, _} <- Values] of
-        [_ | _] -> {ok, lines(Which, Attrs)};
-        [] -> {error, no_value(lists:usort(Values))}
-    end.
-
-no_value([{error, unavailable}]) -> <<"ntpd is not running">>;
-no_value([Status]) -> <<"/proc/ntp: ", (status(Status))/binary>>;
-no_value(_Statuses) -> <<"/proc/ntp: no value">>.
-
-lines(status, Attrs) ->
-    T = fun(Key) -> text(maps:get(Key, Attrs)) end,
-    [<<"servers ">>, T(servers), <<"\nlast ">>, T(last),
-     <<"\ninterval ">>, T(interval_s), <<" s, resolve wait ">>, T(resolve_wait_s),
-     <<" s\n">>, T(samples), <<" samples, ">>, T(dropped), <<" dropped, ">>, T(kisses), <<" kisses, ">>,
-     T(silent), <<" silent\n">>];
-lines(peers, #{addresses := Addresses, denied := Denied}) ->
-    [peers(addresses, Addresses, fun(1) -> <<" current">>; (_) -> <<>> end),
-     peers(denied, Denied, fun(_) -> <<" denied">> end)].
-
-%% One line an address, the Nth marked Mark(N); a list with no value is one line
-%% naming it with its status.
-peers(_Key, {_Reporter, {ok, Addresses}}, Mark) ->
-    [[erx_text:escape_field(Address), Mark(N), $\n] || {N, Address} <- lists:enumerate(Addresses)];
-peers(Key, Attr, _Mark) ->
-    [atom_to_binary(Key), $\s, text(Attr), $\n].
-
-%% An attribute's text: a value as itself, a list of names joined by spaces, each
-%% through the field escape, and a status as /proc writes it (erx_render:value/1).
-text({_Reporter, {ok, Value}}) when is_integer(Value) -> integer_to_binary(Value);
-text({_Reporter, {ok, Value}}) when is_binary(Value) -> erx_text:escape_field(Value);
-text({_Reporter, {ok, Names}}) when is_list(Names) -> lists:join($\s, [erx_text:escape_field(Name) || Name <- Names]);
-text(Attr) -> erx_render:value(Attr).
-
 %%% Effects
 
-carry_out({show, Which}, Ctx) ->
-    case show(Which, erx_inspector:inspect([ntp])) of
-        {ok, Text} -> erx_cmd:write(Ctx, Text);
-        {error, Line} -> fail(Ctx, Line)
-    end;
+carry_out({show, _Which}, Ctx) ->
+    fail(Ctx, <<"/svc/ntpd/status is not served yet">>);
 carry_out({step, ntpd}, Ctx) ->
     App = erx_inspector:inspect([apps, <<"ntpd">>]),
     Time = erx_inspector:inspect([time]),

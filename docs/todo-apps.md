@@ -25,10 +25,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   refusing a name the running manifest gives an `svc` service; the domain service's session providers (a keeper's `Start` with `row`, the plan's `serves=svc`) and derived `svc` grants, with their connections counted by the manifest check
   ([design-system.md](design-system.md#facets-a-configured-domain-serves)); app trees installed with the `svc` interface's number, and an empty `/svc` in the
   release slice; `service NAME status` showing the app's words;
-  ntpd serving `/svc/ntpd/status` and `ntpctl -s` reading it; and deleting the `ntp` kind, its path and the
-  types `ntp_servers`, `ntp_last` and `net_addresses` from `abi/inspection.txt` (ntpd's denied-address bound
-  becomes `erx_ntp_core`'s own), `erx_ntp_records`, the inspector's `[ntp]` clause, with the schema
-  generator's check that a `runtime`-reported kind sits only under a domain or process id. The tests are the
+  and ntpd serving `/svc/ntpd/status` and `ntpctl -s` reading it, where it says plainly that the file is not
+  served yet. The tests are the
   design's Verification list, each with its seeded fault. `service NAME CMD` lands with the first app whose
   tree has a `ctl`, since ntpd's has none; the administrator's documentation says that `cat` of an app's file
   shows its bytes unescaped.

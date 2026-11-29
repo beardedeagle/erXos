@@ -40,8 +40,8 @@ doubling to 1024 s. `DENY` and `RSTR`
 remove the address for the rest of the run, `RATE` doubles the interval,
 and any other kiss is discarded.
 
-The run remembers at most as many denied addresses as /proc/ntp's
-`denied` shows (abi/inspection.txt's `net_addresses`). Once that list is
+The run remembers at most 32 denied addresses (denied_max/0). Once that
+list is
 full, only an address the run has polled, which no denial has removed, is
 admitted, so a denial past the bound needs no record: no denied address
 is polled again, and the state stays bounded.
@@ -90,7 +90,7 @@ is polled again, and the state stays bounded.
                      failures := non_neg_integer(), interval := pos_integer(),
                      resolve_wait := pos_integer(), quick_rounds := non_neg_integer(), counts := counts(),
                      last := none | {address(), atom()}}.
-%% What /proc/ntp shows of a run (status/1).
+%% What /svc/ntpd/status is to show of a run (status/1).
 -type status() :: #{servers := [binary()], addresses := [address()], denied := [address()],
                     interval_s := pos_integer(), resolve_wait_s := pos_integer(),
                     last := unknown | {address(), atom()},
@@ -163,7 +163,7 @@ request(#{offset := W, distance := Distance, stratum := Stratum}, Address) ->
 interval(#{interval := Interval}) -> Interval.
 
 -doc """
-What /proc/ntp shows of the run: the names, the addresses in use, the
+What /svc/ntpd/status is to show of the run: the names, the addresses in use, the
 address that last answered and how, the interval and the wait after a
 round that finds no usable address in seconds, and the reply counts. Before the first exchange the
 counts and the last answer are `unknown`, so nothing claims more history
@@ -297,10 +297,8 @@ admitted(Address, #{denied := Denied, polled := Polled}) ->
         false -> lists:member(Address, Polled)
     end.
 
-%% The denied list's bound, the most addresses /proc/ntp's `denied` shows.
-denied_max() ->
-    {ok, {list, _Element, Max}} = erx_schema:type(net_addresses),
-    Max.
+%% The denied list's bound: more than a server name's addresses, few enough to keep.
+denied_max() -> 32.
 
 least_delay(Sample, none) -> Sample;
 least_delay(#{delay := D} = Sample, #{delay := Best}) when D < Best -> Sample;

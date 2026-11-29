@@ -74,13 +74,18 @@ inspection 1
   # ntpd's sample from that server, "rtc" for the keeper's reading at boot,
   # "root" for a set.
   text clock_from 80
-  # ntpd's state (docs/design-time.md, "What /proc shows"): its server names,
-  # at most 8, the addresses in use, at most 4 a name, and those denied,
-  # which erx_ntp_core remembers only up to this list's bound, and the
-  # address that last answered and how, as "192.0.2.7 sample".
-  list ntp_servers name 8
-  list net_addresses net_address 32
-  text ntp_last 80
+  # The Bluetooth stack (docs/design-bluetooth.md, "Inspection"): the
+  # controller's bring-up stage, what its bring-up read, an address as
+  # "AA:BB:CC:DD:EE:FF", a connection by its number, a bond by its id in hex,
+  # and the levels a link and a bond reach.
+  atoms bt_stage bringup ready
+  integer bt_octet 0 255
+  integer bt_word 0 0xffff
+  text bt_address 17
+  integer bt_connection_id 0 0xffffffff
+  text bt_bond_id 64
+  atoms bt_link_level open encrypted authenticated bonded
+  atoms bt_bond_level unauthenticated authenticated
   list urgency_counts count 64
   list proc_ids proc_id 1000
   tuple location module_name name arity file_name line_number
@@ -214,18 +219,34 @@ inspection 1
     attr steps count reporters service visible any build all projections shell,host,proc,web
     attr refused count reporters service visible any build all projections shell,host,proc,web
 
-  # ntpd's state, reported by its session's runtime, from the session's start.
-  kind ntp
-    attr servers ntp_servers reporters runtime visible all build all projections shell,host,proc,web
-    attr addresses net_addresses reporters runtime visible all build all projections shell,host,proc,web
-    attr denied net_addresses reporters runtime visible all build all projections shell,host,proc,web
-    attr last ntp_last reporters runtime visible all build all projections shell,host,proc,web
-    attr interval_s seconds reporters runtime visible all build all projections shell,host,proc,web
-    attr resolve_wait_s seconds reporters runtime visible all build all projections shell,host,proc,web
-    attr samples count reporters runtime visible all build all projections shell,host,proc,web
-    attr dropped count reporters runtime visible all build all projections shell,host,proc,web
-    attr kisses count reporters runtime visible all build all projections shell,host,proc,web
-    attr silent count reporters runtime visible all build all projections shell,host,proc,web
+  # The Bluetooth controller, reported by the runtime of the configured
+  # domain bt; keeper is the process that keeps the domain's counters, so
+  # its domain names the incarnation the record describes.
+  kind bt
+    attr state bt_stage reporters runtime visible all build all projections shell,host,proc,web
+    attr manufacturer bt_word reporters runtime visible all build all projections shell,host,proc,web
+    attr hci_version bt_octet reporters runtime visible all build all projections shell,host,proc,web
+    attr hci_subversion bt_word reporters runtime visible all build all projections shell,host,proc,web
+    attr lmp_version bt_octet reporters runtime visible all build all projections shell,host,proc,web
+    attr lmp_subversion bt_word reporters runtime visible all build all projections shell,host,proc,web
+    attr patch name reporters runtime visible all build all projections shell,host,proc,web
+    attr address bt_address reporters runtime visible all build all projections shell,host,proc,web
+    attr identity bt_address reporters runtime visible all build all projections shell,host,proc,web
+    attr keeper proc_id reporters runtime visible all build all projections shell,host,proc,web
+
+  # A connection of the Bluetooth domain, and a bond it keeps, never a key.
+  kind bt_connection
+    attr peer bt_address reporters runtime visible all build all projections shell,host,proc,web
+    attr bond bt_bond_id reporters runtime visible all build all projections shell,host,proc,web
+    attr identity bt_address reporters runtime visible all build all projections shell,host,proc,web
+    attr level bt_link_level reporters runtime visible all build all projections shell,host,proc,web
+    attr mtu bt_word reporters runtime visible all build all projections shell,host,proc,web
+    attr subscriptions count reporters runtime visible all build all projections shell,host,proc,web
+
+  kind bt_bond
+    attr id bt_bond_id reporters runtime visible all build all projections shell,host,proc,web
+    attr identity bt_address reporters runtime visible all build all projections shell,host,proc,web
+    attr level bt_bond_level reporters runtime visible all build all projections shell,host,proc,web
 
   path machine
   path listing cpus
@@ -257,8 +278,13 @@ inspection 1
     visible all
   path app apps *name
   path clock time
-  path ntp ntp
+  path bt bt
+    served_by bt
     visible all
+  path listing bt connections
+  path bt_connection bt connections *bt_connection_id
+  path listing bt bonds
+  path bt_bond bt bonds *bt_bond_id
   path listing kernel
     visible all
   # The kernel log from any sequence number on; its ring holds fewer than

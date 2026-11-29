@@ -36,8 +36,11 @@ module Erx
     # reference of its one variable extension, or nil; ENTRIES is nil or
     # [type reference, maximum]. PRESENT is the presentation name the path
     # is marked with (docs/design-display.md, "Presentations"), or nil.
+    # SERVED_BY is the name of the configured domain that serves the path,
+    # the mark of its top-level prefix, or nil (docs/design-live.md, "A path
+    # a configured domain serves").
     InspectionPath = Struct.new(:kind, :segments, :entries, :append_only, :present,
-                                :visibility, :literal_children, :variable_child,
+                                :visibility, :served_by, :literal_children, :variable_child,
                                 keyword_init: true)
     InspectionSchema = Struct.new(:version, :units, :types, :member_types, :stopgaps,
                                   :kinds, :paths, :trace_rows, keyword_init: true)
@@ -453,6 +456,7 @@ module Erx
           declared.each do |line, item|
             check_prefixes(line, item, shapes)
             check_extension(line, item, shapes)
+            check_served(line, item, shapes, kinds)
           end
           check_presentations(declared, types)
           declared.map { |_line, item| complete(item, shapes) }
@@ -507,9 +511,10 @@ module Erx
           segments = words.drop(2).map { |word| segment(word, line, types) }
           line.fail!("a path has at most #{MAX_SEGMENTS} segments") if segments.size > MAX_SEGMENTS
           marks = path_marks(children, types)
+          line.fail!('served_by marks a top-level path alone') if marks[:served_by] && segments.size != 1
           [line, InspectionPath.new(kind: kind, segments: segments, entries: marks[:entries],
                                     append_only: marks[:append_only], present: marks[:present],
-                                    visibility: marks[:visible])]
+                                    visibility: marks[:visible], served_by: marks[:served_by])]
         end
 
         def segment(word, line, types)
@@ -547,6 +552,9 @@ module Erx
             when 'present'
               line.fail!('expected present NAME') unless words.size == 2
               marks[:present] = presentation(words[1], line)
+            when 'served_by'
+              line.fail!('expected served_by NAME') unless words.size == 2
+              marks[:served_by] = plain(words[1], line)
             else
               line.fail!("unknown path mark #{mark}")
             end
@@ -559,6 +567,28 @@ module Erx
           line.fail!("invalid presentation name #{name.inspect}") unless name.match?(PRESENTATION)
           line.fail!("#{name} is not a presentation name") if NOT_PRESENTATIONS.include?(name)
           name
+        end
+
+        # What the served_by mark promises (docs/design-abi.md, "Inspection
+        # schema"): a served path's kind is reported by runtime alone, the
+        # serving domain's, and a kind runtime reports sits at a top-level
+        # path only where a configured domain serves it, so no runtime speaks
+        # for the machine.
+        def check_served(line, item, shapes, kinds)
+          attrs = kinds.fetch(item.kind, [])
+          if served_by(item, shapes)
+            others = attrs.reject { |attr| attr.reporters == ['runtime'] }.map(&:key)
+            line.fail!("served kind #{item.kind} has attributes another reporter than runtime reports: #{others.join(', ')}") if others.any?
+          elsif item.segments.size == 1 && attrs.any? { |attr| attr.reporters.include?('runtime') }
+            line.fail!("kind #{item.kind}, which runtime reports, is at a top-level path no served_by marks")
+          end
+        end
+
+        # The mark of ITEM's top-level prefix, which every path below it inherits.
+        def served_by(item, shapes)
+          return nil if item.segments.empty?
+
+          shapes.fetch(shape_of(item.segments.take(1))).last.served_by
         end
 
         def shape_of(segments)
@@ -596,6 +626,7 @@ module Erx
           item.dup.tap do |result|
             result.visibility = visibility
             result.append_only = item.append_only || false
+            result.served_by = served_by(item, shapes)
             result.literal_children = children.reject(&:variable?).map(&:literal)
             result.variable_child = children.find(&:variable?)&.type
           end

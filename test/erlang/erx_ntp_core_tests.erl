@@ -304,7 +304,7 @@ submitting() ->
     {{submit, _, ?A}, S8} = erx_ntp_core:step({exchanged, sample(5)}, S7),
     S8.
 
-%% What /proc/ntp shows (docs/design-time.md, "What /proc shows"): the interval and the
+%% What /svc/ntpd/status is to show (docs/design-time.md, "What ntpd serves"): the interval and the
 %% resolution backoff in seconds, and the counts and the last answer unknown before the
 %% first exchange; a kiss is one of the known atoms, never the server's bytes.
 status_test() ->

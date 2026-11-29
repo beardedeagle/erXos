@@ -275,6 +275,47 @@ class AbiInspectionTest < Minitest::Test
     assert_refused(with(long), /a presentation's link is at most 4096 bytes/)
   end
 
+  # A top-level path a configured domain serves (docs/design-live.md, "A path
+  # a configured domain serves"): the mark is inherited below it, and each of
+  # the three refusals is seeded by a schema that breaks only it.
+  SERVED = <<~INSPECTION
+    inspection 1
+      integer index 0 9
+      kind stack
+        attr state index reporters runtime visible all build all projections shell
+      path listing
+      path listing radio
+        served_by bt
+        visible all
+      path stack radio *index
+  INSPECTION
+
+  def test_served_by_marks_a_top_level_path_and_every_path_below
+    root, radio, stack = model(SERVED).inspection.paths
+    assert_nil root.served_by
+    assert_equal %w[bt bt], [radio.served_by, stack.served_by]
+    assert_refused(SERVED.sub("    served_by bt\n", "    served_by bt\n    served_by usb\n"),
+                   /duplicate path mark served_by/)
+    assert_refused(SERVED.sub('served_by bt', 'served_by'), /expected served_by NAME/)
+  end
+
+  def test_served_by_on_a_deeper_path_is_refused
+    deeper = SERVED.sub("    served_by bt\n", '').sub("*index\n", "*index\n    served_by bt\n")
+    assert_refused(deeper, /served_by marks a top-level path alone/)
+  end
+
+  def test_a_served_path_holds_runtime_attributes_alone
+    mixed = SERVED.sub('    attr state', "    attr up index reporters service visible all build all projections shell\n    attr state")
+    assert_refused(mixed, /served kind stack has attributes another reporter than runtime reports: up/)
+  end
+
+  def test_a_runtime_kind_at_an_unserved_top_level_path_is_refused
+    bare = SERVED.sub("    served_by bt\n", '').sub("  path stack radio *index\n", "  path listing radio *index\n") +
+           "  path stack ntp\n"
+    assert_refused(bare, /kind stack, which runtime reports, is at a top-level path no served_by marks/)
+    model(bare.sub('reporters runtime', 'reporters service'))
+  end
+
   # A path's visibility is its own mark and every mark above it.
   def test_visibility_reaches_every_path_below_its_mark
     text = BASE.sub("  path listing things\n", "  path listing things\n    visible all\n") +
@@ -403,7 +444,7 @@ class AbiInspectionTest < Minitest::Test
     assert_equal %w[kernel liberx_pool], used.reporters
     stopgap = inspection.stopgaps.fetch('liberx_pool')
     assert_equal %w[kernel root\ pool], [stopgap.category, stopgap.label]
-    assert_equal %w[machine cpu group budget domain thread process log module start_table app clock ntp],
+    assert_equal %w[machine cpu group budget domain thread process log module start_table app clock bt bt_connection bt_bond],
                  inspection.kinds.keys
     derived = inspection.kinds.fetch('budget').reject { |attr| attr.derived.empty? }.map(&:key)
     assert_equal %w[spending borrowing room deficit give_back], derived

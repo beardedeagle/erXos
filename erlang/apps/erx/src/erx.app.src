@@ -87,7 +87,6 @@
              erx_manifest,
              erx_ns,
              erx_ntp_exchange,
-             erx_ntp_records,
              erx_ntp_sample,
              erx_ntp_wire,
              erx_object_info,

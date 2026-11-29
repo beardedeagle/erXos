@@ -13,8 +13,15 @@
 
 schema_test() ->
     ?assertEqual(1, erx_schema:schema()),
-    ?assertEqual([machine, cpu, group, budget, domain, thread, process, log, module, start_table, app, clock, ntp,
-                  listing], erx_schema:kinds()).
+    ?assertEqual([machine, cpu, group, budget, domain, thread, process, log, module, start_table, app, clock, bt,
+                  bt_connection, bt_bond, listing], erx_schema:kinds()).
+
+%% The configured domain that serves a top-level path, inherited below it
+%% (docs/design-live.md, "A path a configured domain serves"); no other path has one.
+served_by_test() ->
+    ?assertEqual({ok, <<"bt">>}, erx_schema:served_by([bt])),
+    ?assertEqual({ok, <<"bt">>}, erx_schema:served_by([bt, bonds, <<"00ff">>])),
+    [?assertEqual(none, erx_schema:served_by(Path)) || Path <- [[], [domains, 7], [time], [<<"bt">>], bt]].
 
 %% An attribute each reporter may report, and one it may not. The collector names the
 %% reporter, so a frame's own tag is never read.
@@ -97,7 +104,7 @@ match(_, _) -> false.
 
 every_path_resolves_to_exactly_one_declaration_test() ->
     Declarations = erx_schema:declarations(),
-    ?assertEqual(24, length(Declarations)),
+    ?assertEqual(28, length(Declarations)),
     [begin
          {Path, Texts} = samples(Pattern),
          ?assertEqual([Declaration], matching(Path)),

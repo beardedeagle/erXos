@@ -23,9 +23,8 @@ Every answer of the clock service other than a held sample is logged; the
 service itself logs the steps it makes and the samples it refuses. A server
 address is written as integers, so no text of a server reaches the log.
 
-It registers as erx_ntpd and, while it waits, answers status/1, the
-collector of `/proc/ntp` in this runtime (erx_ntp_records), with
-erx_ntp_core:status/1; a question that comes during a resolution, an
+It registers as erx_ntpd and, while it waits, answers status/1 with
+erx_ntp_core:status/1, what `/svc/ntpd/status` is to show; a question that comes during a resolution, an
 exchange or a sample waits for the next wait.
 """.
 -behaviour(application).

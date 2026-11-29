@@ -455,7 +455,7 @@ module Erx
                    trace_rows/0, trace_row/1,
                    reporter_label/1, unit_label/1, type/1, declarations/0, valid/2, validate_attr/4,
                    validate_record/1, resolve/1, resolve_text/1, segment_text/1, report_layout/1, decode_report/2,
-                   status_name/1]).
+                   served_by/1, status_name/1]).
           -export_type([record/0, attr/0, reporter/0, value/0, segment/0, proc_id/0, descriptor/0, declaration/0]).
           %% record() is the inspection record's name in docs/design-live.md.
           -compile({nowarn_redefined_builtin_type, [{record, 0}]}).
@@ -505,7 +505,8 @@ module Erx
           trace_row_functions(inspection),
           label_functions(inspection),
           type_function(inspection),
-          declarations_function(inspection)
+          declarations_function(inspection),
+          served_by_function(inspection)
         ]
         sections.join("\n\n") + "\n"
       end
@@ -597,6 +598,19 @@ module Erx
         end
         "%% The declared paths, in declaration order.\ndeclarations() ->\n    [" +
           entries.join(",\n     ") + '].'
+      end
+
+      # One clause for each top-level path a configured domain serves, which
+      # every path below it inherits (docs/design-live.md, "A path a
+      # configured domain serves").
+      def served_by_function(inspection)
+        clauses = inspection.paths.select { |path| path.served_by && path.segments.size == 1 }.map do |path|
+          "served_by([#{atom(path.segments.first.literal)} | _]) ->\n    {ok, #{binary(path.served_by)}};"
+        end
+        ["%% The name of the configured domain whose runtime reports Path, the\n" \
+         "%% mark of its top-level segment, or none.\n" \
+         '-spec served_by(term()) -> {ok, binary()} | none.',
+         *clauses, "served_by(_Path) ->\n    none."].join("\n")
       end
 
       # A member type by name; a built-in or a root type inline.

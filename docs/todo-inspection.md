@@ -28,12 +28,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
-* [Medium] inspection schema, a `runtime` kind's path (`tools/lib/erx/abi_inspection.rb`,
-  [design-live.md](design-live.md#the-proc-tree), "What a runtime reports" and "A path a configured domain
-  serves"): the generator has neither the `served_by` clause nor the refusal of a kind reported by `runtime` at
-  a top-level path without it, and `abi/inspection.txt` declares one, `path ntp ntp`, which design-app-trees.md
-  deletes; add the clause, the refusals with a sample each breaks, and `erx_schema:served_by/1`.
-
 * [Medium] tracing, `erx:trace/1` outside the system domain (`erlang/apps/erx/src/erx.erl`, `-define(TRACE_SCOPE, all)`;
   `erlang/apps/erx/src/erx_trace.erl`, `domains/0` and `domain_of/1`): the trace scope is the constant `all` and
   the traceable domains the constant `[?SYSTEM_DOMAIN]`, on the premise that every shell runs in the system

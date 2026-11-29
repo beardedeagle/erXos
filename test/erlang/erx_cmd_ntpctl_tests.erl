@@ -4,8 +4,7 @@
 %% EUnit cases of the command shell's `ntpctl` (docs/design-time.md, "Setting
 %% the clock from a server once"): the forms it takes and those it refuses, the
 %% sample `ntpctl step` takes from ntpd's record and its refusals when ntpd is
-%% not running or has no sample, the line every step writes, and `-s` over
-%% /proc/ntp, plainly refused while the node answers no value.
+%% not running or has no sample, and the line every step writes.
 
 -module(erx_cmd_ntpctl_tests).
 
@@ -129,39 +128,3 @@ stepped_test_() ->
      ?_assertEqual(<<"ntpctl: stepped +0.000 s from 192.0.2.10\n">>, Line(-400_000, {server, <<"192.0.2.10">>})),
      ?_assertEqual(<<"ntpctl: stepped +1234.567 s from 192.0.2.10\n">>,
                    Line(1_234_567_890_123, {server, <<"192.0.2.10">>}))].
-
-%% /proc/ntp's record with every attribute Value.
-ntp_all(Value) ->
-    {ok, Keys} = erx_schema:attributes(ntp),
-    {ok, #{path => [ntp], kind => ntp, id => ntp, children => [],
-           attrs => #{Key => {runtime, Value} || Key <- Keys}}}.
-
-ntp(Values) ->
-    {ok, Record = #{attrs := Attrs}} = ntp_all(unknown),
-    {ok, Record#{attrs := maps:merge(Attrs, #{Key => {runtime, {ok, V}} || Key := V <- Values})}}.
-
-show_test_() ->
-    Show = fun(Which, Answer) ->
-                   case erx_cmd_ntpctl:show(Which, Answer) of
-                       {ok, Text} -> {ok, iolist_to_binary(Text)};
-                       Refused -> Refused
-                   end
-           end,
-    Running = ntp(#{servers => [<<"pool.example">>], addresses => [<<"192.0.2.7">>, <<"192.0.2.8">>],
-                    denied => [<<"192.0.2.9">>], last => <<"192.0.2.7 sample">>, interval_s => 64,
-                    resolve_wait_s => 15, samples => 3, dropped => 1, kisses => 0, silent => 2}),
-    [%% While nothing routes /proc/ntp to ntpd's session, every attribute is unsupported.
-     ?_assertEqual({error, <<"/proc/ntp: unsupported">>}, Show(status, ntp_all(unsupported))),
-     ?_assertEqual({error, <<"/proc/ntp: unsupported">>}, Show(peers, ntp_all(unsupported))),
-     ?_assertEqual({error, <<"ntpd is not running">>}, Show(status, ntp_all({error, unavailable}))),
-     ?_assertEqual({error, <<"/proc/ntp: timeout">>}, Show(status, ntp_all({timeout, 500}))),
-     ?_assertEqual({error, <<"/proc/ntp: scope">>}, Show(status, {error, scope})),
-     ?_assertEqual({ok, <<"servers pool.example\nlast 192.0.2.7 sample\ninterval 64 s, resolve wait 15 s\n"
-                          "3 samples, 1 dropped, 0 kisses, 2 silent\n">>},
-                   Show(status, Running)),
-     ?_assertEqual({ok, <<"192.0.2.7 current\n192.0.2.8\n192.0.2.9 denied\n">>}, Show(peers, Running)),
-     %% Before ntpd's first exchange its counts and last answer are unknown, shown as such.
-     ?_assertEqual({ok, <<"servers pool.example\nlast [unknown]\ninterval 64 s, resolve wait 15 s\n"
-                          "[unknown] samples, [unknown] dropped, [unknown] kisses, [unknown] silent\n">>},
-                   Show(status, ntp(#{servers => [<<"pool.example">>], addresses => [], denied => [],
-                                      interval_s => 64, resolve_wait_s => 15})))].
