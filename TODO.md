@@ -83,7 +83,7 @@ goes to the document of the subsystem its component pointer names.
 * [USB](docs/todo-usb.md#bugs-by-subsystem): the USB stack and its class drivers.
   42 items (24 Medium, 18 Low).
 * [Bluetooth](docs/todo-bluetooth.md#bugs-by-subsystem): the Bluetooth host and controller, GATT and the security manager.
-  14 items (5 Medium, 9 Low).
+  15 items (6 Medium, 9 Low).
 * [Drivers and platforms](docs/todo-drivers.md#bugs-by-subsystem): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, the platforms and boards.
   54 items (1 High, 30 Medium, 23 Low).
 * [Shell and programs](docs/todo-shell.md#bugs-by-subsystem): the command shell (rc), programs, the console line and the terminal.
@@ -137,7 +137,7 @@ document's "residual risks accepted" paragraph.
 * [Network](docs/todo-network.md#security-residuals): the network stack (`erx_net`), WiFi and HTTPS clients.
   13 items (9 Medium, 4 Low).
 * [Bluetooth](docs/todo-bluetooth.md#security-residuals): the Bluetooth host and controller, GATT and the security manager.
-  14 items (1 High, 3 Medium, 10 Low).
+  13 items (1 High, 4 Medium, 8 Low).
 * [Drivers and platforms](docs/todo-drivers.md#security-residuals): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, the platforms and boards.
   3 items (2 Medium, 1 Low).
 * [Shell and programs](docs/todo-shell.md#security-residuals): the command shell (rc), programs, the console line and the terminal.
@@ -189,7 +189,7 @@ document's "residual risks accepted" paragraph.
 * [USB](docs/todo-usb.md#planned-features): the USB stack and its class drivers.
   9 items (4 Medium, 5 Low).
 * [Bluetooth](docs/todo-bluetooth.md#planned-features): the Bluetooth host and controller, GATT and the security manager.
-  16 items (3 High, 12 Medium, 1 Low).
+  18 items (3 High, 13 Medium, 2 Low).
 * [Drivers and platforms](docs/todo-drivers.md#planned-features): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, pin control, the platforms and boards.
   42 items (23 Medium, 19 Low).
 * [Shell and programs](docs/todo-shell.md#planned-features): the command shell (rc), programs, the console line and the terminal.
