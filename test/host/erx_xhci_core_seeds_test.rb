@@ -12,10 +12,11 @@ require_relative '../fixtures/erlang_build'
 # each seeded fault, applied to a copy of the module, must fail the case named for it:
 # Reset Endpoint issued on a stopped queue; a stopped EP0 dropped and added; the
 # translator's buffer left uncleared after a halt; EP0's waiting requests answered at its own
-# reset; a failed reset of EP0 leaving it halted; an abort's failed step answered as its
-# timeout with EP0 open again; a transfer's refusal other than full
-# answered to its caller; a reset whose Stop Endpoint still waits
-# keeping it when the endpoint halts, so the stop goes to a halted queue; a pipe that leaves
+# reset; a failed reset of EP0 leaving it halted; a failed translator clear in EP0's reset
+# failing the controller; a reset reopening an EP0 that clear left halted; an abort's failed
+# step answered as its timeout with EP0 open again; a transfer's refusal other than full
+# answered to its caller; a reset whose Stop Endpoint still waits keeping it when the
+# endpoint halts, so the stop goes to a halted queue; a pipe that leaves
 # open dropping the requests waiting on it unanswered; Disable Slot posted while a queue
 # runs a transfer, or before the stops; a halt on a draining queue left running; a detach
 # that frees the slot without Disable Slot; a reset in progress at the detach left
@@ -77,6 +78,15 @@ class ErxXhciCoreSeedsTest < Minitest::Test
              replacement: "{true, {abort, Aborted}, {error, _}} -> answer(Aborted, Outcome, set_pipe(Pipe, halted, Acc));\n" \
                           "{true, {halt, Halted, _}, {error, _}} -> answer(Halted, Outcome, set_pipe(Pipe, halted, Acc));\n" \
                           '{true, _, {error, _}} -> answer(Requester, Outcome, set_pipe(Pipe, halted, Acc));',
+             catching_case: EXPLORED),
+    Seed.new(fault: "a failed translator clear in EP0's reset failing the controller",
+             anchor: '            translator_failed(Pipe, Reason, Acc);',
+             replacement: '            finish(Pipe, {error, Reason}, Acc);',
+             catching_case: EXPLORED),
+    Seed.new(fault: 'a reset reopening an EP0 left halted by a failed translator clear',
+             anchor: "                \#{Pipe := \#{state := halted, endpoint := \#{type := control}}} ->\n" \
+                     "                    answer(Requester, {error, halted}, Acc);\n",
+             replacement: '',
              catching_case: EXPLORED),
     Seed.new(fault: "an abort's failed step answered as its timeout, EP0 open again",
              anchor: '{true, _, {error, Reason}} -> emit({fail, {ep0_reset_failed, Pipe, Reason}}, Acc);',

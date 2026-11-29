@@ -34,6 +34,28 @@ class ErxUsbBusCoreTest < Minitest::Test
                     "          end,\n"
 
   SEEDS = [
+    Seed.new(fault: "the translator's hub named by its slot, which a device can take after the hub detached",
+             anchor: "tt := TT}, \#{hubs := Hubs}) ->\n" \
+                     "    Translator = case TT of\n" \
+                     "                     none ->\n" \
+                     "                         none;\n" \
+                     "                     {HubRef, Port} ->\n" \
+                     "                         \#{multi_tt := Multi} = maps:get(HubRef, Hubs),\n" \
+                     "                         \#{hub => HubRef, port => Port, multi => Multi}\n",
+             replacement: "tt := TT}, \#{hubs := Hubs, devices := Devices}) ->\n" \
+                          "    Translator = case TT of\n" \
+                          "                     none ->\n" \
+                          "                         none;\n" \
+                          "                     {HubRef, Port} ->\n" \
+                          "                         \#{multi_tt := Multi} = maps:get(HubRef, Hubs),\n" \
+                          "                         \#{hub => maps:get(slot, maps:get(HubRef, Devices)), port => Port,\n" \
+                          "                           multi => Multi}\n",
+             catching: [3, 0, 0]),
+    Seed.new(fault: "a translator's failed clear ignored, so its hub stays attached",
+             anchor: "translator_failed(Hub, Reason, State = \#{devices := Devices}) when is_map_key(Hub, Devices) ->\n" \
+                     "    fail_device(Hub, {hub, {tt_clear, Reason}}, retry, State);\n",
+             replacement: '',
+             catching: 'a_failed_translator_clear_detaches_its_hub_test'),
     Seed.new(fault: 'a connection change with the port still connected not detaching the occupant',
              anchor: 'false -> set_port(Id, N, {settling, Now + ?ERX_USB_POWER_UP_DELAY_MS}, State)',
              replacement: 'false when Port =/= empty -> {[], State}; ' \

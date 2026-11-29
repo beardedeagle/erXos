@@ -288,6 +288,7 @@ hub's.
                | {evaluated | endpoints_configured, ref(), step(), ok | {error, term()}}
                | {function_ended, ref(), Interface :: byte(), run_no(), Reason :: term()}
                | {pipe_reset, ref(), Interface :: byte(), Address :: byte(), ok | {error, term()}}
+               | {tt_clear_failed, Hub :: ref(), Reason :: term()}
                | expired.
 
 -doc "An enumeration request as the core makes it, before request/4 names its device and step.".
@@ -302,7 +303,7 @@ hub's.
 
 -type address_params() :: #{slot := pos_integer(), root_port := port_no(), route := [port_no()],
                             speed := speed(),
-                            tt := none | #{hub_slot := pos_integer(), port := port_no(), multi := boolean()}}.
+                            tt := none | #{hub := ref(), port := port_no(), multi := boolean()}}.
 
 -type action() :: {port, hub_id(), target(), op()}
                 | {handled, hub_id(), From :: term()}
@@ -476,6 +477,8 @@ event({function_ended, Ref, Interface, Run, Reason}, Now, State) ->
     function_ended(Ref, Interface, Run, Reason, Now, State);
 event({pipe_reset, Ref, Interface, Address, Result}, _Now, State) ->
     pipe_reset(Ref, Interface, Address, Result, State);
+event({tt_clear_failed, Hub, Reason}, _Now, State) ->
+    translator_failed(Hub, Reason, State);
 event(expired, Now, State = #{hubs := Hubs}) ->
     lists:foldl(fun(Id, Acc) -> expire_hub(Id, Now, Acc) end, {[], State}, lists:sort(maps:keys(Hubs))).
 
@@ -1151,15 +1154,17 @@ translator(Id, N, Speed, State = #{devices := Devices}) ->
         #{Id := #{port := {Above, AboveN}}} -> translator(Above, AboveN, Speed, State)
     end.
 
-address_params(#{route := [RootPort | Tiers], speed := Speed, slot := Slot, tt := TT},
-               #{devices := Devices, hubs := Hubs}) ->
+%% Address Device's parameters: the translator names its hub by the hub's
+%% reference, which the controller resolves to the hub's slot when it posts a
+%% command or a clear, so nothing it sends for the translator can reach a
+%% device given the hub's slot after the hub detached.
+address_params(#{route := [RootPort | Tiers], speed := Speed, slot := Slot, tt := TT}, #{hubs := Hubs}) ->
     Translator = case TT of
                      none ->
                          none;
                      {HubRef, Port} ->
-                         #{slot := HubSlot} = maps:get(HubRef, Devices),
                          #{multi_tt := Multi} = maps:get(HubRef, Hubs),
-                         #{hub_slot => HubSlot, port => Port, multi => Multi}
+                         #{hub => HubRef, port => Port, multi => Multi}
                  end,
     #{slot => Slot, root_port => RootPort, route => Tiers, speed => Speed, tt => Translator}.
 
@@ -1173,6 +1178,16 @@ fail_hub(root, Target, Reason, _State) ->
     error({root_port_operation_failed, Target, Reason});
 fail_hub(Ref, _Target, Reason, State) ->
     fail_device(Ref, {hub, Reason}, retry, State).
+
+%% The controller's report that a CLEAR_TT_BUFFER to hub Hub's translator
+%% failed, after a failed address or in any pipe's reset: the hub's fault, so
+%% the hub is detached as one whose control pipe failed, with every device
+%% below it, and its port tried again at the paced rate; a report naming a
+%% hub already detached changes nothing, since references are never reused.
+translator_failed(Hub, Reason, State = #{devices := Devices}) when is_map_key(Hub, Devices) ->
+    fail_device(Hub, {hub, {tt_clear, Reason}}, retry, State);
+translator_failed(_Hub, _Reason, State) ->
+    {[], State}.
 
 fail_device(Ref, Reason, Verdict, State = #{devices := Devices}) ->
     #{port := {Id, N}} = maps:get(Ref, Devices),

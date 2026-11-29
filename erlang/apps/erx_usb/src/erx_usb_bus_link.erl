@@ -12,7 +12,8 @@ a change of shape is a change here alone.
 The bus process attaches itself with attach/1 once it starts; the
 controller answers `{root_ports, N}` when its start reaches the bus (the
 design's start, step 4), and from then on sends the bus process its root
-ports' events and the answers to its requests, each an event of
+ports' events, the answers to its requests and its report that a translator's
+CLEAR_TT_BUFFER failed, `{tt_clear_failed, Hub, Reason}`, each an event of
 erx_usb_bus_core as the core names it. The bus process sends every request
 with request/2: the bus core's root-hub operations, enumeration requests,
 pipe resets and detaches as the core makes them, and an external hub's

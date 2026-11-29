@@ -111,33 +111,33 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   again nor detaching the hub, so the interleavings where a slot's old answers meet its next device are covered
   only by single traces (a reset step answered after the slot's reuse, a detached reference left bound). Add a
   second device enabled at the freed slot with the same endpoint, and the hub's detach, as world events.
-* [Low] USB, the translator's clear names its hub by slot (`erx_xhci_core`, [design-usb.md](design-usb.md#the-controller-process)):
-  a failed address's CLEAR_TT_BUFFER and a reset's are posted on `{HubSlot, EP0}`. That a detached hub's slot is not
-  given to another device first rests on the order of the command queue, and in one order (the hub detached while
-  the address is in flight, an Enable Slot queued before the address fails) only on the new device's EP0 not yet
-  existing when the clear is posted. Naming the hub by its reference, resolved when the clear is posted, would
-  make it hold by construction.
-* [High] USB, a failed translator clear in a device's EP0 reset fails the controller (`erx_xhci_core`, `finish/3`;
-  [design-usb.md](design-usb.md#the-controller-process), "EP0"): a hub unplugged while a low- or full-speed device
-  behind it has a control request in flight halts the request, the CLEAR_TT_BUFFER to the gone hub fails, and
-  the controller restarts before the detaches arrive, resetting every device on it, a mounted drive included;
-  a hostile hub that refuses the clear repeats it at will. The fix keeps a failed command step failing the
-  controller and has a failed clear detach the translator's hub instead, but two parts are open: how the bus
-  core hears of it when the reset's requester is a function's request (the `{error, {tt_clear, R}}` answer
-  reaches only the requester), and what EP0's waiting requests get between the failed clear and the detach
-  (an EP0 opened at once posts the next through the uncleared translator).
+* [Medium] USB, a bulk pipe whose translator clear failed can be reset again (`erx_xhci_core`, `ask_reset/4`;
+  [design-usb.md](design-usb.md#the-controller-process), "The translator's hub"): EP0 left halted by a failed
+  clear refuses resets, but a bulk pipe stays resettable as any halted pipe, and its next reset, finding the queue
+  stopped, drops and adds it without a clear, so a function that resets it again before the bus core's detach of
+  the hub arrives posts once more through the uncleared translator. The function's answer and the bus's report
+  leave together, so the reset races the detach; a stale split left in the buffer could come back as a
+  successful bulk IN of the same device's old data, a wrong answer given as a right one (how a translator
+  answers with an uncleared buffer is unverified against USB 2.0, 11.17). The fix by construction is a pipe
+  state of its own, `uncleared`, set by a failed clear for any endpoint type, refused for posts and resets;
+  it replaces `ask_reset/4`'s clause that refuses every halted EP0, which holds only while a failed clear is
+  the one path that leaves EP0 `halted`.
+* [Low] USB, the failed-clear report has two senders (`erx_xhci_core`, `translator_failed/3` and `answer/3`):
+  the report goes out from the reset's step and, for the failed address, as a side effect of the generic answer,
+  so a third clear site would have to remember it. One requester shape for every clear (`{tt_clear, Hub, Then}`)
+  answered by one clause would send it by construction. The xHCI exploration checks that no answer carrying a
+  clear's failure precedes its report, but not that every failed clear is reported at rest (`untold` is not
+  required zero when drained, and a clear whose device detached leaves a count behind); and no explored world
+  detaches the hub (`translator_slot`'s `gone`, a clear to a gone hub), nor does the bus-core exploration send
+  `tt_clear_failed`.
 * [Medium] USB, the bus core and the controller core (`erx_usb_bus_core`, [design-usb.md](design-usb.md#ports-hubs-and-devices-the-bus-core)):
-  the code differs from the design in two places. A detach while Address Device is in flight releases the
+  the code differs from the design in one place. A detach while Address Device is in flight releases the
   address-zero turn, which the code derives from the port's state alone, before the controller answers the command,
   so the next port's reset can start while the detached device's address is still being set; the design holds the
   turn with the one Address Device sent and not yet answered, set only by the bus core's request-making function
   and cleared only by its answer, which is never dropped as stale, and has the controller answer every Address
   Device (`{error, gone}` when still unposted at the detach) with the failed address's Disable Slot being the
-  teardown's. And the code has no case for `{error, {tt_clear, R}}`: `value/1` throws it as any refusal of the
-  `addressing` step (`erx_usb_bus_core.erl:337-339`, `:386-388`), giving up the addressed device's own port, where
-  the design detaches the translator's hub, whether or not the addressed device is still
-  attached ([The controller process](design-usb.md#the-controller-process), "A failed address"). Bring both
-  to the design, with the seeded faults its Verification table names.
+  teardown's. Bring it to the design, with the seeded faults its Verification table names.
 * [Medium] USB, the bus core's re-read after clears (`erx_usb_bus_core`, [design-usb.md](design-usb.md#hubs)):
   a read that saw changes queues its port again until a read sees none, and `handled` waits for an empty queue, so
   on an external hub a port whose change bits set again faster than one clear and read (a device toggling its

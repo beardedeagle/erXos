@@ -1745,8 +1745,11 @@ controller cannot stop fails it ([The controller process](#the-controller-proces
 "Commands"), so the turn cannot hang. The answer is matched against the record
 before the device's reference is looked up, so it is never dropped as
 stale: for a detached device it gives back the turn and does nothing
-more, except that `{error, {tt_clear, _}}` still detaches the
-translator's hub. On xHCI the controller sends SET_ADDRESS itself
+more. An `{error, {tt_clear, _}}` answer finds its device detached
+already, since the controller sends `{tt_clear_failed, Hub, Reason}`
+first, whose one rule detaches the translator's hub with every device
+below it ([The controller process](#the-controller-process), "A failed
+address"). On xHCI the controller sends SET_ADDRESS itself
 during Address Device (xHCI 4.3.4, p. 89); the turn still serializes
 the resets, since two devices reset behind one hub would both answer
 address zero.
@@ -1768,7 +1771,7 @@ of what is in flight but that one Address Device. The steps:
 1. **Address.** Enable a slot, then address it (Address Device with the
    block-set-address flag clear) from the parameters the bus core names:
    the route, the root port, the speed and, for a low- or full-speed
-   device behind a high-speed hub, that hub's slot and port as its
+   device behind a high-speed hub, that hub's reference and port as its
    transaction translator and whether the hub runs one per port
    ([The TRB ring form](#the-trb-ring-form)). The command's completion
    answers the address the controller assigned, which the NIF reads from
@@ -2336,8 +2339,8 @@ removal have one owner:
 | Pipe state | Posts | Leaves on |
 | --- | --- | --- |
 | `open` | accepted | a transfer that halts: `halted`; `reset_pipe`: `resetting`; detach: `draining` |
-| `halted` | `{error, halted}` | `reset_pipe`: `resetting`; detach: `draining`; never EP0's state |
-| `resetting` | `{error, resetting}`, but EP0's wait their turn | the last step's success: `open`; a step's failure: `halted`, the requester answered with it, but EP0's fails the controller; detach: `draining`, the requester answered `{error, gone}`, the step in flight's answer then stale: a request step names the device's reference, so its answer, which a CLEAR_TT_BUFFER on the hub's EP0 can bring after the slot is disabled and enabled again, never reaches the next device's reset |
+| `halted` | `{error, halted}` | `reset_pipe`: `resetting`, but a halted EP0's is refused `{error, halted}`; detach: `draining` |
+| `resetting` | `{error, resetting}`, but EP0's wait their turn | the last step's success: `open`; a failed CLEAR_TT_BUFFER: `halted`, EP0's too, the bus told the translator's hub failed and the requester answered `{error, {tt_clear, Reason}}`; any other step's failure: `halted`, the requester answered with it, but EP0's fails the controller; detach: `draining`, the requester answered `{error, gone}`, the step in flight's answer then stale: a request step names the device's reference, so its answer, which a CLEAR_TT_BUFFER on the hub's EP0 can bring after the slot is disabled and enabled again, never reaches the next device's reset |
 | `draining` | `{error, gone}` | the slot's disable done: the pipe is gone |
 
 `reset_pipe` chooses its steps by the queue's state as the NIF reports
@@ -2374,16 +2377,33 @@ for EP0 to open again and is never answered `{error, resetting}`. So
 one function's STALL on a composite device fails no other function's
 request, and a request to a hub whose EP0 is resetting, a translator's
 clear among them, waits for the hub's EP0 to open rather than failing.
-And EP0's reset ends in one of two ways: its last step's success opens
-EP0, and the failure of any step, or a step that passes its own 5 s,
-fails the controller. Each step is a command on a slot the controller
-holds enabled or a CLEAR_TT_BUFFER to a high-speed hub, so a failed
-one means the controller or that hub does not follow its
+And EP0's reset ends in one of three ways. Its last step's success
+opens EP0. A failed command step, or one that passes its own 5 s,
+fails the controller: the command is on a slot the controller holds
+enabled, so its failure means the controller does not follow its
 specification, and the controller's restart, the paced top of its
-ladder, is the one recovery that reaches both. So EP0 is never
-`halted`, and every request on its queue is answered by its own
-completion, by its abort's `{error, timeout}`, by `{error, gone}` once
-the device detaches and EP0 is `draining`, or by the controller's end.
+ladder, is the one recovery that reaches it. A failed CLEAR_TT_BUFFER,
+answered with an error or past its 5 s, is a fault of the translator's
+hub, not of the controller: a hub unplugged while a device behind it
+has a request in flight meets it, and a hostile hub can repeat it at
+will, so it must end no more than that hub. The core then sets EP0
+`halted`, sends the bus process one event,
+`{tt_clear_failed, Hub, Reason}`, naming the translator's hub by its
+reference, and only then answers the requests: each waiting on EP0
+`{error, halted}`, and the reset's requester `{error, {tt_clear,
+Reason}}`, the request whose halt or abort began the reset when the
+core began it itself. The bus core detaches that hub, with every device
+below it, the failed device among them ([Ports, hubs and devices: the
+bus core](#ports-hubs-and-devices-the-bus-core)). A halted EP0 is never
+opened again: its buffer in the translator was never cleared, so a
+request posted through it could meet the old split transaction. It
+refuses posts `{error, halted}`, and refuses a `reset_pipe`
+`{error, halted}` too, so only the device's detach takes EP0 out of
+`halted`, to `draining`. Every request on EP0's queue is so answered by
+its own completion, by its abort's `{error, timeout}`, by
+`{error, halted}` once a translator's clear has failed, by
+`{error, gone}` once the device detaches and EP0 is `draining`, or by
+the controller's end.
 The wait is bounded, since each request ahead ends within its deadline
 and its abort, and each reset within its steps' deadlines. It never
 waits on itself: a reset sends CLEAR_TT_BUFFER only for a low- or
@@ -2394,6 +2414,19 @@ core](#ports-hubs-and-devices-the-bus-core)), so when a hub's EP0
 drains, a clear it still holds for a device's reset is a step of a
 device already gone, whose answer is stale, and a failed address's
 clear is answered `{error, {tt_clear, gone}}`.
+
+**The translator's hub.** Every CLEAR_TT_BUFFER, a reset's and a failed
+address's, names its hub by the hub's device reference, which the bus
+core passes in the `tt` parameter of the device's Address Device. The
+core resolves it to the hub's EP0 through the one lookup every request
+through a reference takes, when the clear is posted, so a clear to a
+hub detached by then is answered `{error, gone}`, and references are
+never reused, so no clear reaches a device given the hub's slot after
+it. Wherever a clear's answer is handled, a failure sends the bus
+process `{tt_clear_failed, Hub, Reason}` before any requester is
+answered: EP0's reset, above; a bulk pipe's reset, whose pipe is left
+`halted` as any failed step leaves it and whose requester is answered
+`{error, {tt_clear, Reason}}`; and a failed address's clear, below.
 
 **Refusals.** The NIF refuses a transfer the core posts with
 `{error, full}` when its queue has no free buffer, which an interrupt
@@ -2436,16 +2469,22 @@ its turn on the hub's EP0 as any request does (EP0, above). Only then
 does it answer the Address Device `{error, {address, Code}}`, and the
 bus core releases the address-zero turn on that answer, so no other
 enumeration reaches the translator before its buffer is clear. A
-CLEAR_TT_BUFFER that fails or passes its deadline answers `{error,
-{tt_clear, Reason}}` instead, and the bus core detaches the hub whose
-translator it is, as it detaches any device whose control pipe fails,
-with every device behind it, whether or not the addressed device is
-still attached; its port waits for a connection change or
-a controller restart. On the Pi 4 that hub is the VL805's internal one,
-so its USB 2 devices stay away until the controller restarts, by its
-own failure or by a `reset` written to its `ctl`
-([Restarting a controller](#restarting-a-controller)), which the port's
-inspection record shows with the reason.
+CLEAR_TT_BUFFER that fails or passes its deadline sends the bus process
+`{tt_clear_failed, Hub, Reason}` and then answers the Address Device
+`{error, {tt_clear, Reason}}`, which still gives back the turn. The bus
+core takes every `tt_clear_failed` by one rule, whichever clear failed:
+it detaches the hub the reference names, if it is still attached, as it
+detaches a hub whose control pipe fails, with every device below it,
+the addressed device included whether or not it is still attached, and
+gives the hub's port up with a `retry` verdict, so the hub is
+enumerated again through the port's paced attempts ([Failure
+handling](#failure-handling)); a report naming a hub already detached
+changes nothing. So a hostile hub, or a gadget behind it, that makes
+every clear fail costs only that hub's subtree, at the pace of its
+port's attempts. On the Pi 4 that hub is the VL805's internal one,
+behind which every USB 2 device sits, so they all go with it and come
+back at its next attempt, and the port's inspection record shows the
+reason.
 
 The controller answers every Address Device, since its answer is what
 gives back the address-zero turn ([Ports, hubs and devices: the bus
@@ -4072,7 +4111,7 @@ mounts, the same as if the medium had gone after the request.
 | an interface its function cannot drive; for HID, no usable report, a descriptor read refused with a stall or otherwise failed than by a timeout or a controller error, with no boot fallback, or no free input number | the function, which ends or fails its start with `{shutdown, {unusable, Reason}}` | that function, for good while its device stays; the device and its port too once none of its functions is left usable | none: it is not restarted and counts toward no restart bound, the device's other functions run on, and the reason is in the device's inspection record; once none is left usable, a final verdict ([design-recovery.md](design-recovery.md#restarts-are-paced)), the device is detached and its port stays `disabled` until its connection changes |
 | a halted endpoint | the completion's code | the transfer; EP0 is reset by the controller, any other pipe stays halted | HID and hubs end the function, as above; BOT's own recovery through `reset_pipe` (its status flow or reset recovery) |
 | a step of `reset_pipe` fails | the command's or request's answer | the reset; the pipe is `halted` | the class's recovery; for BOT, as the rows below |
-| an Address Device that fails | the command's completion | the enumeration; the slot is disabled, and behind a transaction translator after a USB Transaction Error, the translator's buffer cleared before the answer | the port is disabled as for any failed enumeration; a CLEAR_TT_BUFFER that fails detaches the translator's hub and every device behind it |
+| an Address Device that fails | the command's completion | the enumeration; the slot is disabled, and behind a transaction translator after a USB Transaction Error, the translator's buffer cleared before the answer | the port is disabled as for any failed enumeration; a CLEAR_TT_BUFFER that fails, here or in a pipe's reset, detaches the translator's hub and every device behind it, the hub enumerated again at its port's paced attempts, and leaves a reset EP0 `halted` until its device detaches |
 | a failed command whose REQUEST SENSE fails | `erx_usb_bot_core` | the operation, answered `{device, no_sense}`; the unit's medium | reset recovery when the sense's CSW calls for it; the medium is found again by TEST UNIT READY |
 | an invalid CSW, a phase error, a stalled CBW, or a CSW that stays stalled after its clear | `erx_usb_bot_core` | the attempt | reset recovery, then the command sent again under a fresh tag, at most 4 times within the 28 s answer bound; with no retry left, the operation answered `{device, reset}`, the medium kept; each reset recovery is a break the medium's window is told of, which ends a window holding an unflushed write; for a `no_bot_reset` device the port, as the last row ([Recovery](#recovery)) |
 | a bulk transfer still posted 8 s after its attempt's CBW: a device that stopped answering | the BOT core, on its tick | the attempt | the transfer cancelled by `reset_pipe` on its pipe, then reset recovery and a retry as the row above |
@@ -4157,10 +4196,10 @@ targeted traces carry the longer sequences.
 
 | Test | Seeded fault that must fail it |
 | --- | --- |
-| `erx_usb_bus_core`, explored to a fixed point over a root hub of two ports, one external hub of two ports and devices of one and two functions, with references and slots drawn from small sets; then traces of 1,000 attach and detach cycles on one port, a connection storm, a hub detached during its child's enumeration, a chain of six hubs, four connects on one port within a minute, four ends of one function within a minute, the fourth restart held with the device kept until the oldest end leaves the window and started then, and a hub function's restart with a device behind it, a device unplugged and plugged in again between the read of its connection change and that change's clear; over-current changes read on a root port; and, at every quiet node of the exploration, every port agreeing with the world on whether something is connected; at every node, the end and the hub reports of every instance not running, the earlier ones and an ended one whose pipes are still being reset, changing nothing, and a restart starting the claimed function unchanged under a run number no earlier instance had; and every end as unusable, of either function of a two-function device, resetting, starting and detaching nothing, keeping its reason and leaving the device's other function as it was | a connection change with the port still connected not detaching the occupant; the address-zero turn released at the reset's end instead of the address; a port's new state dropping its occupant without detaching it; a port given up after its address keeping the turn; the turn released at a detach before the address answer, so a second device is reset while the first's Address Device is outstanding; an Address Device answer for a detached device dropped as stale, so the turn is never given back; a hub given up handing on the turn a port below it held; a hub six tiers below the root powering its ports; a full-speed device's EP0 left at 8 bytes when its descriptor says otherwise; a hub configured without its hub descriptor; a device's first request sent at its address answer, without the 10 ms settle; the step an answer echoes ignored, so a stale answer is taken at the step awaiting its kind; an unusable end taken as a failure, so the function is restarted and counted toward the bound; an end past the bound detaching its device instead of holding the next restart; a held restart not started when the oldest end leaves the window; a function restarted before its pipes' resets answer, so the new instance meets a transfer its predecessor posted; an end from a function's earlier instance taken, so a late end resets the running instance's pipes; a report from a hub function's ended instance taken, after its restart or while its pipe is still being reset; the report an ended hub instance was handling kept, so `handled` goes to it; a pipe's failed reset keeping the device; the restart bound removed; a port's failure logged at every move into a failure state; the attempt throttle removed; a port's attempts never leaving the window; an over-current change logged on every change; the over-current log not rearmed by an attempt; a read that saw changes taking its port off the queue, so a change latched before their clear is lost |
+| `erx_usb_bus_core`, explored to a fixed point over a root hub of two ports, one external hub of two ports and devices of one and two functions, with references and slots drawn from small sets; then traces of 1,000 attach and detach cycles on one port, a connection storm, a hub detached during its child's enumeration, a chain of six hubs, four connects on one port within a minute, four ends of one function within a minute, the fourth restart held with the device kept until the oldest end leaves the window and started then, and a hub function's restart with a device behind it, a device unplugged and plugged in again between the read of its connection change and that change's clear; over-current changes read on a root port; and, at every quiet node of the exploration, every port agreeing with the world on whether something is connected; at every node, the end and the hub reports of every instance not running, the earlier ones and an ended one whose pipes are still being reset, changing nothing, and a restart starting the claimed function unchanged under a run number no earlier instance had; and every end as unusable, of either function of a two-function device, resetting, starting and detaching nothing, keeping its reason and leaving the device's other function as it was | a connection change with the port still connected not detaching the occupant; the address-zero turn released at the reset's end instead of the address; a port's new state dropping its occupant without detaching it; a port given up after its address keeping the turn; the turn released at a detach before the address answer, so a second device is reset while the first's Address Device is outstanding; an Address Device answer for a detached device dropped as stale, so the turn is never given back; a hub given up handing on the turn a port below it held; a hub six tiers below the root powering its ports; a full-speed device's EP0 left at 8 bytes when its descriptor says otherwise; a hub configured without its hub descriptor; a device's first request sent at its address answer, without the 10 ms settle; the step an answer echoes ignored, so a stale answer is taken at the step awaiting its kind; an unusable end taken as a failure, so the function is restarted and counted toward the bound; an end past the bound detaching its device instead of holding the next restart; a held restart not started when the oldest end leaves the window; a function restarted before its pipes' resets answer, so the new instance meets a transfer its predecessor posted; an end from a function's earlier instance taken, so a late end resets the running instance's pipes; a report from a hub function's ended instance taken, after its restart or while its pipe is still being reset; the report an ended hub instance was handling kept, so `handled` goes to it; a pipe's failed reset keeping the device; the restart bound removed; a port's failure logged at every move into a failure state; the attempt throttle removed; a port's attempts never leaving the window; an over-current change logged on every change; the over-current log not rearmed by an attempt; a read that saw changes taking its port off the queue, so a change latched before their clear is lost; the translator's hub named by its slot; a translator's failed clear ignored, so its hub stays attached |
 | `erx_usb_hub_core`, its machine explored to a fixed point for hubs of 1, 2, 7, 8 and 15 ports over every report of the port count's length with each port bit and the bits around it, a short report and a failed transfer; its decoders on written cases | a change report sent with the next transfer already posted; `handled` taken without posting the next transfer; the bits above the port count kept; a report shorter than the port count taken as naming nothing |
 | the bus process, its supervision tree and the hub function, run whole under `erx_usb`'s top supervisor on the host against a fake controller speaking `erx_usb_bus_link` and `erx_usb_pipe`: a root port's device, a hub with a device plugged in behind it, a hub's removal, a device replaced before its port is read, a function's end and restart within its bounds, a start that fails, a hub function's restart, a report from an ended instance, a controller's failure, a controller that fails at every reset restarting at most once per hold without exhausting its group's intensity, a bus group's abnormal end ending the top supervisor, and the controllers started after the mint has named itself and init has reported | a start that fails sending no end; a detach leaving its device's functions running; a report passed on with the running instance's number whoever sent it; a hub port's connection change cleared by the wrong feature; a connection change on a port still connected not detaching its occupant; the controller's hold removed, so a controller that fails at every reset exhausts its group's intensity |
-| `erx_xhci_core`'s pipe machine, teardown, control abort and failed address, explored to a fixed point over every queue state the NIF reports and every answer of each step, EP0 and other endpoints, behind a translator and not | `reset_pipe` issuing Reset Endpoint on a stopped queue; a stopped EP0 dropped and added; the abort answered after Stop Endpoint alone, so the next request finds EP0 stopped; the translator's clear skipped; Disable Slot issued before the stops answer; an Address Device whose device detached while it was posted left unanswered; a detached reference left bound, so a request reaches its slot's next device; a reset step's answer taken by a later reset of a pipe of the same name on a slot enabled again |
+| `erx_xhci_core`'s pipe machine, teardown, control abort and failed address, explored to a fixed point over every queue state the NIF reports and every answer of each step, EP0 and other endpoints, behind a translator and not | `reset_pipe` issuing Reset Endpoint on a stopped queue; a stopped EP0 dropped and added; the abort answered after Stop Endpoint alone, so the next request finds EP0 stopped; the translator's clear skipped; Disable Slot issued before the stops answer; an Address Device whose device detached while it was posted left unanswered; a detached reference left bound, so a request reaches its slot's next device; a reset step's answer taken by a later reset of a pipe of the same name on a slot enabled again; a failed translator clear in EP0's reset failing the controller; a reset reopening an EP0 left halted by a failed clear |
 | `erx_xhci_core`'s start, explored to a fixed point with and without a legacy support capability over every answer of the BIOS's semaphore and of the install and an interrupt at any time, the clock moving to each deadline; a run that has not ended always has a next step | the install called while the BIOS still owns the controller; the BIOS's semaphore never polled again; an interrupt before the controller runs acknowledged at once, or with a failure |
 | `erx_xhci_core`'s root ports and interrupt pass: every PORTSC write over many words, every change bit cleared by the name it shows as, a host system error, a pass paused at two wraps of the event ring and continued through the mailbox, an interrupt joining a paused pass, the level line explored under both readings of interrupt pending (4.17.2 and 4.17.5) with no event lost, no ack without a delivery, at most one continue queued and every turn bounded, `USBSTS` read once a second while running, each of those, a host controller error, a halt and an all-ones read failing the controller on an interrupt and on that read | a PORTSC write keeping the change and enable bits it read; the configuration error change behind no clear; a host system error ignored; a host controller error ignored; a halt ignored; a running controller's status never read between interrupts; an interrupt pass not bounded; a paused pass sending no continue or two; the line acknowledged at the bound; an interrupt during a paused pass starting a second pass; the interrupter's pending bit left set when the line is acknowledged, or cleared only after the ring is read |
 | the TRB form, `erx_device_trb_form`, in C on the host, explored to a fixed point over rings of six TRBs and a link, two slots, two queues each, one buffer a queue, events of every code and kind, stops, resets, dequeue moves, drops and disables, so ring wrap and slot reuse are reachable; then traces of 100,000 transfers with random completions and 1,000 slot reuses; then under AddressSanitizer | a short data-stage event treated as completing, so the status event names no transfer and breaks the form; the stop span narrowed to the oldest transfer's first TRB and the enqueue position, so a completion followed by its forced event breaks the form; the enqueue position left on the link after a post that ends before it; the ledger's endpoint state left `stopped` by a transfer's publication, so Disable Slot passes the check with a queue running; the drop test accepting `halted`, so a drop-and-add after a consumed halting error passes the check and the model takes a drop the specification leaves undefined; the TRB pointer's range check removed |

@@ -913,11 +913,11 @@ action({address, Ref, Step, #{slot := Slot, root_port := RootPort, route := Tier
     [RootPort | Tiers] =:= where(H, N, M) orelse error({address_route_not_the_place, Ref, RootPort, Tiers}),
     length(Tiers) =< 5 orelse error({route_past_five_tiers, Ref, Tiers}),
     %% The speed the core saw may be a device's since replaced on the place, so only a
-    %% translator named is checked against the hub's slot and the device's port.
+    %% translator named is checked against the hub's reference and the device's port.
     Expected = case {H, maps:get(Ref, Things)} of
                    {root, _} -> [none];
-                   {_, {_, dev1}} -> [#{hub_slot => maps:get(H, Slots), port => N, multi => false}];
-                   {_, _} -> [none, #{hub_slot => maps:get(H, Slots), port => N, multi => false}]
+                   {_, {_, dev1}} -> [#{hub => H, port => N, multi => false}];
+                   {_, _} -> [none, #{hub => H, port => N, multi => false}]
                end,
     lists:member(TT, Expected) orelse error({wrong_translator, Ref, TT, Expected}),
     M#{cmds := Cmds ++ [{addressed, Ref, Step, none}], slots := Slots#{Ref => Slot}};
@@ -1252,6 +1252,23 @@ a_hub_given_up_keeps_its_childs_turn_test() ->
     ?assert(lists:member({port, root, 1, disable}, Actions)),
     {_, Next} = erx_usb_bus_core:step({port_done, root, 1, ok}, Now, Failed),
     ?assert(lists:member({port, root, 2, reset}, Next)).
+
+%% The controller's report that a translator's clear failed, naming the hub by its
+%% reference, detaches that hub with every device below it, deepest first, and gives
+%% its port up to be tried again at the paced rate; a report naming a hub already
+%% detached changes nothing.
+a_failed_translator_clear_detaches_its_hub_test() ->
+    Hub = settle(follow({stimulus, [1], hub}, trace_start())),
+    {running, HubRef} = port_of(Hub, {root, 1}),
+    Child = {#{now := Now}, Core} = settle(follow({stimulus, [1, 1], dev1}, Hub)),
+    {running, ChildRef} = port_of(Child, {HubRef, 1}),
+    Report = {tt_clear_failed, HubRef, {controller, transaction_error}},
+    {Failed, Actions} = erx_usb_bus_core:step(Report, Now, Core),
+    ?assertEqual([{detach, ChildRef}, {detach, HubRef}], [A || A = {detach, _} <- Actions]),
+    ?assertMatch(#{{root, 1} := {disabling, {hub, {tt_clear, {controller, transaction_error}}}, retry, false}},
+                 erx_usb_bus_core:ports(Failed)),
+    {_, Again} = erx_usb_bus_core:step(Report, Now, Failed),
+    ?assertEqual([], [A || A <- Again, element(1, A) =/= deadline]).
 
 %% A chain of six hubs, each on port 1 of the one above: the fifth, five tiers below the
 %% root, has its ports powered, and a device on it is addressed with a route of five

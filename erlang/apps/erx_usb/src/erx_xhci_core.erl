@@ -64,8 +64,10 @@ controller.
 the slot down; then, when its code is a USB Transaction Error and the
 device sits behind a translator, it sends CLEAR_TT_BUFFER for address 0's
 default control endpoint to the translator's hub (4.6.5, pp. 114-115),
-and only then answers `{error, {address, Code}}`, or `{error, {tt_clear,
-Reason}}` when the clear fails or passes its deadline. An Address Device
+and only then answers `{error, {address, Code}}`, or, when the clear
+fails or passes its deadline, tells the bus process
+`{tt_clear_failed, Hub, Reason}` and then answers `{error, {tt_clear,
+Reason}}`. An Address Device
 whose device detached while it was posted is answered when it completes:
 with its address on success, the teardown following; after the cleanup
 on failure.
@@ -77,8 +79,8 @@ the pipe is reset as `reset_pipe` resets a busy one, Stop Endpoint, then Set
 TR Dequeue Pointer on a stopped EP0 or the halted row when the stop finds
 it halted, and the aborted request's own completion is dropped. At the
 last step's success the request is answered `{error, timeout}` and EP0 is
-open again; a step that fails fails the controller, a command by its
-deadline and a request by its own abort.
+open again; a step that fails ends the reset as EP0's reset ends (Pipes,
+below), a command by its deadline and a request by its own abort.
 
 **Registers.** The core reads and writes the controller's registers only
 through actions: `{read, Registers}`, which the process answers with the
@@ -180,7 +182,9 @@ naming a tag the core never gave.
 one before it completes. One not answered within `xhci_command_deadline_ms`
 fails the controller at the next `expired`. The bus process's commands
 are answered with their decoded completion. Address Device is posted with
-the NIF's parameters, address_parameters/1, its success adds the device
+the NIF's parameters, address_parameters/2, the translator's hub resolved
+from its reference to its slot, or the command answered `{error, gone}`
+when the hub has detached; its success adds the device
 and its EP0 pipe. The bus's Configure Endpoint is posted in parts of at
 most `xhci_configure_adds_max` adds, the bindings one command carries in
 the device NIF, and each part is posted only once the one before it has
@@ -202,9 +206,12 @@ the next. A control pipe, EP0, carries one request at a time, so its posts
 wait in order, and they keep waiting through EP0's own reset, which no
 request on EP0 is answered for. A transfer that completes with a code that
 halts the endpoint (every code but success, short packet and the stop
-codes) halts its pipe; EP0 is never halted: the core resets it as
-`reset_pipe` would before it answers the request that halted it, and a
-reset of EP0 that fails fails the controller.
+codes) halts its pipe, but EP0 is reset as `reset_pipe` would reset it before
+the core answers the request that halted it. A reset of EP0 whose
+command fails fails the controller; one whose CLEAR_TT_BUFFER fails
+leaves EP0 `halted`, which refuses posts and resets `{error, halted}`
+until the device detaches, since its translator's buffer was never
+cleared.
 
 **reset_pipe** first asks the NIF for the queue's state, `idle`, `busy`,
 `stopped` or `halted`, and chooses its steps from the answer by plan/3,
@@ -225,12 +232,17 @@ pipe of the same name is resetting. A transfer that halts while the reset's Stop
 Endpoint still waits to be posted plans the reset again as halted, since
 the NIF accepts only Reset Endpoint on a halted queue. The last step's
 success opens the pipe and answers `ok`; a failed step halts it and
-answers the step's error.
+answers the step's error, but EP0's fails the controller. A
+CLEAR_TT_BUFFER names the translator's hub by its reference, resolved to
+the hub's EP0 when it is posted; one that fails halts the pipe, EP0's
+too, tells the bus process `{tt_clear_failed, Hub, Reason}` and only then
+answers the waiting requests and the reset's requester, `{error,
+{tt_clear, Reason}}`, the bus core's rule detaching that hub.
 """.
 
 -export([new/0, step/3, next_deadline/1, capabilities/1]).
 -export([completion/1, command_answer/3, transfer_result/2, decode_capabilities/2, port_operation/3, modify/4,
-         address_parameters/1]).
+         address_parameters/2]).
 
 -export_type([state/0, event/0, action/0, pipe/0, command/0, completion/0, register/0, capabilities/0]).
 
@@ -253,7 +265,10 @@ answers the step's error.
 -doc "A queue's state as the NIF reports it: open with nothing posted, open with transfers posted, stopped, halted.".
 -type queue_report() :: idle | busy | stopped | halted.
 
--type tt() :: #{hub_slot := slot(), port := 1..?ERX_USB_HUB_PORTS_MAX, multi := boolean()}.
+-doc "A translator as the bus core names it: its hub by the hub's reference, its port, and whether the hub has one per port.".
+-type tt() :: #{hub := ref(), port := 1..?ERX_USB_HUB_PORTS_MAX, multi := boolean()}.
+-doc "A translator as the NIF takes it: its hub by the slot the hub's reference is bound to.".
+-type nif_tt() :: #{hub_slot := slot(), port := 1..?ERX_USB_HUB_PORTS_MAX, multi := boolean()}.
 -doc "An addressed device: its address, and the speed and translator its resets are planned by.".
 -type device() :: #{address := address(), speed := speed(), tt := none | tt()}.
 -doc """
@@ -261,7 +276,7 @@ Address Device's parameters as the device NIF takes them (design-usb.md, "What
 Erlang names and what the NIF builds"): the route string, the root port, the
 port speed ID, the translator and EP0's packet size.
 """.
--type address_parameters() :: #{route := 0..16#fffff, root_port := 1..255, speed := 1..15, tt := none | tt(),
+-type address_parameters() :: #{route := 0..16#fffff, root_port := 1..255, speed := 1..15, tt := none | nif_tt(),
                                 ep0_packet := pos_integer()}.
 -type config() :: #{add := [erx_usb_claim:pipe()], drop := [dci()], hub := term()}.
 
@@ -353,13 +368,14 @@ deadline; running, with the time USBSTS is next read.
 -doc """
 Who an answer goes to: the bus process for one of its requests; a function
 process for one of its requests; the reset of a pipe whose step it is; the
-failed Address Device a translator's clear follows, with its answer; or no
+failed Address Device a translator's clear follows, with the hub's
+reference and the command's answer; or no
 one, for a request its abort answers.
 """.
 -type requester() :: {bus, erx_usb_bus_link:request()}
                    | {pipe, From :: pid(), erx_usb_pipe:request()}
                    | {step, pipe(), ref()}
-                   | {tt_clear, requester(), Failed :: {error, term()}}
+                   | {tt_clear, Hub :: ref(), requester(), Failed :: {error, term()}}
                    | aborted.
 
 -type step() :: stop_endpoint | reset_endpoint | set_tr_dequeue | drop_add | clear_tt | clear_halt.
@@ -879,8 +895,11 @@ owned_command({bus, {enable_slot, Ref, _Step}}, #{refs := Refs}) ->
         true -> {ok, enable_slot};
         false -> gone
     end;
-owned_command({bus, {address, Ref, _Step, Parameters}}, S) ->
-    on_slot(Ref, S, fun(Slot) -> {address_device, Slot, address_parameters(Parameters)} end);
+owned_command({bus, {address, Ref, _Step, Parameters = #{tt := Tt}}}, S) ->
+    case translator_slot(Tt, S) of
+        {ok, HubSlot} -> on_slot(Ref, S, fun(Slot) -> {address_device, Slot, address_parameters(Parameters, HubSlot)} end);
+        gone -> gone
+    end;
 owned_command({bus, {evaluate_context, Ref, _Step, Context}}, S) ->
     on_slot(Ref, S, fun(Slot) -> {evaluate_context, Slot, Context} end);
 owned_command({bus, {configure_endpoints, Ref, _Step, #{add := Add, hub := Hub}}}, S) ->
@@ -907,11 +926,23 @@ owned_command({teardown, Slot}, #{pipes := Pipes, inflight := Inflight}) ->
 
 %% The command Build makes for the slot live reference Ref is bound to, or
 %% `gone`.
-on_slot(Ref, #{refs := Refs}, Build) ->
+on_slot(Ref, S, Build) ->
+    case slot_of(Ref, S) of
+        {ok, Slot} -> {ok, Build(Slot)};
+        gone -> gone
+    end.
+
+%% The slot a live reference is bound to, or `gone`.
+slot_of(Ref, #{refs := Refs}) ->
     case Refs of
-        #{Ref := Slot} when is_integer(Slot) -> {ok, Build(Slot)};
+        #{Ref := Slot} when is_integer(Slot) -> {ok, Slot};
         #{} -> gone
     end.
+
+%% The slot of a translator's hub, resolved from its reference as the command
+%% is posted: none without a translator, `gone` once the hub has detached.
+translator_slot(none, _S) -> {ok, none};
+translator_slot(#{hub := Hub}, S) -> slot_of(Hub, S).
 
 %% A command's decoded answer, to the bus process, to the reset whose step it
 %% is or to the teardown of its slot. Stop Endpoint answers a success or a
@@ -997,13 +1028,18 @@ core's: the route string, four bits a tier below the root port, the first
 tier lowest (6.2.2, Table 6-4, p. 444; 4.3.3, p. 88); the speed as its port
 speed ID (abi/formats/xhci.txt); and EP0's packet size at that speed, the
 only one allowed at low, high and SuperSpeed and at full speed the one its
-device descriptor's first 8 bytes are read with (4.3, p. 85). The slot is
-the one the device's reference is bound to, not one the bus names.
+device descriptor's first 8 bytes are read with (4.3, p. 85); and the
+translator, its hub by HubSlot, the slot its reference is bound to when
+the command is posted. Each slot is the one a reference is bound to, never
+one the bus names.
 """.
--spec address_parameters(erx_usb_bus_core:address_params()) -> address_parameters().
-address_parameters(#{route := Tiers, root_port := RootPort, speed := Speed, tt := Tt}) ->
+-spec address_parameters(erx_usb_bus_core:address_params(), none | slot()) -> address_parameters().
+address_parameters(#{route := Tiers, root_port := RootPort, speed := Speed, tt := Tt}, HubSlot) ->
     #{route => lists:foldr(fun(Port, Route) -> (Route bsl ?ERX_XHCI_ROUTE_TIER_BITS) bor Port end, 0, Tiers),
-      root_port => RootPort, speed => speed_id(Speed), tt => Tt, ep0_packet => ep0_packet(Speed)}.
+      root_port => RootPort, speed => speed_id(Speed), tt => nif_tt(Tt, HubSlot), ep0_packet => ep0_packet(Speed)}.
+
+nif_tt(none, none) -> none;
+nif_tt(#{port := Port, multi := Multi}, HubSlot) -> #{hub_slot => HubSlot, port => Port, multi => Multi}.
 
 speed_id(low) -> ?ERX_XHCI_SPEED_LOW;
 speed_id(full) -> ?ERX_XHCI_SPEED_FULL;
@@ -1129,7 +1165,7 @@ then({answer_address, Requester, Failed, Tt}, Acc) ->
     case {Failed, Tt} of
         {TransactionError, #{}} ->
             {Hub, Request} = tt_clear(#{address => 0, type => control}, 0, Tt),
-            post({Hub, ?EP0}, {tt_clear, Requester, Failed}, Request, Acc);
+            post_through(Hub, 0, {tt_clear, Hub, Requester, Failed}, Request, Acc);
         _ ->
             answer(Requester, Failed, Acc)
     end.
@@ -1257,13 +1293,17 @@ refusal({draining, _}) -> gone.
 %% A reset of a pipe, the bus process's for a function that ended or a
 %% function's own (erx_usb_pipe:reset_pipe/1): the pipe resets at
 %% once, asking the NIF for its queue's state, or answers that it is already
-%% resetting or gone.
+%% resetting or gone. A halted EP0 was left so by a failed translator clear,
+%% its buffer uncleared, so it is never reset and opened again: only its
+%% device's detach takes it out of `halted`.
 ask_reset(Ref, EpAddress, Requester, Acc = {S = #{pipes := Pipes}, _}) ->
     case lookup(Ref, EpAddress, S) of
         {ok, Pipe} ->
             case Pipes of
                 #{Pipe := #{state := {resetting, _}}} ->
                     answer(Requester, {error, resetting}, Acc);
+                #{Pipe := #{state := halted, endpoint := #{type := control}}} ->
+                    answer(Requester, {error, halted}, Acc);
                 #{Pipe := #{state := Was}} ->
                     emit({queue_state, Pipe},
                          set_pipe(Pipe, {resetting, #{requester => Requester, steps => {asking, Was}}}, Acc))
@@ -1322,7 +1362,7 @@ advance(Pipe = {Slot, _}, Acc = {S = #{pipes := Pipes, slots := Slots, commands 
         [clear_tt | _] ->
             #{Slot := #{device := #{address := Address, tt := Tt}}} = Slots,
             {Hub, Request} = tt_clear(Endpoint, Address, Tt),
-            post({Hub, ?EP0}, {step, Pipe, Ref}, Request, Acc);
+            post_through(Hub, 0, {step, Pipe, Ref}, Request, Acc);
         [clear_halt | _] ->
             post({Slot, ?EP0}, {step, Pipe, Ref}, endpoint_clear(Endpoint), Acc);
         [_Command | _] ->
@@ -1335,14 +1375,17 @@ advance(Pipe = {Slot, _}, Acc = {S = #{pipes := Pipes, slots := Slots, commands 
 %% The answer to a reset's first step. A Stop Endpoint's success plans the
 %% reset again as stopped, and its context state error, the endpoint having
 %% halted meanwhile, as halted; any other success runs the next step, and a
-%% failure ends the reset. An answer for a pipe no longer resetting is
-%% stale and changes nothing, so removing a pipe leaves no step to purge.
+%% failure ends the reset, a translator clear's as `tt_clear`. An answer for
+%% a pipe no longer resetting is stale and changes nothing, so removing a
+%% pipe leaves no step to purge.
 step_answered(Pipe, Answer, Acc = {#{pipes := Pipes}, _}) ->
     case {Pipes, Answer} of
         {#{Pipe := #{state := {resetting, Reset = #{steps := [stop_endpoint | _]}}}}, ok} ->
             replan(Pipe, Reset, stopped, Acc);
         {#{Pipe := #{state := {resetting, Reset = #{steps := [stop_endpoint | _]}}}}, {error, context_state_error}} ->
             replan(Pipe, Reset, halted, Acc);
+        {#{Pipe := #{state := {resetting, #{steps := [clear_tt | _]}}}}, {error, Reason}} ->
+            translator_failed(Pipe, Reason, Acc);
         {#{Pipe := #{state := {resetting, #{steps := [_ | _]}}}}, {error, Reason}} ->
             finish(Pipe, {error, Reason}, Acc);
         {#{Pipe := #{state := {resetting, Reset = #{steps := [_Done | Rest]}}}}, _Success} ->
@@ -1352,9 +1395,9 @@ step_answered(Pipe, Answer, Acc = {#{pipes := Pipes}, _}) ->
     end.
 
 %% Ends a reset: success opens the pipe, and failure halts it, but EP0's
-%% fails the controller, so EP0 is never halted. A reset begun by a halt
-%% answers the request that halted with that request's own result, and an
-%% abort's answers the aborted request `timeout`.
+%% fails the controller. A reset begun by a halt answers the request that
+%% halted with that request's own result, and an abort's answers the
+%% aborted request `timeout`.
 finish(Pipe, Outcome, Acc = {#{pipes := Pipes}, _}) ->
     #{Pipe := #{state := {resetting, #{requester := Requester}}, endpoint := Endpoint}} = Pipes,
     case {control(Endpoint), Requester, Outcome} of
@@ -1365,12 +1408,25 @@ finish(Pipe, Outcome, Acc = {#{pipes := Pipes}, _}) ->
         {_, _, ok} -> answer(Requester, ok, set_pipe(Pipe, open, Acc))
     end.
 
+%% Ends a reset whose CLEAR_TT_BUFFER failed for Reason, a fault of the
+%% translator's hub rather than of the controller: the pipe is halted,
+%% EP0 too, its buffer in the translator never cleared, so only its
+%% device's detach takes it out (ask_reset/4); the bus is told the hub's
+%% translator failed, naming the hub by its reference, before any
+%% requester hears of it; then the requests waiting on EP0 are answered
+%% halted, and the reset's caller the clear's failure.
+translator_failed(Pipe = {Slot, _}, Reason, Acc = {#{pipes := Pipes, slots := Slots}, _}) ->
+    #{Pipe := #{state := {resetting, #{requester := Requester}}}} = Pipes,
+    #{Slot := #{device := #{tt := #{hub := Hub}}}} = Slots,
+    Told = emit({bus, {tt_clear_failed, Hub, Reason}}, Acc),
+    answer(asked_by(Requester), {error, {tt_clear, Reason}}, set_pipe(Pipe, halted, Told)).
+
 %% CLEAR_TT_BUFFER to the translator's hub, for the endpoint by its number,
 %% direction and type at device address Address; wIndex the translator's
 %% port, or 1 on a hub with one translator (FreeBSD's
-%% usbd_req_clear_tt_buffer, usb_request.c:2246-2270): the hub's slot and the
-%% request.
-tt_clear(#{address := EpAddress, type := Type}, Address, #{hub_slot := Hub, port := Port, multi := Multi}) ->
+%% usbd_req_clear_tt_buffer, usb_request.c:2246-2270): the hub's reference and
+%% the request.
+tt_clear(#{address := EpAddress, type := Type}, Address, #{hub := Hub, port := Port, multi := Multi}) ->
     Value = (EpAddress band ?ERX_USB_ENDPOINT_NUMBER_MASK)
         bor (Address bsl ?ERX_USB_TT_CLEAR_ADDRESS_SHIFT)
         bor (transfer_type(Type) bsl ?ERX_USB_TT_CLEAR_TYPE_SHIFT)
@@ -1393,8 +1449,9 @@ endpoint_clear(#{address := EpAddress}) ->
 %% Answers Requester with Answer: the bus process's and a function's requests
 %% in the messages their modules spell; a reset's step continues its reset; a
 %% translator's clear answers the failed Address Device it follows, with that
-%% command's answer or the clear's failure; an aborted request's own
-%% completion is dropped, since its abort answers it.
+%% command's answer or, once the bus is told the hub's translator failed, the
+%% clear's failure; an aborted request's own completion is dropped, since its
+%% abort answers it.
 answer({bus, Request}, Answer, Acc) ->
     emit({bus, erx_usb_bus_link:reply(Request, Answer)}, Acc);
 answer({pipe, From, Request}, Answer, Acc) ->
@@ -1408,10 +1465,10 @@ answer({step, Pipe = {Slot, _}, Ref}, Answer, Acc = {S, _}) ->
         true -> step_answered(Pipe, Answer, Acc);
         false -> Acc
     end;
-answer({tt_clear, Requester, Failed}, {ok, _Bytes}, Acc) ->
+answer({tt_clear, _Hub, Requester, Failed}, {ok, _Bytes}, Acc) ->
     answer(Requester, Failed, Acc);
-answer({tt_clear, Requester, _Failed}, {error, Reason}, Acc) ->
-    answer(Requester, {error, {tt_clear, Reason}}, Acc);
+answer({tt_clear, Hub, Requester, _Failed}, {error, Reason}, Acc) ->
+    answer(Requester, {error, {tt_clear, Reason}}, emit({bus, {tt_clear_failed, Hub, Reason}}, Acc));
 answer(aborted, _Answer, Acc) ->
     Acc.
 
