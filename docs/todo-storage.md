@@ -1098,7 +1098,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   record partition, and `place_write/3` refuses its writes in MiB 0; the manifest's `boot_selection` and
   `reset_count` windows, one unit each, would make that refusal unnecessary.
 * [Low] storage, a reset from inside the system (open decision 1 of
-  [design-storage.md](design-storage.md#open-decisions)): the command writes both partitions' stamps before it
+  [design-storage.md](design-storage.md#risks-and-open-questions)): the command writes both partitions' stamps before it
   sets their flags, since a flag names nothing over a block 0 that is not the stamp.
 * [Low] storage, the vault's partition at its first boot: the vault decides what a freshly formatted vault
   partition means on a machine whose vault was provisioned before, its TPM state included
