@@ -114,6 +114,12 @@ ruby tools/fuzz/erx_manifest.rb --seed 1
 Each C target is a `tools/fuzz/NAME_fuzz.c` with a `NAME_target.rb`; the
 rule is that every parser of untrusted input gets a target when the parser
 lands ([CLAUDE.md](../../CLAUDE.md), "Tests and sanitizers").
+`make check` compiles every C target with `check-fuzz`'s own command, stopping
+after the compiler's checks (`test/host/fuzz_targets_compile_test.rb`), so a
+change to an interface a target calls fails the landing gate with the target
+named. It does not link them, so a source a target needs but does not list
+shows up only in `check-fuzz`, which builds every target before it runs any
+and so stops with every broken target listed.
 
 ## The slower gates
 

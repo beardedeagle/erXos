@@ -130,15 +130,27 @@ module Erx
     def targets = (@targets ||= load_targets(__dir__))
 
     # The command that builds target's fuzz program into program, public so a
-    # target's own test builds it as the gate does. Every program links the
-    # generated ABI reader, so the generated tree's directories (build/gen,
+    # target's own test builds it as the gate does.
+    def compile_command(target, root:, compiler:, program:) =
+      [*compiler_invocation(target, root: root, compiler: compiler), '-o', program]
+
+    # The same compiler, flags and sources as compile_command, stopping after
+    # the compiler's checks, short of linking: the landing gate's proof that
+    # every target still compiles against the interfaces it calls, at a
+    # fraction of a build's cost.
+    def syntax_command(target, root:, compiler:) =
+      [*compiler_invocation(target, root: root, compiler: compiler), '-fsyntax-only']
+
+    # The compiler, flags and sources both commands share. Every program links
+    # the generated ABI reader, so the generated tree's directories (build/gen,
     # then build/gen/include) and include come with it whatever paths the
     # target declares, the generated ones first.
-    def compile_command(target, root:, compiler:, program:)
+    def compiler_invocation(target, root:, compiler:)
       [compiler, '-std=c17', '-Wall', '-Wextra', '-Werror', '-pedantic', '-O1', '-g',
        '-fsanitize=fuzzer,address,undefined', '-fno-omit-frame-pointer', *define_flags(target),
-       *include_flags(target, root: root), *source_paths(target, root: root), '-o', program]
+       *include_flags(target, root: root), *source_paths(target, root: root)]
     end
+    private_class_method :compiler_invocation
 
     # The -D flags of the macros that target declares.
     def define_flags(target) = target.defines.map { |name| "-D#{name}" }
@@ -163,20 +175,35 @@ module Erx
         raise Error, 'invalid pack fuzz run bound'
       end
       FuzzWorkspace.run(root: root, name: 'pack', maximum_input: 32_768) do |directory, artifacts|
+        compile_all(root: root, runner: runner, compiler: compiler, directory: directory)
         targets.map do |target|
-          kind = target.kind
-          corpus = File.join(directory, "#{kind}-corpus")
+          corpus = File.join(directory, "#{target.kind}-corpus")
           Dir.mkdir(corpus, 0o700)
           target.seeds.each { |name, bytes| File.binwrite(File.join(corpus, name), bytes) }
-          program = File.join(directory, "#{kind}-fuzz")
-          runner.run(compile_command(target, root: root, compiler: compiler, program: program),
-                     name: "compile-#{kind}-fuzz", deadline: COMPILE_DEADLINE)
-          runner.run([program, "-runs=#{runs}", '-max_len=32768', '-timeout=5',
+          runner.run([program_path(directory, target), "-runs=#{runs}", '-max_len=32768', '-timeout=5',
                       "-artifact_prefix=#{artifacts}/", corpus],
-                     name: "#{kind}-fuzz", deadline: RUN_DEADLINE)
+                     name: "#{target.kind}-fuzz", deadline: RUN_DEADLINE)
         end
       end
     end
+
+    # Builds every target's program into directory before any runs, so one
+    # run names every target that no longer compiles, each with its log.
+    def compile_all(root:, runner:, compiler:, directory:)
+      failures = targets.filter_map do |target|
+        program = program_path(directory, target)
+        runner.run(compile_command(target, root: root, compiler: compiler, program: program),
+                   name: "compile-#{target.kind}-fuzz", deadline: COMPILE_DEADLINE)
+        nil
+      rescue CommandError => error
+        "#{target.kind}: #{error.message}"
+      end
+      raise Error, "native fuzz targets that do not compile:\n#{failures.join("\n")}" unless failures.empty?
+    end
+    private_class_method :compile_all
+
+    def program_path(directory, target) = File.join(directory, "#{target.kind}-fuzz")
+    private_class_method :program_path
 
     # The whole of a valid wire format and every prefix of its header: each
     # prefix reaches a different truncation boundary, so mutations start from
