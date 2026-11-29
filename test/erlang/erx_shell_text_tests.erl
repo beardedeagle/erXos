@@ -269,6 +269,32 @@ ps_escapes_names_test() ->
         unregister(binary_to_atom(Name, utf8))
     end.
 
+%% A command's label is the last component of its name, as FreeBSD's comm
+%% is, and a name that would not print unchanged, one with a terminal
+%% escape among others, leaves the process labelled rc, since OTP's c:i/0
+%% prints a label raw.
+command_label_test() ->
+    ?assertEqual(<<"ls">>, erx_shell_runner:command_label(<<"/bin/ls">>)),
+    ?assertEqual(<<"ps">>, erx_shell_runner:command_label(<<"ps">>)),
+    ?assertEqual(<<"rc">>, erx_shell_runner:command_label(<<"./\e]0;x\a">>)),
+    ?assertEqual(<<"rc">>, erx_shell_runner:command_label(<<"a\tb">>)),
+    ?assertEqual(<<"rc">>, erx_shell_runner:command_label(<<"bad", 16#ff>>)).
+
+%% rc's own processes carry the label `rc` and the process that runs a
+%% command the command's name, so `ps` run in an evaluator, as rc runs every
+%% line, lists both by name, as FreeBSD's lists the shell and itself
+%% (docs/design-shell.md, "Text commands").
+ps_lists_rc_and_itself_test() ->
+    Me = self(),
+    Line = fun() -> Me ! {line, run_line(<<"ps -o comm">>, <<"/">>)} end,
+    {_Pid, Ref} = erx_shell_runner:spawn_evaluator(Line, 1 bsl 22, [monitor]),
+    {Status, Out} = receive {line, {Ended, Shown, _Err}} -> {Ended, Shown} after 10000 -> error(no_line) end,
+    receive {'DOWN', Ref, process, _, _} -> ok end,
+    ?assertEqual(<<>>, Status),
+    Names = [string:trim(Name) || Name <- binary:split(Out, <<"\n">>, [global, trim])],
+    ?assert(lists:member(<<"rc">>, Names)),
+    ?assert(lists:member(<<"ps">>, Names)).
+
 %%% ls
 
 ls_columns_test() ->

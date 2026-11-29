@@ -1494,10 +1494,19 @@ module Erx
          console_point('proc-machine-uptime', /\Auptime#{TAB}[1-9][0-9]*#{TAB}kernel\r*\n\z/n),
          console_point('proc-machine-boot-value', /\Aboot_value#{TAB}(?:normal|trial|unknown)#{TAB}kernel\r*\n\z/n),
          console_point('proc-budget-used', /\Aused#{TAB}\[partial\]#{TAB}root pool\r*\n\z/n),
+         # The system domain's own record: its name, principal and state from the domain
+         # service's report of it (docs/design-live.md, "Inspection").
+         console_point('proc-domain-name', /\Aname#{TAB}/n, whole: /\Aname#{TAB}system#{TAB}service\r*\n\z/n),
+         console_point('proc-domain-principal', /\Aprincipal#{TAB}/n,
+                       whole: /\Aprincipal#{TAB}[1-9][0-9]*#{TAB}service\r*\n\z/n),
+         console_point('proc-domain-state', /\Astate#{TAB}/n, whole: /\Astate#{TAB}running#{TAB}service\r*\n\z/n),
          console_point('proc-ending', /\A\{ok,<<>>\}\r*\n\z/n, type: PROC_READ_EXPRESSION),
          # The echo of the line holds {proc_read, so only the answer matches.
          console_point('proc-read', /\A(?:(?:\([a-z0-9_]+@[a-z0-9_.-]+\))?[0-9]+> )?\{proc_read,/n,
-                       whole: /\A(?:(?:\([a-z0-9_]+@[a-z0-9_.-]+\))?[0-9]+> )?\{proc_read,true,true,true\}\r*\n\z/n, type: TOP_EXPRESSION),
+                       whole: /\A(?:(?:\([a-z0-9_]+@[a-z0-9_.-]+\))?[0-9]+> )?\{proc_read,true,true,true\}\r*\n\z/n, type: PS_EXPRESSION),
+         # The echo of the line holds {ps_names, so only the answer matches.
+         console_point('ps-names', /\A(?:(?:\([a-z0-9_]+@[a-z0-9_.-]+\))?[0-9]+> )?\{ps_names,/n,
+                       whole: /\A(?:(?:\([a-z0-9_]+@[a-z0-9_.-]+\))?[0-9]+> )?\{ps_names,true,true\}\r*\n\z/n, type: TOP_EXPRESSION),
          # top's header through the inspector with the session's facet: the run queue and the
          # uptime ok; the pool's memory and the root's used partial, each line's numbers all
          # the pool's, so its label names the pool; the rest of the budget unsupported, so `-`.
@@ -1817,7 +1826,13 @@ module Erx
       # proc_id, D.N.S, with D the system domain's 4 and N.S the numbers of its local pid.
       PROC_EXPRESSION = 'P=["4",lists:droplast(string:find(pid_to_list(whereis(erx_console)),"."))],' \
                         'erx_shell_script:run(["ls -1 /proc; cat /proc/processes/",P,' \
-                        '"/status /proc/status /proc/domains/4/budget/status"]).' "\r"
+                        '"/status /proc/status /proc/domains/4/budget/status /proc/domains/4/status"]).' "\r"
+      # ps -o comm in a script, its names to a file: rc's own processes are listed as `rc`
+      # and the one running ps as `ps` (docs/design-shell.md, "Text commands").
+      PS_EXPRESSION = 'erx_shell_script:run(<<"ps -o comm > /tmp/rc/names">>),' \
+                      '{ok,PN}=file:read_file("/tmp/rc/names"),' \
+                      'PL=[string:trim(L)||L<-binary:split(PN,<<"\\n">>,[global])],' \
+                      '{ps_names,lists:member(<<"rc">>,PL),lists:member(<<"ps">>,PL)}.' "\r"
       # One display of top, its process table cut to one row.
       TOP_EXPRESSION = 'erx_shell_script:run("top -b 1").' "\r"
       # Typed at the console's Erlang shell: the console killed, as a crash would end it.

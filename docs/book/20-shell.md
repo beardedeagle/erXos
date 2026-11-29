@@ -334,7 +334,7 @@ the design, for a program.
 | `STAT` | `R`, `S` waiting in `receive`, `T` stopped | `R`, `S`, `T` paused |
 | `TIME`, `%CPU` | `-`: the runtime keeps no CPU time per process | its CPU time |
 | `RSS` | its memory from `process_info/2`, in KiB | its sub-space's charges, in KiB |
-| `COMMAND` | its registered name, else the function it started in | its name and arguments |
+| `COMMAND` | its registered name, else its label (`rc` for the shell's own processes, the command's name for the process running a command), else the function it started in | its name and arguments |
 
 The dash is the honest part. ERTS keeps no CPU time per Erlang process,
 so erXos prints `-`, the mark UNIX `ps` uses for a column it has no

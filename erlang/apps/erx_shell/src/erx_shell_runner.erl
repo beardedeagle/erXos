@@ -55,7 +55,7 @@ does; a pattern character never matches a leading `.`, and a pattern
 that matches nothing stays as written.
 """.
 
--export([new/1, state/1, runner/0, spawn_evaluator/3, ending/1, glob/2, facets/0, facets/3]).
+-export([new/1, state/1, runner/0, label_rc/0, command_label/1, spawn_evaluator/3, ending/1, glob/2, facets/0, facets/3]).
 
 -include_lib("kernel/include/file.hrl").
 
@@ -232,7 +232,7 @@ not_found(Name, S) ->
 program(Name, Image, Args, Vars, #{cwd := Cwd} = S) ->
     Ctx = #{name => Name, cwd => Cwd, env => Vars, facets => #{},
             stdin => stream(0, S), stdout => stream(1, S), stderr => stream(2, S)},
-    case isolated(fun() -> erx_shell_program:run(Image, Args, Ctx) end) of
+    case isolated(Name, fun() -> erx_shell_program:run(Image, Args, Ctx) end) of
         {value, Status} -> Status;
         Ended -> ended(Ended, Ctx)
     end.
@@ -255,7 +255,7 @@ command(#{name := Name, module := Module, usage := Usage, needs := Needs, absent
             safe_say(Ctx, [Name, <<": no_facet\n">>]),
             <<"no_facet">>;
         {[], []} ->
-            outcome(isolated(fun() -> invoke(Module, Args, Ctx) end), Usage, Ctx)
+            outcome(isolated(Name, fun() -> invoke(Module, Args, Ctx) end), Usage, Ctx)
     end.
 
 %% The job table a command's stop/1 asks, wherever in the line it runs: a
@@ -309,20 +309,44 @@ safe_say(Ctx, Bytes) ->
 status_text(<<Text:?MAX_STATUS/binary, _/binary>>) -> Text;
 status_text(Text) -> Text.
 
-%% Runs Fun in a process of its own with the heap limit and gives how it
-%% ended (ending/1).
-isolated(Fun) ->
-    {_Pid, Ref} = spawn_evaluator(Fun, ?MAX_HEAP_WORDS, [monitor]),
+%% Runs Fun, the command Name, in a process of its own with the heap limit,
+%% labelled command_label(Name), and gives how it ended (ending/1).
+isolated(Name, Fun) ->
+    Label = command_label(Name),
+    {_Pid, Ref} = spawn_evaluator(fun() -> ok = proc_lib:set_label(Label), Fun() end, ?MAX_HEAP_WORDS, [monitor]),
     receive {'DOWN', Ref, process, _, Reason} -> ending(Reason) end.
 
 %%% Pieces run apart
 
 -doc """
+Labels the calling process `rc`, the name `ps` shows for every process of
+rc's own: the shell, an exec and each process that evaluates its source
+(docs/design-shell.md, "Text commands").
+""".
+-spec label_rc() -> ok.
+label_rc() -> proc_lib:set_label(<<"rc">>).
+
+-doc """
+The label of the process that runs the command Name, as `ps` shows it: the
+last component of Name, as FreeBSD's `comm` is, when it prints unchanged
+through the field escape (erx_text:escape_field/1), and else `rc`. A name
+is text the typist or a script chose, and OTP's `c:i/0` prints a label raw,
+so a label never holds a byte a terminal would act on.
+""".
+-spec command_label(binary()) -> binary().
+command_label(Name) ->
+    Base = filename:basename(Name),
+    case erx_text:escape_field(Base) of
+        Base -> Base;
+        _Escaped -> <<"rc">>
+    end.
+
+-doc """
 Spawns Body, code that evaluates the shell's source or runs what it calls,
 as every process that runs such code is spawned: with a heap limit of
 HeapWords, counting the binaries it references, past which it alone is
-killed and nothing is logged (docs/design-shell.md, SH2), and with a monitor
-when Options holds `monitor`. It ends `{value, Result}` with what Body
+killed and nothing is logged (docs/design-shell.md, SH2), labelled `rc`, as
+`ps` names it, and with a monitor when Options holds `monitor`. It ends `{value, Result}` with what Body
 returned, or `crashed` with no report if Body raised anything, since a
 crash's reason and stack carry the shell's variables, which must not reach a
 log or a status. ending/1 reads its end.
@@ -330,7 +354,8 @@ log or a status. ending/1 reads its end.
 -spec spawn_evaluator(fun(() -> term()), pos_integer(), [monitor]) -> pid() | {pid(), reference()}.
 spawn_evaluator(Body, HeapWords, Options) ->
     Heap = #{size => HeapWords, kill => true, error_logger => false, include_shared_binaries => true},
-    spawn_opt(fun() -> exit(evaluated(Body)) end, [{max_heap_size, Heap} | Options]).
+    spawn_opt(fun() -> label_rc(), exit(evaluated(Body)) end,
+              [{max_heap_size, Heap} | Options]).
 
 evaluated(Body) ->
     try {value, Body()}

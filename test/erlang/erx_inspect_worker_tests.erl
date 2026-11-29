@@ -333,6 +333,34 @@ domain_entries_at_scope_all_test() ->
     ?assertMatch({partial, [#{path := [domains, System]}]},
                  erx_inspect_worker:call({entries, [domains]}, all, #{view => fun(_) -> unavailable end})).
 
+%% The system domain's own record takes its name, principal and state from
+%% the domain service's report of it, and its runtime attributes from this
+%% runtime, in a lookup and in the listing alike; a name the report lacks
+%% is unsupported. A runtime with no report, as a host runtime, leaves the
+%% three unsupported, and a service that did not answer makes them unknown.
+the_system_domains_own_record_test() ->
+    System = erx_kernel_records:system_domain(),
+    Ask = fun(Report) -> erx_inspect_worker:call({inspect, [domains, System], #{}}, all,
+                                                 #{view => fun(_) -> {ok, []} end, system => fun() -> Report end})
+          end,
+    Service = fun(#{attrs := Attrs}) -> maps:with([name, principal, state], Attrs) end,
+    Report = {ok, #{name => <<"system">>, principal => 1, state => running}},
+    Reported = #{name => {service, {ok, <<"system">>}}, principal => {service, {ok, 1}},
+                 state => {service, {ok, running}}},
+    {ok, Record} = Ask(Report),
+    ?assertEqual(Reported, Service(Record)),
+    ?assertMatch(#{processes := {runtime, {ok, _}}}, maps:get(attrs, Record)),
+    {ok, [Listed | _]} = erx_inspect_worker:call({entries, [domains]}, all,
+                                                  #{view => fun(_) -> {ok, []} end, system => fun() -> Report end}),
+    ?assertEqual(Reported, Service(Listed)),
+    {ok, Nameless} = Ask({ok, #{principal => 1, state => booting}}),
+    ?assertEqual(Reported#{name := {service, unsupported}, state := {service, {ok, booting}}}, Service(Nameless)),
+    Unsupported = maps:from_keys([name, principal, state], {service, unsupported}),
+    {ok, Unreported} = Ask(none),
+    ?assertEqual(Unsupported, Service(Unreported)),
+    {ok, Unseen} = Ask(unavailable),
+    ?assertEqual(maps:from_keys([name, principal, state], {service, unknown}), Service(Unseen)).
+
 %% A principal reads its own domain's group and budget, never another
 %% principal's, which its view does not hold, nor an ended domain's; with
 %% the view unknown no domain's group is read.

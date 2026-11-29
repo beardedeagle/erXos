@@ -135,6 +135,7 @@ exec(Command, Parent, #{group := Group} = Options) ->
     after _ = io:request(Group, {put_chars, unicode, <<>>})
     end;
 exec(Command, Parent, #{vars := Vars} = Options) ->
+    ok = erx_shell_runner:label_rc(),
     process_flag(trap_exit, true),
     Group = group_leader(),
     Shell = shell(Options#{vars := first_vars(Vars)}),

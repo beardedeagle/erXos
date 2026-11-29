@@ -1772,6 +1772,21 @@ inspect_view_test() ->
     ?assertEqual([{10, ended, none}, Eleven], erx_domain_core:inspect_view({principal, 2}, State)),
     ?assertEqual([], erx_domain_core:inspect_view({principal, 3}, State)).
 
+%% The service's report of the system domain, which is not in its view: the
+%% system principal, its state from init's (booting while init starts the
+%% system release, running once it has, ending once init stops the
+%% system), and the name its node name carries, none for a runtime not
+%% alive; no report without a system principal.
+system_report_test() ->
+    ?assertEqual(#{name => <<"system">>, principal => 3, state => running},
+                 erx_domain_core:system_report(3, 'system@erxos', started)),
+    ?assertEqual(#{name => <<"system">>, principal => 3, state => booting},
+                 erx_domain_core:system_report(3, 'system@erxos', starting)),
+    ?assertEqual(#{name => <<"system">>, principal => 3, state => ending},
+                 erx_domain_core:system_report(3, 'system@erxos', stopping)),
+    ?assertEqual(#{principal => 3, state => running}, erx_domain_core:system_report(3, nonode@nohost, started)),
+    ?assertEqual(none, erx_domain_core:system_report(none, 'system@erxos', started)).
+
 %% Each life a domain passes through has the schema's state for it.
 inspect_view_states_test() ->
     Of = fun(Life) ->

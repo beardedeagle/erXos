@@ -71,9 +71,12 @@ calls reach the system domain's own domain library.
 %% view gives the domains a scope covers, `all` or `{principal, P}`;
 %% query_max narrows the query's deadline, for a caller's own timeout
 %% (erx_inspector:inspect/2) or a test; agent_wait narrows an agent's wait
-%% for a test; kernel collects a domain's group or budget, for a test.
+%% for a test; kernel collects a domain's group or budget, for a test;
+%% system gives the domain service's report of the system domain
+%% (erx_inspector:system_report/0), for a test.
 -type options() :: #{view := fun((all | {principal, pos_integer()}) -> {ok, view()} | unavailable),
                      kernel => fun((group | budget, pos_integer()) -> erx_schema:record()),
+                     system => fun(() -> {ok, erx_domain_core:system_report()} | none | unavailable),
                      agent_wait => pos_integer(), query_max => pos_integer()}.
 -type answer() :: erx_inspector:answer() | erx_inspector:entries() | erx_inspector:literals().
 -type worker() :: {pid(), reference(), reference()}.
@@ -179,6 +182,7 @@ context(Scope, Options, Owner) ->
     {Resolved, Domains, Known} = resolve(Scope, View(view_scope(Scope))),
     #{until => Until, query_max => QueryMax, agent_wait => maps:get(agent_wait, Options, ?ERX_INSPECT_AGENT_WAIT),
       owner => Owner, kernel => maps:get(kernel, Options, fun kernel_record/2),
+      system => maps:get(system, Options, fun erx_inspector:system_report/0),
       scope => Resolved, domains => Domains, known => Known, self => erx_inspector:runtime_domain()}.
 
 view_scope({principal, _} = Scope) -> Scope;
@@ -201,10 +205,11 @@ answer({entries, [domains]}, Context) ->
     domains(Context);
 answer({inspect, [domains] = Path, _Options}, Context) ->
     erx_inspector:children(Path, listed(Context));
-answer({inspect, Path, Options}, #{scope := Scope} = Context) ->
+answer({inspect, Path, Options}, #{scope := Scope, self := Self} = Context) ->
     case route(Path, Context) of
         {agent, Domain} -> remote(Path, Options, Domain, Context);
         {root_object, Domain, Object} -> root_object(Domain, Object, Context);
+        local when Path =:= [domains, Self] -> domain_record(Self, Context);
         local -> erx_inspector:inspect(Path, Scope, Options)
     end;
 answer({entries, Path}, #{scope := Scope}) ->
@@ -301,6 +306,30 @@ standin(Path, {Domain, _} = Of, Status, Context) ->
 literals({literals, Literals}) -> Literals;
 literals(_Children) -> [].
 
+%% The system domain's own record as this runtime's core collected it, with
+%% the name, principal and state of the domain service's report of it
+%% (erx_inspector:system_report/0), each unknown when the service did not
+%% answer and unsupported where the report has none; with no report, as in
+%% a host runtime, the record stays as the core gave it.
+own({ok, #{attrs := Attrs} = Record}, #{self := Self, system := System} = Context) ->
+    case System() of
+        none ->
+            {ok, Record};
+        Report ->
+            Given = maps:from_list([{Key, reported(Key, Report)} || Key <- [name, principal, state]]),
+            {ok, scoped(Record#{attrs := maps:merge(Attrs, Given)}, Self, Context)}
+    end;
+own(Refused, _Context) ->
+    Refused.
+
+reported(Key, {ok, Report}) ->
+    case maps:find(Key, Report) of
+        {ok, Value} -> {service, {ok, Value}};
+        error -> {service, unsupported}
+    end;
+reported(_Key, unavailable) ->
+    {service, unknown}.
+
 %% Record with the attributes no runtime reports given here, for Of, the
 %% domain and the domain service's report of it, none when the view gives
 %% none (an unknown view, or a process's record): a process's domain is the
@@ -389,8 +418,8 @@ domain_entry(Domain, {Status, Page}, Context) ->
     end.
 
 %% This runtime's own domain's record from the core, another's as remote/4 gives it.
-domain_record(Self, #{self := Self, scope := Scope}) ->
-    erx_inspector:inspect([domains, Self], Scope, #{});
+domain_record(Self, #{self := Self, scope := Scope} = Context) ->
+    own(erx_inspector:inspect([domains, Self], Scope, #{}), Context);
 domain_record(Domain, Context) ->
     remote([domains, Domain], #{}, Domain, Context).
 

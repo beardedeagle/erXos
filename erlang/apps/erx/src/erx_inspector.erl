@@ -71,7 +71,7 @@ that has no collector here is
 -export([inspect/1, inspect/2, entries/1, literals/1, overview/0]).
 -export([inspect/3, entries/2, literals/2, literals/3, collects/1, route/4, proc_id/1, runtime_domain/0, is_system_runtime/0]).
 -export([scoped/3, declared_reachable/3, listing/2, children/2, collects_domain/2]).
--export([page/0, page_add/2, page_full/1, page_entries/2, view/1]).
+-export([page/0, page_add/2, page_full/1, page_entries/2, view/1, system_report/0]).
 -export_type([scope/0, query_scope/0, answer/0, entries/0, literals/0, page/0]).
 
 -include("generated/erx_abi.hrl").
@@ -203,6 +203,26 @@ view(Scope) ->
             end;
         _ ->
             {ok, []}
+    end.
+
+-doc """
+The domain service's report of the system domain, which its view does not
+hold (erx_domain:system_report/0), for the worker's record of it:
+`{ok, Report}`, `none` where the service has no report of it, as in a host
+runtime, which has no domain service, and `unavailable` when the service
+does not answer.
+""".
+-spec system_report() -> {ok, erx_domain_core:system_report()} | none | unavailable.
+system_report() ->
+    case erlang:system_info(os_type) of
+        {unix, erxos} ->
+            try erx_domain:system_report() of
+                none -> none;
+                Report -> {ok, Report}
+            catch exit:_ -> unavailable
+            end;
+        _ ->
+            none
     end.
 
 -doc """

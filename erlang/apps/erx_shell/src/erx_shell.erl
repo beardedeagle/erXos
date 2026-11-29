@@ -208,6 +208,7 @@ booted() ->
     end.
 
 init(Runner, Terminal = #{write := Write}, Banner) ->
+    ok = erx_shell_runner:label_rc(),
     process_flag(trap_exit, true),
     {RunnerFun, RunnerState} = Runner:new(above_terminal(Terminal#{job_control => self()})),
     Vars = maps:merge(#{<<"prompt">> => ?DEFAULT_PROMPT, <<"*">> => []},

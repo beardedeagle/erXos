@@ -40,8 +40,8 @@ state is a bug of the caller and fails with a badmatch.
 -export([new/1, host/1, end_begin/1, admit/4, built/5, running/2, ready/3, stopping/2, failed/2, ended/5,
          restart/6, held_start/4, held/1, intensity/4, fetch/2, find_pid/2, deaths/2, domains/1, info/1, fault_where/2, session_prefix/3,
          session_name/3, session_reserved/1, names_quota/0, system_user/0, app_session/4]).
--export([inspect_scope/3, inspect_view/2]).
--export_type([state/0, domain/0, origin/0, info/0, slogan/0, inspect_scope/0, inspect_entry/0,
+-export([inspect_scope/3, inspect_view/2, system_report/3]).
+-export_type([state/0, domain/0, origin/0, info/0, slogan/0, inspect_scope/0, inspect_entry/0, system_report/0,
               app_session/0, template_row/0, session_row/0, intensity/0, reached/0, restart/0]).
 
 -include("generated/erx_abi.hrl").
@@ -86,6 +86,9 @@ state is a bug of the caller and fails with a badmatch.
 -type binding() :: #{principal := pos_integer(), node := node(), holder := none | pos_integer()}.
 -type death() :: #{id := pos_integer(), name := erx_ident:t(), info := info(), at := integer(),
                    slogan => slogan()}.
+%% This service's report of the system domain (system_report/3): its state
+%% and principal, and its name where its runtime is alive.
+-type system_report() :: #{name => binary(), principal := pos_integer(), state := booting | running}.
 %% Every domain, or the domains of one principal (inspect_scope/3).
 -type inspect_scope() :: all | {principal, pos_integer()}.
 %% A domain of the inspect view (inspect_view/2): its id, its inspection
@@ -573,6 +576,29 @@ inspect_view(Scope, #{domains := Domains, deaths := Deaths}) ->
     Ended = [{Id, ended, none} || Principal := Kept <- Deaths, covers(Scope, Principal),
                                   #{id := Id} <- Kept, not is_map_key(Id, Domains)],
     lists:usort(Living ++ Ended).
+
+-doc """
+This service's report of the system domain, which it did not build and
+which is not in the inspect view, for the inspector's own record of it
+(docs/design-live.md, "Inspection"): its principal, the system
+principal, whose acts the system domain's own are; its state, from
+init's own status Init (init:get_status/0), since the system domain's
+life is the machine's: `booting` while init starts the system release,
+`running` once it has, and `ending` once init stops the system; and
+its name, the identifier its node name Node carries before `@`
+(docs/design-system.md, "Identifiers"), left out for a runtime that is
+not alive, which has no node name. none with no system principal.
+""".
+-spec system_report(pos_integer() | none, node(), starting | started | stopping) -> system_report() | none.
+system_report(none, _Node, _Init) ->
+    none;
+system_report(Principal, Node, Init) ->
+    State = case Init of starting -> booting; started -> running; stopping -> ending end,
+    Report = #{principal => Principal, state => State},
+    case string:split(atom_to_binary(Node), <<"@">>) of
+        [Name, _Host] when Node =/= nonode@nohost -> Report#{name => Name};
+        _NotAlive -> Report
+    end.
 
 %% A domain's life as the inspection schema's domain_state names it: booting
 %% until its init reports ready, and ending once it is stopping.

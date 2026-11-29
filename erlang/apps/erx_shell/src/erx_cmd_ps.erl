@@ -121,7 +121,7 @@ name(Pid, _None) ->
 %% process has ended.
 initial_call(Pid) ->
     case erlang:process_info(Pid, initial_call) of
-        {initial_call, {proc_lib, init_p, 5}} -> mfa(proc_lib:translate_initial_call(Pid));
+        {initial_call, {proc_lib, init_p, _}} -> mfa(proc_lib:translate_initial_call(Pid));
         {initial_call, Call} -> mfa(Call);
         undefined -> missing
     end.

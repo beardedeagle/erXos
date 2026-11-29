@@ -48,7 +48,7 @@ or stopped.
          line_request/4, stop/2, id/1, node/1, pid/1]).
 -export([system_principal/0, system_principal_request/0, system_namespace/0, server_settled/1,
          await_grant/2, system_granted/1, end_begin/0, release_held/0]).
--export([inspect_view/1]).
+-export([inspect_view/1, system_report/0]).
 -export_type([domain/0, spec/0, start/0]).
 
 -include("generated/erx_abi.hrl").
@@ -180,6 +180,16 @@ exits like gen_server:call/3 when the service does not answer.
 -spec inspect_view(all | {principal, pos_integer()}) -> [erx_domain_core:inspect_entry()].
 inspect_view(Scope) ->
     gen_server:call(erx_domain_srv, {inspect_view, Scope}, ?ERX_INSPECT_AGENT_WAIT).
+
+-doc """
+The service's report of the system domain, which is not in the inspect
+view (erx_domain_core:system_report/3), for the inspector's record of it.
+It waits as inspect_view/1 does, and exits like gen_server:call/3 when the
+service does not answer.
+""".
+-spec system_report() -> erx_domain_core:system_report() | none.
+system_report() ->
+    gen_server:call(erx_domain_srv, system_report, ?ERX_INSPECT_AGENT_WAIT).
 
 -doc """
 The system principal, the one the system manifest's root.system_principal

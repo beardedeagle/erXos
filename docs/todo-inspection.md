@@ -61,9 +61,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   around a process's location from `erx_source`, but the schema declares no such path, so the inspector, and a
   domain's `erx_inspect_agent` through it, answer it `{error, scope}`. Declare the path and its collector.
 * [Medium] inspector, a domain's record (`erlang/apps/erx/src/erx_runtime_records.erl`, the system domain's;
-  `erx_inspect_worker.erl`, `given/2`, another domain's): a domain record's `threads` is `unsupported`,
-  and the system domain's own record has no name, principal or state, since the domain service's table does
-  not hold the system domain.
+  `erx_inspect_worker.erl`, `given/2`, another domain's): a domain record's `threads` is `unsupported`.
+* [Medium] query worker, `erlang/apps/erx/src/erx_inspect_worker.erl` and `erx_inspector:system_report/0`: the call
+  for the system domain's report waits the agent wait (500 ms) whatever the query's deadline, and is made even
+  when the domain service's view has just timed out, so a hung service makes a query overshoot its deadline by
+  up to that wait. Skip the call when the view is unknown and bound it by the deadline left.
 * [Medium] query worker, `erlang/apps/erx/src/erx_inspect_worker.erl`: an agent's answer the worker refuses is
   dropped but not counted where an operator can read it, which design-live.md ("The runtime agent") asks; a
   `{principal, P}` query whose view the domain service does not give answers `{error, scope}` for P's

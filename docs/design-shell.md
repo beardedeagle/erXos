@@ -636,7 +636,17 @@ columns, so `ps -o pid,pcpu,comm | sort -rn -k2 | head` works as on
 FreeBSD: the header and the rows without a value sort among the zeros. A
 process's name and arguments are written through the field escape, as
 FreeBSD writes them through `strvis(3)`
-([Pipelines](#pipelines)).
+([Pipelines](#pipelines)). rc labels its own processes `rc` with
+`proc_lib:set_label/1`: the interactive shell, an exec (`rc -c`) and
+each process that evaluates its source, a pipeline's stages among them.
+The process that runs a command, an Erlang command or the one that
+starts and waits for a program, carries the command's name instead, the
+last component of a path as FreeBSD's `comm` is. So `ps` lists `rc`
+and `ps` where FreeBSD's lists `sh` and `ps`. A label is text the
+typist or a script chose; `ps` shows it, like every name, only through
+the field escape, and a name the escape would change, one carrying a
+terminal escape among others, leaves the process labelled `rc`, since
+OTP's `c:i/0` prints a label as it is.
 
 Rows come in FreeBSD's default order: processes without a terminal
 first, then by `PID`, programs by their process ids and then Erlang

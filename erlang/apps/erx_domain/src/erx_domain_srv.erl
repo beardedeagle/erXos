@@ -496,6 +496,11 @@ handle_call(system_principal, _From, #{principals := #{system := System}} = Stat
 %% Reply} action (mint_act/2).
 handle_call({line, Name, Session, Peer, Opening}, From, State) ->
     {noreply, mints({line, From, Name, Session, Peer, Opening}, State)};
+%% The system domain's report (erx_domain_core:system_report/3). init answers
+%% get_status in its shutdown loop too, so this call returns while init stops.
+handle_call(system_report, _From, #{principals := #{system := System}} = State) ->
+    {Init, _Progress} = init:get_status(),
+    {reply, erx_domain_core:system_report(System, node(), Init), State};
 handle_call({inspect_view, Scope}, _From, #{core := Core} = State)
   when Scope =:= all; is_tuple(Scope), tuple_size(Scope) =:= 2, element(1, Scope) =:= principal ->
     {reply, erx_domain_core:inspect_view(Scope, Core), State};
