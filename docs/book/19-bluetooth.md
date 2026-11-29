@@ -453,14 +453,14 @@ starts from one state.
 The supervision tree in `erlang/apps/erx_bt` is **Built**:
 
 `erx_bt_sup`, the top, is `rest_for_one` with four children in order:
-the store, the registry of GATT services, the file service with the
-pairing window, and the controller group. A restart of the group
-leaves the store, its address, the handlers' attachments and a
-pairing wait alone; a restart of the store or the registry restarts
-everything after it. The design ends the whole domain at the store's
-or the registry's end instead, so that every handler in an app's
-session stops with its facet and attaches again, rather than staying
-attached to a registry that has forgotten it; that is not built. The
+the registry of GATT services, the store, the file service with the
+pairing window, and the controller group. The registry comes first so
+that an app's handler finds it while the store still reads its state.
+A restart of the group leaves the store, its address, the handlers'
+attachments and a pairing wait alone. The end of the registry, the
+store or the file service ends the whole domain, so that every handler
+in an app's session stops with its facet and attaches again, rather
+than staying attached to a registry that has forgotten it. The
 group, `erx_bt_host_sup`, is
 `one_for_all`, at most five restarts in 60 seconds, over the link
 supervisor, the line's reader and writer, and the controller process,

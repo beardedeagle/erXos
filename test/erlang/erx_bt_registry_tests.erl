@@ -421,7 +421,7 @@ the_registrys_end_ends_the_stack_test() ->
     ok = application:set_env(erx_bt, services, [nus]),
     {ok, {Flags, Children}} = erx_bt_sup:init([]),
     ok = application:unset_env(erx_bt, services),
-    [Store, Registry] = [Spec || #{id := Id} = Spec <- Children, Id =:= erx_bt_store orelse Id =:= erx_gatt_srv],
+    #{erx_bt_store := Store, erx_gatt_srv := Registry} = maps:from_list([{Id, Spec} || #{id := Id} = Spec <- Children]),
     ?assertMatch(#{restart := temporary, significant := true}, Store),
     {ok, Sup} = supervisor:start_link(?MODULE, {Flags, [Registry]}),
     unlink(Sup),
@@ -430,6 +430,36 @@ the_registrys_end_ends_the_stack_test() ->
     receive {'DOWN', Down, process, Sup, Reason} -> ?assertEqual(shutdown, Reason)
     after ?WAIT_MS -> stop(Sup), error(registry_restarted)
     end.
+
+%% The registry registers before the store reads (docs/design-bluetooth.md,
+%% "Concurrency"): under erx_bt_sup's own flags and order, erx_gatt_srv is registered
+%% while the store's read still waits on its backend, so the facet answers `unavailable`
+%% for no part of the read, which may take bt_store_timeout_ms.
+the_registry_registers_before_the_store_reads_test() ->
+    ok = application:set_env(erx_bt, services, [nus]),
+    {ok, {Flags, Children}} = erx_bt_sup:init([]),
+    ok = application:unset_env(erx_bt, services),
+    Test = self(),
+    %% The store runs Get in a helper process of its own and waits on it in init/1, so the
+    %% helper's pid is the Reader this case releases.
+    Get = fun() -> Test ! {reading, self()}, receive read -> {error, unavailable} end end,
+    Backend = #{get => Get, put => fun(_Generation, _Blob) -> {error, unavailable} end},
+    Stack = [case Spec of
+                 #{id := erx_bt_store} -> Spec#{start := {erx_bt_store, start_link, [#{backend => Backend}]}};
+                 #{} -> Spec
+             end || #{id := Id} = Spec <- Children, Id =:= erx_bt_store orelse Id =:= erx_gatt_srv],
+    spawn(fun() ->
+              {ok, Sup} = supervisor:start_link(?MODULE, {Flags, Stack}),
+              unlink(Sup),
+              Test ! {started, Sup}
+          end),
+    Reader = receive {reading, Pid} -> Pid after ?WAIT_MS -> error(no_read) end,
+    Registry = whereis(erx_gatt_srv),
+    Reader ! read,
+    Sup = receive {started, Started} -> Started after ?WAIT_MS -> error(not_started) end,
+    stop(Sup),
+    [stop(Child) || Child <- [whereis(erx_gatt_srv), whereis(erx_bt_store)], is_pid(Child)],
+    ?assert(is_pid(Registry)).
 
 -doc false.
 init(Spec) ->

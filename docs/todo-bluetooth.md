@@ -21,11 +21,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   runs. A server that answered the first before the second arrived is right by ATT, so the case needs a first request
   whose answer waits on something the peer controls, or the row's outcome restated; until then the cell fails and its
   seeded faults are not run.
-* [Medium] bluetooth, the registry registers behind the store's read (`erlang/apps/erx_bt/src/erx_bt_sup.erl`,
-  `erx_bt_store`): `erx_bt_sup` starts `erx_bt_store`, whose `init/1` reads storage for up to `bt_store_timeout_ms`
-  (5 s), before `erx_gatt_srv`, so the facet can answer `unavailable` for longer than `bt_attach_wait_ms` (also 5 s)
-  and each waiting handler stops once and costs one restart. Starting the registry before the store's read (or
-  moving the read into a `handle_continue`) would leave `unavailable` only for the `-eval`'s own steps.
 * [Medium] bluetooth, a facet that ends during the attach wait skips the successor wait
   (`erlang/apps/erx_bt_client/src/erx_gatt_service.erl`, `handle_continue`): the attach runs before the facet
   monitor's `DOWN` can be read, so a facet that ends while attach asks again exits the handler with the call's

@@ -3,10 +3,11 @@
 
 -module(erx_bt_sup).
 -moduledoc """
-The stack below `erx_bt_top` (docs/design-bluetooth.md, "Concurrency"): `rest_for_one`, the store
-first, then the registry, then the file service `erx_bt_fs` with the pairing window, then
-the controller group. The store, the registry and the file service are temporary,
-`significant` children and the supervisor's `auto_shutdown` is `any_significant`, so the
+The stack below `erx_bt_top` (docs/design-bluetooth.md, "Concurrency"): `rest_for_one`, the
+registry first, so that the `ble` facet finds it registered while the store still reads its
+state, which may take `bt_store_timeout_ms`; then the store, then the file service `erx_bt_fs`
+with the pairing window, then the controller group. The store, the registry and the file
+service are temporary, `significant` children and the supervisor's `auto_shutdown` is `any_significant`, so the
 end of any of them ends `erx_bt_sup` and so the domain, and every facet and every grant
 of the control tree with the mints: no handler stays attached to a registry that has
 forgotten it, no grant serves from a window process that has ended, and none needs
@@ -35,9 +36,9 @@ start_link() ->
 
 init([]) ->
     {ok, {#{strategy => rest_for_one, auto_shutdown => any_significant},
-          [#{id => erx_bt_store, start => {erx_bt_store, start_link, []}, restart => temporary, significant => true},
-           #{id => erx_gatt_srv, start => {erx_gatt_srv, start_link, [gap(), served()]}, restart => temporary,
+          [#{id => erx_gatt_srv, start => {erx_gatt_srv, start_link, [gap(), served()]}, restart => temporary,
              significant => true},
+           #{id => erx_bt_store, start => {erx_bt_store, start_link, []}, restart => temporary, significant => true},
            #{id => erx_bt_fs, start => {erx_bt_fs, start_link, []}, restart => temporary,
              significant => true},
            #{id => erx_bt_host_sup, start => {erx_bt_host_sup, start_link, []}, type => supervisor}]}}.

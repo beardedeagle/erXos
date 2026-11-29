@@ -3955,7 +3955,11 @@ its line at the system domain's `/proc`: bytes each way, breaks, resets.
 * **The registry outlives links and the controller.** It sits before the
   controller group in the domain's `rest_for_one` supervisor, so a
   controller restart ends every link, every handler hears `disconnected`
-  for each, and handlers stay attached.
+  for each, and handlers stay attached. It is the supervisor's first
+  child, before the store, whose start reads its state for up to
+  `bt_store_timeout_ms`, so a facet finds it registered from the
+  stack's start and answers `unavailable` for none of that read, which
+  could otherwise outlast a handler's `bt_attach_wait_ms`.
 * **No facet outlives the registry, and no grant of the control tree
   outlives its server.** The store, the registry and the window process
   are temporary, `significant` children of `erx_bt_sup`, whose
