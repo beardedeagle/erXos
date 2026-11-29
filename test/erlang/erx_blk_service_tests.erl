@@ -78,7 +78,8 @@ service_test_() ->
       fun no_window_writes_the_fresh_sector/0,
       fun a_flag_over_a_partition_whose_block_0_is_not_the_stamp_names_no_format/0,
       fun a_flag_over_an_unreadable_block_0_names_no_format/0,
-      fun a_clear_from_a_process_that_is_not_the_window_is_refused/0]}.
+      fun a_clear_from_a_process_that_is_not_the_window_is_refused/0,
+      fun a_window_whose_block_0_a_format_replaced_is_no_longer_fresh/0]}.
 
 a_packed_medium_names_both_windows_fresh() ->
     start(sector(?BOTH), #{}),
@@ -147,16 +148,23 @@ a_malformed_fresh_sector_names_none_fresh() ->
     start(flip(sector(?BOTH), ?SECTOR - 1), #{}),
     ?assertEqual([], [Role || Role := Window <- windows(), fresh(Window)]).
 
-%% The record window covers the fresh sector but takes no write that reaches it, alone or
-%% in a longer write, so nothing but the partition process sets or clears a flag.
+%% The record window covers the fresh sector but takes no write in the record partition's
+%% first MiB, the boot sector's and the fresh sector's erase unit, so nothing but the
+%% partition process sets or clears a flag; the reset count's sector, the first of the
+%% next MiB, takes one.
 no_window_writes_the_fresh_sector() ->
     start(zeros(), #{}),
     #{record := Record} = windows(),
     Offset = ?FRESH - ?ERX_MEDIUM_RECORD_START,
     ?assertEqual({error, erofs}, erx_blk_window:write(Record, Offset, sector(?BOTH))),
     ?assertEqual({error, erofs}, erx_blk_window:write(Record, Offset - 1, <<(zeros())/binary, (sector(?BOTH))/binary>>)),
-    ?assertEqual(ok, erx_blk_window:write(Record, Offset - 1, zeros())),
+    ?assertEqual({error, erofs}, erx_blk_window:write(Record, 0, zeros())),
+    ?assertEqual({error, erofs}, erx_blk_window:write(Record, ?ERX_MEDIUM_ERASE_SECTORS - 1, zeros())),
+    ?assertEqual(ok, erx_blk_window:write(Record, ?ERX_MEDIUM_ERASE_SECTORS, zeros())),
     ?assertEqual(zeros(), medium_sector(?FRESH)),
+    %% A window of another role, such as a drive's on another device, writes the sector
+    %% of its own whose number the fresh sector's is.
+    ?assertEqual({ok, ?FRESH}, erx_blk_table:place_write({drive, 0, ?CAPACITY}, ?FRESH, 1)),
     ?assertEqual([], [Role || Role := Window <- windows(), fresh(Window)]).
 
 %% A set flag counts only while its partition's block 0 is the stamp as the packer wrote
@@ -193,6 +201,18 @@ a_clear_from_a_process_that_is_not_the_window_is_refused() ->
     ?assertNotEqual(ok, gen_server:call(erx_blk_service, clear_fresh)),
     ?assert(fresh(Data)),
     ?assertEqual([], writes()).
+
+%% Once a format's last write has replaced the stamp in block 0, the window is no longer
+%% fresh, though its flag is still set and its clear still answers: an ask after the
+%% format, as a restarted mount step makes, never formats the volume just made.
+a_window_whose_block_0_a_format_replaced_is_no_longer_fresh() ->
+    start(sector(?BOTH), #{}),
+    #{vault := Vault, data := Data} = windows(),
+    ?assert(fresh(Data)),
+    ?assertEqual(ok, erx_blk:write(?ERX_MEDIUM_DATA_START, zeros())),
+    ?assertEqual({false, true}, {fresh(Data), fresh(Vault)}),
+    ?assertEqual(ok, erx_blk_window:clear_fresh(Data)),
+    ?assertEqual(sector(?VAULT), medium_sector(?FRESH)).
 
 %% The partition process over a medium holding the good table, Fresh at the fresh sector
 %% and the stamp over block 0 of the vault's and the data partition, with Sectors replacing
@@ -244,8 +264,9 @@ control(Request) ->
     receive {control, Answer} -> Answer after 5000 -> error(no_device_answer) end.
 
 %% The stand-in: info, reads, writes and flushes over the medium, each logged in ops; a
-%% fault {read, Sector} or write or flush answers its value instead, and {read_back,
-%% Sector} answers its bytes to a read of Sector once that sector has been written.
+%% fault {read, Sector} answers its value instead to any read that covers Sector, a fault
+%% write or flush to every write or flush, and {read_back, Sector} answers its bytes to a
+%% read of Sector once that sector has been written.
 device(State = #{medium := Medium, ops := Ops}) ->
     receive
         {'$gen_call', From, Request} ->
@@ -276,8 +297,12 @@ answer({read, Sector, 1}, State = #{medium := Medium, faults := Faults}) ->
         {#{{read_back, Sector} := Bytes}, true} -> {{ok, Bytes}, State};
         _ -> {{ok, maps:get(Sector, Medium, zeros())}, State}
     end;
-answer({read, Sector, Count}, State = #{medium := Medium}) ->
-    {{ok, << <<(maps:get(S, Medium, zeros()))/binary>> || S <- lists:seq(Sector, Sector + Count - 1) >>}, State};
+answer({read, Sector, Count}, State = #{medium := Medium, faults := Faults}) ->
+    Sectors = lists:seq(Sector, Sector + Count - 1),
+    case [Failed || S <- Sectors, {read, Faulty} := Failed <- Faults, Faulty =:= S] of
+        [Failed | _] -> {Failed, State};
+        [] -> {{ok, << <<(maps:get(S, Medium, zeros()))/binary>> || S <- Sectors >>}, State}
+    end;
 answer({write, Sector, Bytes}, State = #{medium := Medium, faults := Faults}) ->
     case Faults of
         #{write := Failed} -> {Failed, State};

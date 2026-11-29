@@ -1057,6 +1057,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   [design-storage.md](design-storage.md#verification-and-testing), "The first boot", each with its seed, but
   those of the fresh sector, of the packer's stamps and of no format in the stamp, which are built, and of the
   partition process, whose cases of the rewrite remain (`test/erlang/erx_blk_service_tests.erl`).
+* [Low] storage, stale fresh flags (`erx_blk_service`): a flag over a partition that is not fresh, such as
+  every littlefs-era medium's or one whose clear a cut stopped after the format, stays set and names nothing; it
+  would format that partition again if its block 0 ever held the stamp again, which only the packer and a
+  format's first phase write. Retire such a flag after the partition mounts, or keep this residual.
+* [Low] storage, the record window (`erx_blk_table:place_write/3`): the slot writer's window covers the whole
+  record partition, and `place_write/3` refuses its writes in MiB 0; the manifest's `boot_selection` and
+  `reset_count` windows, one unit each, would make that refusal unnecessary.
 * [Low] storage, a reset from inside the system (open decision 1 of
   [design-storage.md](design-storage.md#open-decisions)): the command writes both partitions' stamps before it
   sets their flags, since a flag names nothing over a block 0 that is not the stamp.

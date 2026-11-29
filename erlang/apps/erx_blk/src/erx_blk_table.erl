@@ -100,16 +100,21 @@ records() ->
 -spec fresh_place() -> non_neg_integer().
 fresh_place() -> ?ERX_MEDIUM_RECORD_START + ?ERX_MEDIUM_RECORD_FRESH_START.
 
-%% A window's write as place/3 places it, but erofs for one that would reach the fresh
-%% sector: no window writes it, whatever its role, so a flag is never set from the
-%% running system and the partition process, which writes it through erx_blk directly,
-%% is its one writer after the packer.
+%% A window's write as place/3 places it, but erofs for a write of the record window that
+%% starts in the record partition's first erase unit, which holds the FAT's boot sector
+%% and the fresh sector: the slot writer's window writes only the record's and the reset
+%% count's units, so no window writes that unit, a flag is never set from the running
+%% system, and the partition process, which writes the fresh sector through erx_blk
+%% directly, is its one writer after the packer. The record window is the one writable
+%% window over the record partition (record_volume is read-only); a window of any other
+%% role lies elsewhere on the boot medium or on another device, so it is not checked.
 -spec place_write(window(), non_neg_integer(), pos_integer()) -> {ok, non_neg_integer()} | {error, erange | einval | erofs}.
 place_write(Window, Sector, Count) ->
-    Fresh = fresh_place(),
-    case place(Window, Sector, Count) of
-        {ok, First} when First =< Fresh, Fresh < First + Count -> {error, erofs};
-        Placed -> Placed
+    case {Window, place(Window, Sector, Count)} of
+        {{record, _Start, _Sectors}, {ok, First}} when First < ?ERX_MEDIUM_RECORD_START + ?ERX_MEDIUM_ERASE_SECTORS ->
+            {error, erofs};
+        {_Window, Placed} ->
+            Placed
     end.
 
 %% The partitions whose flags Sector sets: those of the one encoding it equals byte for

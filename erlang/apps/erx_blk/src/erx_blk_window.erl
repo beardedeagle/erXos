@@ -41,8 +41,8 @@
 %% is read-only and sends no write to the device.
 %%
 %% A window the partition process starts (start_on_partition/2) is that process's: its
-%% info's fresh is the first boot's flag of its partition as the partition process holds
-%% it (docs/design-storage.md, "The first boot"), asked of that process at each info, so
+%% info's fresh is whether its partition is fresh, its first boot's flag set and its block
+%% 0 the stamp (docs/design-storage.md, "The first boot"), asked of that process at each info, so
 %% the window keeps no copy of it, and clear_fresh/1 asks that process to clear the flag,
 %% answering ok only once the cleared sector has been flushed and read back. Every other
 %% window's fresh is false and its clear_fresh/1 is einval.

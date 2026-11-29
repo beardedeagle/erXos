@@ -907,7 +907,7 @@ domain. The reset count is designed and not built.
 | --- | --- | --- |
 | A bug or assertion in littlefs | the storage domain, then restarted | `/data` answers `eio` for a moment; open files must be reopened |
 | A block driver crash | the storage domain, then restarted | the same; files synced before it are kept |
-| A crafted data partition | the storage domain, at every restart | `/data` stays unavailable; the partition is never formatted, since its flag is clear |
+| A crafted data partition | the storage domain, at every restart | `/data` stays unavailable; the partition is never formatted, since it is not fresh |
 | A changed block of a system partition | the one read | `eio` on that file; the machine boots, since nothing at boot reads the partition |
 | A crafted stick | that volume's mount, or the stick's for a crafted table, in the design | `eio` in that volume; every other drive goes on |
 | A stick pulled out | its volumes, in the design | open files on it answer `eio`; the next stick mounts afresh |
@@ -964,9 +964,9 @@ volume into an empty one. Taking a partition of zeros for an empty one
 would need the image to cover every partition, and a reused card's old
 bytes would be refused. A flag the image sets and the first boot clears
 says what a partition's bytes cannot, that this installation has not
-made its volume yet, and clearing it before anything is served keeps a
-flag from ever wiping files. The flag's sector shares its erase unit
-with the reset count, which every boot writes, so a cut can damage it;
+made its volume yet, and since a flag counts only over the stamp,
+which a finished format replaces, no flag ever wipes files. A cut of
+the clear, or a fault of the card, can still damage the flag's sector;
 the stamps, not a stricter reading of the sector, are what keep that
 damage from ever mounting an old volume, and a stricter reading would
 instead refuse a working card.

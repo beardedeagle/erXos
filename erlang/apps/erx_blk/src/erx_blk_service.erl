@@ -46,7 +46,10 @@
 %% this process to clear its flag. Both are asked of the window by its pid, which the
 %% process looks up among the windows it started, so a process that is not the vault's or
 %% the data partition's window reads no flag of theirs and clears none, whatever its
-%% message says. The process is the sector's one writer after the packer, and only
+%% message says: a guard against a mistake, since the driver's domain, which may hold any
+%% window, is the boundary. A window's fresh is asked of fresh/2 again at each ask,
+%% over block 0 read anew, so a finished format, whose last write replaced the stamp,
+%% ends the window's freshness whether or not its clear followed. The process is the sector's one writer after the packer, and only
 %% clears, and only a fresh partition's flag: it writes the sector naming the flags it
 %% holds less that one, a flag whose stamp is gone kept as it names nothing, through the
 %% driver's one write path, where the trial rule (U4) applies once built, flushes, reads
@@ -177,7 +180,7 @@ admit() ->
         {ok, #{capacity := Capacity, max_sectors := MaxSectors}} ?= device(catch_exit(fun erx_blk:info/0)),
         ok ?= erx_blk_table:check_capacity(Capacity),
         Flags = read_flags(),
-        Fresh = erx_blk_table:fresh(Flags, read_blocks(Flags, MaxSectors)),
+        Fresh = erx_blk_table:fresh(Flags, read_blocks(Flags)),
         {ok, Records} ?= read_records(erx_blk_table:records(), []),
         {ok, Windows} ?= erx_blk_table:admit(Capacity, Records),
         {ok, Windows, MaxSectors, {Flags, Fresh}}
@@ -193,19 +196,19 @@ read_flags() ->
             []
     end.
 
-%% Block 0 of each partition of Flags, by role, read in requests of at most MaxSectors; a
-%% block 0 that does not read is left out, which is one line of the log.
-read_blocks(Flags, MaxSectors) ->
+%% Block 0 of each partition of Flags, by role, read a sector a request, which every
+%% device's max_sectors admits; a block 0 that does not read is left out, which is one
+%% line of the log.
+read_blocks(Flags) ->
     maps:from_list([{Role, Block} || Role <- Flags,
-                                     {ok, Block} <- [read_block(Role, erx_blk_table:block_zero(Role), MaxSectors, <<>>)]]).
+                                     {ok, Block} <- [read_block(Role, erx_blk_table:block_zero(Role), <<>>)]]).
 
-read_block(_Role, {_Sector, 0}, _MaxSectors, Read) ->
+read_block(_Role, {_Sector, 0}, Read) ->
     {ok, Read};
-read_block(Role, {Sector, Left}, MaxSectors, Read) ->
-    Count = min(Left, MaxSectors),
-    case device(catch_exit(fun() -> erx_blk:read(Sector, Count) end)) of
+read_block(Role, {Sector, Left}, Read) ->
+    case device(catch_exit(fun() -> erx_blk:read(Sector, 1) end)) of
         {ok, Bytes} ->
-            read_block(Role, {Sector + Count, Left - Count}, MaxSectors, <<Read/binary, Bytes/binary>>);
+            read_block(Role, {Sector + 1, Left - 1}, <<Read/binary, Bytes/binary>>);
         {error, Reason} = Failed ->
             log("~w partition's block 0 does not read (~w); it is not fresh", [Role, Reason]),
             Failed
@@ -250,11 +253,15 @@ caller_role(Caller, Windows) ->
         [] -> none
     end.
 
-%% The calling window's fresh flag, and its clear, the window known by its pid: only a
-%% fresh partition's flag is cleared, so a clear from any other window or process, or of a
+%% The calling window's fresh flag, and its clear, the window known by its pid. A window
+%% is fresh while its partition was fresh at admission and its block 0, read again at
+%% each ask, is still the stamp, so once a format's last write has replaced the stamp no
+%% later ask answers fresh, whether or not the clear followed. Only a partition fresh at
+%% admission has its flag cleared, so a clear from any other window or process, or of a
 %% flag already cleared, is einval.
 handle_call(fresh, {Caller, _Tag}, State = {served, Windows, {_Flags, Fresh}}) ->
-    {reply, lists:member(caller_role(Caller, Windows), Fresh), State};
+    Asked = [Role || Role <- Fresh, Role =:= caller_role(Caller, Windows)],
+    {reply, erx_blk_table:fresh(Asked, read_blocks(Asked)) =/= [], State};
 handle_call(clear_fresh, {Caller, _Tag}, State = {served, Windows, {Flags, Fresh}}) ->
     Role = caller_role(Caller, Windows),
     case lists:member(Role, Fresh) andalso clear(Role, Flags) of

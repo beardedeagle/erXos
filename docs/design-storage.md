@@ -1831,8 +1831,12 @@ sector after the FAT's boot sector, in the reserved area, which no FAT
 reader reads: a FAT16 keeps there neither an FSInfo sector nor a backup
 boot sector, which are FAT32's (`erx_fat`'s reader looks for FSInfo only
 when the boot sector names one). The sector shares MiB 0, its erase unit,
-with the boot sector alone, which nothing on the machine writes, and
-neither the reset count's MiB nor the record's. It names the partitions of an installation that has not
+with the boot sector alone, which no window writes (`erx_blk_table:place_write/3`
+refuses the record window every write in that MiB), and
+neither the reset count's MiB nor the record's, in erase units of
+`medium_erase_sectors`; a card whose allocation unit is larger keeps
+them in one unit, where a damaged sector names no partition and the
+stamp still guards every volume. It names the partitions of an installation that has not
 yet made their volumes, by exactly one of three encodings,
 `medium_fresh_both`, `medium_fresh_vault` and `medium_fresh_data`, each a
 fixed line of text followed by zeros to the sector's end. Any other
@@ -1843,9 +1847,10 @@ failed read ever does. A flag alone is not enough: a partition is
 **fresh** only while its flag is set and its block 0 still holds the
 partition stamp below whole, as the packer wrote it, and a block 0 that
 differs in any byte, or does not read, makes its partition not fresh
-whatever its flag says. The partition process decides that once, at
-admission (`erx_blk_table:fresh/2`), and growing and formatting both
-follow that one fact. A fresh partition's bytes belong to no volume of
+whatever its flag says. `erx_blk_table:fresh/2` is the one decision:
+the partition process applies it at admission, for growing, and again
+at each `info` of the window, reading block 0 anew, for formatting, so
+a window whose block 0 a finished format replaced is never fresh again. A fresh partition's bytes belong to no volume of
 this installation, whatever they hold. The packer writes
 `medium_fresh_both`; after that the block driver's partition process is
 the sector's one writer, and it only clears a flag; nothing on the
@@ -1927,7 +1932,9 @@ stamps:
   partition is fresh as the partition process decided at admission. The
   process knows the window by its pid, among the windows it started, so
   only the vault's window reads or clears the vault's flag and only the
-  data window the data partition's, whatever a message names. On a fresh window the
+  data window the data partition's, whatever a message names; this keeps
+  a window from clearing another's flag by mistake, and the driver's
+  domain, which holds every window, is the boundary. On a fresh window the
   mount step formats, mounts, and then asks the window to clear the flag
   (`erx_blk_window:clear_fresh/1`); the partition process writes the
   fresh sector without that partition's flag, flushes, reads it back and
@@ -1959,9 +1966,9 @@ stamps:
   or its read-back, may leave the sector the same three ways. The
   partition process drops a flag from its state only once the read-back
   matches, so the window stays fresh: the storage domain ends before it
-  serves anything, and its restart, under the same partition process,
-  formats again, over the volume its own format made this boot, which
-  nothing has served; the next boot reads whatever the failed write
+  serves anything, and its restart asks `info` again, which reads block
+  0 anew: a format that ended has replaced the stamp, so the restart
+  mounts the volume made, and one that did not formats again; the next boot reads whatever the failed write
   left, and the stamp the format removed, as after a cut during the
   clear. A block 0 that does not read, or is not the stamp, makes that
   boot treat its partition as not fresh: it mounts what the partition
@@ -2038,7 +2045,7 @@ record's link entry and the data partition's record. Admission takes the
 data partition's length from its own record, from the layout's minimum to
 the grown end ("The boot medium's table" in [Data model](#data-model)), and
 compares all five records with those `erx_blk_table` derives for that
-length. Under the data flag the partition process first writes each of
+length. When the data partition is fresh the partition process first writes each of
 the three records whose bytes differ from those derived for the grown
 length, in any order, flushes, and only then reads and admits. A cut
 leaves any mix of old records, new records and torn sectors, and none of
@@ -2089,11 +2096,12 @@ read in its own state and clears them one request at a time, so the
 vault's and the data partition's clears cannot undo each other. On a
 trial boot the write path refuses the table's writes, the format and the
 clear alike (U4): the format fails, the trial is unhealthy, and the
-committed slot boots and formats. A trial meets a set flag only if the
-medium was written again after its update was.
+committed slot boots and formats. A trial meets a fresh partition only
+if the medium was written again after its update was.
 
 **What a crafted medium can make the system do.** The partition process
-compares the fresh sector with three fixed values and the table's records
+compares the fresh sector with three fixed values, each flagged
+partition's block 0 with the stamp, and the table's records
 with values it derived, parses neither, and writes only the three
 length-dependent records, to the grown end, and the fresh sector, only
 to clear a flag. Each storage domain formats only its own window. A
@@ -3106,9 +3114,9 @@ from it, that document is the design.
 | A torn or unreadable record | the slot writer's read of the record | both slots complete | none on the machine: no row allows a write; an installation writes the record afresh | the update service reports the record and accepts no update |
 | An EROFS block fails its hash check | the hash-checking reader | the mount, read-only | none needed | `{error, eio}` for the read, and a log line naming the image and block |
 | A verified EROFS block holds a malformed structure | the reader's bounds checks | the mount | none needed | `{error, eio}` for the operation, and a log line naming the image and block |
-| A crafted or corrupt data partition | the file system's bounds checks and checksums | that partition, which a mount that fails never writes | the failing process ends and the storage domain with it; the domain service starts it again from its specification within its restart intensity, and a volume that fails every mount leaves it ended, never formatted, since its fresh flag is clear, unless the boot carries `erx.data=format` ([The first boot](#the-first-boot)) | the domain's death record; that partition's files unavailable |
-| Power cut while the first boot rewrites the table, formats a volume or clears a flag | the next boot: the partition process's read of the fresh sector | before the clear, the flag still set; during the clear, before its flush, the sector old, new or malformed; any mix of old, new and torn table records; a partial volume, which no client ever wrote | under a flag still set, the next boot rewrites the table, formats and clears again; a sector the clear left new mounts the new volume, and one it left malformed is the row below ([The first boot](#the-first-boot), "Retrying") | a longer first boot, or the row below |
-| A clear of a fresh flag fails | the partition process's write, flush or read-back, answered as an error to the mount step | the flag still set in the partition process's state, the sector old, new or malformed, the new volume unserved | the storage domain ends before it serves a request, and its restart, under the same partition process, formats again; the next boot reads the sector as the failed write left it, as after a cut during the clear | the domain's death record, then a working partition |
+| A crafted or corrupt data partition | the file system's bounds checks and checksums | that partition, which a mount that fails never writes | the failing process ends and the storage domain with it; the domain service starts it again from its specification within its restart intensity, and a volume that fails every mount leaves it ended, never formatted, since it is not fresh, unless the boot carries `erx.data=format` ([The first boot](#the-first-boot)) | the domain's death record; that partition's files unavailable |
+| Power cut while the first boot rewrites the table, formats a volume or clears a flag | the next boot: the partition process's read of the fresh sector | before the format's last write, the flag still set over the stamp; after it, the flag over the new volume, which names nothing; during the clear, before its flush, the sector old, new or malformed; any mix of old, new and torn table records; a partial volume, which no client ever wrote | over the stamp, the next boot rewrites the table, formats and clears again; over the new volume, it mounts it; a sector the clear left new mounts the new volume, and one it left malformed is the row below ([The first boot](#the-first-boot), "Retrying") | a longer first boot, or the row below |
+| A clear of a fresh flag fails | the partition process's write, flush or read-back, answered as an error to the mount step | the flag still set in the partition process's state, the sector old, new or malformed, the new volume unserved | the storage domain ends before it serves a request, and its restart reads block 0 anew and mounts the volume the format made; the next boot reads the sector as the failed write left it, as after a cut during the clear | the domain's death record, then a working partition |
 | The fresh sector reads as no encoding, or its read fails, before the first boot has cleared every flag, as a cut of a clear can leave it, or a fault of the device | the partition process's comparison or its read, which then names no partition | each partition whose flag was set: its stamp, a partial volume, or its new volume, never an earlier installation's volume ([The first boot](#the-first-boot), the stamps); a table a cut left mixed; the data partition at its packed length when the data flag was lost before it grew | nothing on erXos writes; a mixed table is refused whole, and a partition that holds no volume fails its mount; after a failed read the next boot reads the sector again, and a flag it reads whole formats as on any first boot | `eintegrity`; the data partition recovers under `erx.data=format`, at its packed length, the vault's only by the next boot's read or by the image written again |
 | littlefs's C code crashes (development builds) | the storage domain's runtime ends | the partition as littlefs left it; an unacknowledged operation has an unknown outcome | the domain service restarts the storage domain within its row's intensity, and the mount finds the volume afresh | affected operations fail with `eio`; the partition unavailable until the restart |
 | The block device reports an error, or the controller stops answering | the device process's completions and its deadline | the request's buffer, quarantined until the device is reset ([design-runtime.md](design-runtime.md#the-device-nif)) | the device process reports to the device service, which resets the device by starting a new device process; a window is bound to the life of the device process it first reached and answers `{error, eio}` once that process has ended, since a reset may drop writes the device's volatile cache held and had answered `ok`, so a reset by any route breaks the volumes over the device, which remount through their own restart | `{error, eio}` on the request, and on every later request of a volume mounted before the reset; the inspector's device record |
@@ -3212,7 +3220,7 @@ runs the driver whole. Each check and the seeded fault it must catch:
 | a card is admitted exactly when *Admitting a card* allows, every admitted capacity a whole number of sectors whose last address fits 32 bits | any `READ_BL_LEN` accepted (fails at 15, a 64 GiB card addressed in bytes); the agreement check dropped |
 | the CSD, SCR, SD status, General Information and Performance Enhancement parsers give known values, CSD capacities equal to the model's for 2 and 4 GiB images | the R2 parser's one-byte shift dropped |
 | the cache step skips a card without bit 330, refuses one without CMD48, flushes and clears an enabled cache, and refuses one that still reads enabled | the read-back skipped |
-| AU_SIZE of the SD status gives the unit for each value 1 to 9 and `unknown` for 0 and for 10 to 15, from known SD status words | the field read one bit low |
+| AU_SIZE of the SD status gives the unit of Table 4-47 for each value 1h to Fh and `unknown` for 0h, from known SD status words | the field read one bit low |
 | a discard on a high-capacity card with class 5 issues CMD32 with its first sector, CMD33 with its last and CMD38 with argument 0, in order, then CMD13; it answers `erofs` on a trial boot touching no register; a standard-capacity card or one without class 5 reports `discard => none` and answers `no_discard`; a count above `discard` is `bad_count` | CMD33 given the end rather than the last sector; the trial check removed from the discard function |
 | on the `raspi4b` model, a discard of a 4 GiB image's unit is answered `ok` and a later write and read of its first sector return the written bytes | the discard sent after the write it should precede |
 | the divider's clock is at most the target and the next smaller divisor exceeds it | `<` in place of `=<` |

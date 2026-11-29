@@ -60,7 +60,8 @@
 # in MiB 0 and the reserved area, which a FAT16 leaves unused (it has no FSInfo or
 # backup boot sector, which are FAT32's), names the partitions whose volumes the first
 # boot makes (docs/design-storage.md, "The first boot"). It shares its erase unit with
-# the boot sector alone, which nothing on the machine writes, and not with the reset
+# the boot sector alone, which no window writes (erx_blk_table:place_write/3), and not
+# with the reset
 # count's or the record's. It has exactly three encodings, each a
 # fixed line followed by zeros to the end of the sector: medium_fresh_both, the text
 # "erxos fresh partitions: vault data", medium_fresh_vault, "erxos fresh partitions:
