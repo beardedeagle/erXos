@@ -124,8 +124,8 @@ whatever a reused card left there, then asks the driver to clear the
 flag, and serves the partition only once the clear is on the card. A
 power cut before the clear leaves the flag set, and the next boot
 starts again; since nothing is served under a set flag, a flag never
-wipes anyone's files. A cut that damages the fresh sector itself makes
-it name no partition: a partition already formatted mounts, and one
+wipes anyone's files. A cut that damages the fresh sector itself, or a
+read of it that fails, makes it name no partition: a partition already formatted mounts, and one
 still holding its stamp is refused, never mistaken for an old volume. Without a flag, a partition that does not mount
 is refused, never formatted, unless the user boots with
 `erx.data=format`, a recovery option that formats the data partition,

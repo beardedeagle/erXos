@@ -2045,10 +2045,13 @@ clean room's facts too.
   mounts. A cut in phase 3 finds the volume complete, and each new copy
   the cut kept whole valid, while a torn or lost copy fails its checksum
   ([F 13]), so nothing mounts or the new volume mounts behind one or two
-  copies. A format on a fresh partition runs again after every cut,
-  since the flag is cleared only once the new volume mounts, so there
-  phase 1 only writes over the packer's stamp
-  ([design-storage.md](design-storage.md#the-first-boot)), which no
+  copies. A format on a fresh partition runs again after a cut while its
+  flag is set, which it stays until the new volume mounts and its clear
+  is flushed; a cut inside the clear may leave the fresh sector old, new
+  or malformed ("Retrying" in
+  [design-storage.md](design-storage.md#the-first-boot)), and a
+  partition still holding its stamp then fails its mount. On a fresh
+  partition, then, phase 1 only writes over the packer's stamp, which no
   mount takes for a volume. It is the recovery option's format that needs
   it: that format runs over a volume whose mount failed, and the next boot
   mounts what a cut left, so phase 1 makes every state before phase 3
