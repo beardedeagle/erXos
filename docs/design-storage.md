@@ -2352,7 +2352,16 @@ It maps the format onto the file protocol as follows:
   change answers, zeroes sent from one block of them made at mount, so a
   write answers once its bytes are written, not flushed, and every read,
   which reads a file's clusters from the medium, sees every write
-  answered before it. Between two commits the window so holds unflushed
+  answered before it. Two changes that put bytes in one sector, as two
+  appends within one sector or a growth's zeroes and then the write
+  past them, each send that sector, with no flush between: a read
+  answers the later, since the window answers its requests one at a
+  time in the order the volume sends them
+  ([design-drives.md](design-drives.md#concurrency), "Writers"), and a
+  cut before the next flush may leave either, as a cut between the two
+  changes leaves the first
+  ([design-crash-states.md](design-crash-states.md), "A sector written
+  twice in one epoch"). Between two commits the window so holds unflushed
   writes most of the time, and a break of the drive's recovery that
   finds it so ends the window and the volume with it, as a failed write
   does (below), since the break may have lost what the medium's cache
