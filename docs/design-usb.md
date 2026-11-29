@@ -2164,7 +2164,8 @@ so the controller process resets EP0 itself, by `reset_pipe`'s steps,
 before it answers the stalled request `{error, stall}` (xHCI 4.10.2.1.2,
 p. 196: a control endpoint's halt is cleared on the device by the next
 SETUP), and a failed control request is an answer to its caller, never a
-reason the pipe stays unusable.
+reason the pipe stays unusable: a reset of EP0 that cannot finish fails
+the controller instead ([EP0](#the-controller-process), below).
 
 Only the BOT engine's write functions in `erx_blk_write` call
 `bulk_out/3` ([The block transport](#the-block-transport)).
@@ -2335,8 +2336,8 @@ removal have one owner:
 | Pipe state | Posts | Leaves on |
 | --- | --- | --- |
 | `open` | accepted | a transfer that halts: `halted`; `reset_pipe`: `resetting`; detach: `draining` |
-| `halted` | `{error, halted}` | `reset_pipe`: `resetting`; detach: `draining` |
-| `resetting` | `{error, resetting}` | the last step's success: `open`; a step's failure: `halted`, the requester answered with it; detach: `draining`, the requester answered `{error, gone}`, the step in flight's answer then stale: a request step names the device's reference, so its answer, which a CLEAR_TT_BUFFER on the hub's EP0 can bring after the slot is disabled and enabled again, never reaches the next device's reset |
+| `halted` | `{error, halted}` | `reset_pipe`: `resetting`; detach: `draining`; never EP0's state |
+| `resetting` | `{error, resetting}`, but EP0's wait their turn | the last step's success: `open`; a step's failure: `halted`, the requester answered with it, but EP0's fails the controller; detach: `draining`, the requester answered `{error, gone}`, the step in flight's answer then stale: a request step names the device's reference, so its answer, which a CLEAR_TT_BUFFER on the hub's EP0 can bring after the slot is disabled and enabled again, never reaches the next device's reset |
 | `draining` | `{error, gone}` | the slot's disable done: the pipe is gone |
 
 `reset_pipe` chooses its steps by the queue's state as the NIF reports
@@ -2361,9 +2362,52 @@ cannot come for a slot the controller holds enabled (4.6.9, p. 140), so
 it fails the controller, as a malformed answer does, and a pipe left
 `halted` by a failed step never has a queue still running.
 
+**EP0.** The controller process owns EP0's recovery, so EP0 keeps two
+rules of its own. Its control requests, a function's, the bus
+process's and the core's own (a reset's CLEAR_FEATURE(ENDPOINT_HALT)
+and CLEAR_TT_BUFFER, a failed address's CLEAR_TT_BUFFER), wait in one
+queue in the order they came and are posted one at a time, each
+request's 5 s deadline beginning when it is posted. EP0's own reset,
+after a STALL, an abort or a `reset_pipe`, keeps that queue: a request
+waiting when the reset begins, or one that comes while it runs, waits
+for EP0 to open again and is never answered `{error, resetting}`. So
+one function's STALL on a composite device fails no other function's
+request, and a request to a hub whose EP0 is resetting, a translator's
+clear among them, waits for the hub's EP0 to open rather than failing.
+And EP0's reset ends in one of two ways: its last step's success opens
+EP0, and the failure of any step, or a step that passes its own 5 s,
+fails the controller. Each step is a command on a slot the controller
+holds enabled or a CLEAR_TT_BUFFER to a high-speed hub, so a failed
+one means the controller or that hub does not follow its
+specification, and the controller's restart, the paced top of its
+ladder, is the one recovery that reaches both. So EP0 is never
+`halted`, and every request on its queue is answered by its own
+completion, by its abort's `{error, timeout}`, by `{error, gone}` once
+the device detaches and EP0 is `draining`, or by the controller's end.
+The wait is bounded, since each request ahead ends within its deadline
+and its abort, and each reset within its steps' deadlines. It never
+waits on itself: a reset sends CLEAR_TT_BUFFER only for a low- or
+full-speed device's endpoint, and a translator's hub runs at high
+speed, so the hub's own EP0 reset sends none. The bus core detaches the
+devices behind a hub before the hub ([Ports, hubs and devices: the bus
+core](#ports-hubs-and-devices-the-bus-core)), so when a hub's EP0
+drains, a clear it still holds for a device's reset is a step of a
+device already gone, whose answer is stale, and a failed address's
+clear is answered `{error, {tt_clear, gone}}`.
+
+**Refusals.** The NIF refuses a transfer the core posts with
+`{error, full}` when its queue has no free buffer, which an interrupt
+queue meets with four transfers posted and a bulk queue with two
+([The TRB ring form](#the-trb-ring-form)): the requester is answered
+`{error, full}` and posts again after a completion. EP0 carries one
+request over its block's one buffer and never meets it. Any other
+refusal of a transfer means the core's pipe states and the NIF's queue
+states disagree, or the form is broken, and fails the controller, as a
+refused command does.
+
 **Aborting a control request.** A control transfer not answered in 5 s
 is aborted as xHCI asks (4.11.2.2, p. 214; 4.6.9, p. 134): EP0's pipe
-goes to `resetting`, so new requests answer `{error, resetting}`; Stop
+goes to `resetting`, so new requests wait their turn (EP0, above); Stop
 Endpoint; then the EP0 rows above, Set TR Dequeue Pointer to the
 enqueue position on a stopped EP0 or the halted row's steps when the
 stop finds it halted. EP0 carries one request at a time, so the
@@ -2387,7 +2431,8 @@ address 0, the address the failed request was sent to: wValue endpoint
 0, address 0, type control; wIndex the translator's port, or 1 on a
 single-TT hub (4.6.5, p. 115), as FreeBSD clears a translator for a
 device it enumerates again (`usbd_req_re_enumerate`,
-`usb_request.c:2079-2101`), within the control request's 5 s. Only then
+`usb_request.c:2079-2101`), within the control request's 5 s, waiting
+its turn on the hub's EP0 as any request does (EP0, above). Only then
 does it answer the Address Device `{error, {address, Code}}`, and the
 bus core releases the address-zero turn on that answer, so no other
 enumeration reaches the translator before its buffer is clear. A
@@ -4081,6 +4126,7 @@ sink shows it.
 | `erx_device:post/4`, `complete/2`, `queue_state/2`, TRB form shapes | `{error, einval}` | the device is not an xHCI controller, or no `negotiate/2` has begun on it |
 | `erx_usb_pipe` calls | `{error, gone}` | the pipe's device has detached |
 | `erx_usb_pipe` calls | `{error, halted}`, `{error, resetting}`, `{error, stopped}` | the pipe halted and has not been reset; a reset is running; the transfer was still posted when a reset restarted the ring |
+| `erx_usb_pipe` interrupt and bulk posts | `{error, full}` | the pipe's queue already holds as many transfers as it has buffers, four on an interrupt queue and two on a bulk one; the caller posts again after a completion ([Refusals](#the-controller-process)) |
 | `erx_usb_pipe` calls | `{error, stall}`, `{error, timeout}`, `{error, {controller, Code}}` | the endpoint halted on this transfer; no answer in 5 s; any other completion code |
 | a drive grant's `window` | `{error, no_medium}` | the drive holds no ready medium |
 | a window of a medium that has gone | no answer: the process has ended | the caller's monitor fires |
