@@ -354,10 +354,10 @@ log or a status. ending/1 reads its end.
 -spec spawn_evaluator(fun(() -> term()), pos_integer(), [monitor]) -> pid() | {pid(), reference()}.
 spawn_evaluator(Body, HeapWords, Options) ->
     Heap = #{size => HeapWords, kill => true, error_logger => false, include_shared_binaries => true},
-    spawn_opt(fun() -> label_rc(), exit(evaluated(Body)) end,
-              [{max_heap_size, Heap} | Options]).
+    spawn_opt(fun() -> exit(evaluated(Body)) end, [{max_heap_size, Heap} | Options]).
 
 evaluated(Body) ->
+    ok = label_rc(),
     try {value, Body()}
     catch _Class:_Reason -> crashed
     end.
