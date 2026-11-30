@@ -1073,11 +1073,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   standing hold on the root, so the hold table is each grant's capability table
   ([design-f2fs.md](design-f2fs.md#the-interface)).
 * [Medium] storage, F2FS namespace operations' open review findings (erx_f2fs_core, erx_f2fs_request):
-  the `nid_cursor` could be a NAT block index,
-  which removes scan/2's dead rounding; a crafted inode with no links,
-  or a directory with fewer than two, has its count driven below them, as a truncate drives a crafted
-  i_blocks smaller than its slots below zero, which a read of the dirty inode no longer refuses; a new inode takes its
-  parent's uid and gid, which the design does not state. No volume test covers the write path's kept scan: a refused
+  the `nid_cursor` could be a NAT block index, which removes scan/2's dead rounding; a new inode
+  takes its parent's uid and gid, which the design does not state. A crafted `i_blocks` near 2^64, which the
+  inode decoder admits (it checks only that it is not zero), overflows its u64 field at the first
+  write that adds a block or a node, and the checkpoint's encoder then ends the volume with a
+  function_clause at every remount and write (fix by subtraction: the decoder refuses an `i_blocks`
+  above the volume's block count). The count floors refuse an orphan whose `i_blocks` understates
+  what it holds while its reap releases its blocks, though the inode is freed in the same reap, so
+  a mount whose orphan list holds one answers eintegrity rather than freeing it (apply the floor only
+  to an inode that outlives the step). No volume test covers the write path's kept scan: a refused
   write that needed a new node, keeping the pool and leaving the warm data log's next address as it
   was, and the room rule's retry after cleaning. A change that leaves a Linux inline file or
   directory inline (rename, mode, link, unlink to an orphan) is checked only by the codec's and the

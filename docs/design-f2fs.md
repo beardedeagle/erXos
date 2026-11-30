@@ -832,6 +832,15 @@ inode, also adds one to `valid_inode_count`. A freed node takes away
 exactly what its coming into being added; a node that only moves to a
 new address, as a checkpoint moves every dirty node, changes no count.
 The inode whose `i_blocks` changes is dirty, so the charge counts it.
+A count never falls below its floor: a live inode's `i_blocks` counts
+at least its own block, which the decoder checks; a named directory's
+`i_links` counts its own `.` and its parent's entry, two, where only
+an orphaned directory has none; and a named inode of any other kind has
+a link. A change that would take one below, which only an inode whose
+counts understate what it holds can meet, fails that inode's check,
+`{inode, blocks}` or `{inode, links}`, and nothing of it is adopted, so
+the writer never writes a live inode its decoder refuses or a count
+below zero, which its field cannot hold.
 
 ### Inodes
 

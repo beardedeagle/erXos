@@ -360,9 +360,12 @@ log_of(A, State) ->
 
 %% set_slot clears a block's valid bit only when the block's summary names
 %% the slot it clears: a crafted second slot of the root naming the root's
-%% dentry block, cleared, leaves the block live and valid_block_count as it
-%% was, the root's i_blocks one less; clearing the owner's slot then frees
-%% the block. The summary is the pack's on the fresh volume, and its SSA
+%% dentry block, its i_blocks counting both slots, cleared, leaves the
+%% block live and valid_block_count as it was, the root's i_blocks one
+%% less; clearing the owner's slot then frees the block. (A crafted slot
+%% that i_blocks does not count would take a live inode's i_blocks below
+%% its own block, which counts_never_fall_below_their_floors_test_ of
+%% erx_f2fs_volume_tests refuses.) The summary is the pack's on the fresh volume, and its SSA
 %% block's once the wide volume's first checkpoint has moved its logs away.
 set_slot_clears_only_what_the_summary_confirms_test_() ->
     {timeout, 120, fun() ->
@@ -381,13 +384,14 @@ confirmed_clears({_Partition, Medium} = Image, Source) ->
     ?assertEqual(Source =:= pack, lists:keymember((Old - main(Mounted)) div ?SEG, 2, Logs)),
     Root3 = ?ERX_F2FS_ROOT_INO,
     State0 = erx_f2fs_core:put_node(state(Mounted, Medium), Root3,
-                                    {inode, Root#{addresses := <<Old:32/little, Old:32/little, Rest/binary>>}}),
+                                    {inode, Root#{addresses := <<Old:32/little, Old:32/little, Rest/binary>>,
+                                                  i_blocks := IBlocks + 1}}),
     {ok, Kept} = erx_f2fs_cached:answered(State0, fun(B) -> erx_f2fs_core:set_slot(State0, Root3, 1, ?ERX_F2FS_NULL_ADDR, B) end,
                       Medium, ?ROUNDS),
-    ?assertEqual({1, 0, IBlocks - 1}, slot_effect(Kept, State0, Old)),
+    ?assertEqual({1, 0, IBlocks}, slot_effect(Kept, State0, Old)),
     {ok, Freed} = erx_f2fs_cached:answered(Kept, fun(B) -> erx_f2fs_core:set_slot(Kept, Root3, 0, ?ERX_F2FS_NULL_ADDR, B) end,
                        Medium, ?ROUNDS),
-    ?assertEqual({0, -1, IBlocks - 2}, slot_effect(Freed, State0, Old)),
+    ?assertEqual({0, -1, IBlocks - 1}, slot_effect(Freed, State0, Old)),
     %% statfs reads the state's counts, not the last checkpoint's.
     ?assertEqual({free(State0), free(State0) + 1}, {free(Kept), free(Freed)}).
 

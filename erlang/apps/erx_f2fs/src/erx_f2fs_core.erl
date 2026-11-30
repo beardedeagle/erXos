@@ -1369,6 +1369,10 @@ valid_bit(#state{volume = #{superblock := #{main_blkaddr := Main} = Super, sit :
                 summaries = Summaries1}.
 
 %% The counters by Deltas, and Ino's i_blocks by Delta, unless Ino is none.
+%% A live inode's i_blocks counts at least its own block, which only its
+%% freeing takes away, with Ino none, so a change that would leave it below
+%% one meets a crafted inode that understates what it holds, and fails its
+%% check as the decoder's would.
 count(#state{counts = Counts} = State, Ino, Delta, Deltas) ->
     Counts1 = lists:foldl(fun({Name, D}, C) -> maps:update_with(Name, fun(V) -> V + D end, C) end,
                           Counts, Deltas),
@@ -1377,6 +1381,7 @@ count(#state{counts = Counts} = State, Ino, Delta, Deltas) ->
         true -> State1;
         false ->
             {inode, #{i_blocks := IBlocks} = Inode} = maps:get(Ino, State1#state.nodes),
+            require(IBlocks + Delta >= 1, {inode, blocks}),
             put_node(State1, Ino, {inode, Inode#{i_blocks := IBlocks + Delta}})
     end.
 
@@ -1728,10 +1733,16 @@ inode_of(#state{nodes = Nodes}, Ino) ->
 changed_inode(State, Ino, Change) -> put_node(State, Ino, {inode, Change(inode_of(State, Ino))}).
 
 %% State with dirty inode Ino's links moved by Delta, refused at the
-%% largest count a link adds to.
+%% largest count a link adds to. A directory keeps at least its own "."
+%% and its parent's entry, two links, so a change that would leave one
+%% below two meets a crafted directory that understates its
+%% subdirectories, and fails its check as the decoder's would.
 linked(State, Ino, Delta) ->
-    changed_inode(State, Ino, fun(#{i_links := Links} = Inode) ->
+    changed_inode(State, Ino, fun(#{i_links := Links, i_mode := Mode} = Inode) ->
                                       require(Links + Delta < ?LINK_MAX, {refused, emlink}),
+                                      require(Links + Delta >= 2 orelse
+                                                  Mode band ?ERX_F2FS_MODE_TYPE_MASK =/= ?ERX_F2FS_MODE_DIR,
+                                              {inode, links}),
                                       Inode#{i_links := Links + Delta}
                               end).
 
@@ -2086,7 +2097,8 @@ free_nids(#state{pool = Pool}) -> gb_sets:size(Pool).
 %% directory, and another inode at its last link, keeps no link and becomes
 %% an orphan, a directory's parent losing the link its ".." gave; another
 %% inode loses a link. Each takes ctime Time. An orphan is freed by reap
-%% steps once no grant holds it (docs/design-f2fs.md, "The interface").
+%% steps once no grant holds it (docs/design-f2fs.md, "The interface"). A
+%% named inode of no link is a crafted one, and fails its check.
 unnamed(State0, Dir, Ino, Time, Blocks) ->
     State = dirty_inode(State0, Ino, Blocks),
     case inode_of(State, Ino) of
@@ -2095,6 +2107,7 @@ unnamed(State0, Dir, Ino, Time, Blocks) ->
         #{i_links := 1} = Inode ->
             orphaned(State, Ino, Inode, Time);
         #{i_links := Links} = Inode ->
+            require(Links > 1, {inode, links}),
             put_node(State, Ino, {inode, stamped(Inode#{i_links := Links - 1}, [ctime], Time)})
     end.
 

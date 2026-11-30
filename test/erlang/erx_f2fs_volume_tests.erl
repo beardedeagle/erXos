@@ -2267,6 +2267,50 @@ a_refused_request_keeps_the_free_nid_scan_test() ->
     ?assertEqual(Scanned - 1, Free()),
     stop(Volume).
 
+%% A change that would take a crafted inode's count below its floor fails
+%% that inode's check, eintegrity, which its client sees as eio, and
+%% nothing of it is adopted, so the writer never writes an inode its own
+%% decoder refuses or a count the encoder cannot hold: a truncate of a
+%% file whose i_blocks counts its own block alone
+%% though it holds a data block, an unlink of a file of no link that no
+%% orphan list names, and a rmdir under a directory of two links that
+%% holds a subdirectory (docs/design-f2fs.md, "Allocation"). The unlink
+%% and the rmdir leave every name; the truncate's size, set by the step
+%% before the one that frees the block, stays at zero.
+counts_never_fall_below_their_floors_test_() ->
+    {timeout, 300,
+     fun() ->
+             {Base, {F, G, D}} =
+                 made_on(fresh(), fun(Volume, Root) ->
+                                          {F, FH} = file(Volume, Root, <<"f">>),
+                                          {ok, 5, 0} = erx_f2fs:write(FH, 0, <<"hello">>, Volume),
+                                          {G, _} = file(Volume, Root, <<"g">>),
+                                          D = directory(Volume, Root, <<"d">>),
+                                          _ = directory(Volume, D, <<"s">>),
+                                          {F, G, D}
+                                  end),
+             Understated = fun(Core, Read) ->
+                                   View = erx_f2fs_core:view(Core),
+                                   Inode = fun(Node) -> Read(fun(B) -> erx_f2fs_core:inode(View, nid(Node), B) end) end,
+                                   #{i_blocks := 2} = FInode = Inode(F),
+                                   #{i_links := 1} = GInode = Inode(G),
+                                   #{i_links := 3} = DInode = Inode(D),
+                                   lists:foldl(fun({Node, Patched}, C) -> erx_f2fs_core:put_node(C, nid(Node), {inode, Patched}) end,
+                                               Core, [{F, FInode#{i_blocks := 1}}, {G, GInode#{i_links := 0}},
+                                                      {D, DInode#{i_links := 2}}])
+                           end,
+             Planted = crafted(Base, Understated),
+             {After, Answers} = made_on(Planted, fun(Volume, Root) ->
+                                                     [erx_f2fs:setattr({node, F}, #{size => 0}, Volume),
+                                                      erx_f2fs:unlink(Root, <<"g">>, file, Volume),
+                                                      erx_f2fs:unlink(D, <<"s">>, directory, Volume)]
+                                             end),
+             ?assertEqual([{error, eio}, {error, eio}, {error, eio}], Answers),
+             ?assertEqual([{[<<"d">>], directory}, {[<<"d">>, <<"s">>], directory}, {[<<"f">>], <<>>},
+                           {[<<"g">>], <<>>}],
+                          lists:sort(paths_on(After)))
+     end}.
+
 %% A nid whose inode was freed is not handed out again in the epoch that
 %% freed it, and a handle that named the freed inode answers estale.
 a_freed_nid_is_not_handed_out_again_test() ->
