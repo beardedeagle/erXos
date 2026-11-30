@@ -578,23 +578,70 @@ the_fat_is_read_in_runs_test_() ->
 %% the proxy, the check of 4,193,404 one-sector clusters whose root holds 65,536 names
 %% answers ok, and a lookup of the root's last name finds it.
 %% The walk runs under the volume's own spawn options, the bound a volume runs under.
+%% What keeps the walk's memory flat is that it holds one cluster's link at a time,
+%% and the test counts that rather than leaving it to the heap: the walk reads all
+%% 4,096 sectors of the root, and, read a sector at a time as mount/2 reads, every
+%% FAT sector it reads holds the link of a cluster whose directory sector it has
+%% already read, so it never reads its chain ahead of its entries. The count holds on
+%% any host and under any collector; the bound need not stop a walk that lists the
+%% chain's 4,096 sectors before it reads them.
 the_largest_directory_is_walked_within_the_memory_bound_test_() ->
     {timeout, 300,
      fun() ->
-             Proxy = proxy(fat32_shaped(4_260_000, 1, 0, 65_536), ok),
-             Read = fun(Lba) -> erx_media_medium:window(Proxy, {read, Lba, 1}) end,
+             {synthesized, _, Sector} = Image = fat32_shaped(4_260_000, 1, 0, 65_536),
+             <<_:14/binary, Reserved:16/little, Fats, _:19/binary, FatSectors:32/little, _/binary>> = Sector(0),
+             Proxy = proxy(Image, ok),
              Test = self(),
+             Read = fun(Lba) -> Test ! {read, Lba}, erx_media_medium:window(Proxy, {read, Lba, 1}) end,
              {Pid, Ref} = spawn_opt(fun() ->
                                             {ok, Fat} = erx_fat:mount(Read, 4_260_000),
                                             Check = erx_fat:check(Fat),
+                                            Test ! walking,
                                             Test ! {walked, Check, erx_fat:walk(erx_fat:root(Fat), <<"F0065535">>, Fat)}
                                     end, [monitor | erx_media_medium:spawn_options()]),
              receive
                  {walked, Check, Walk} -> ?assertEqual(ok, Check), ?assertMatch({ok, _}, Walk);
                  {'DOWN', Ref, process, Pid, Why} -> ?assertEqual(walked, Why)
              end,
-             Proxy ! stop
+             Proxy ! stop,
+             [walking | Walked] = lists:dropwhile(fun(Message) -> Message =/= walking end, drained()),
+             ?assertEqual({4_096, 0}, walk_reads([Lba || {read, Lba} <- Walked], Reserved, FatSectors,
+                                                 Reserved + Fats * FatSectors))
      end}.
+
+%% Of a directory walk's reads in order, on a FAT32 volume of one-sector clusters
+%% whose first FAT starts at sector Reserved and whose data area at sector Data:
+%% {Directory, Ahead}, the count of directory sectors read, and of FAT sectors read
+%% before the directory sector of the lowest cluster whose link they hold. A walk
+%% that reads its chain ahead of its entries reads some of the latter.
+walk_reads(Reads, Reserved, FatSectors, Data) ->
+    {_FoldedUpTo, Directory, Ahead} =
+        lists:foldl(fun(Lba, Counts) -> walk_read(sector_kind(Lba, Reserved, FatSectors, Data), Counts) end,
+                    {0, 0, 0}, Reads),
+    {Directory, Ahead}.
+
+%% Sector Lba of that volume: {dir, N}, data cluster N's sector; {fat, N}, a sector of
+%% either FAT whose first link of a data cluster is cluster N's (a FAT32 link is four
+%% bytes); or reserved.
+sector_kind(Lba, _Reserved, _FatSectors, Data) when Lba >= Data ->
+    {dir, Lba - Data + 2};
+sector_kind(Lba, Reserved, FatSectors, _Data) when Lba >= Reserved ->
+    {fat, max(2, (Lba - Reserved) rem FatSectors * (?SECTOR div 4))};
+sector_kind(_Lba, _Reserved, _FatSectors, _Data) ->
+    reserved.
+
+%% The counts after one more read, FoldedUpTo the highest cluster whose sector the
+%% walk has read.
+walk_read({dir, Cluster}, {FoldedUpTo, Directory, Ahead}) ->
+    {max(FoldedUpTo, Cluster), Directory + 1, Ahead};
+walk_read({fat, Lowest}, {FoldedUpTo, Directory, Ahead}) when Lowest > FoldedUpTo ->
+    {FoldedUpTo, Directory, Ahead + 1};
+walk_read(_Kind, Counts) ->
+    Counts.
+
+%% The messages this process holds, oldest first.
+drained() ->
+    receive Message -> [Message | drained()] after 0 -> [] end.
 
 %% A FAT32 volume of Total sectors and PerCluster sectors a cluster, a sector at a
 %% time: the seed's reserved sectors with its boot sector's geometry changed; FATs

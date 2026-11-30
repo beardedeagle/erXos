@@ -141,7 +141,7 @@ class ErxMediaVolumeTest < Minitest::Test
                   "                                 fun(Sector, Entries, L) -> [{Sector, Entries} | L] end, [], none),\n" \
                   "    {lists:foldl(fun({Sector, Entries}, A) -> Fun(Sector, Entries, A) end, Acc, " \
                   "lists:reverse(Listed)), Total}.",
-              caught_by: 'the_largest_directory_is_walked_within_the_memory_bound_test_/0-fun-5-'),
+              caught_by: 'the_largest_directory_is_walked_within_the_memory_bound_test_/0-fun-8-'),
     Fault.new(name: "a read's chain position not kept in the table", path: VOLUME,
               from: '{{ok, Bytes}, State#{nodes := Nodes#{Path := {Held, Reading, Holders}}}};',
               to: '{{ok, Bytes}, State};',
