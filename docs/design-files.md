@@ -148,7 +148,10 @@ Functional:
     a window's `kbd` and `mouse`
     ([design-display.md](design-display.md#the-window-tree)) do: a read
     that waits never holds up a write, a clunk or a flush of the same
-    file, through the same grant or another.
+    file, through the same grant or another. A stream file's `getattr`
+    answers size 0, since its bytes are not stored, so a client reads it
+    one request at a time ([Open files and
+    offsets](#open-files-and-offsets)).
 
 Non-functional:
 
@@ -811,15 +814,20 @@ the file, so a read of a regular file answers every byte up to its
 end, as stock's does; an error after some requests answers the bytes
 they read. The requests of such a read do not wait for one another: the
 first goes with a `getattr` of the file's size, and the units that
-start below that size go together after it, at most 16 in flight, a
-quarter of a grant's bound ([Bounds](#bounds)), their replies taken
-in order as if each had waited for the one before. So a 1 MiB read of
-a regular file is two round trips, not sixteen, and a read whose
-caller already knows the size, as `read_file`'s does from its own
-`getattr`, sends its 1 MiB in one. A file whose size is 0, as a
-stream file's and a `/proc` file's are, is read a unit at a time,
-since a second read in flight on a stream would take bytes no caller
-asked for. A fid opened with
+start below that size go after it in windows of at most four, a
+quarter of the 16 requests in flight that a `files` or `media`
+facet's grant holds ([Bounds](#bounds)), so one call leaves the rest
+to the domain's other callers; their replies are taken in order as if
+each had waited for the one before. So a 1 MiB read of a regular file
+is five round trips, not sixteen, and a read whose caller already
+knows the size, as `read_file`'s does from its own `getattr`, sends
+its 1 MiB in four. An `emfile` among a window's replies is that bound,
+which refused the read before it ran, not an error of the file: the
+read goes on from that unit one request at a time, as it would have
+been sent alone, so a busy grant never cuts a read of a regular file
+short. A file whose size is 0, as a stream file's and a `/proc` file's
+are, is read a unit at a time, since a second read in flight on a
+stream would take bytes no caller asked for. A fid opened with
 9P2000.L's append flag writes at the file's end whatever its offset, a
 rule of erXos's servers rather than of the protocol, and a positioned
 write through it appends too, as Linux's `pwrite` does on a file opened
@@ -3279,10 +3287,11 @@ Error step 5 below finds the working directory through this path.
   files. The read buffer is stock's: a file opened with `read_ahead`
   reads that much more than asked and answers later reads from what it
   read, even after another file has written over those bytes, and
-  `read_line` buffers as stock's does, but each of its reads asks for a
-  64 KiB unit, or the read-ahead if larger, where stock's asks for 256
-  bytes, the price of a host's system call: here a read is a round
-  trip, so a line of up to 64 KiB costs one, and only the bytes each
+  `read_line` buffers as stock's does, but each of its reads asks for
+  the file's transfer unit, the `lopen` reply's iounit capped at 64
+  KiB, or the read-ahead if larger, where stock's asks for 256 bytes,
+  the price of a host's system call: here a read is a round trip, so a
+  line of up to a unit costs one, and only the bytes each
   read appends are searched for its end; `position`, `write`, `pwrite` and
   `truncate` empty it, and the offset is always the next byte the caller
   has not read; stock's `pwrite` empties its buffer but leaves its
@@ -3544,7 +3553,8 @@ file are one such transfer of the vector's total, each slot's part
 gathered from or scattered across as many entries as it spans, so a
 vector costs the requests of one buffer of its length, never one per
 entry, and musl's `fread`, which reads the caller's bytes and its
-buffer's refill in one `readv`, is one request, not two; a pipe's `readv` reads its first entry of a length
+buffer's refill in one `readv`, is one request, not two, when the
+two fit one slot; a pipe's `readv` reads its first entry of a length
 above 0, and its `writev` of up to `PIPE_BUF` bytes is one atomic
 write; `lseek` moves the
 description's offset; a description opened with `O_APPEND` opens its fid

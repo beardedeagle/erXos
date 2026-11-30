@@ -314,8 +314,8 @@ either reply; the grant's checks run before any callback of the tree.*
 A **qid** in the replies is the server's identity for a file, and an
 **iounit** is the most bytes one read or write may carry. A longer
 read is several requests, and a client sends together those that lie
-below the file's size, so a megabyte takes two round trips rather than
-sixteen; a file of size 0, as a stream is, is read one request at a
+below the file's size, four at a time, so a megabyte takes five round
+trips rather than sixteen; a file of size 0, as a stream is, is read one request at a
 time ([design-files.md](../design-files.md#open-files-and-offsets)).
 A client keys a file by the server's domain, the grant's **tree** and the qid's
 path. A tree is the numbering the server draws qid paths from, not

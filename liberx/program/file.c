@@ -351,9 +351,11 @@ typedef struct io_cursor {
 /*
  * Moves up to n bytes between the slot's bytes and the vector from the
  * cursor on, out of the slot for a read and into it for a write, and moves
- * the cursor past them.  Each entry's length is loaded once per step and the
- * copy is bounded by n, so a length another thread changes after
- * vector_check never moves a byte past the slot.  The bytes moved.
+ * the cursor past them.  Every copy is bounded by n, at most a slot, and by
+ * the room the step computed in the entry, so a length another thread
+ * changes after vector_check never moves a byte past the slot; a caller that
+ * changes its own vector during the call races only with itself.  The bytes
+ * moved.
  */
 static size_t
 cursor_move(io_cursor_t *c, uint8_t *bytes, size_t n, bool reading)
@@ -405,8 +407,12 @@ transfer(erx_prog_file_t *file, const io_request_t *rq, const struct iovec *iov,
 		uint32_t done;
 		int status;
 
-		if (!rq->reading && (part = (uint32_t)cursor_move(&cursor, bytes, part, false)) == 0)
-			break;
+		if (!rq->reading) {
+			/* A vector shortened since vector_check gathers less; nothing left ends the call. */
+			part = (uint32_t)cursor_move(&cursor, bytes, part, false);
+			if (part == 0)
+				break;
+		}
 		if ((status = io(rq, file->open, part_offset, part, slot, &done)) != 0) {
 			result = status;
 			break;

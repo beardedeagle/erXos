@@ -678,8 +678,11 @@ vector_make(char *list, struct iovec *iov, int max)
 	size_t lens[16];
 	const int count = lengths_of(list, lens, max < 16 ? max : 16);
 
-	for (int at = 0; at < count; at++)
+	for (int at = 0; at < count; at++) {
 		iov[at] = (struct iovec){ .iov_base = malloc(lens[at] + 1), .iov_len = lens[at] };
+		if (iov[at].iov_base == NULL)
+			fail("no memory for a vector");
+	}
 	return (count);
 }
 

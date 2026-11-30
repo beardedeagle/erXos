@@ -110,8 +110,10 @@ class ProgFileTest < Minitest::Test
       ['open cwd /big rdonly 0', '1'],
       ['readn 1 3 200000', '150000 same'],
       ['readn 1 3 10', '0 same'],
+      ['open cwd /big rdonly 0', '2'],
+      ['readv 2 3 0 65000,1000,500', '66500 same'],
       ['log', 'lcreate:/big:0x2:0600 write:0:65536:0 write:0:65536:0 write:0:18928:0 lopen:/big:0 ' \
-              'read:1:65536:0 read:1:65536:0 read:1:65536:0 read:1:10:0']
+              'read:1:65536:0 read:1:65536:0 read:1:65536:0 read:1:10:0 lopen:/big:0 read:2:65536:0 read:2:964:0']
     ],
     # readv and writev move a vector as one transfer: each part of a slot gathers or
     # scatters across the entries, so musl's fread, which reads the caller's bytes and its

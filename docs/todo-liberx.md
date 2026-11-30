@@ -283,6 +283,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   parity with FreeBSD's regular files is unverified. `umask()` is not offered, so an `lcreate`'s mode is
   less the startup message's umask for the program's life; modes gate no access on erXos
   (docs/design-programs.md), so only the mode a server records is affected.
+* [Medium] liberx program layer, `liberx/program/file.c` `transfer`: a read or `readv` of a stream
+  file (a window's `kbd`, a Bluetooth line's `data`) longer than one 64 KiB data slot sends its next
+  part after a full one, and that part waits for bytes not yet supplied, where `read(2)` of a stream
+  answers what is ready. musl's `fread` of 64 KiB reaches it, since its `readv` adds the 1 KiB refill
+  to the caller's count. A file's description does not know it is a stream; the Erlang client reads a
+  file of size 0 a unit at a time (docs/design-files.md, Open files and offsets), and the same rule,
+  a `getattr` with the first part, would serve here.
 * [Medium] liberx program layer, tests of `liberx/program/file.c`: `test/host/prog_file_test.rb` builds
   `open_plan` against the host's `<fcntl.h>`, never musl's aarch64 values (`O_ACCMODE` holding `O_PATH`,
   `O_SYNC` holding `O_DSYNC`'s bit, the `O_LARGEFILE` musl's `open` always passes); the programs suite's

@@ -132,9 +132,10 @@
 %% The most bytes one read answers, 4 KiB short of 2 GiB: a larger count reads short, as a
 %% read may, and the caller reads on.
 -define(READ_MAX, 16#7ffff000).
-%% The most reads of one call in flight at once: 1 MiB of 64 KiB units, a quarter of the
-%% requests a grant holds in flight (design-files.md, Bounds).
--define(READ_WINDOW, 16).
+%% The most reads of one call in flight at once: a quarter of the 16 requests a files or
+%% media grant holds in flight (abi/services/files.txt), so a call leaves the rest to the
+%% domain's other callers (design-files.md, Open files and offsets).
+-define(READ_WINDOW, 4).
 %% What read_file asks for at a time of a file whose size is 0, as stock's NIF does.
 -define(END_PIECE, 16384).
 
@@ -674,17 +675,13 @@ read_below(File, Offset, Size, End) ->
         Read -> Read
     end.
 
-%% The read's requests go in windows (design-files.md, Open files and offsets): each
-%% window's reads are sent together and their replies taken in order, as if each had
-%% waited for the one before. A read of one unit or less is one request. A longer one
-%% whose End is unknown sends a getattr with its first unit, so End is the file's size
-%% from then on; each window holds the units that start below End, at most ?READ_WINDOW
-%% of them, and at least one. So a file whose size is 0, as a stream file's and a /proc
-%% file's are, is read a unit at a time: a second read in flight on a stream would take
-%% bytes no caller asked for. Parts holds the replies so far, newest first, each a whole
-%% request's count. A reply longer than its request, which no server of erXos sends,
-%% answers eio; a request whose offset would pass 2^63 - 1 is not sent, and what was
-%% read is answered.
+%% The read's requests go in windows (design-files.md, Open files and offsets), each
+%% window's reads sent together and their replies taken in order, as if each had waited
+%% for the one before. A read of one unit or less is one request. A longer one whose End
+%% is unknown sends a getattr with its first unit, and End is the file's size from then
+%% on, so a file of size 0, as a stream file and a /proc file are, reads a unit at a
+%% time. Parts holds the replies so far, newest first. A request whose offset would pass
+%% 2^63 - 1 is not sent, and what was read is answered.
 reads(_, Offset, Size, _, Parts) when Size =:= 0; Offset > ?ERX_OFF_MAX ->
     {ok, joined(Parts, [])};
 reads(#{unit := Unit} = File, Offset, Size, unknown, Parts) when Size > Unit ->
@@ -694,19 +691,19 @@ reads(#{unit := Unit} = File, Offset, Size, unknown, Parts) when Size > Unit ->
               {ok, #{size := FileSize}} when is_integer(FileSize) -> FileSize;
               _ -> 0
           end,
-    taken([Unit], [Reply], File, Offset, Size, End, Parts);
+    answered([Unit], [Reply], 2, File, Offset, Size, End, Parts);
 reads(#{grant := Grant, fid := Fid, unit := Unit} = File, Offset, Size, End, Parts) ->
     Counts = window(Offset, Size, Unit, End),
     Replies = exchange(Grant, [{read, Fid, At, Count} || {At, Count} <- placed(Offset, Counts)]),
-    taken(Counts, Replies, File, Offset, Size, End, Parts).
+    answered(Counts, Replies, length(Counts), File, Offset, Size, End, Parts).
 
-%% The counts of a window from Offset: whole units while Size lasts, for the units that
-%% start below End and below 2^63 - 1, at most ?READ_WINDOW of them, and at least one.
+%% The counts of a window from Offset: one read of a unit or less when End is unknown;
+%% else whole units while Size lasts, for the units that start below End and below
+%% 2^63 - 1, at most ?READ_WINDOW of them, and at least one.
+window(_, Size, _, unknown) ->
+    [Size];
 window(Offset, Size, Unit, End) ->
-    Below = case End of
-                unknown -> 1;
-                _ -> ceiling(min(End, ?ERX_OFF_MAX + 1) - Offset, Unit)
-            end,
+    Below = ceiling(min(End, ?ERX_OFF_MAX + 1) - Offset, Unit),
     counts(max(1, min(?READ_WINDOW, min(ceiling(Size, Unit), Below))), Size, Unit).
 
 ceiling(Bytes, _) when Bytes =< 0 -> 0;
@@ -718,20 +715,27 @@ counts(Units, Size, Unit) -> [Unit | counts(Units - 1, Size - Unit, Unit)].
 placed(_, []) -> [];
 placed(Offset, [Count | Counts]) -> [{Offset, Count} | placed(Offset + Count, Counts)].
 
-%% A window's replies in order: a whole one reads on, a short one ends the read with its
-%% bytes, an error ends it with the bytes before it, or answers itself if there are none.
-taken([], [], File, Offset, Size, End, Parts) ->
+%% The replies of an exchange of Sent requests, in order: a whole one reads on, a short
+%% one ends the read with its bytes, and a reply longer than its request, which no server
+%% of erXos sends, answers eio. An emfile among several requests is the grant's bound on
+%% requests in flight, shared with the domain's other callers, refusing the read before
+%% it ran: the read goes on from there a unit at a time, as it would have been sent alone.
+%% Any other error ends the read with the bytes before it, or answers itself if there are
+%% none.
+answered([], [], _, File, Offset, Size, End, Parts) ->
     reads(File, Offset, Size, End, Parts);
-taken([Count | Counts], [{ok, Data} | Replies], File, Offset, Size, End, Parts)
+answered([Count | Counts], [{ok, Data} | Replies], Sent, File, Offset, Size, End, Parts)
   when byte_size(Data) =:= Count ->
-    taken(Counts, Replies, File, Offset + Count, Size - Count, End, [Data | Parts]);
-taken([Count | _], [{ok, Data} | _], _, _, _, _, Parts) when byte_size(Data) < Count ->
+    answered(Counts, Replies, Sent, File, Offset + Count, Size - Count, End, [Data | Parts]);
+answered([Count | _], [{ok, Data} | _], _, _, _, _, _, Parts) when byte_size(Data) < Count ->
     {ok, joined(Parts, [Data])};
-taken(_, [{ok, _} | _], _, _, _, _, _) ->
+answered(_, [{ok, _} | _], _, _, _, _, _, _) ->
     {error, eio};
-taken(_, [{error, _} = Error | _], _, _, _, _, []) ->
+answered(_, [{error, emfile} | _], Sent, File, Offset, Size, _, Parts) when Sent > 1 ->
+    reads(File, Offset, Size, 0, Parts);
+answered(_, [{error, _} = Error | _], _, _, _, _, _, []) ->
     Error;
-taken(_, [{error, _} | _], _, _, _, _, Parts) ->
+answered(_, [{error, _} | _], _, _, _, _, _, Parts) ->
     {ok, joined(Parts, [])}.
 
 joined(Parts, Last) ->
