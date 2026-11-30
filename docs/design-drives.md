@@ -376,6 +376,7 @@ drive.
   facet's interface number (`erx_facets:table/1`); the decoder's source entry, `erx_erofs:mount_source/2`; the
   probe's table, `abi/formats/probe.txt`, and beside it its limits,
   `media_volumes_max`, 8, `media_volume_bytes`, 2 MiB,
+  `media_cache_bytes`, 512 KiB,
   `media_list_entries`, 64, and `media_restarts`, 3, in
   `media_restart_window_s`, 60; one statfs type, `media`; the
   argument forms of the shell's `mount` and `umount`; and the modules of
@@ -1586,8 +1587,11 @@ Two things finish volumes:
 
   The bound does not cover all a volume makes the runtime hold: a heap
   is checked only at its collections, so it may pass the bound between
-  them, and the decoder's block cache, which lives in ETS,
-  and the queues between processes, a volume's own off its heap,
+  them, and the decoder's block cache and each volume's metadata
+  cache, which live in ETS, the second bounded by its share,
+  `media_cache_bytes`
+  ([design-storage.md](design-storage.md#the-metadata-cache)), and the
+  queues between processes, a volume's own off its heap,
   are outside every heap. Volumes that
   together exhaust the media domain's memory therefore end the media
   domain, and with it every drive's mounts, until the domain service

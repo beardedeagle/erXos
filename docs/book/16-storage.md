@@ -22,6 +22,7 @@
 > and repairing a drive's FAT volume with `fsck_fat` over its raw sectors,
 > making one with `newfs_msdos`,
 > the power-cut harness of erXos's F2FS,
+> the metadata cache that F2FS and the FAT server share,
 > the SD driver's discard, and block drivers that reset their devices and
 > restart without ending their domain.
 
@@ -530,10 +531,27 @@ A plan is a list of phases, each a set of block writes followed by a
 flush, or a set of reads ([design-f2fs.md, One process owns a
 volume](../design-f2fs.md#one-process-owns-a-volume)). The volume
 process carries the plan out against the window. A step that needs a
-block it does not hold answers `{need, Addresses}`; the process reads
-them and runs the step again from the start. So the core never waits,
-and a host test can call any step with exactly the blocks it needs:
-chapter 6's pattern of a pure decision that returns a plan.
+block it does not hold answers `{need, Blocks}`, each an address and the
+kind of block it expects there; the process reads them and runs the step
+again from the start. So the core never waits, and a host test can call
+any step with exactly the blocks it needs: chapter 6's pattern of a
+pure decision that returns a plan.
+
+What the process has read stays read. Its metadata cache, which the FAT
+server shares ([design-storage.md, The metadata
+cache](../design-storage.md#the-metadata-cache)), keeps each block
+under its address with the forms decoded from it: an inode's fields, a
+directory block's entries, a NAT block's bytes, from which a lookup
+takes one entry at its offset. A block is decoded once, when it enters,
+so a file opened a hundred times has its inode decoded once. The cache
+stays right by one construction: an entry is what the medium holds at
+its address, and the volume process, the medium's only writer, passes
+every write it makes through the cache. An unlink, a truncate or the
+cleaner's moves then need no rule of their own, since they change the
+medium only by writes. Data blocks and metadata have separate shares,
+so a long read does not push out the directories in use, and the table
+is private to the process, so it ends with the mount and never meets
+another medium.
 
 ### 16.4.3 Crash states as the oracle
 
@@ -630,8 +648,11 @@ FAT](../design-storage.md#removable-media-fat)). It reads and writes
 FAT16 and FAT32 with long names, refuses FAT12 by name, matches names without regard to case as Windows does, and
 reports files as mode `0644`, since FAT has no owners. A read resumes
 from where the file's last read reached along its cluster chain, so a
-file read in order follows its chain once, while the loop check still
-counts every link from the chain's first cluster. FAT keeps no
+file read or written in order follows its chain once, while the loop
+check still counts every link from the chain's first cluster. Its FAT
+and directory sectors stay in the volume's metadata cache, the one F2FS
+uses, so a lookup in a directory read before asks the medium for
+nothing. FAT keeps no
 journal, so the server writes a file's bytes to the medium as they
 arrive and commits the rest of its changes, FAT entries and directory
 sectors, in batches whose steps it orders with flushes, each step sent

@@ -2434,6 +2434,143 @@ So `cc -o t t.c && ./t`, run twice within one FAT timestamp's two seconds,
 runs the second build: its write drew a new version, which no file object
 of the first build's matches.
 
+### The metadata cache
+
+The two file systems that write their medium, erXos's F2FS
+([design-f2fs.md](design-f2fs.md)) and the FAT server (below), keep
+the metadata they have read or written in one kind of cache,
+`erx_blk_cache`, a module of `erx_blk`. Without it every lookup, stat
+and walk reads and decodes again what an earlier request read and
+decoded: an F2FS inode, and the whole NAT block that places it, on every
+access, a FAT directory one sector per window request on every lookup,
+and the run of the FAT a walk read, which dies with the walk.
+
+**The construction: an entry is what the medium holds at its address.**
+An entry is keyed by its block's address on the volume and holds the
+block's bytes and the forms decoded from them, one per kind the block was
+read as. The cache belongs to the volume's process, which in its mount
+is the medium's only writer: F2FS's volume process is its window's only
+client ([design-f2fs.md](design-f2fs.md#one-process-owns-a-volume)), and
+the FAT server's volume process writes through its proxy alone, while a
+writing open of the raw tree first finishes every volume it covers
+([design-drives.md](design-drives.md#raw-sectors)). Every change that
+process makes to the medium passes the cache at the addresses it
+changes: a write answered `ok` replaces the entry at each address it
+covers with the bytes it wrote, and a discard removes the entries in its
+range. So no entry ever disagrees with the medium, and nothing else
+invalidates anything: an unlink, a truncate, a rename, a freed cluster or
+section, the cleaner's moves and a checkpoint change the medium only by
+writes, and a block nothing points to any more is never read until a
+write at its address replaces it. The list of places that keep the cache
+right is the one write path each design already has.
+
+Each requirement follows from that:
+
+* **What is kept.** The blocks a step or a request read or wrote, as
+  their bytes, each copied out of the run it arrived in so that a kept
+  block holds no larger binary alive, and each kind's form decoded once,
+  when the block enters as that kind. A form refers into the block's
+  bytes, the address words of an F2FS node as a part of them, so keeping
+  the bytes beside the forms costs only the forms' own terms. A block
+  needed as a second kind is decoded again from its bytes, with no read.
+  Each file system names its kinds and their forms: F2FS's are in
+  [design-f2fs.md](design-f2fs.md#the-volume-state); FAT's are its FAT
+  sectors and its directory sectors, both kept as their bytes, whose
+  entries are read at fixed offsets.
+* **Two classes, each with its own share.** A kind is metadata or data.
+  Each class has a byte share and evicts the least recently used of its
+  own entries when it passes it, so a stream of data never evicts
+  metadata, and a lookup or a read that finds an entry makes it the most
+  recently used. A class with no share keeps nothing: a write over an
+  address of that class removes the entry there, whatever kind it held.
+* **The charge is exact.** Each entry is charged its bytes and the flat
+  size of its forms, computed when it enters, and the charge is
+  subtracted when it leaves, so the cache's charge is a derived fact.
+  The cache trims to its shares only where no caller reads it by address:
+  F2FS after each step answers, since a step reads the blocks it was
+  given by address until it answers
+  ([design-f2fs.md](design-f2fs.md#one-process-owns-a-volume)); the FAT
+  server after each read, since its callers keep the bytes they were
+  handed. Between trims a class passes its share by at most the blocks of
+  one step, which F2FS bounds at 64 nodes, or of one read.
+* **A failed decode is not a fact.** A block whose form fails its
+  checks enters with that failure as the form, so the step that needed it
+  answers `eio` with the node and the rule named, as the design says; the
+  failure leaves at the next trim, so the next request reads the block
+  again, and a transfer error is not made permanent.
+* **Who owns it.** A private ETS table of the volume's process: only that
+  process reads or writes it, which ERTS enforces, so a grant process,
+  the FAT check's own process or another volume cannot reach it, and the
+  table goes when its process ends. No lock, no message and no order of
+  its own: the volume runs one request at a time.
+* **A medium's cache dies with its mount.** The volume's process is the
+  mount ([design-drives.md](design-drives.md#volumes)) and holds one
+  window, under one medium reference
+  ([design-drives.md](design-drives.md#a-drive-and-its-medium)). When
+  the reference ends, every request still carrying it is refused, and
+  the old window ends, the volume with it and the table with the volume.
+  A new medium is a new mount, with an empty table (DR-R4 of
+  [design-drives.md](design-drives.md#requirements)). Until the old
+  volume ends, a hit answers what the old medium held at that address to
+  that mount's own files, the bytes a read would have answered before the
+  medium went, and every write is refused at the device, which ends the
+  volume.
+* **A cache never changes what is on the medium.** It holds clean blocks
+  only: no path writes from it, and the dirty state stays where each
+  design keeps it, F2FS's dirty nodes and dentry blocks in its volume
+  state and the FAT server's changes in its batch. A write's bytes enter
+  only once the window answered it `ok`. A failed write or flush ends the
+  volume on both file systems, the table with it; a break of the drive's
+  recovery ends a window holding unflushed writes, and with it the
+  volume, while a window that carries on through a break had flushed
+  every write it answered, so its entries still hold
+  ([design-recovery.md](design-recovery.md#promises-across-a-break)). A
+  power cut takes the table with the memory, and a mount starts with an
+  empty one.
+* **Its memory is charged to the volume's domain.** The table lives
+  outside the process heap, so no `max_heap_size` counts it, as the
+  EROFS decoder's ETS cache is not counted; its charge is its shares, a
+  fixed part of the domain's memory beside each volume's own bound. The
+  data partition's F2FS takes its shares from the storage domain's grant
+  as its dirty state's share is taken
+  ([design-f2fs.md](design-f2fs.md#the-volume-state)); each volume of
+  the media domain takes `media_cache_bytes` beside its
+  `media_volume_bytes`, so the domain's eight volumes
+  (`media_volumes_max`) hold at most eight shares
+  ([design-drives.md](design-drives.md#time-and-memory)).
+
+`erx_blk_cache`'s interface is the construction's: `new/1` takes the
+kinds, each with its class and its decoder, and the classes' shares;
+`form/3` answers an address's form of a kind, its failure, or `miss`;
+`admit/4` takes a block the volume read; `written/4` takes a block the
+volume wrote, with the form the writer already holds when it has one, so
+a node a checkpoint wrote is not decoded back; `discarded/3` removes a
+range; `trim/1` evicts to the shares. EROFS keeps its own cache
+([Reading EROFS images](#reading-erofs-images)): an image never
+changes, so it has no writer to follow, and its reader runs in every
+process that reads the image, where a private table cannot serve.
+
+**What it costs and saves.** A hit costs one ETS lookup, the copy of
+the form's terms out of the table, and the move of the entry to the
+recent end of its class, against a decode, a checksum or a window round
+trip. The figures each file system's common operations reach are in
+[design-f2fs.md](design-f2fs.md#performance) and under
+[Performance](#performance) for FAT; each has a counting test.
+
+**Tests of the module**, on the host, each with the seeded fault that
+must fail it:
+
+* A model run: a fake medium, and random sequences of reads, writes and
+  discards through a cache with small shares; after every step each entry
+  equals the fake medium's bytes at its address, and the charge equals
+  the sum of the entries' charges. Seeded with `written/4` skipped for
+  writes of one class, and with an eviction that does not subtract.
+* A data stream of ten times its share interleaved with lookups of one
+  metadata block: the metadata block is read once. Seeded with one
+  least-recently-used order across both classes.
+* A table made by one process and read by another fails with `badarg`.
+  Seeded with the table made `public`.
+
 ### Removable media: FAT
 
 The **FAT server**, `erx_fat`, serves one FAT volume of a drive as
@@ -3151,8 +3288,10 @@ It maps the format onto the file protocol as follows:
 
   Otherwise the volume follows the directory's chain from its first
   cluster to the sector that holds the slot before the offset, a run of
-  the FAT at a time as a read does, reads on a sector at a time until
-  the page holds its names or reaches the end, answers it, and keeps
+  the FAT at a time as a read does, reads on through the metadata cache
+  a run of the directory's sectors at a time, those of its cluster that
+  lie in a row and at most a run, until the page holds its names or
+  reaches the end, answers it, and keeps
   nothing of the directory after: no listing, no cursor and no list of
   its sectors lives between two pages. A page lists a name only when
   the name's first slot, its first long-name entry or, for a name with
@@ -3179,8 +3318,8 @@ It maps the format onto the file protocol as follows:
   that is not its own. Each name of a page that no fid names
   gets a path drawn for the listing alone ("File identity and version"
   under [Read-write storage](#read-write-storage)), as every listing's
-  has. So a listing holds at most one sector and one page, whatever its
-  directory's size, and costs a reach along the chain for each page,
+  has. So a listing holds at most one run and one page beside the
+  cache, whatever its directory's size, and costs a reach along the chain for each page,
   which grows with the offset as a read's does.
 
 **Reads reach the window as runs.** A read asks the window for the
@@ -3192,12 +3331,20 @@ from the sector of the first entry it needs as many sectors as the links
 it still follows fill when they lie in a row, at most a run, so the links
 a run holds cost no request. A file's clusters are read from the medium
 alone, since no batch holds file data, and only the FAT and directory
-sectors a read meets are read through the batch's entries and images. A
-run lives only as long as the request that reads it: no sector read is
-kept from one request to the next, so no write, the volume's own or one
-through the raw tree, leaves a later read with sectors the medium no
-longer holds, and a request holds at most one run of the FAT beside the
-bytes it answers.
+sectors a read meets are read through the batch's entries and images.
+**The FAT and directory sectors are kept** in the volume's metadata
+cache ([The metadata cache](#the-metadata-cache)), both as their bytes,
+and file data is not: a FAT sector and a directory sector are metadata,
+a file's cluster is data, whose class has no share on a FAT volume. A
+walk, a lookup, a listing and the allocator read every FAT and
+directory sector through it, and ask the window only for the stretches
+it does not hold, so a directory a lookup read once costs the next
+lookup no request, and a chain a walk followed costs the next walk none.
+Every write of the volume passes the plans' one writer, which hands each
+written run to the cache once the window answered it `ok`; that is the
+only thing that keeps it right, since no write reaches a mounted volume
+from outside it (below). A request holds at most one run beside the
+bytes it answers; what the cache holds is charged to its share.
 
 **A read resumes from its file's chain position.** What a read keeps is
 where it reached: the volume's table of nodes holds, with each file's
@@ -3212,14 +3359,18 @@ a file read in order follows its chain once, and each request reads the
 FAT sector or two of its own links. The position is per file, not per
 fid: two readers of one file at different offsets each walk from the
 first cluster when the other's read moved the position past them. One
-owner keeps it right: only erx_fat's `read/4` answers a node holding a
-position, and the position holds only while the FAT links of the file's
+owner keeps it right: only erx_fat's `read/4` and a write's
+`with_contents/3` answer a node holding a position, and the position holds only while the FAT links of the file's
 chain from its first cluster to that cluster are the ones the read
-followed. A change of the file's chain, a write, a cut or a growth, named
-or removed, answers the file's node through `with_contents/3` or
-`refreshed/2`, which answer it without a position, and the volume
-replaces the table's node with that one; no other change touches the
-chain, since a writable mount's ownership check found every chain
+followed. A write walks from the position as a read does, and answers its node
+with the position it reached: an overwrite in place changes no link,
+and a growth links only past the chain's old end, so the links from the
+first cluster to the position stay the ones the write followed, through
+the batch's entries where they are new. So a file written in order, one
+cluster a request, follows its chain once, not once from its first
+cluster per request. A cut, and a node named or removed, answer the
+file's node without a position, and the volume replaces the table's node with that one; no
+other change touches the chain, since a writable mount's ownership check found every chain
 disjoint and loop-free and a batch links only free clusters, a removed
 file's chain is released only once its node has left the table, and a
 read-only mount changes nothing. No write reaches a mounted volume from
@@ -4351,7 +4502,46 @@ an entry settles,
 [design-drives.md](design-drives.md#time-and-memory)). A FAT write that
 covers a sector only in part reads it first, so many small writes into
 one sector cost a read and a write each
-([todo-performance.md](todo-performance.md)). The driver's cost per
+([todo-performance.md](todo-performance.md)).
+
+The FAT server's common operations cost, in window requests, with D the
+sectors a directory holds up to its end marker, R the sectors one request
+carries, and N a file's clusters; the cache's own cost is a lookup per
+sector ([The metadata cache](#the-metadata-cache)):
+
+| Operation | Without the cache | With it | Least |
+| --- | --- | --- | --- |
+| a lookup in a directory read before | D, one sector a request | 0 | 0 |
+| a lookup in a directory not read before | D | ceil(D/R) for a directory in a row, one a run of its clusters otherwise | the same |
+| a link the walk's last run does not hold | one request of min(R, the FAT's rest) sectors | one request of the sectors its remaining links fill, at most R, none when the cache holds them | the same |
+| a file overwritten in order, one cluster a request | N(N+1)/2 links followed in all | N | N |
+| q reads of one file from before its position | q walks from the first cluster, each reading its FAT runs | q walks, reading no FAT sector after the first | one walk |
+
+The links a walk follows in the cache, and the names a lookup decodes
+and folds from cached sectors, are work in the volume's process alone;
+which of them is worth keeping in decoded form is on the watch list
+([todo-performance.md](todo-performance.md)).
+
+Each figure has a counting test on the host, over a fake window that
+counts requests and sectors, with the seeded fault that must fail it:
+
+* Ten lookups each of the first, the last and a missing name in a
+  directory of 128 sectors in a row, at R = 128: one request for the
+  directory and the FAT sectors of its chain, then none. Seeded with the
+  directory's sectors read past the cache.
+* 1,024 cluster-sized overwrites in order of a file of 1,024 clusters:
+  at most 1,024 + 1 links followed, counted by call counts on the
+  allocator's link read, and the FAT read in runs. Seeded with a write
+  that walks from the file's first cluster.
+* Repeated one-cluster overwrites at R = 128: each miss asks for the FAT
+  sectors its remaining links fill, never 128. Seeded with the walk's
+  run sized by R alone.
+* A run of creates, writes, renames and removes over a fake medium, after
+  each of which every cache entry equals the fake medium's sectors.
+  Seeded with a directory image written past the plans' writer's
+  hand-off to the cache.
+
+The driver's cost per
 request is an Erlang message to the window, the NIF's descriptor post and
 one interrupt delivered through the runtime's event loop, so
 interrupt-to-completion latency includes the runtime's scheduling; gate G9
@@ -4715,6 +4905,40 @@ still have been answered within the 28 s its caller waits anyway.
 Issuing by the request's own worst case and failing at the one bound
 serves every request that can still be answered in time. Rejected.
 
+**A cache of its own in each file system.** F2FS and the FAT server
+would each keep a bounded cache with its own eviction, its own charge
+and its own rule for staying right after a write: two copies of one
+fact, which a third writer would copy again. One module behind each
+volume's one write path keeps the rule in one place
+([The metadata cache](#the-metadata-cache)). Rejected.
+
+**The cache as a value in the volume's state.** F2FS holds its cache of
+clean blocks as a map in its state, which its pure steps take as an
+argument. The FAT server reads through functions its volume hands it,
+synchronously, deep inside its walks; a value would have to travel into
+and out of every walk, lookup and listing, and the two file systems
+would hold the same concept in two shapes. A private table needs neither
+and is as private as a heap value, since ERTS refuses it to every other
+process. Rejected.
+
+**Invalidating by operation.** An unlink, a truncate, a rename, a freed
+cluster or section and the cleaner's moves would each drop the entries
+they make stale. That list grows with every operation and fails silently
+when one is missed; following the medium's one write path makes it
+empty. Rejected.
+
+**Decoded forms without the bytes.** Keeping only an F2FS node's decoded
+form would save its block's bytes, but a block met as a second kind, on a
+damaged volume, would be read again, and a step needing it as both
+kinds would read it again on each run; the forms refer into the bytes,
+so keeping them costs little. Rejected.
+
+**A cache in the window or the block layer**, shared by every client of
+a medium. The window cannot decode, and the decoding is much of the cost;
+it also serves the raw tree and every volume of a medium, so a write
+through one would have to reach the cache entries of all, a rule the one
+writer per mount makes unnecessary. Rejected.
+
 ## Risks and open questions
 
 | Risk | Likelihood | Impact | Mitigation |
@@ -4726,6 +4950,8 @@ serves every request that can still be answered in time. Rejected.
 | An SD card's erase of one allocation unit outlasts a discard's 18 s issue allowance | low | the storage domain restarts at every discard, paced by its hold ([design-recovery.md](design-recovery.md#restarts-are-paced)) | the board probe times one unit's erase and records the SD status's erase fields; a card past the bound is a reason to report `discard => none` for it |
 | Open: requests above 8 KiB on an SD card. Bergmann's card wrote efficiently only from 64 KB, and ADMA2 and high speed would raise the bus rate; the 16-sector limit is the largest power of two whose write, at the allowance the Physical Layer guarantees, is still issued behind one of its length, so the data partition's and the vault's file systems never meet `eio` from each other's largest write on a card within its specification, at twice the commands of 32 sectors | open | slower writes than the card allows | recommendation: keep 16 sectors and let the card profile measure 8, 16, 32, 64 and 128 KiB writes and each write's busy time; when a request is issued already follows from its own allowance and `blk_answer_ms`, so a larger limit needs no new bound, only an allowance the specification still guarantees, never one below it |
 | Open: whether 0.2 moves SD data by ADMA2 on the Raspberry Pi 4. Programmed I/O runs everywhere, QEMU's `raspi4b` model included, which offers no ADMA2, and costs 128 accesses and one interrupt a block on the device process's core; ADMA2 costs none of those, but the controller's capability, whether it fetches the table at the address write and how it reports a length mismatch are left to the board probe | open | the device process's CPU per MB on SD, and the bus rate high speed would allow | recommendation: 0.2 ships programmed I/O with FIFO runs, whose counting test lands with it; ADMA2 follows once the board probe has settled its three questions and `tools/erx bench blk` shows the device process's time per block matters against the bus |
+| Open: the metadata cache's shares ([The metadata cache](#the-metadata-cache)) | open | too small a share re-reads hot metadata; too large a one takes memory the domains need elsewhere | recommendation: the data partition's F2FS 4 MiB of metadata, the bound its cache of clean blocks has, and 1 MiB of data, so a short append finds its last block; each FAT volume `media_cache_bytes` 512 KiB of metadata, 1,024 sectors, at most 4 MiB for the media domain's eight volumes, and no data; `tools/erx bench fs` and a `find` over 10,000 files on both boards settle whether they are right |
+| Open: whether a FAT directory sector is kept decoded, its entries and folded names, rather than as its bytes | open | a lookup in a large cached directory decodes and folds every name again, work in the volume's process alone | recommendation: keep the bytes, which cost the least to copy out of the table, until the watch list's measurement of a lookup in a directory of 2,048 entries shows the decoding matters |
 | Open: the SD card's cache ([Why the cache stays off](#the-sd-host-controller)) | open | A2 cards' small-write figures out of reach | recommendation: keep it off until the card profile shows a gain with one request at a time; turning it on changes the start and the flush alone |
 | The Erlang block driver misses the controller's timing or costs too much of its throughput | medium | slow storage on the boards | `tools/erx bench blk` at gate G9 per controller; completion batching; a per-byte C primitive for the ring work as a measured exception row in the driver table ([design-system.md](design-system.md#the-driver-table)) |
 | The default configuration puts the block device and the data partition's file system in one domain | low | a logic bug in the Erlang file system that reaches the device NIF, or a storage-domain restart that drops every window on the medium | the build check that only the driver's modules reference the NIF; Erlang's memory safety; the native stopgap in a sub-space port; the configuration that gives the device a domain of its own, required where the controller is unconfined and available elsewhere |

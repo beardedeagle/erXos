@@ -381,14 +381,21 @@ read the volume issued before a write is answered before that write
 lands, whatever the two touch. No other process reads the medium, so no
 reader holds an address the allocator may meanwhile reuse.
 
-A step that needs a block the state does not hold answers `{need,
-Addresses}`; the volume process reads them, adds them to the state's
-cache, pinned for that step, and runs the step again from the start
-against the state as it is then. A pin lasts until the step answers its
-plan or fails, and the cache evicts clean blocks no step pins beyond its
-bound. The core therefore never waits and never sees a partial read, and
-a step is a pure function of its arguments that the host tests call with
-every block it needs. Every step needs a bounded number of blocks: an
+A step reads blocks only as their decoded forms, from the volume's
+metadata cache, `erx_blk_cache`
+([design-storage.md](design-storage.md#the-metadata-cache)), whose
+entry at an address is what the medium holds there. A step that needs a
+block the cache does not hold as the kind it needs answers `{need,
+Blocks}`, each an address and a kind; the volume process reads the
+addresses whose bytes the cache lacks, admits each block as its kind,
+which decodes it once, and runs the step again from the start against
+the state and the cache as they are then. The cache trims to its shares
+only after the step answers its plan or fails, so every block a step was
+given stays until then. The core therefore never waits, never sees a
+partial read and never decodes a block's bytes, and a step is a function
+of its arguments and of the cache's entries, which nothing changes while
+it runs; the host tests call it with a cache holding every block it
+needs. Every step needs a bounded number of blocks: an
 operation that walks a whole node tree (a truncate, the freeing of a
 large file, orphan cleanup) runs as a sequence of steps of at most 64
 nodes each.
@@ -399,7 +406,7 @@ moves, `{reply, Reply}`, `{then, Step}`, a next step that is a pure
 function of the blocks read so far, or `{failed, Nid, Failure}`, a check
 of the medium node `Nid` broke, which the volume answers `eio`. A request
 that crosses several nodes, as a readdir reads each entry's inode, takes
-one step per node, so the cache pins one node's blocks at a time.
+one step per node, so a step holds one node's blocks at a time.
 
 ### A chain never spans a mount
 
@@ -543,8 +550,8 @@ supervisor (`erx_storage_data` for the data partition), by two kinds of
 process:
 
 * **The volume process**, `erx_f2fs_volume`, owns everything: the
-  geometry, the committed checkpoint, the NAT and SIT state, the node and
-  dentry block cache, the dirty blocks, the six logs, the free
+  geometry, the committed checkpoint, the NAT and SIT state, the metadata
+  cache, the dirty blocks, the six logs, the free
   sections, the free nid pool, the orphan set, the epoch's facts and
   charge (below), the holds grants place on nodes, and the outstanding
   block requests with the steps waiting on them. It is the data window's
@@ -630,12 +637,13 @@ The state is one record that `erx_f2fs_core` alone constructs:
 * **the SIT**, whole: per main segment its type, its valid map as a
   bitstring and its age ([F 37]); loaded at mount, since allocation and
   cleaning read every segment;
-* **the NAT**, by block: the NAT blocks read so far, cached, and every
-  entry changed since the checkpoint, dirty, each `{Ino, Addr, Version}`
-  ([F 33]); a NAT block is fetched when a lookup needs it;
-* **nodes and dentry blocks**: a cache of clean blocks, bounded, and the
-  dirty ones, which stay until a plan writes them; a dirty node or dentry
-  block has no address until then;
+* **the NAT**, by block: the NAT blocks read so far, in the metadata
+  cache, and every entry changed since the checkpoint, dirty, each
+  `{Ino, Addr, Version}` ([F 33]); a NAT block is fetched when a lookup
+  needs it;
+* **nodes and dentry blocks**: the clean ones in the metadata cache, and
+  the dirty ones, held in the state as their values until a plan writes
+  them; a dirty node or dentry block has no address until then;
 * **the six logs**: each a section, a segment in it and the next offset
   in that segment, and whether the volume writes it; the log knows its
   next block after every allocation, moving to the next segment of its
@@ -689,8 +697,9 @@ The state is one record that `erx_f2fs_core` alone constructs:
   SIT a plan writes.
 
 **What the state holds is admitted against memory.** The mount's
-allowance ([Mount](#mount)) admits the SIT; the caches evict clean
-blocks no step pins beyond their bounds; and the epoch's **dirty
+allowance ([Mount](#mount)) admits the SIT; the metadata cache trims to
+its shares after each step, its shares a fixed part of the storage
+domain's grant beside the dirty state's; and the epoch's **dirty
 state**, its dirty nodes and dentry blocks, dirty NAT entries and
 unpublished summaries, is counted in bytes against a fixed share of the
 storage domain's grant. Repeated writes can cross many data segments
@@ -703,6 +712,36 @@ they would pass their own share the volume ends after its next commit,
 as at the bound of 2^32 epochs ([Inodes](#inodes)), and the restart
 begins a new life without them; the files' versions are kept for at most
 `f2fs_versions_max` files ([Nodes and identity](#the-interface)).
+
+**Every fact is decoded once.** The metadata cache keeps each block the
+volume read or wrote as its bytes and the forms its kinds decode to,
+each made once, when the block enters as that kind
+([design-storage.md](design-storage.md#the-metadata-cache)). Its kinds:
+
+| Kind | Class | Form |
+| --- | --- | --- |
+| `node` | metadata | the node as its footer makes it: an inode's fields, or a direct or indirect node's footer, with its address or node id words as a part of the block's bytes, read by index; the checks of one block ([F 41], [F 42], [F 43], [F 50]) made when it enters, and the comparison of its footer with the nid, inode and offset a reader expects made at each use |
+| `dentry` | metadata | the block's slots, as `erx_f2fs_codec:dentry_block/1` answers them |
+| `nat` | metadata | the bytes; a lookup reads its one entry at the entry's offset |
+| `summary` | metadata | the bytes; a lookup reads its one entry at the entry's offset |
+| `data` | data | the bytes |
+
+A node a checkpoint writes enters with the value the state held for it,
+so it is never decoded back from the bytes just encoded. Three more
+facts are made once rather than once per use, by the core alone:
+
+* **a dirty node is read as its value.** The NAT's one lookup answers a
+  node the epoch holds dirty as the value the state holds, never encoded
+  into a block and decoded again, and with an inode checksum never
+  checksummed twice;
+* **a write resolves its range in one walk.** The checks of a write's
+  slots walk the node tree once for the whole range, each node and
+  summary read once, rather than once per block from an empty set of
+  decoded nodes;
+* **a checkpoint's plan reads the epoch once.** The plan takes what the
+  checkpoint writes from one call of `epoch/1`, and allocates each dirty
+  node's address from the state directly, so N dirty nodes cost one
+  sort of the nodes and one expansion of the summaries, not N.
 
 ### Allocation
 
@@ -2360,9 +2399,9 @@ storage domain's memory before it is held: the superblock's geometry
 must lie within the window, so the SIT, loaded whole at about 160 bytes a
 segment, holds at most one entry per 2 MiB of the window, and the
 mount's allowance admits the SIT before it is read, and the footprint
-and replay's dirty blocks as they grow ([Mount](#mount)); the node,
-dentry and NAT caches are bounded and evict clean blocks no step pins; a
-pin lives for one step; and every step needs a bounded number of blocks
+and replay's dirty blocks as they grow ([Mount](#mount)); the metadata
+cache's classes are bounded by their shares and trim only after a step
+answers, so a step's blocks stay for that step alone; and every step needs a bounded number of blocks
 ([One process owns a volume](#one-process-owns-a-volume)). An image that
 fails a check fails the mount with `eintegrity`, and one that passes the
 allowance with `enomem`; neither writes anything.
@@ -3118,10 +3157,57 @@ watch list ([todo-performance.md](todo-performance.md)):
 * the cleaner's overhead at high utilisation with greedy choice alone,
   with two logs on an SD card, and the overprovisioning of 16 sections;
 * memory: the SIT, about 160 bytes a segment, 5 MiB for 64 GiB, the
-  caches' bounds and the freed generations.
+  metadata cache's shares and the freed generations.
+
+The common operations' costs in the volume process, with K accesses to
+an unchanged file, B the blocks of one write inside one direct node and
+N the epoch's dirty nodes; window requests are the same with and without
+the cache for a block's first read, and none for a block the cache holds:
+
+| Operation | Without the cache | With it | Least |
+| --- | --- | --- | --- |
+| K opens, stats or reads of one inode | K inode decodes, and K decodes of a whole NAT block of 455 entries for an entry outside the journal | one inode decode; each NAT lookup one entry read at its offset | one decode |
+| K lookups of one name | K decodes of each bucket's dentry blocks | one decode of each | one |
+| a write of B blocks in one direct node | B decodes of the node and of its slots' summaries | one of each, none when cached | one, none warm |
+| reading a node the epoch holds dirty | one encode and one decode, and two checksums of an inode | none | none |
+| a checkpoint of N dirty nodes | N calls of `epoch/1`, each sorting N nodes and expanding every summary | one | one |
+| a node used again after more than 1,024 data blocks entered | read again, with one first-in first-out order of 1,024 blocks for both | not read while the metadata class holds it | none |
+
+Each row has a counting test on the host, over a fake window that counts
+requests, with call counts (`erlang:trace_pattern/3` with `call_count`)
+on the codec's decoders, encoders and checksum and on `epoch/1`, so no
+counter is built into the volume. Each test, with the seeded fault that
+must fail it:
+
+* 100 opens, stats, reads and lookups of one file of a warm volume: one
+  decode of its inode, of its directory's buckets and of nothing else,
+  no NAT block decoded whole, and no window request after the first.
+  Seeded with a cache that keeps only bytes and decodes at each use.
+* A write of 64 adjacent blocks inside one direct node, cold and warm:
+  at most one decode of the node and of each summary block cold, none
+  warm. Seeded with the range's slots checked one block at a time.
+* Lookups, stats and writes of a file whose inode and direct node are
+  dirty: no node encoded outside a checkpoint's plan. Seeded with the NAT
+  lookup encoding a dirty node.
+* Checkpoints with 1, 64 and 512 dirty nodes: one call of `epoch/1`
+  each. Seeded with the dirty node's allocation reading the epoch.
+* Lookups of one name interleaved with a read of 4,096 data blocks: the
+  name's inode and dentry blocks are read once. Seeded with one
+  least-recently-used order for both classes.
+* After a checkpoint and after a cleaning pass, the nodes they wrote are
+  read with no window request, and every cache entry equals the fake
+  window's block at its address. Seeded with the cleaner's moves written
+  past the cache.
 
 ## Alternatives considered
 
+* **A cache of clean blocks as bytes, decoded at each use**, one map of
+  1,024 blocks in first-in first-out order for every kind. Simple, but
+  every access decodes and checks its blocks again, a NAT lookup decodes
+  455 entries for one, and a stream of data evicts the inodes and
+  directories in use. Rejected for the metadata cache of
+  [design-storage.md](design-storage.md#the-metadata-cache), shared with
+  the FAT server.
 * **Every `fsync` a checkpoint** (the research record's proposal).
   Simpler, but against the requirement that erXos writes roll-forward
   records, and a checkpoint per `fsync` writes NAT, SIT and a pack each
