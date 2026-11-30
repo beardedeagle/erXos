@@ -363,10 +363,14 @@ processor is refused, at build time and at boot alike. What a grant
 is admitted against stays the grant as written, so admission does not
 depend on the machine
 ([design-runtime.md, CPUs and threads](../design-runtime.md#cpus-and-threads)).
-The narrowed grant, and the schedulers sized from it, last as long as
-the runtime; how a change to a running domain's grant reaches its
-runtime, by restarting the domain or in place, is still an open
-decision of the design, which recommends the restart. On Fiasco the
+A running domain's processors, and the schedulers sized from its
+grant, last as long as its runtime. The system domain may still change
+a running domain's CPU time in place, as its resource policy does when
+it sizes a shared service's grant to the clients it admits, but only up
+to the whole processors the runtime started with: past them the domain
+would have CPU time and no scheduler to spend it, so such a change is
+refused, and so is any change of the processors. More parallelism
+takes a deliberate restart or a larger grant in the manifest. On Fiasco the
 grant bounds a domain's processors, its schedulers and its threads, not
 the CPU time they take.
 The root creates every thread and hands Fiasco each thread's processor

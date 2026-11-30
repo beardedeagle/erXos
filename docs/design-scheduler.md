@@ -1577,7 +1577,10 @@ to `system` and have no separate quota. The manifest's `system_reserve`
 leaves a normalized share of the aggregate grant unassigned to those
 children. Configuration and live service-grant changes use the same
 rate and CPU-set predicate
-([design-system.md](design-system.md#resource-policy)). This is admission
+([design-system.md](design-system.md#resource-policy)); a live change
+also keeps the service's CPU set and stays within the whole CPUs its
+runtime started with
+([design-runtime.md](design-runtime.md#cpus-and-threads), "Lifetime"). This is admission
 headroom, not a CPU-supply or deadline guarantee: independent periods,
 bursts and urgency still determine when parent quota is available to the
 runtime. The shipped workload and hostile-load tests check watchdog and

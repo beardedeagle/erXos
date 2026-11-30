@@ -1396,22 +1396,72 @@ one every slice keeps its CPU from the other threads of the app level,
 is part of the accepted FD15 row
 ([design-fiasco.md](design-fiasco.md#scheduling)).
 
-**Lifetime.** A runtime's effective grant, its page and its pool are
-fixed for the runtime's life: decided when the domain is planned and
-replaced only by a new start. The groups above a domain's own, `system`,
-`users` and a principal's, keep the manifest's grants for the boot, so
-admission's containment makes the kernel's narrowing down the path
+**Lifetime.** What a runtime was sized from lives as long as the
+runtime; what only the kernel enforces may move while it runs. A
+running domain's CPU set, its page and its pool are fixed by the plan
+that started it until the domain ends, and a different set takes a
+different start. The groups above a domain's own, `system`, `users` and
+a principal's, keep the manifest's grants for the boot, so admission's
+containment makes the kernel's narrowing down the path
 (`erx_sched_group_cpuset`, `kernel/sched/sched.c:293-313`) equal to the
 effective grant's cpuset for every domain group, and its fallback to a
-parent's set on an empty intersection never fires for one. Capacity
-moves within the effective grant at run time, on erXos's kernel, without
-a restart, and the seats follow it. A live adjustment of a running
-domain's own grant
-([design-system.md](design-system.md#the-domain-library)) is the one
-change that reaches past this: whether it restarts the domain under the
-adjusted grant, the recommended answer, or changes the running group in
-place is an [open decision](#risks-and-open-questions), whose answer
-decides how the page and the pool follow it.
+parent's set on an empty intersection never fires for one. So the
+page's `cpuset`, ERTS's `logical_processors`, the Fiasco domain row's
+set and the kernel's narrowing name the same CPUs for the runtime's
+whole life, and nothing has to bring any of them up to date.
+
+Two things move without a restart. Capacity moves within the grant on
+erXos's kernel, and the seats follow it. And the system domain's
+resource policy may change a running domain's quota and period, as it
+does when it sizes a shared service's grant to the shares it admits
+([design-system.md](design-system.md#resource-policy),
+[design-scheduler.md](design-scheduler.md#service-work)): a **live
+adjustment**, which reaches the running group through the same
+`erx_group_configure` that configured it at its start. A live
+adjustment is held to two rules, both checked by
+`erx_dom_plan_adjust`, a pure entry of the domain library's core
+(`liberx/system/dom_core.c`) beside the plan's use of
+`erx_grant_effective` (`include/erx/grant.h`):
+
+* **The set stays.** The adjusted grant's declared cpuset must equal the
+  running grant's. The machine's CPUs are fixed for the boot, so equal
+  declared sets give equal effective sets. A change of set is refused
+  with `ERX_EINVAL`.
+* **The rate stays within the pool.** The adjusted grant's effective
+  rate in whole CPUs, rounded up from `erx_rate_mcpu`, must not exceed
+  the start's effective rate in whole CPUs, which the domain record
+  keeps from the plan that started the domain (`start_cpus`, written
+  once by `erx_dom_plan_record`). That is the `S` the pool was sized
+  from before the executor bound or a specification's flags lower it. A
+  rate past it is refused with `ERX_ELIMIT`: the domain would hold CPU
+  time it has no scheduler to spend, while its capacity, which the
+  kernel clamps to the group's quota per period
+  (`kernel/sched/sched.c:343-344`), could advise more schedulers online
+  than exist. More parallelism takes a deliberate restart or a larger
+  grant in the manifest. A raise from 0.9 to 1.0 CPUs applies in place;
+  one from 0.9 to 1.1 is refused.
+
+The entry then runs the checks any domain grant has: it fits the CPU
+parent derived from the domain's origin, it passes the system reserve
+when that parent is `system`, and the sub-space group's grant still fits
+under it ([design-system.md](design-system.md#the-domain-library)), each
+refused with `ERX_EINVAL`. It answers the adjusted grant's effective
+form. The effect side, in `liberx/system/dom_apply.c`, hands that to the
+group's configuration, the one way a grant reaches a group
+(`group_configure`), and only once the configure succeeds stores the
+declared grant in the domain record, under the view's lock, so the
+reserve counts the grant the group has. A refused adjustment changes no
+grant, and the resource policy answers it `{error, quota}`, as it
+answers a refused reserve check.
+
+On erXos's kernel the configure replaces the group's quota and period
+and leaves its set, and so its threads' homes, where they are. On
+Fiasco, which keeps no grant of a domain's group and enforces no quota
+(FD15), the adjustment changes only the record the reserve counts, and
+the run stays the start's. Neither kernel nor ERTS gains anything for
+it. The answers this rule was chosen over are under
+[Alternatives considered](#alternatives-considered), "A grant's
+lifetime".
 
 **Threads.** On Fiasco every thread a domain holds, across its tasks and
 its sub-spaces', counts against the `threads` of its limits record,
@@ -1573,18 +1623,30 @@ turns with normal scheduler 1 on the run's first CPU; that cost is on
   (`erx_sched_thread_cpus`), under which the disjoint mask is accepted
   and the thread runs on its whole set; and the mask cleared at the
   narrowing, under which widening leaves the thread off its mask.
-* The lifetime, under the recommended answer to its open decision: in
-  `test/host/dom_core_test.rb`, a live adjustment that changes a running
-  domain's rate or CPU set plans its stop and a start under the adjusted
-  grant, whose page carries the new rate, and one that changes only its
-  capacity plans one `erx_group_configure` and no restart; in the
-  scheduler's host test, every domain group's `erx_sched_group_cpuset`
-  equals its effective grant's cpuset for every grant and machine set of
-  a four-CPU machine. Seeded faults: the rate change planned as a
-  configure in place, under which the running pool keeps its old `S`
-  while its group's capacity can pass it; and a domain group created
-  outside its parent's set, under which the kernel's set falls back to
-  the parent's and differs from the page.
+* The lifetime and the live adjustment, in `test/host/dom_core_test.rb`
+  on a four-CPU view: for a domain started at 0.9 CPUs on `0xf`
+  (`start_cpus` 1), `erx_dom_plan_adjust` to 0.5 and then back to 1.0
+  answers the effective grant each time, and the record's grant after
+  the effect is the adjusted one; to 1.1, `ERX_ELIMIT`; the same rate
+  on `0x3`, `ERX_EINVAL`; a raise the system reserve cannot hold,
+  `ERX_EINVAL`; and after each refusal the record's grant is unchanged.
+  On a one-CPU view a domain declared on `0xf` at 3.1 CPUs starts with
+  `start_cpus` 1, and its adjustment to 2.5 applies with the effective
+  rate 1.0, since both sides of the comparison are effective rates. In
+  the scheduler's host test, every
+  domain group's `erx_sched_group_cpuset` equals its effective grant's
+  cpuset for every grant and machine set of a four-CPU machine, and
+  stays equal after a configure of the domain group that changes only
+  quota and period, since the ancestor groups keep their sets for the
+  boot. Seeded faults: the whole-CPU comparison made against the
+  adjusted grant's own `S` instead of `start_cpus`, under which 1.1 is
+  accepted; the declared rate compared in place of the effective one,
+  under which 2.5 on the one-CPU view is refused; the set comparison dropped, under which `0x3` is accepted
+  and the kernel's set no longer equals the page's; the record written
+  before the configure, under which a configure the backend refuses
+  leaves the reserve counting a grant the group does not have; and a
+  domain group created outside its parent's set, under which the
+  kernel's set falls back to the parent's and differs from the page.
 * The hosted runtime, the online bound: in a domain whose page gives
   rate 900 on `0xf`, `erlang:system_flag(schedulers_online, 2)` raises
   `badarg` and `system_info(schedulers)` is 1. Seeded fault: the leading
@@ -5735,6 +5797,32 @@ OTP's `heart` does, with the domain library behind one C interface, so a
 separate root task remains a change behind that seam
 ([design-system.md](design-system.md#the-root-task)).
 
+**A grant's lifetime.** A running domain's grant could follow a live
+adjustment in two other ways. A restart under every adjusted grant
+keeps one lifetime for everything, but the consumer, the resource
+policy's sizing of a shared service, would restart the service a client
+was just admitted to: every client's connection ends, a storage
+domain's open files answer `eio` and unflushed writes may be lost
+([design-recovery.md](design-recovery.md)). It is also not the restart a
+configured domain has, which starts again from its immutable manifest
+row ([design-system.md](design-system.md#the-domain-library)); it would
+need an override grant in the record and a rule for which grant a crash
+restart takes. A group changed in place without limits gives a raise
+past `S` no parallelism unless the pool is sized for the largest grant
+it may ever reach, the cpuset-sized pool this design removes, 2,006
+pages, 7.8 MiB, more in the storage domain alone; the page's `cpuset`
+and ERTS's `logical_processors` go stale at a set change; and on
+Fiasco a set change needs the root to re-place every thread of the
+domain, on a kernel where no thread otherwise moves. erXos takes the
+[lifetime rule](#cpus-and-threads): the set fixed for the runtime's
+life, quota and period live within the start's whole CPUs, so the
+consumer gets its in-place change and nothing the runtime was sized
+from moves. FreeBSD changes a running process's set in place
+(`cpuset(2)` of FreeBSD 14.3, which names no notice to the process, so
+a program keeps its start-time sizing); erXos keeps
+that shape only where nothing was sized from the set, a session
+narrowing its program's group.
+
 ## Risks and open questions
 
 | Risk | Likelihood | Impact | Mitigation |
@@ -5753,30 +5841,6 @@ separate root task remains a change behind that seam
 | libc++ or asmjit assume a host facility musl lacks | low | medium | found at the first BeamAsm build; fixed in the tree |
 
 Open questions, each with its recommended answer:
-
-* **A live grant adjustment of a running domain.** The domain library
-  validates a live adjustment of a running domain's grant
-  ([design-system.md](design-system.md#the-domain-library)), and
-  `erx_group_configure` can replace a group's grant in place
-  ([design-scheduler.md](design-scheduler.md#kernel-calls)), but a
-  runtime's page and pool are fixed at its start
-  ([CPUs and threads](#cpus-and-threads)). (R) A change to the domain's
-  CPU set or rate restarts it under the adjusted grant, through the
-  restart a configured domain already has, and a capacity change moves
-  without one. Cost: the domain's processes and its clients'
-  connections end, as at any restart, so a raise from 0.9 to 3.1 CPUs
-  costs the domain its state, once. (L) The group changes in place. Cost:
-  a raise past the pool's `S` gives no more parallelism until the domain
-  restarts, unless the pool is sized for the most the grant may ever be
-  raised to, which is the pool sized from the cpuset that this design
-  removes, 2,006 pages, 7.8 MiB, more in the storage domain alone; the
-  page's `cpuset` and ERTS's `logical_processors` go stale at a set
-  change; and on Fiasco, which publishes no capacity, the run is the
-  rate's, so a rate change moves seats the root would have to re-place,
-  thread by thread, on a kernel that otherwise never moves one. No
-  consumer of an in-place change is named in the design documents.
-  Recommended: **R**, so the effective grant keeps one lifetime, the
-  runtime's.
 
 * **Default busy waiting.** Recommended: `none` until E-S1 shows
   `very_short` pays for its spent quota.

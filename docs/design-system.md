@@ -1479,11 +1479,15 @@ The domain record retains the origin for its lifetime. A configured
 domain's restart uses the same immutable manifest row, with a new domain
 id; a live grant adjustment validates against the CPU parent derived
 from the stored origin and the single system-reserve predicate when
-that parent is `system`. Whether an adjustment of a running domain's CPU
-set or rate restarts it under the adjusted grant, as recommended, or
-changes its group in place is an open decision of
-[design-runtime.md](design-runtime.md#risks-and-open-questions), since
-its runtime's pool and boot information are fixed at its start. A request cannot reclassify a running domain,
+that parent is `system`. It changes the running group's quota and
+period in place and nothing else: since the runtime's pool and boot
+information are fixed at its start, `erx_dom_plan_adjust` refuses an
+adjustment that changes the domain's CPU set with `ERX_EINVAL` and one
+whose effective rate passes the start's in whole CPUs with
+`ERX_ELIMIT`, and a different set or more parallelism takes a restart
+or a larger manifest grant
+([design-runtime.md](design-runtime.md#cpus-and-threads), "Lifetime").
+A request cannot reclassify a running domain,
 and no operation changes a domain group's parent. The configured-domain
 baseline remains the manifest's; runtime changes do not edit it.
 
@@ -3753,7 +3757,14 @@ service's grant from the admissions it gives the service's clients: the
 sum, over its clients, of each grant's share of measured reductions per
 period, with headroom from the configuration; the grant is the cap, and
 when the cap is reached the service shares it among its clients as Erlang
-shares a runtime among its processes.
+shares a runtime among its processes. The policy changes a running
+service's grant in place, its quota and period only, and only up to the
+whole CPUs the service's runtime started with, the schedulers it has
+([design-runtime.md](design-runtime.md#cpus-and-threads), "Lifetime");
+a change that needs more is refused with `{error, quota}`, and only a
+restart, or a larger grant in the manifest, gives the service more
+CPUs. The manifest's grant is therefore sized for the parallelism a
+service may need, and the policy moves its quota beneath that.
 
 **The system domain's reserve.** `system_reserve` is the fraction of the
 aggregate system grant that configuration leaves unassigned to service
@@ -3761,8 +3772,9 @@ children, expressed in thousandths: 250 means one quarter. Property 13
 checks that headroom using normalized rates and configured CPU sets.
 The system runtime spends the aggregate group's remaining quota
 directly, with no independent runtime cap. At run time a service-grant
-change uses the same predicate; a refused change returns `{error, quota}`
-and changes no grant.
+change uses the same predicate and the live adjustment's two limits, the
+set unchanged and the rate within the start's whole CPUs; a refused
+change returns `{error, quota}` and changes no grant.
 
 Headroom is not a real-time reservation. Independent quota periods,
 bursts, priorities and placement can delay control work despite a
