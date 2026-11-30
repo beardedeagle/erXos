@@ -301,7 +301,9 @@ framebuffer() ->
 %% and the queue has room: `{ok, Posted}`, Posted >= 1. `{error, full}` with nothing
 %% posted; `{error, broken}` as post/4 answers it; badarg, with nothing posted, for a
 %% longer or improper list or any request post/4 refuses, whatever the queue's state, since
-%% every request is checked before any is decided. A GENET queue takes a list of one request.
+%% every request is checked before any is decided. A request the DMA check refuses after
+%% that is a bug of the core: badarg with nothing published, and the queue broken until
+%% negotiate/2. A GENET queue takes a list of one request.
 -spec post(device(), queue(), [{non_neg_integer(), [segment()]}, ...]) ->
           {ok, pos_integer()} | {error, full | broken}.
 post(_Dev, _Queue, _Requests) ->
@@ -311,7 +313,8 @@ post(_Dev, _Queue, _Requests) ->
 %% a free buffer of the queue: the out bytes are copied in, the device writes the in
 %% lengths. An out segment `{region, R}` is the entry of the device's region R, its device
 %% address and length in the layout the device's requests use (virtio-gpu's mem_entry).
-%% There is no buffer to take or fill first, so none is ever held and not posted.
+%% There is no buffer to take or fill first, so no order of calls leaves one taken and not
+%% posted.
 %% Tag, below 2^64, comes back with the completion. `{error, full}` when the queue has too
 %% few free descriptors, so the driver waits for completions; `{error, broken}` when the
 %% queue needs negotiate/2; badarg for segments longer than a buffer, empty or out of

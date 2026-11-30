@@ -395,14 +395,10 @@ take(#t{dev = Dev, rx = Rx} = T, Got, Bytes, Count) when Bytes < ?BATCH_BYTES, C
 take(_T, Got, _Bytes, _Count) ->
     {lists:append(lists:reverse(Got)), true}.
 
-%% Frames are posted one a call (TODO.md, GENET's transmit burst). A post the device NIF
-%% answers broken asks the driver, by a message to itself, to end through event/2, and
-%% takes nothing meanwhile.
+%% Frames are posted one a call (TODO.md, GENET's transmit burst).
 -doc false.
 transmit(Frames, T) ->
-    try erx_net_driver:transmit_each(fun transmit_frame/2, Frames, T)
-    catch throw:{broken, tx} -> self() ! {?MODULE, broken, tx}, {{0, []}, T}
-    end.
+    erx_net_driver:transmit_each(fun transmit_frame/2, Frames, T).
 
 transmit_frame({_Zone, _Packet}, T) ->
     {{drop, malformed}, T};
@@ -422,7 +418,8 @@ post(Pieces, #t{dev = Dev, tx = Tx, tag = Tag} = T) ->
     case erx_device:post(Dev, Tx, Tag, Pieces) of
         ok -> {ok, T#t{tag = (Tag + 1) band 16#ffffffffffffffff}};
         {error, full} -> {full, T#t{tx_full = true}};
-        {error, broken} -> throw({broken, tx})
+        %% The driver ends through event/2 on its own message; the frame waits meanwhile.
+        {error, broken} -> self() ! {?MODULE, broken, tx}, {full, T}
     end.
 
 %% One line of the kernel log. Every value in it is an integer or a fixed atom of this

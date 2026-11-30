@@ -369,7 +369,8 @@ before it touches anything, lays out one chain per buffer in turn, then
 raises the ring's index once and rings the device's doorbell once. Refilling a network card's
 64 receive buffers is two doorbells, not 64, and on QEMU each doorbell
 is an exit from the guest to the host. A burst of transmitted frames
-goes the same way. This is **Designed**.
+goes the same way. This is **Built** for virtio; the frame form that copies
+a frame's pieces into one descriptor, and GENET's burst, are **Designed**.
 
 ## 15.4 DMA: the plan and its check
 

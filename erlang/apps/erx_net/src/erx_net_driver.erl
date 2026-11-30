@@ -40,7 +40,7 @@ receive and transmit credits, the transmit backlog and the link state.
   never ran, and its start fails.
 * **Transmitting.** A sender hands `{transmit, Frames}` against the transmit credit, one
   unit per frame, a run counted by its frames (`erx_net_frame:frames/1`). The driver hands
-  the transport the head of its backlog, at most ?TRANSMIT_MOST frames and runs, in one
+  the transport the head of its backlog, at most 64 entries, each a frame or a run, in one
   `transmit/2`, which answers `{Taken, Dropped}`: the first Taken frames left the driver,
   a run counting each frame it holds, and Dropped names the reason of each of them the
   transport dropped rather than sent. A run cut inside keeps its tail
@@ -301,7 +301,7 @@ queued_transmits(Backlog) ->
         Backlog
     end.
 
-%% Hands the transport the head of the backlog, at most ?TRANSMIT_MOST frames and runs, in
+%% Hands the transport the head of the backlog, at most ?TRANSMIT_MOST entries, in
 %% one transmit/2, until the backlog is empty or the transport takes nothing. Each frame
 %% that leaves, sent or dropped, takes its unit; a run cut inside keeps its tail at the head
 %% of the backlog, and so does every frame after it. A transport that takes nothing has
@@ -365,7 +365,7 @@ each(Send, [Frame | Frames], Taken, Dropped, T0) ->
     case Send(Frame, T0) of
         {ok, T} -> each(Send, Frames, Taken + Units, Dropped, T);
         {{ok, Units}, T} -> each(Send, Frames, Taken + Units, Dropped, T);
-        {{ok, N}, T} -> {{Taken + N, lists:reverse(Dropped)}, T};
+        {{ok, N}, T} when N > 0, N < Units -> {{Taken + N, lists:reverse(Dropped)}, T};
         {{drop, Reason}, T} -> each(Send, Frames, Taken + Units, lists:duplicate(Units, Reason) ++ Dropped, T);
         {full, T} -> {{Taken, lists:reverse(Dropped)}, T}
     end.

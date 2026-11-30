@@ -275,7 +275,8 @@ frame(_Short, _Mtu, {Drops, Frames}) ->
 transmit(Frames, #t{dev = Dev, tx = Tx, tag = Tag} = T) ->
     Plans = [plan(Frame, T) || Frame <- Frames],
     Requests = [{(Tag + K) band 16#ffffffffffffffff, [{out, <<0:(?HDR * 8)>>} | Segments]}
-                || {K, Segments} <- lists:enumerate(0, [Segments || {post, Segments} <- Plans])],
+                || {K, Segments} <- lists:enumerate(0, lists:sublist([Segments || {post, Segments} <- Plans],
+                                                                    ?ERX_DEVICE_POST_RECORDS))],
     case posted(Dev, Tx, Requests) of
         full -> {taken(Plans, 0, 0, []), T#t{tx_full = true}};
         Posted -> {taken(Plans, Posted, 0, []), advance(T, Posted)}
