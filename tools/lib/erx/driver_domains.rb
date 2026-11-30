@@ -9,19 +9,17 @@ require_relative 'platform'
 module Erx
   # The drivers' domains on QEMU virt: what ends a domain that holds a device, and how it
   # comes back. The storage domain holds the block unit and runs the block driver and
-  # littlefs's /data (docs/design-stopgap.md, "littlefs in the storage domain"); a failure
-  # of littlefs ends that domain, whose restart gives it the device again and mounts /data
-  # afresh.
+  # /data's F2FS volume (docs/design-f2fs.md, "The switch"); a failure of the volume ends
+  # that domain, whose restart gives it the device again and mounts /data afresh.
   #
-  # The littlefs restart boots the block device suite's test image (block_device.rb, which
+  # The volume restart boots the block device suite's test image (block_device.rb, which
   # builds it with the test module erx_blk_check) on a fresh medium and starts the module's
   # `lfs_restart` entry in the system domain. Its lines, in this order and no others
   # starting with "blk: ", each the text of a debug log record (BlockDevice::DRIVER_LINE):
   #
   #   blk: lfs wrote 10000 bytes    at the storage domain's node, /data/restarted written
   #                                 with DATA_BYTES bytes and closed
-  #   blk: lfs worker found         the node's littlefs worker, the process the erx_lfs
-  #                                 owner links to besides its supervisor, is found,
+  #   blk: volume found             the node's volume process, erx_f2fs_volume, is found,
   #                                 and is killed a moment after this line leaves the node
   #   blk: storage domain ended     the system domain sees storage@erxos go down
   #   blk: storage domain back      the domain's next incarnation runs erx_storage
@@ -63,8 +61,9 @@ module Erx
   #
   # The corrupt volume boots the same image on a fresh medium whose /data a first boot
   # fills (the block device suite's data_write), and whose volume's superblock pair, both
-  # copies of the root's metadata pair, the host then inverts. littlefs's mount never formats
-  # (docs/design-f2fs.md, "What the switch deletes"), so each boot of the storage domain fails its mount with eintegrity and ends the domain,
+  # copies of the F2FS superblock, the host then inverts. The mount step formats only a
+  # fresh partition, whose first block is the packer's stamp (docs/design-storage.md, "The
+  # first boot"), so each boot of the storage domain fails its mount with eintegrity and ends the domain,
   # and the domain service restarts it until its row's five restarts are spent. The second
   # boot starts the module's `lfs_corrupt` entry in the system domain, which prints
   #
@@ -310,7 +309,7 @@ module Erx
 
     def restart_expected_lines
       bytes = BlockDevice::DATA_BYTES
-      ["blk: lfs wrote #{bytes} bytes", 'blk: lfs worker found', 'blk: storage domain ended',
+      ["blk: lfs wrote #{bytes} bytes", 'blk: volume found', 'blk: storage domain ended',
        'blk: storage domain back', "blk: lfs read back #{bytes} bytes", 'blk: done']
     end
 

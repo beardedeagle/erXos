@@ -166,16 +166,15 @@ class ReleaseMediumTest < Minitest::Test
         assert_equal File.binread(first.erofs), medium.pread(image.file.length, system_a + image.slot_offset)
         assert_equal tree.bytes, medium.pread(tree.bytes.bytesize, system_a + recorded.fetch('offset')), 'the tree follows the image'
         zeros(first).each { |offset| assert_equal "\0".b * SECTOR, medium.pread(SECTOR, offset), "sector #{offset / SECTOR}" }
-        # Installation formatted the data partition: its fresh volume from the first sector.
-        volume = File.binread(first.volume.path)
-        assert_equal volume, medium.pread(volume.bytesize, CODEC.constant('medium_data_start') * SECTOR), 'the data volume'
         assert_equal Erx::BootRecord.sector(:a), medium.pread(SECTOR, Erx::BootRecord::RECORD_OFFSET), 'the record commits slot A'
         # The first boot's marks: the fresh sector in the record volume's reserved area, and
-        # the vault's stamp (the data partition's lies under its volume).
+        # the stamps of the vault's and the data partition, which no host step formats.
         fresh_sector, fresh_bytes = Medium.fresh.first
         assert_equal fresh_bytes, medium.pread(SECTOR, fresh_sector * SECTOR), 'the fresh sector names both partitions'
-        assert_equal Medium::STAMP, medium.pread(Medium::STAMP.bytesize, CODEC.constant('medium_vault_start') * SECTOR),
-                     "the vault's stamp"
+        %w[vault data].each do |partition|
+          assert_equal Medium::STAMP, medium.pread(Medium::STAMP.bytesize, CODEC.constant("medium_#{partition}_start") * SECTOR),
+                       "the #{partition} partition's stamp"
+        end
         # The record volume as fsimg wrote it, but for the fresh sector in its reserved area.
         record = File.binread(first.record_volume.path)
         record[(fresh_sector - CODEC.constant('medium_record_start')) * SECTOR, SECTOR] = fresh_bytes
@@ -339,9 +338,7 @@ class ReleaseMediumTest < Minitest::Test
     erofs, artifacts = Erx::ReleaseMedium.image(entries: release, apps: apps, directory: directory, runner: runner(directory))
     built = Struct.new(:single, :erofs).new(boot, erofs)
     data_sectors = CODEC.constant('medium_data_sectors_min')
-    volume = Erx::DataVolume.format(root: ROOT, owner_root: directory, runner: runner(directory), directory: directory,
-                                    data_sectors: data_sectors)
-    [Erx::ReleaseMedium.write(built: built, directory: directory, volume: volume, data_sectors: data_sectors,
+    [Erx::ReleaseMedium.write(built: built, directory: directory, data_sectors: data_sectors,
                               runner: runner(directory), fsimg: Erx::Fsimg.checked(root: ROOT, runner: runner(directory))),
      artifacts]
   end
@@ -373,8 +370,8 @@ class ReleaseMediumTest < Minitest::Test
     boot_end = boot_start + written.slot.boot.file.length
     gap_start = (boot_end + SECTOR - 1) / SECTOR * SECTOR
     windows = Medium.windows(data_sectors: written.data_sectors).reject { |window| window.role == :boot_a }
-    # The data window's first sector holds the fresh volume, the vault's the partition
-    # stamp, and the record window's first sector is the record volume's boot sector.
+    # The data window's and the vault's first sectors hold the partition stamp, and the
+    # record window's first sector is the record volume's boot sector.
     starts = windows.reject { |window| %i[data vault record].include?(window.role) }.map(&:start)
     [*starts.map { |start| start * SECTOR }, *windows.map { |window| window.last * SECTOR },
      slot_a, boot_start - SECTOR, gap_start, slot_a + boot_bytes - SECTOR,

@@ -91,9 +91,10 @@ module Erx
   #                                 its first and last sectors hold the host's pattern
   #                                 of the medium's sectors S and E, so the window maps
   #                                 its sectors to the partition's, and only those; the
-  #                                 data window has no "sector 0" line, since its first
-  #                                 block holds /data's littlefs volume, which
-  #                                 installation wrote there (fresh_medium)
+  #                                 vault's and the data window's have no "sector 0"
+  #                                 line, since their first blocks hold the packer's
+  #                                 partition stamp, which the first boot formats over
+  #                                 on the data partition (fresh_medium)
   #   blk: window R sector N refused
   #                                 a read past its end is refused with erange
   #
@@ -105,8 +106,8 @@ module Erx
   # something else "holds other", and a guest without the service "blk: no windows".
   #
   # The power cut, M6's exit criterion (docs/plan.md): a fresh medium, two boots on it.
-  # The first starts the module's `data_write`, which reaches /data's littlefs volume
-  # (erx_lfs) through the file module, and prints
+  # The first formats /data's F2FS volume, as a first boot does, and starts the module's
+  # `data_write`, which reaches the volume through the file module, and prints
   #
   #   blk: data unsynced written    it opened /data/unsynced and wrote DATA_BYTES bytes,
   #                                 data_content(1), with neither sync nor close
@@ -142,6 +143,9 @@ module Erx
                      'blk: dev status ok', 'blk: dev ctl reset ok', 'blk: dev ctl bogus refused',
                      'blk: read sector 0 again ok'].freeze
     DISK_NAME = 'disk.img'
+    # The windows whose first sector the medium boot leaves to the packer's partition
+    # stamp: the partitions the first boot formats.
+    STAMPED = %i[vault data].freeze
     # Seconds the guest has, after its banner, to print the line "blk: done".
     GUEST_SECONDS = 120
     # The command shell's prompt (DEFAULT_PROMPT in erlang/apps/erx_shell/src/erx_shell.erl),
@@ -195,7 +199,7 @@ module Erx
       ["blk: capacity #{MediumImage.sectors} sectors",
        *windows.flat_map do |window|
          ["blk: window #{window.role} sectors #{window.sectors}",
-          *("blk: window #{window.role} sector 0 holds host #{window.start}" unless window.role == :data),
+          *("blk: window #{window.role} sector 0 holds host #{window.start}" unless STAMPED.include?(window.role)),
           "blk: window #{window.role} sector #{window.sectors - 1} holds host #{window.last}",
           "blk: window #{window.role} sector #{window.sectors} refused"]
        end,
@@ -224,18 +228,18 @@ module Erx
     end
 
     # What the medium must hold after a good run: the host's pattern in every window's
-    # first and last sector but the data window's last, which the guest rewrote, and its
-    # first, where the medium's fresh littlefs volume starts.
+    # first and last sector but the data window's last, which the guest rewrote, and the
+    # first of the vault's and the data window's, which hold the packer's partition stamp
+    # (MediumImage.stamps) until a first boot formats their partitions.
     def medium_expected_tags
       windows = MediumImage.windows
       data = windows.find { |window| window.role == :data }
-      windows.flat_map { |window| [window.start, window.last] }
-             .reject { |index| index == data.start }
+      windows.flat_map { |window| [*(window.start unless STAMPED.include?(window.role)), window.last] }
              .to_h { |index| [index, index == data.last ? BlockImage::GUEST_TAG : BlockImage::HOST_TAG] }
     end
 
-    # The bytes of the data volume's superblock pair, its first two blocks: both copies of
-    # the root's metadata pair (erx_littlefs.h's 4096-byte blocks).
+    # The bytes of the data volume's two superblock copies, its first two 4096-byte blocks
+    # (abi/formats/f2fs.txt).
     VOLUME_PAIR_BYTES = 2 * 4096
 
     # Inverts every byte of the medium's data volume's superblock pair, so the volume's
@@ -432,14 +436,13 @@ module Erx
         'passed'
       end
 
-      # A medium laid out by the ABI file, as installation leaves it, in directory: the
-      # host's pattern in each window's first and last sector but the data window's first,
-      # where the data partition's fresh littlefs volume starts (DataVolume), since the
-      # guest's mount never formats.
+      # A medium laid out by the ABI file, as the packer leaves it, in directory: the
+      # host's pattern in each window's first and last sector but the first of the vault's
+      # and the data window's, which keep the partition stamp, so the first boot formats
+      # the data partition (docs/design-storage.md, "The first boot").
       def fresh_medium(directory)
-        volume = DataVolume.format(root: @root, runner: @runner, compiler: @compiler, directory: directory,
-                                   data_sectors: MediumImage::SUITE_DATA_SECTORS)
-        pieces = MediumImage.probes(MediumImage::SUITE_DATA_SECTORS).merge(DataVolume.pieces(volume))
+        stamped = MediumImage.windows.select { |window| STAMPED.include?(window.role) }.map(&:start)
+        pieces = MediumImage.probes(MediumImage::SUITE_DATA_SECTORS).except(*stamped)
         MediumImage.create(directory: directory, name: MEDIUM_NAME, pieces: pieces)
       end
 

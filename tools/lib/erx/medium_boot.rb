@@ -475,8 +475,8 @@ module Erx
       ['rc-ls-tmp', /\Atmp\r*\n\z/n, "uname -a\r"],
       ['rc-uname', UNAME_A, "uname -i\r"],
       ['rc-uname-i', %r{\Aqemu-virt/development\r*\n\z}n, "uname -K\r"],
-      ['rc-uname-k', /\Afiasco-[0-9a-f]{12}\r*\n\z/n, "dmesg | grep 'erx_lfs: volume mounted'\r"],
-      ['rc-dmesg', /\A#[0-9]+ [0-9]+\.[0-9]{6} debug space [0-9]+: erx_lfs: volume mounted\r*\n\z/n, "exit\r"],
+      ['rc-uname-k', /\Afiasco-[0-9a-f]{12}\r*\n\z/n, "dmesg | grep 'storage: data partition mounted'\r"],
+      ['rc-dmesg', /\A#[0-9]+ [0-9]+\.[0-9]{6} debug space [0-9]+: notice: storage: data partition mounted, f2fs, [0-9]+ MiB\r*\n\z/n, "exit\r"],
       ['rc-exit', typed_line('exit'), nil],
       ['rc-returned', /\Aok\r*\n\z/n, "rc_ended.\r"],
       ['erlang-shell-again', /\Arc_ended\r*\n\z/n, nil]

@@ -46,7 +46,6 @@ require_relative 'pack'
 require_relative 'pack_provenance'
 require_relative 'pack_tools'
 require_relative 'platform'
-require_relative 'data_volume'
 require_relative 'qemu'
 require_relative 'release_files'
 require_relative 'release_medium'
@@ -600,15 +599,13 @@ module Erx
     end
 
     # The release medium for QEMU (ReleaseMedium) of built, an image this object packed, in
-    # the image's directory: the image's slot, the record volume, and a new littlefs data
-    # volume, so the storage domain serves /data. Returns a ReleaseMedium::Written: the medium's
-    # path, and the slot plan, data_sectors and volume a fresh copy is made from.
+    # the image's directory: the image's slot, the record volume, and a data partition the
+    # first boot formats, so the storage domain serves /data. Returns a
+    # ReleaseMedium::Written: the medium's path, and the slot plan, data_sectors and record
+    # volume a fresh copy is made from.
     def release_medium(built)
-      directory = built_directory(built)
-      data_sectors = MediumImage::PACKED_DATA_SECTORS
-      volume = DataVolume.format(root: @root, runner: @runner, compiler: @compiler, directory: directory, data_sectors: data_sectors)
-      ReleaseMedium.write(built: built, directory: directory, volume: volume, data_sectors: data_sectors, runner: @runner,
-                          fsimg: Fsimg.checked(root: @root, runner: @runner))
+      ReleaseMedium.write(built: built, directory: built_directory(built), data_sectors: MediumImage::PACKED_DATA_SECTORS,
+                          runner: @runner, fsimg: Fsimg.checked(root: @root, runner: @runner))
     end
 
     # The production image with test code added to its system release, marked in its

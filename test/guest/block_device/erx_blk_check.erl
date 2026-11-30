@@ -24,8 +24,8 @@
 %% medium/0 is the second boot's: the harness attaches a medium laid out by the ABI file's
 %% medium layout, and the module drives the block service's windows alone
 %% (erx_blk_service:window/1, erx_blk_window). It reports each window's length, the medium
-%% sector whose host pattern its first and last sectors hold (the data window's last only:
-%% its first block holds /data's littlefs volume, which installation wrote), and the refusal of the
+%% sector whose host pattern its first and last sectors hold (the vault's and the data window's
+%% last only: their first blocks hold the packer's partition stamp), and the refusal of the
 %% sector past its end; it rewrites the data window's last sector with the guest's pattern of the
 %% medium sector it read there, and is refused a write past the vault's end. It does not
 %% know the layout: the harness checks the sectors it names against it.
@@ -39,7 +39,7 @@
 %% unsynced one, which nothing promises.
 %%
 %% lfs_restart/0 is the driver domains suite's: it writes and closes /data/restarted at the
-%% storage domain's node, kills that node's littlefs worker, sees the node go down, which is
+%% storage domain's node, kills that node's volume process, sees the node go down, which is
 %% the storage domain ending, waits for the domain's next incarnation to run erx_storage, and
 %% reads the file back from /data as that incarnation mounted it.
 %%
@@ -463,8 +463,10 @@ data_content(Seed) ->
 window({Role, Window}) ->
     Sectors = sectors(Window),
     line("window ~s sectors ~b", [Role, Sectors]),
-    %% /data's littlefs volume formats the data window at boot, over its first block.
+    %% The vault's and the data window's first blocks hold the packer's stamp, which the
+    %% data partition's first boot formats over.
     case Role of
+        vault -> ok;
         data -> ok;
         _ -> holds(Role, Window, 0)
     end,
@@ -547,23 +549,16 @@ lfs_write_here() ->
         _Failed -> line("lfs write failed", [])
     end.
 
-%% Kills the volume's worker, the one process erx_lfs links to besides its parent, erx_storage_data,
-%% KILL_DELAY_MS after its line. The worker is sensitive, so its initial call does not show.
+%% Kills /data's volume process, erx_f2fs_volume registered by erx_storage_data,
+%% KILL_DELAY_MS after its line.
 -spec lfs_kill_here() -> ok.
 lfs_kill_here() ->
-    Workers = case whereis(erx_lfs) of
-                  undefined ->
-                      [];
-                  Owner ->
-                      [{links, Links}, {parent, Parent}] = process_info(Owner, [links, parent]),
-                      [Pid || Pid <- Links, is_pid(Pid), Pid =/= Parent]
-              end,
-    case Workers of
-        [Worker] ->
-            _ = spawn(fun() -> timer:sleep(?KILL_DELAY_MS), exit(Worker, kill) end),
-            line("lfs worker found", []);
-        _None ->
-            line("lfs worker not found", [])
+    case whereis(erx_storage_volume) of
+        Volume when is_pid(Volume) ->
+            _ = spawn(fun() -> timer:sleep(?KILL_DELAY_MS), exit(Volume, kill) end),
+            line("volume found", []);
+        undefined ->
+            line("volume not found", [])
     end.
 
 -spec lfs_read_here() -> ok.

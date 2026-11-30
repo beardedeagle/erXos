@@ -169,7 +169,7 @@ module Erx
     CARD_IDENTIFIED = kernel_log_line(CARD_TEXT)
     PARTITIONS = 'erx_blk_service: partition table admitted'
     PARTITIONS_ADMITTED = kernel_log_line("#{Regexp.escape(PARTITIONS)}; [0-9]+ windows")
-    MOUNTED = 'erx_lfs: volume mounted'
+    MOUNTED = 'storage: data partition mounted'
     # The framebuffer tcg-4cpu's stand-in for the firmware asks the model for, as the root reads
     # it from the tree (erx_boot_framebuffer_line) and as the display domain's driver logs it
     # (erx_firmware_fb). The model answers a pitch of four bytes a pixel, no padding.
@@ -422,7 +422,7 @@ module Erx
        point('system-shell', run::MENU_LEFT, type: self.class.kernel_log(CARD_LINE)),
        point('sd-identified', CARD_IDENTIFIED, verify: sectors, type: self.class.kernel_log(PARTITIONS)),
        point('sd-partitions', PARTITIONS_ADMITTED, type: self.class.kernel_log(MOUNTED)),
-       point('sd-mounted', self.class.kernel_log_line(Regexp.escape(MOUNTED)), type: run::ERL_LINE),
+       point('sd-mounted', self.class.kernel_log_line("notice: #{Regexp.escape(MOUNTED)}, f2fs, [0-9]+ MiB"), type: run::ERL_LINE),
        shell.merge(name: 'system-erlang-shell', type: CARD_PROBE).freeze,
        point('sd-probe', /\{ok,ok,true\}\r*\n\z/n, type: HALT)].freeze
     end

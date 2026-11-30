@@ -4,7 +4,6 @@
 
 require_relative 'app_package'
 require_relative 'bounded_file'
-require_relative 'data_volume'
 require_relative 'erofs_image'
 require_relative 'error'
 require_relative 'image_apps'
@@ -22,9 +21,8 @@ module Erx
   # (RecordVolume), whose autoboot.txt commits slot A and to which whoever writes the
   # medium adds authorized_keys, as on the card, and the first boot's fresh sector in its
   # reserved area (MediumImage.fresh); slot B holds zeros and the vault's partition its
-  # partition stamp (MediumImage.stamps). The data partition holds a fresh littlefs volume (DataVolume): writing a
-  # medium is installation, the one step that formats /data, since the guest's mount
-  # never does.
+  # partition stamp (MediumImage.stamps), and so does the data partition, which the first
+  # boot formats (docs/design-storage.md, "The first boot"): no host step makes a volume.
   module ReleaseMedium
     NAME = 'medium.img'
     EROFS = 'release.erofs'
@@ -53,13 +51,13 @@ module Erx
       def tree_offset = image.slot_offset + image.file.length
     end
     # The medium as written: its path, the EROFS image's path beside it, its data
-    # partition's length, slot A's plan, the data partition's fresh volume
-    # (DataVolume.format) and the record volume (RecordVolume.write). A boot of the image boots it with a medium as its disk: this
-    # one, or one made by fresh, so that the storage domain serves /data.
-    Written = Data.define(:path, :erofs, :data_sectors, :slot, :volume, :record_volume) do
+    # partition's length, slot A's plan and the record volume (RecordVolume.write). A boot
+    # of the image boots it with a medium as its disk: this one, or one made by fresh, so
+    # that the storage domain serves /data.
+    Written = Data.define(:path, :erofs, :data_sectors, :slot, :record_volume) do
       # A fresh copy of the medium in directory, as written, for a boot that may write
       # its medium; returns its path.
-      def fresh(directory:) = ReleaseMedium.medium(slot, directory: directory, data_sectors: data_sectors, volume: volume,
+      def fresh(directory:) = ReleaseMedium.medium(slot, directory: directory, data_sectors: data_sectors,
                                                          record_volume: record_volume)
     end
 
@@ -157,23 +155,22 @@ module Erx
     end
 
     # Writes the medium into directory, which holds the build of built, whose EROFS image
-    # the build wrote (ProductionImage::Built#erofs), with volume, a fresh volume of
-    # data_sectors' partition (DataVolume.format), in its data partition, and the record
-    # volume, which runner has fsimg write into directory, in its record partition.
-    def write(built:, directory:, volume:, runner:, fsimg:, data_sectors: MediumImage::PACKED_DATA_SECTORS)
+    # the build wrote (ProductionImage::Built#erofs), a data partition of data_sectors
+    # holding its stamp, and the record volume, which runner has fsimg write into
+    # directory, in its record partition.
+    def write(built:, directory:, runner:, fsimg:, data_sectors: MediumImage::PACKED_DATA_SECTORS)
       plan = slot_plan(boot: slot_file('boot', built.single), images: [slot_file(IMAGE, built.erofs)])
       record_volume = RecordVolume.write(directory: directory, runner: runner, fsimg: fsimg)
-      Written.new(path: medium(plan, directory: directory, data_sectors: data_sectors, volume: volume, record_volume: record_volume),
-                  erofs: built.erofs, data_sectors: data_sectors, slot: plan, volume: volume, record_volume: record_volume)
+      Written.new(path: medium(plan, directory: directory, data_sectors: data_sectors, record_volume: record_volume),
+                  erofs: built.erofs, data_sectors: data_sectors, slot: plan, record_volume: record_volume)
     end
 
     # Writes the medium, NAME in directory, whose slot A holds plan's files, the bootable
     # file in boot A and the one image in system A as its system partition
     # (system_pieces), whose record partition holds record_volume
-    # (RecordVolume.pieces) and whose data partition holds volume; returns its path. A
-    # boot that may write its medium takes a fresh one from the plan, volume and record volume of
-    # the release medium written once.
-    def medium(plan, directory:, data_sectors:, volume:, record_volume:)
+    # (RecordVolume.pieces); returns its path. A boot that may write its medium takes a
+    # fresh one from the plan and record volume of the release medium written once.
+    def medium(plan, directory:, data_sectors:, record_volume:)
       raise Error, 'a release medium holds one image' unless plan.images.size == 1
 
       boot = plan.boot
@@ -181,7 +178,6 @@ module Erx
                  MediumImage.constant('boot_a_start') + (boot.slot_offset / SECTOR_BYTES) =>
                    MediumImage::FilePiece.new(path: boot.file.path, length: boot.file.length),
                  **system_pieces(plan.images.fetch(0).file.path, start: MediumImage.constant('system_a_start')) }
-      pieces.merge!(DataVolume.pieces(volume))
       MediumImage.create(directory: directory, name: NAME, data_sectors: data_sectors, pieces: pieces)
     end
 

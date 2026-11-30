@@ -197,9 +197,9 @@ module Erx
     # `mount`'s line for /data: the storage domain's grant, the tree data, and the type its
     # server answers statfs with (docs/design-files.md, "Showing the table").
     MOUNT_DATA = "mount | grep ' on /data '\r"
-    MOUNT_DATA_LINE = %r{\A<[0-9]+\.[0-9]+\.[0-9]+>:/data on /data \(littlefs\)\r*\n\z}n
-    KERNEL_LOG = "dmesg | grep 'erx_lfs: volume mounted'\r"
-    KERNEL_LOG_LINE = /\A#[0-9]+ [0-9]+\.[0-9]{6} debug space [0-9]+: erx_lfs: volume mounted\r*\n\z/n
+    MOUNT_DATA_LINE = %r{\A<[0-9]+\.[0-9]+\.[0-9]+>:/data on /data \(f2fs\)\r*\n\z}n
+    KERNEL_LOG = "dmesg | grep 'storage: data partition mounted'\r"
+    KERNEL_LOG_LINE = /\A#[0-9]+ [0-9]+\.[0-9]{6} debug space [0-9]+: notice: storage: data partition mounted, f2fs, [0-9]+ MiB\r*\n\z/n
     # `uname -b` at the session's command shell: the boot image's build identifier, which
     # the domain library gives every domain it starts, as the root gives the system domain.
     # A library that never set the identifier would give 0, which is no build's.
