@@ -369,8 +369,8 @@ copy-on-write guarantees, keeps its RAM use bounded as the file system
 grows, and spreads writes over the blocks it rewrites (dynamic wear
 levelling). The storage domain runs it as a NIF (chapter 3), C code
 inside the domain's runtime
-([littlefs in the storage
-domain](../design-stopgap.md#littlefs-in-the-storage-domain)). It is a
+([Read-write
+storage](../design-storage.md#read-write-storage)). It is a
 stopgap: erXos's F2FS (section 16.4) replaces it before the first
 release, which ships no littlefs.
 
@@ -855,8 +855,8 @@ the hash-checked path, so the rule of section 16.2.2 holds for the
 system's own images unchanged. Compressed EROFS images are refused by
 name. No drive serves littlefs: the probe names a littlefs stick and
 refuses it, so no C parses a stranger's medium
-([design-stopgap.md, littlefs on a
-drive](../design-stopgap.md#littlefs-on-a-drive)). Drives are designed
+([design-drives.md, littlefs, named and
+refused](../design-drives.md#littlefs-named-and-refused)). Drives are designed
 and not built; the USB stick's transport and its medium's lifetime
 are built, and so is the virtio device process's medium reference.
 
@@ -1113,7 +1113,7 @@ process of its own, designed.
 * [design-storage.md](../design-storage.md): the medium, the block
   driver, the EROFS reader, the `system` tree, FAT, the SD controller
   and updates, with every invariant and its test.
-* [littlefs in the storage domain](../design-stopgap.md#littlefs-in-the-storage-domain):
+* [Read-write storage](../design-storage.md#read-write-storage):
   the owner and worker, the failure path and the tests.
 * [design-f2fs.md](../design-f2fs.md): erXos's F2FS, its construction,
   crash states and power-cut harness.

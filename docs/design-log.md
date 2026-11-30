@@ -225,7 +225,7 @@ at a secure line ([design-live.md](design-live.md#inspection), Scopes).
 
 On Fiasco a development build's `data` grant to `root`'s sessions
 covers the whole of `/data`, read-write
-([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain)),
+([design-storage.md](design-storage.md#read-write-storage)),
 so those sessions can also read `kernel/messages`, which their scope
 `all` already allows, and rewrite or truncate either family at
 `/data/log` (TODO.md, Security residuals). In the target design a
@@ -577,7 +577,7 @@ one whose reply was lost, may have reached it; the next batch ends the
 cut line first. Since each batch opens the store as the namespace
 resolves it then, the next batch after a storage domain's restart
 reaches the new grant
-([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain),
+([design-storage.md](design-storage.md#read-write-storage),
 "`/data` for other domains"), and a file root's grant truncated is read
 at its new size; while `/data` answers `eio`, at boot before the storage
 domain has installed its grant or while it restarts, the writer stays at
@@ -752,7 +752,7 @@ Each test names the seeded failure that proves the code under test ran.
 | no line twice (L7) | server stand-ins that apply a write and drop its reply, fail a write part way, and fail the sync: no line appears twice in the store, each cut line ends in a newline, the next batch is appended whole, and `writing again, N lines not stored` counts the batch given up | a writer that retries its batch duplicates lines and fails; a batch process that skips the repair joins a cut line to the next and fails |
 | across boots | after a reboot `messages` holds both boots, each beginning with `erx_syslog: start`; a file cut mid-line before the reboot gets a newline before the new boot's first line | the last-byte check removed joins the two lines and fails |
 | a failing medium (L6) | the data partition's server failing every request and then silent for ten minutes: the console goes on, every `write` answers, the writer writes one `failed` line, and once the server answers again `writing again` and a batch beginning with `lines missed` are stored | a writer that writes a failure line per failed step floods the log and fails; a writer that crashes on `eio` restarts in a loop and fails |
-| storage restart | the storage domain's F2FS volume process killed, so the domain restarts ([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain)): the writer's batches after the restart are in `messages` | a writer that keeps its files open across batches fails with `eio` on every batch after the restart and fails |
+| storage restart | the storage domain's F2FS volume process killed, so the domain restarts ([design-storage.md](design-storage.md#read-write-storage)): the writer's batches after the restart are in `messages` | a writer that keeps its files open across batches fails with `eio` on every batch after the restart and fails |
 | boot before `/data` | lines logged before the storage domain installs the system domain's `data` grant are in `messages` after it, and the writer wrote no `failed` line | a writer that asks before its Ready step succeeds gives the boot's batches up and fails |
 | no data partition | a manifest that grants the system domain no `data` facet: `/var/log/messages` is in `/tmp/log`, reads as above, and one rotation of each family on the default manifest's 4 MiB `/tmp`, with each current file then filled to its size, ends with no `enospc` | the `/data` constants on `/tmp` fill the whole of it and fail with `enospc` |
 | restart | `erx_syslog` killed under load, and killed between the facet's forward and its answer: `erx_syslog: restarted` follows, the held `write` answers `{error, failed}`, the proxies count it, and the next `write` through the same facet reaches the new service | a facet whose callback forwards to the pid it found at its mint answers `failed` for good after the restart and fails |

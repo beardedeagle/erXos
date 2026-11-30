@@ -17,7 +17,7 @@ console's line in.
 %% The system domain's /data is the service's to mount, as it reads the manifest in its
 %% init and only where the manifest grants the system domain data, so it is in place once
 %% erx_domain_sup has started, before the release's next application reads it
-%% (erx_domain_srv; docs/design-stopgap.md, "/data for other domains").
+%% (erx_domain_srv; docs/design-storage.md, "/data for other domains").
 start(_Type, _Args) ->
     case erx_domain_sup:start_link() of
         {ok, _Sup} = Started ->

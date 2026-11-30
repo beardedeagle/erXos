@@ -383,7 +383,7 @@ down, so a round it was told of ends without it. Where the subsystem
 restarts a driver, the restarted driver joins again. Where it restarts
 nothing, as the storage domain does, a block driver's end ends the
 domain whether or not its line is shared
-([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain)).
+([design-storage.md](design-storage.md#read-write-storage)).
 An owner's end unbinds the line, since a process's exit unbinds the
 lines bound under its label, and `rest_for_one` ends every driver after
 it, so no driver keeps a handle to an owner that is gone; whether the

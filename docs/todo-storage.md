@@ -490,11 +490,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `max_heap_size` is not derived from a bound on the grants it serves. Name that bound and the heap it gives.
 * [Low] `erlang/apps/erx_files/src/erx_fs_grants.erl`: the per-grant `Args` (`start_link/2`, `grant/4`) are not named by
   design-files.md; name them there or fold them into the grant's options.
-* [Low] storage, docs (`docs/design-stopgap.md`, the paragraph on a restart: "answers its start only once the volume
-  has mounted, so ... the domain reports ready, only over a mounted volume, and a mount that fails fails the domain's
-  boot"): `erx_fs_mint` runs its mount after the ready report, in its own process, and holds a mint request
-  until the mount is done, so the domain reports ready before the volume mounts and a failed mount ends the domain
-  after its boot; design-system.md's "Providers" says so. Restate the paragraph from the mint's order.
 * [Medium] storage, `erx_fs_mint` loop (`mint/3`): no host test drives the loop itself.
   `test/erlang/erx_fs_mint_tests.erl` covers `mint_request/3`, `erx_fs_grants:grant_options/1` and the
   answers `grant/5` gives, refusals included, but not that the loop (`mint/3`,

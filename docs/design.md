@@ -49,7 +49,6 @@ evidence, not design contracts.
 | this document | the architecture and every decision that constrains more than one subsystem |
 | [design-kernel.md](design-kernel.md) | erXos's kernel: objects, capabilities, budgets, memory, spaces, threads, IPC, interrupts, boot, the ABI and its L4 lineage |
 | [design-fiasco.md](design-fiasco.md) | erXos on Fiasco, the kernel of Phase 1 and of the first release: the backend, the call table, the downsides against erXos's kernel, the release build |
-| [design-stopgap.md](design-stopgap.md) | littlefs in the storage domain, which no release ships |
 | [design-arch-aarch64.md](design-arch-aarch64.md) | the AArch64 binding of the kernel's port contract |
 | [design-platforms.md](design-platforms.md) | the platform binding: QEMU `virt`, the Raspberry Pi 4 and 5 |
 | [design-scheduler.md](design-scheduler.md) | the first level: groups, grants, urgency, park and wake, service work, the runtime contract |

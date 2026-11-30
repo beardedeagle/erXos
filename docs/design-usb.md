@@ -1422,7 +1422,7 @@ intensity 0 and every child of theirs is permanent, the bus groups included,
 so the end of a stream, of the mint or of the places ends the top
 supervisor, the permanent application and the domain, whose restart is
 the fresh try, as `erx_storage_data`'s end is the
-storage domain's ([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain)).
+storage domain's ([design-storage.md](design-storage.md#read-write-storage)).
 The domain service mints a service's grants only for a new incarnation
 of its domain ([design-system.md](design-system.md#facets-a-configured-domain-serves)),
 so places made again within one incarnation would serve no reader. The

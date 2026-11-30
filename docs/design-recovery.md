@@ -716,7 +716,7 @@ The gaps between the code and this model, by stack:
   and nothing tries again (`erx_blk_virtio.erl:18-19`). Nothing is
   retried. Each window is bound to the device process it first reached
   and answers `eio` once that process ends
-  ([design-stopgap.md](design-stopgap.md)).
+  ([design-storage.md](design-storage.md#read-write-storage)).
 * **Bluetooth.** Deadlines are in state (`erx_bt_hci_core.erl:14-30`);
   the controller group restarts with a power cycle, 5 in 60 s
   (`erx_bt_host_sup.erl:36`); the store waits for its grant at start and,
@@ -1132,7 +1132,6 @@ None.
   survives a driver restart.
 * [design-usb.md](design-usb.md), [design-storage.md](design-storage.md),
   [design-drives.md](design-drives.md),
-  [design-stopgap.md](design-stopgap.md),
   [design-bluetooth.md](design-bluetooth.md),
   [design-display.md](design-display.md),
   [design-pcie.md](design-pcie.md), [design-ssh.md](design-ssh.md),

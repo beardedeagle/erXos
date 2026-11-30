@@ -1499,8 +1499,7 @@ and the media domain, and erXos's F2FS as a mounted file system with its power-c
    until erXos's F2FS replaces it, before the first release, which ships
    no littlefs: where it runs, what input reaches it and what its
    failure ends.
-   *Draws on:* [design-stopgap.md, littlefs in the storage domain](../design-stopgap.md#littlefs-in-the-storage-domain),
-   [design-stopgap.md, No release ships littlefs](../design-stopgap.md#no-release-ships-littlefs).
+   *Draws on:* [design-storage.md, Read-write storage](../design-storage.md#read-write-storage).
 4. **erXos's F2FS.** A read-write file system in Erlang, designed: the
    durable view is never overwritten, one process owns a volume, and
    recovery replays from a checkpoint. Crash states serve as the oracle,

@@ -6,9 +6,8 @@ through facets like every other service: the system's read-only files on
 each slot's EROFS system partition, which the storage domain that serves
 `system` serves as the `system` tree, every package there a self-checking file
 whose blocks are checked where they are consumed; read-write files
-on the data partition, in erXos's F2FS, with littlefs as the stopgap
-behind the same interface until erXos's F2FS replaces it before 0.2
-([design-stopgap.md](design-stopgap.md#no-release-ships-littlefs)); drives, every medium but the boot
+on the data partition, in erXos's F2FS
+([Read-write storage](#read-write-storage)); drives, every medium but the boot
 medium, whose FAT, EROFS and F2FS volumes the media domain serves for
 exchanging files with other machines ([design-drives.md](design-drives.md)); and system updates written to the
 spare of two slots and committed only after a healthy trial boot. This
@@ -65,10 +64,7 @@ Decisions every reader of this document needs:
   block driver, the EROFS reader, erXos's F2FS, the FAT server and the
   slot writer are Erlang; the driver touches its device through the
   device NIF, and hashing and checksums are C primitives
-  ([design.md](design.md#decisions)). littlefs, the stopgap, is C; no release
-  ships it, development builds run it as a NIF in the storage domain
-  until F2FS replaces it, and no drive serves it
-  ([design-stopgap.md](design-stopgap.md#littlefs-on-a-drive)).
+  ([design.md](design.md#decisions)).
 * **The block driver lives where the configuration puts the device.** In
   the default configuration the block device belongs to the storage
   domain and the driver runs there; on a board whose storage controller
@@ -80,8 +76,7 @@ Decisions every reader of this document needs:
   configurations.
 * **F2FS from a clean room.** erXos implements F2FS, in Erlang, from a
   specification written in its own words, with Linux as the oracle and a
-  legal review before any distribution; littlefs
-  is the stopgap it replaces.
+  legal review before any distribution.
 * **A/B slots with trials, and the record is the whole state.** A slot is
   two partitions, a boot partition and a system partition, which the
   medium layout pairs and nothing records. An update goes to both
@@ -90,9 +85,7 @@ Decisions every reader of this document needs:
   healthy; whether the spare is complete is checked against its manifest,
   never recorded (U1 to U5).
 * **No conversion.** Nothing erXos stores is
-  converted: the data partition and the vault's partition, which littlefs
-  serves until erXos's F2FS, are created afresh by the installation that
-  brings erXos's F2FS, and an update never changes a partition's format.
+  converted: an update never changes a partition's format.
 
 ## Context
 
@@ -161,8 +154,8 @@ loading code from a drive.
             only writer of the slot the  slot's as the `system`   Erlang: the vault's
             of slots and record names    tree, read-only; each    serves the vault
             the record)  (FAT)           reader checks the        alone; both run
-                ^                        blocks of a file itself  erXos's F2FS,
-                |                                                 littlefs as stopgap
+                ^                        blocks of a file itself  erXos's F2FS
+                |
            update service (system domain), trial and commit
 
   block driver (Erlang, over the device NIF, in the storage domain by
@@ -1496,11 +1489,11 @@ or a response that disagrees answers the request in flight
 the device process ends with one line naming the step and the bits.
 `erx_blk_sup` restarts nothing, so its end ends the storage domain, and
 the domain service restarts the domain within its row's intensity
-([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain)),
+([Read-write storage](#read-write-storage)),
 whose new device process runs the start sequence: it waits for a card
 still programming, its reset for all brings the controller back from
 whatever state the error left, its CMD0 returns the card to idle, and
-littlefs mounts `/data` afresh. FreeBSD and Linux reset the
+the volume mounts `/data` afresh. FreeBSD and Linux reset the
 controller's command and data lines in place after an operational error
 (`sdhci.c:1892-1893, 2052-2053`; facts record, "Error recovery"); the
 driver does not, because the start sequence covers every state those
@@ -1821,7 +1814,7 @@ a grant that both carry `rx`
 "Rights beneath an entry").
 
 The tree is served as the data volume's trees are
-([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain)):
+([Read-write storage](#read-write-storage)):
 `system_service` is a service of the files interface
 (`abi/services/files.txt`) whose server is the storage domain that
 serves `system`, and its server holds the manifest's `system` window,
@@ -1874,10 +1867,8 @@ Read-write storage is F2FS, implemented by erXos in Erlang from its
 on-disk format, Linux's, with full Linux compatibility: Linux mounts and
 checks what erXos writes and replays the roll-forward records of the
 files erXos synced, and erXos mounts what Linux writes and replays
-Linux's. littlefs is the current implementation behind the same file
-interface, a stopgap whose limits on large media (files of at most
-2 GiB, a design for microcontrollers) are accepted for it. erXos's F2FS
-has a design of its own, [design-f2fs.md](design-f2fs.md); in brief:
+Linux's. erXos's F2FS has a design of its own,
+[design-f2fs.md](design-f2fs.md); in brief:
 
 * **Structure.** An Erlang application in the storage domain: a callback
   module of `erx_fs`, so every grant is a process of its own ([design-files.md](design-files.md#serving-the-erx_fs-behaviour)),
@@ -1932,31 +1923,113 @@ has a design of its own, [design-f2fs.md](design-f2fs.md); in brief:
 * **The cleaner**, which reclaims segments, runs as steps of the volume
   process, greedy in its choice of victim
   ([design-f2fs.md](design-f2fs.md#the-cleaner)).
-* **Parity.** It replaces littlefs only at parity over the file-semantics
-  test corpus, as every stopgap's replacement does.
+**The storage domain** serves the data partition. The development
+manifest configures it as a service domain holding the `block` unit, and
+it runs `erx_blk` and `erx_storage`: `erx_storage_sup` starts the block
+driver's supervisor, `erx_blk_sup`, first, and then `erx_storage_data`,
+which owns the partition's layout, its trees and its mount step
+([design-f2fs.md](design-f2fs.md#the-switch)). The system release ships
+neither application, so a manifest that leaves the `block` unit with the
+system domain runs no block driver and serves no `/data`.
+`erx_storage_data` starts one volume process, `erx_f2fs_volume`, the
+data window's only client, then the grant that mounts the volume's
+`data` tree at the storage domain's own `/data`, then one mint for each
+tree the domain serves, all permanent under `one_for_all` at intensity 0.
+The volume process runs one request at a time, so a request waits for
+the volume's queue, which each client's grant bounds by its requests in
+flight and its fid pool
+([design-f2fs.md](design-f2fs.md#processes-and-ownership)). The storage
+domain serves the `data` tree as the `data` service, of the `files`
+interface, whose facets the manifest grants to the system domain and to
+root's session template: each grant is read-write over the whole of
+`/data`, so every session of root's principal reads and writes all of
+it, which a development build's trusted code allows and no release runs
+(property 16 of [design-system.md](design-system.md) holds both ends to
+the protocol's frame floor).
 
-**littlefs, the stopgap**, runs until erXos's F2FS replaces it, before 0.2,
-in development builds alone: as a NIF in the storage domain, behind the same
-`erx_fs` interface, in the form of
-[design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain). One
-owner process of the storage domain holds the volume and a worker calls the
-NIF, one operation at a time, whichever client asked. The storage
-domain is therefore one Erlang release whatever file system it serves, and
-replacing littlefs changes one callback module. littlefs writes a file's
-data to the medium only at the file's sync or close (`lfs.h`), so a
-client's `fsync` is `lfs_file_sync` on that file followed by a flush of
-the medium, and a checkpoint syncs every file open in the volume and then
-flushes ([Interfaces](#interfaces)). Under littlefs a
-request waits for the volume's queue, which each client's grant bounds by
-its requests in flight and its fid pool; erXos's F2FS's volume process,
-which also runs one request at a time, has the same queue
-([design-f2fs.md](design-f2fs.md#processes-and-ownership)). littlefs states that it has no
-unbounded recursion ([research](research-boards-storage.md#file-systems)).
-littlefs keeps no links and no device nodes, so its callback module
-answers `symlink`, `link` and `mknod` with `eperm`; it keeps no modes and
-no times either, so a `setattr` of a mode or a time answers `enotsup`
-before anything changes, and one of a size alone truncates. No drive serves it
-([design-stopgap.md](design-stopgap.md#littlefs-on-a-drive)).
+**A failure the volume cannot answer alone ends the storage domain.**
+[design-f2fs.md](design-f2fs.md#failure-handling) gives each failure: a
+block read that fails answers `eio` for its operation alone, while a
+write or flush that fails, or a crash of the volume process, ends the
+volume, and so `erx_storage_data`, `erx_storage_sup` and `erx_storage`,
+a permanent application, and with it the node and the domain. Nothing in
+the domain remounts. The domain service restarts the domain within its
+row's intensity (`restarts 5`, `restart_period_s 600`), and paces it once
+that is spent ([design-recovery.md](design-recovery.md), "A domain is
+paced too"): creation gives it the device again, the driver resets it,
+and the mount recovers the volume at its last checkpoint and replays the
+records of the files synced since
+([design-f2fs.md](design-f2fs.md#mount-and-recovery)). The volume mounts
+before `erx_storage_data`'s start returns, so `/data` is mounted, and the
+domain reports ready, only over a mounted volume, and a mount that fails
+ends the domain's start. The block driver recovers under the mounted
+volume as [design-recovery.md](design-recovery.md#storage) gives every
+block device, and a window that may hold a write answered `ok` and not
+yet flushed ends at a reset of its device
+([design-recovery.md](design-recovery.md#promises-across-a-break)),
+which ends the volume. So a reset while every write is flushed is not
+seen by the volume, and no volume vouches for a write across a reset.
+
+**`/data` for other domains.** Each tree of the volume is a files service
+of its name, and its mint, an `erx_fs_mint`, the module of every files
+service mint of the storage domain, is a child of `erx_storage_data`
+after the volume and the local grant and names itself the service's mint
+before the domain reports ready. It takes only a mint request in the
+system domain's envelope and drops anything else. For each one it starts
+an `erx_fs` grant of its tree, with the facet row's rights, whose client
+is the grantee's domain id, so the grant takes frames only in that
+domain's envelope and with that domain's names. The grant exports itself
+to the grantee, with `send` alone, before its start returns, so no answer
+names a grant the grantee cannot reach; a refused export is the mint's
+answer, and no grant is left. A grant for any domain but the system
+domain ends with this domain's connection to the grantee
+(`erx_connections:connection/1`): a grantee's restart is a new domain id
+over a new connection, and no grant of the old incarnation remains to
+take its frames. The system domain's grant lives as long as the storage
+domain. The grants are temporary children of a supervisor linked to the
+mint, so a grant's end, by its connection or its heap bound, ends nothing
+else, while the volume's end ends the mint and every grant, and the
+domain's restart answers new mint requests over the new volume. Of the
+facet row's limits a grant applies three: `in_flight`, the most requests
+it holds at once (at most `erx_fs_grant`'s 64); `max_request`, the
+largest message size it agrees to at `version`, which it advertises but
+does not check against each frame (at most 9P's 65,560; a row below 9P's
+least, 4,096, is refused with `{error, einval}`); and `max_heap_size`,
+its process's heap bound in words, shared binaries included.
+`reductions` and `period_ns` bind no grant, as they bind no facet yet.
+The grantee's namespace reads its `data` grant at each lookup, so the
+mint keeps no record of what it handed out.
+
+The volume's `packages/` directory is the files service `packages`
+([design-packaging.md](design-packaging.md#where-a-package-lies)), with a
+mint of its own beside `data`'s that works the same way: each of its
+grants roots at `packages/`, or at `packages/installed/` when its row
+states `tree installed`, as the app template's does (`erx_storage_data`'s
+subtree rules, which `erx_f2fs:subtree/3` applies), and takes no `.` or
+`..` as a name, which the grammar refuses in every walk, so it reaches
+nothing else of the volume. The `home` tree roots each grant at the home
+of its grantee's user
+([design-files.md](design-files.md#building-binding-and-mounting), "A
+user's home"), made when the volume lacks it. After each read-write mount the
+mount step makes every tree's directory the volume lacks, before the
+grant starts.
+
+Only a domain the manifest grants `data` mounts its `data` facet at
+`/data`, read-write and on the tree `data`, with `erx_ns:mount_facets/1`
+([design-files.md](design-files.md#building-binding-and-mounting), "A
+facet's mount"): the system
+domain's domain service once it has read the manifest, and a session
+domain as `erx_session` starts (`erx_session_app`), from the names of its
+granted facets its ready answer carries. The mount names the facet, never
+a grant, so every lookup under `/data` goes to the grant the domain's
+facet registry holds for `data` at that moment. Before the first grant
+arrives and while the storage domain is down, `/data` answers `eio`; once
+the restarted storage domain's mint has installed a new grant, the next
+open reaches the volume again, while a descriptor opened before the
+restart keeps failing with `eio` and its writer opens the file again. A
+domain the manifest grants no `data`, such as every domain of a board
+with no storage driver, has no `/data` mount, and finds the root's empty,
+read-only `/data` directory there.
 
 **A volume is made only for a new installation, or on request.** A
 mount that finds no volume, or a volume whose metadata fails its checks,
@@ -1970,17 +2043,6 @@ one place, the storage domain's mount step, and in two cases only: on a
 partition whose fresh flag the medium carries, and on the data partition
 under the recovery option `erx.data=format`
 ([The first boot](#the-first-boot)).
-
-littlefs, the stopgap, makes neither. Its volumes are made at
-installation: the step that writes a medium formats the vault's and the
-data partition with the in-tree littlefs built for the development host
-(`tools/host/lfs_format.c`, with the geometry the guest mounts with,
-`erx_littlefs.h`), at the layout's minimum size, and every other block of
-a fresh volume is zeros; its guest has no format operation, and the data
-partition keeps the length it was packed with. The first boot below
-arrives with erXos's F2FS, which replaces littlefs before 0.2
-([plan.md](plan.md#m13-erxoss-f2fs)), and littlefs and its host format
-are deleted then.
 
 ### The first boot
 

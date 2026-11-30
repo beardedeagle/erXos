@@ -597,7 +597,7 @@ violation fails the build with the property, the record and the field:
     unit arrives in one frame, and the funnel drops a longer one, which
     would leave the 9P caller waiting; the facet's `max_request` admits a
     request that long. The storage domain's `data` is one such facet
-    ([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain)).
+    ([design-storage.md](design-storage.md#read-write-storage)).
     The `inspect` interface (`abi/services/inspect.txt`) holds its
     receivers to its own floor the same way: every grantee of an
     `inspect` facet and the system domain, its server, which also takes
