@@ -881,8 +881,8 @@ what it asked for, what the firmware said it set, and the measured rate
 among the readings. It shows them at `/proc/cpufreq`, and it sets the
 level again only when the firmware lost the setting and reports no
 limit of its own. Root limits a clock by writing one line to
-`/svc/cpufreq/ctl`. The service, its rows and both files are designed
-and not built.
+`/svc/cpufreq/ctl`. The service, its rows and `/proc/cpufreq` are built;
+the readings and `/svc/cpufreq/ctl` are designed.
 
 ## 15.9 What fails, and what it reaches
 

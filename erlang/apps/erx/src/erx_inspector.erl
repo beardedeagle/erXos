@@ -60,7 +60,9 @@ log, through erx_log_records, is read in the system domain only, and the
 start table, through erx_app_records, from the start service of the
 system domain, `{error, unsupported}` where none runs. The clock's
 record, through erx_time_records, reads the time page of the system
-domain, `{error, unsupported}` where the runtime has no clock NIF. To the
+domain, `{error, unsupported}` where the runtime has no clock NIF. The CPU
+clocks' records, through erx_cpufreq_records, are the frequency service's
+of the system domain, `{error, unsupported}` where none runs. To the
 scoped core, a process of another runtime, and any other domain's path,
 name nothing it can
 reach and are answered `{error, scope}`; a path the schema declares
@@ -361,13 +363,17 @@ reachable(Path, Scope) ->
 %% only the attributes the schema marks `visible any`, the CPUs' listing,
 %% the domains and the processes, each listing only its own domains', and
 %% the clock, of which scoped/3 drops the `visible all` attributes that name
-%% another domain or a server (docs/design-time.md, "What /proc shows").
+%% another domain or a server (docs/design-time.md, "What /proc shows"), and
+%% the CPU clocks, whose every attribute is `visible any`
+%% (docs/design-frequency.md, "The inspection record").
 scoped_machine_path([]) -> true;
 scoped_machine_path([cpus]) -> true;
 scoped_machine_path([cpus, _Index]) -> true;
 scoped_machine_path([domains]) -> true;
 scoped_machine_path([processes]) -> true;
 scoped_machine_path([time]) -> true;
+scoped_machine_path([cpufreq]) -> true;
+scoped_machine_path([cpufreq, _Clock]) -> true;
 scoped_machine_path(_Path) -> false.
 
 answer(true, Owner) -> {ok, Owner};
@@ -455,6 +461,8 @@ collect([apps | _] = Path, _Scope) ->
     erx_app_records:collect(Path);
 collect([time], _Scope) ->
     erx_time_records:collect();
+collect([cpufreq, _Clock] = Path, Scope) ->
+    entry(Path, enumerate([cpufreq], Scope));
 collect(Path, Scope) ->
     case erx_schema:served_by(Path) of
         {ok, Name} -> served(Name, collect, Path);
@@ -482,6 +490,8 @@ system_domain(Path, _Rest, Scope) ->
 %% The records of a listing's entries.
 enumerate([cpus], _Scope) ->
     erx_kernel_records:cpus();
+enumerate([cpufreq], _Scope) ->
+    erx_cpufreq_records:collect();
 enumerate([domains, _Domain, threads], _Scope) ->
     erx_kernel_records:threads();
 enumerate([processes], Scope) ->
@@ -592,6 +602,8 @@ page_entries(#{records := Records, full := Full}, Status) ->
 
 %% The first record of a listing's entries whose path is Path. An entry
 %% the listing does not hold names nothing, as a process that is gone.
+entry(_Path, {error, _Reason} = Error) ->
+    Error;
 entry(Path, {_Status, Records}) ->
     case [Record || #{path := P} = Record <- Records, P =:= Path] of
         [Record | _] -> {ok, Record};

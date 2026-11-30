@@ -317,7 +317,7 @@ module Erx
         end
 
         def count(word, line, maximum)
-          value = Syntax.integer(word, line: line)
+          value = bound(word, line)
           line.fail!("bound must be 1 to #{maximum}") unless value.between?(1, maximum)
           value
         end

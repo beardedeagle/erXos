@@ -100,6 +100,9 @@ text({Module, Function, Arity, <<>>, 0})
 text({Module, Function, Arity, File, Line})
   when is_binary(Module), is_binary(Function), is_integer(Arity), is_binary(File), is_integer(Line) ->
     iolist_to_binary([function(Module, Function, Arity), " (", File, $:, integer_to_binary(Line), $)]);
+%% A list of numbers prints as numbers, never as the string the same codes spell.
+text([Integer | _] = Integers) when is_integer(Integer) ->
+    iolist_to_binary(io_lib:format("~w", [Integers]));
 text(Value) -> iolist_to_binary(io_lib:format("~0tp", [Value])).
 
 function(Module, Function, Arity) ->

@@ -20,6 +20,7 @@ inspection 1
   unit words "words"
   unit mcpu "mCPU"
   unit s "s"
+  unit hz "Hz"
 
   integer count 0 0xffffffffffffffff
   integer page_count 0 0xffffffffffffffff unit pages
@@ -93,6 +94,16 @@ inspection 1
   list urgency_counts count 64
   list proc_ids proc_id 1000
   tuple location module_name name arity file_name line_number
+  # A CPU clock (docs/design-frequency.md, "The inspection record"): a
+  # level, a number without a unit, the clock's levels in ascending order,
+  # whether they name every level or a range's two ends, who chooses the
+  # level inside the request, a range in force as its two ends, and a rate.
+  integer cpu_level 0 0xffffffff
+  list cpu_levels cpu_level @cpu_levels_max
+  atoms cpu_scale list range
+  atoms cpu_chooser service platform
+  tuple cpu_range cpu_level cpu_level
+  integer rate 0 0xffffffffffffffff unit hz
 
   stopgap liberx_pool kernel "root pool" "pages of the root's pool: those handed out, carved budgets' included, and the pool's total and free; not the kernel's or sigma0's memory, page tables or mapping records"
   stopgap liberx_trace kernel "liberx trace" "the root's parks, wakes, IRQ deliveries and task starts and ends; not test tasks' parks or the kernel's events"
@@ -259,6 +270,25 @@ inspection 1
     attr identity bt_address reporters runtime visible all build all projections shell,host,proc,web
     attr level bt_bond_level reporters runtime visible all build all projections shell,host,proc,web
 
+  # A CPU clock of the frequency service, erx_cpufreq, by its manifest name.
+  kind cpu_clock
+    attr cpus cpu_mask reporters service visible any build all projections shell,host,proc,web
+    attr scale cpu_scale reporters service visible any build all projections shell,host,proc,web
+    attr levels cpu_levels reporters service visible any build all projections shell,host,proc,web
+    attr sustained cpu_level reporters service visible any build all projections shell,host,proc,web
+    attr selects cpu_chooser reporters service visible any build all projections shell,host,proc,web
+    attr floor cpu_level reporters service visible any build all projections shell,host,proc,web
+    attr cap cpu_level reporters service visible any build all projections shell,host,proc,web
+    attr low cpu_level reporters service visible any build all projections shell,host,proc,web
+    attr high cpu_level reporters service visible any build all projections shell,host,proc,web
+    attr applied cpu_range reporters service visible any build all projections shell,host,proc,web
+    attr delivered cpu_level reporters service visible any build all projections shell,host,proc,web
+    attr frequency rate reporters service visible any build all projections shell,host,proc,web
+    attr limited boolean reporters service visible any build all projections shell,host,proc,web
+    attr available cpu_level reporters service visible any build all projections shell,host,proc,web
+    attr sets count reporters service visible any build all projections shell,host,proc,web
+    attr set_duration duration reporters service visible any build all projections shell,host,proc,web
+
   path machine
   path listing cpus
   path cpu cpus *cpu_index
@@ -289,6 +319,8 @@ inspection 1
     visible all
   path app apps *name
   path clock time
+  path listing cpufreq
+  path cpu_clock cpufreq *name
   path bt bt
     served_by bt
     visible all

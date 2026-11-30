@@ -59,6 +59,7 @@
              erx_console_keys,
              erx_console_menu,
              erx_console_sup,
+             erx_cpufreq_records,
              erx_device,
              erx_device_record,
              erx_driver_hold,

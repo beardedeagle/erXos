@@ -91,7 +91,7 @@ a_literal_listing_asks_one_question_test() ->
 
 root_lists_what_the_scope_reaches_test() ->
     ?assertEqual([<<"status">>, <<"cpus">>, <<"groups">>, <<"budgets">>, <<"domains">>, <<"processes">>,
-                  <<"apps">>, <<"time">>, <<"bt">>, <<"kernel">>],
+                  <<"apps">>, <<"time">>, <<"cpufreq">>, <<"bt">>, <<"kernel">>],
                  names(erx_procfs_core:listing([], none, fun every/1))),
     ?assertEqual([<<"status">>, <<"processes">>], names(erx_procfs_core:listing([], none, fun processes_only/1))).
 
@@ -349,7 +349,7 @@ the_root_listing_gathers_no_record_test() ->
     ?assertMatch({ok, {dir, [processes]}, _}, Walked),
     {ok, Entries} = erx_procfs:readdir(Handle, 0, 256, Fs),
     ?assertEqual([<<"status">>, <<"cpus">>, <<"groups">>, <<"budgets">>, <<"domains">>, <<"processes">>,
-                  <<"apps">>, <<"time">>, <<"kernel">>],
+                  <<"apps">>, <<"time">>, <<"cpufreq">>, <<"kernel">>],
                  [Name || {_, _, _, Name} <- Entries]),
     ?assertEqual([], [Call || {trace, _Pid, call, _} = Call <- flush()]).
 
@@ -380,7 +380,7 @@ literals_name_what_each_child_s_query_names_test() ->
     ?assert(length(Paths) >= 6),
     [?assertEqual({Path, Scope, by_child(Path, Scope, Ask)}, {Path, Scope, shown(Ask({literals, Path}, Scope))})
      || Scope <- [all, {principal, 7}], Path <- Paths],
-    ?assertEqual({ok, [cpus, domains, processes, time]}, Ask({literals, []}, {principal, 7})),
+    ?assertEqual({ok, [cpus, domains, processes, time, cpufreq]}, Ask({literals, []}, {principal, 7})),
     ?assertEqual({ok, [budget, group]}, Ask({literals, [domains, 10]}, {principal, 7})),
     ?assertEqual({ok, []}, Ask({literals, [domains, 11]}, {principal, 7})),
     ?assertEqual({error, scope}, Ask({literals, [domains, System]}, {principal, 7})),

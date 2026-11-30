@@ -1717,9 +1717,7 @@ measured straight after them:
   the top, 2000 MHz;
 * before and after each set, the measured ARM and CORE rates
   (`0x00030047`, ids 3 and 4) and the core voltage (`0x00030003`, id 1);
-* the ARM clock's lowest and highest rates (`0x00030007`, `0x00030004`),
-  with and without `force_turbo=1` in `config.txt`, and the answer to a
-  set of 600 MHz with it;
+* the ARM clock's lowest and highest rates (`0x00030007`, `0x00030004`);
 * the measured ARM rate over six minutes with no set, with a set at boot
   and with one after the firmware's own change at a minute, idle and
   under three busy cores.

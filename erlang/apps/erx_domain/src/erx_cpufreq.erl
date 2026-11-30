@@ -255,7 +255,7 @@ left({ok, Controls}, Took, _Now, Clock) ->
 left(Status, _Took, _Now, Clock) ->
     Clock#{applied := Status}.
 
-duration(Ms) -> {ok, Ms * 1000000}.
+duration(Ms) -> Ms * 1000000.
 
 %% The line of "Log lines" each of the core's notes stands for.
 told(Name, {acknowledged, Request}) ->
