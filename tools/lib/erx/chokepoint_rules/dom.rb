@@ -128,7 +128,7 @@ module Erx
         Chokepoints::Forbidden.new(
           name: 'grant-effective-opaque',
           rule: 'only include/erx/grant.h names the grant_opaque bytes of an effective grant',
-          design: 'docs/design-system.md#the-domain-library',
+          design: 'docs/design-runtime.md#cpus-and-threads',
           scope: Chokepoints::Scope.new(own: true, extra: [GLUE, ERXOS_NIFS]),
           pattern: /\bgrant_opaque\b/,
           sites: [Chokepoints::Site.new(glob: 'include/erx/grant.h')],
