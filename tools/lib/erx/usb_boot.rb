@@ -326,7 +326,7 @@ module Erx
       # UbLook(): the stages, read from the bus group of controller 0 below the application's
       # supervisor, and the controller's phase, the root ports and the devices they
       # were read from, or the failure of the reading.
-      'UbLook=fun()->try UbB=UbChild(erx_usb,{controller,0}),' \
+      'UbLook=fun()->try UbB=UbChild(erx_usb,xhci),' \
       'UbPh=maps:get(phase,UbCore(UbChild(UbB,controller),phase)),UbBc=UbCore(UbChild(UbB,bus),devices),' \
       'UbPs=maps:get(ports,maps:get(root,maps:get(hubs,UbBc),#{}),#{}),UbDs=maps:values(maps:get(devices,UbBc)),' \
       '{[{started,is_tuple(UbPh) andalso element(1,UbPh)=:=running},' \
@@ -902,7 +902,7 @@ MEDIA_BODY = [
     # true, polled every 200 ms at most K times.
     DV_DEVICES = 'DvChild=fun(DvSu,DvId)->hd([DvP||{DvI,DvP,_,_}<-supervisor:which_children(DvSu),DvI=:=DvId]) end,' \
                  'DvCore=fun(DvPid,DvK)->hd([DvM||DvM<-tuple_to_list(sys:get_state(DvPid)),is_map(DvM),is_map_key(DvK,DvM)]) end,' \
-                 'DvBusPid=fun()->DvChild(DvChild(erx_usb,{controller,0}),bus) end,' \
+                 'DvBusPid=fun()->DvChild(DvChild(erx_usb,xhci),bus) end,' \
                  'DvAll=fun()->maps:get(devices,DvCore(DvBusPid(),devices)) end,' \
                  'DvDescribed=fun()->try lists:sort([{DvR,DvRo}||DvR:=#{route:=DvRo,descriptor:=DvDe}<-DvAll(),DvDe=/=none]) ' \
                  'catch DvCl:DvRe->[{DvCl,DvRe}] end end,' \
