@@ -144,8 +144,10 @@ medium() ->
     Sector0 = erx_media_volume_tests:mbr([{16#0c, 64, 128}, {16#0c, 256, 128}], []),
     iolist_to_binary([Sector0 | [<<Lba:32, 0:(508 * 8)>> || Lba <- lists:seq(1, ?CAPACITY - 1)]]).
 
-%% A fake window: sectors of Medium, every request told to the test, and, while asked
-%% to, a write held until released and a flush answered from a list.
+%% A fake window: sectors of Medium, every write and flush told to the test, and, while
+%% asked to, a write held until released and a flush answered from a list. Reads are
+%% not told: each volume probes its sectors on its own whenever it starts, so its reads
+%% would land among the writes and flushes a case waits for, and no case asserts a read.
 window(Test, Medium) ->
     serve(Test, #{medium => Medium, hold => false, held => none, flushes => []}).
 
@@ -154,7 +156,6 @@ serve(Test, #{medium := Medium, held := Held, flushes := Flushes} = State) ->
         {'$gen_call', From, info} ->
             gen:reply(From, {ok, #{role => drive, sectors => ?CAPACITY, max_sectors => 8}}), serve(Test, State);
         {'$gen_call', From, {read, Lba, N}} ->
-            tell({window, {read, Lba, N}}),
             gen:reply(From, {ok, binary:part(Medium, Lba * ?SECTOR, N * ?SECTOR)}), serve(Test, State);
         {'$gen_call', From, {write, Lba, Bytes}} when map_get(hold, State) ->
             tell({window, {held, Lba}}),
@@ -325,7 +326,7 @@ enotsup(#{window := Window}) ->
     ?assertEqual({error, erofs}, call(Raw, {lopen, 2, ?ERX_P9_O_RDWR})),
     ok = returned(1),
     %% One flush, the open's, and no write: no write was sent, so the barrier sent none.
-    ?assertEqual([flush], [W || W <- windows(), W =:= flush orelse element(1, W) =:= write]).
+    ?assertEqual([flush], windows()).
 
 refused_while_writing(#{window := Window}) ->
     Raw = grant(erx_media_raw_tree, media_raw),
