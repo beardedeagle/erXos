@@ -39,8 +39,8 @@ class ErxDeviceQueueTest < Minitest::Test
 
   # Its seeded faults: the run's loop one access short, which the access count fails; and a
   # write run's bound one past 512, which lets a run of 513 reach the port.
-  FIFO_SHORT = ['for (uint64_t access = 0; access < accesses; access++) {',
-                'for (uint64_t access = 0; access + 1 < accesses; access++) {'].freeze
+  FIFO_SHORT = ['for (uint64_t access = 0; access < accesses; access++)',
+                'for (uint64_t access = 0; access + 1 < accesses; access++)'].freeze
   FIFO_BOUND = ['!erx_device_fifo_allowed(reg, length / width, ERX_DEVICE_FIFO_ACCESSES_MAX, true)',
                 '!erx_device_fifo_allowed(reg, length / width, ERX_DEVICE_FIFO_ACCESSES_MAX + 1, true)'].freeze
 

@@ -591,14 +591,24 @@ store_width(const erx_device_t *device, const erx_device_register_t *reg, uint64
  * answers with a bus error raises it asynchronously (an SError on AArch64), and the wait
  * has the answer arrive before the call returns, so the error is pending by then; the
  * architecture does not bound when it is taken, so that its pc lies in the store's
- * caller is likely, not certain. A hosted stand-in's device then acts on the store, as
- * a device would.
+ * caller is likely, not certain. A FIFO run makes its stores with store_unwaited and waits
+ * once after the last (erx_device_fifo).
  */
+static void	store_unwaited(const erx_device_t *device, const erx_device_register_t *reg, uint64_t offset,
+		    uint64_t value);
+
 static void
 store(const erx_device_t *device, const erx_device_register_t *reg, uint64_t offset, uint64_t value)
 {
-	store_width(device, reg, offset, value);
+	store_unwaited(device, reg, offset, value);
 	erx_dma_store_wait();
+}
+
+/* A store not yet waited for, on which a hosted stand-in's device acts, as a device would. */
+static void
+store_unwaited(const erx_device_t *device, const erx_device_register_t *reg, uint64_t offset, uint64_t value)
+{
+	store_width(device, reg, offset, value);
 #ifdef ERX_DEVICE_STAND_IN
 	if (device->form == ERX_DEVICE_FORM_STAND_IN)
 		stand_in_stored(device, reg, offset, value);
@@ -755,9 +765,9 @@ put_little(uint8_t *at, uint32_t bytes, uint64_t word)
 
 /*
  * A FIFO run's loads and stores, the one place a run touches its register: `accesses` accesses
- * at `offset`, each word moved between the register and `into` (a read) or `from` (a write),
- * little-endian at the register's width, interpreted as nothing. A write run waits once,
- * after its last store, and the hosted stand-in's device acts on each store as on any other.
+ * at `offset`, each word moved between the register and `into` for a read, or from `from`
+ * for a write, which passes NULL as `into`; little-endian at the register's width, and no
+ * word decoded. A write run's stores are store()'s without its wait, made once after the last.
  */
 static void
 erx_device_fifo(const erx_device_t *device, const erx_device_register_t *reg, uint64_t offset, uint64_t accesses,
@@ -765,21 +775,14 @@ erx_device_fifo(const erx_device_t *device, const erx_device_register_t *reg, ui
 {
 	const uint32_t bytes = reg->width / 8u;
 
-	for (uint64_t access = 0; access < accesses; access++) {
-		if (into != NULL) {
+	if (into != NULL) {
+		for (uint64_t access = 0; access < accesses; access++)
 			put_little(&into[access * bytes], bytes, load(device, reg, offset));
-			continue;
-		}
-		const uint64_t word = little(&from[access * bytes], bytes);
-
-		store_width(device, reg, offset, word);
-#ifdef ERX_DEVICE_STAND_IN
-		if (device->form == ERX_DEVICE_FORM_STAND_IN)
-			stand_in_stored(device, reg, offset, word);
-#endif
+		return;
 	}
-	if (from != NULL)
-		erx_dma_store_wait();
+	for (uint64_t access = 0; access < accesses; access++)
+		store_unwaited(device, reg, offset, little(&from[access * bytes], bytes));
+	erx_dma_store_wait();
 }
 
 bool

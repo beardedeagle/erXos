@@ -875,7 +875,7 @@ bif erx_device:write/3
 bif erx_device:read_field/3
 bif erx_device:write_field/4
 bif erx_device:field/4
-bif erx_device:read_fifo/4
+hbif erx_device:read_fifo/4
 bif erx_device:write_fifo/3
 bif erx_device:irq_ack/2
 bif erx_device:command/2

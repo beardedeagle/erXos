@@ -213,7 +213,8 @@ append_room(void *context, size_t bytes)
 /*
  * read_fifo(Dev, Reg, Count, Acc): Count reads of the data port Reg appended to Acc, the whole
  * run checked before the append and the append made before the first access, so a refused
- * run or a failed append consumes no word of the port. Charged a reduction an access.
+ * run or a failed append consumes no word of the port. Charged a reduction an access. An
+ * hbif in bif.tab, since the append may collect garbage.
  */
 BIF_RETTYPE
 erx_device_read_fifo_4(BIF_ALIST_4)
@@ -221,17 +222,20 @@ erx_device_read_fifo_4(BIF_ALIST_4)
 	append_t append = { .process = BIF_P, .acc = BIF_ARG_4, .result = THE_NON_VALUE, .failed = false };
 	named_register_t named;
 	Uint appended_to;
+	Sint count;
 
 	if (!decode_register(BIF_ARG_1, BIF_ARG_2, &named) || !is_small(BIF_ARG_3) || signed_val(BIF_ARG_3) < 0 ||
 	    !whole_bytes(BIF_ARG_4, &appended_to))
 		BIF_ERROR(BIF_P, BADARG);
-	if (!erx_device_read_fifo(named.device, named.reg, named.element, (uint64_t)signed_val(BIF_ARG_3), appended_to,
+	/* Read before the append, which replaces the X registers the arguments are in. */
+	count = signed_val(BIF_ARG_3);
+	if (!erx_device_read_fifo(named.device, named.reg, named.element, (uint64_t)count, appended_to,
 	    append_room, &append)) {
 		if (append.failed)
 			return (THE_NON_VALUE);
 		BIF_ERROR(BIF_P, BADARG);
 	}
-	BUMP_REDS(BIF_P, signed_val(BIF_ARG_3));
+	BUMP_REDS(BIF_P, count);
 	BIF_RET(append.result);
 }
 
@@ -268,8 +272,14 @@ erx_device_command_2(BIF_ALIST_2)
 {
 	const erx_device_t *const device = decode_device(BIF_ARG_1);
 	uint64_t word;
+	bool issued;
 
-	if (device == NULL || !decode_value(BIF_ARG_2, &word) || !erx_device_command(device, word))
+	if (device == NULL || !decode_value(BIF_ARG_2, &word))
+		BIF_ERROR(BIF_P, BADARG);
+	erx_device_lock();
+	issued = erx_device_command(device, word);
+	erx_device_unlock();
+	if (!issued)
 		BIF_ERROR(BIF_P, BADARG);
 	BIF_RET(am_ok);
 }
