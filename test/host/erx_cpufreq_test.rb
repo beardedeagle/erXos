@@ -64,7 +64,10 @@ class ErxCpufreqTest < Minitest::Test
     Seed.new(fault: 'a channel per clock: two clocks sharing one are set at once', path: SERVICE,
              anchor: 'channel(#{description := #{channel := Key}}) -> Key.',
              replacement: 'channel(#{handle := #{name := Key}}) -> Key.',
-             catching_case: 'two_clocks_on_one_channel_test')
+             catching_case: 'two_clocks_on_one_channel_test'),
+    Seed.new(fault: 'a set duration held wrapped in ok: its collector shows it as an error', path: SERVICE,
+             anchor: 'duration(Ms) -> Ms * 1000000.', replacement: 'duration(Ms) -> {ok, Ms * 1000000}.',
+             catching_case: 'the_answer_is_the_records_test')
   ].freeze
 
   def test_the_cases_pass

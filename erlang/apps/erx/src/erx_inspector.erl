@@ -62,7 +62,8 @@ system domain, `{error, unsupported}` where none runs. The clock's
 record, through erx_time_records, reads the time page of the system
 domain, `{error, unsupported}` where the runtime has no clock NIF. The CPU
 clocks' records, through erx_cpufreq_records, are the frequency service's
-of the system domain, `{error, unsupported}` where none runs. To the
+of the system domain, `{error, unsupported}` where none runs and
+`{error, failed}` where it does not answer. To the
 scoped core, a process of another runtime, and any other domain's path,
 name nothing it can
 reach and are answered `{error, scope}`; a path the schema declares
@@ -601,7 +602,8 @@ page_entries(#{records := Records, full := Full}, Status) ->
      end, lists:reverse(Records)}.
 
 %% The first record of a listing's entries whose path is Path. An entry
-%% the listing does not hold names nothing, as a process that is gone.
+%% the listing does not hold names nothing, as a process that is gone; a
+%% listing whose collector failed answers its failure for every entry.
 entry(_Path, {error, _Reason} = Error) ->
     Error;
 entry(Path, {_Status, Records}) ->

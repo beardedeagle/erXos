@@ -49,6 +49,9 @@ standing_clock_test() ->
 clamp_is_settled_test() ->
     with_service([{0, {ok, 1200}}], 5000, fun() ->
         wait_for_applied({1200, 1200}),
+        %% Past the wait after the set, nine times its time, so a reading that disagreed
+        %% with the settled controls would send a set at once.
+        timer:sleep(100),
         reading(#{applied => {1200, 1200}, delivered => 1200, limited => false}),
         [erx_cpufreq ! {cpufreq_reading, ?NAME} || _ <- lists:seq(1, 1000)],
         #{applied := Applied, sets := Sets} = record(),
@@ -114,6 +117,25 @@ before_the_description_test() ->
         wait_for_applied({1500, 1500}),
         ?assertEqual(Service, whereis(erx_cpufreq))
     end).
+
+%% The service's answer is what its collector, erx_cpufreq_records, shows: before the
+%% description every attribute but the CPUs and the count of sets is unknown, and once
+%% a set is acknowledged every attribute passes the schema and set_duration is the
+%% set's time in nanoseconds.
+the_answer_is_the_records_test() ->
+    with_service([{0, {ok, 1500}}], 5000, #{describe_delay => 300}, fun() ->
+        Before = attrs(),
+        ?assertEqual([{service, unknown}], lists:usort([V || K := V <- Before, K =/= cpus, K =/= sets])),
+        wait_for_applied({1500, 1500}),
+        After = attrs(),
+        ?assertEqual([], [K || K := {service, {error, invalid}} <- After]),
+        ?assertMatch({service, {ok, Ns}} when is_integer(Ns), maps:get(set_duration, After)),
+        ?assertEqual({service, {ok, {1500, 1500}}}, maps:get(applied, After))
+    end).
+
+attrs() ->
+    {ok, [#{attrs := Attrs}]} = erx_cpufreq_records:records(erx_cpufreq:clocks(1000)),
+    Attrs.
 
 %% A driver's answer the seam does not name is a failure the service survives.
 malformed_answer_test() ->

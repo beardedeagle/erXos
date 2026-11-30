@@ -224,9 +224,10 @@ module Erx
     PROC_UPTIME = /\Auptime\t[0-9]+\tkernel\r*\n\z/n
     # /proc/cpufreq at root_1's command shell (docs/design-frequency.md, "Verification"):
     # QEMU virt's manifest lists no CPU clock, so the frequency service holds none and
-    # the directory holds its status file alone. A clock, or `.unknown` for a service
-    # that is not running or does not answer, would be a line grep counts.
-    CPUFREQ_EMPTY = "ls /proc/cpufreq | grep -c -v status\r"
+    # the directory holds its status file alone: grep counts one name. A clock, or
+    # `.unknown` for a service that is not running or does not answer (which ls shows
+    # under -a only), is a second name, and a tree without the directory counts none.
+    CPUFREQ_NAMES = "ls -a /proc/cpufreq | grep -c .\r"
     # The start service's tree at root_1's command shell (docs/design-apps.md,
     # "Interfaces"): root's template holds the start grant, so /svc/start lists its one
     # file, ctl, and a ctl write naming no manifest row is refused with einval, which the
@@ -412,8 +413,8 @@ module Erx
        { name: 'session-top', pattern: TOP_FIRST, seconds: 60 }.freeze,
        { name: 'session-top-memory', pattern: TOP_MEMORY, seconds: 30 }.freeze,
        { name: 'session-top-budget', pattern: top_budget(ids.boot_ids), seconds: 30, type: PROC_STATUS }.freeze,
-       { name: 'session-proc-status', pattern: PROC_UPTIME, seconds: 60, type: CPUFREQ_EMPTY }.freeze,
-       { name: 'session-cpufreq-empty', pattern: line('0'), seconds: 60, type: START_LISTED }.freeze,
+       { name: 'session-proc-status', pattern: PROC_UPTIME, seconds: 60, type: CPUFREQ_NAMES }.freeze,
+       { name: 'session-cpufreq-status-alone', pattern: line('1'), seconds: 60, type: START_LISTED }.freeze,
        { name: 'session-start-listed', pattern: line('start-listed'), seconds: 60, type: START_CTL_REFUSED }.freeze,
        { name: 'session-start-ctl-refused', pattern: line('start-ctl-refused-invalid argument'), seconds: 60, type: SERVICE_E }.freeze,
        { name: 'session-service-e', pattern: line('service-listed'), seconds: 60, type: DATE_BOOT }.freeze,

@@ -8,8 +8,9 @@ The CPU clocks' records, `[cpufreq]` and `[cpufreq, Clock]`
 runs with values and with each status the platform gives, a machine with
 no clock, a runtime with no service and a service that does not answer,
 each as `/proc/cpufreq/CLOCK/status` renders it, and the records reached
-by any scope. test/host/erx_inspector_test.rb seeds a status shown as a
-value and a scoped path list without `[cpufreq, _]`.
+by any scope. test/host/erx_cpufreq_records_test.rb seeds a status shown
+as a value, a missing service answered as failed, a scoped path list
+without `[cpufreq, _]` and a list of small numbers rendered as a string.
 """.
 
 -include_lib("eunit/include/eunit.hrl").

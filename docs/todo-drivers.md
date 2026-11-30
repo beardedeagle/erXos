@@ -394,6 +394,19 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the tag) and F2 (QEMU's model) come first, and the board pass's first step is the regression test: the same hash in
   the first minute and past 150 s of uptime, within 5 percent. The comments at `tools/lib/erx/boot_partition.rb:142-144` and
   `:521-524`, which say a card keeps the firmware's dynamic clocking, change with it.
+* [Medium] CPU frequency, the cost of a `/proc/cpufreq/CLOCK/status` read
+  ([design-frequency.md](design-frequency.md#costs)): the Costs table states one call to the service and no request or
+  kernel call, but no counting test holds it, and by the code a read takes at least two: the walk's `exists` question
+  and the status read each inspect `[cpufreq, Clock]`, each gathers every clock (`erx_inspector` collect through
+  `enumerate([cpufreq], _)`), and `erx_cpufreq`'s `shown/3` calls the driver's `read/1` once per clock per call. Add the
+  counting test on the model driver and either state the true figure or ask the service for one clock.
+* [Low] CPU frequency, one refused record hides every clock (`erlang/apps/erx/src/erx_cpufreq_records.erl` record/1):
+  a clock state missing a schema attribute, or holding a pid, makes the collector crash, which the query worker answers
+  `{error, failed}` for the listing and every clock; no driver can give such a state today. The `unknown` defaults are
+  also a second list of the kind's attributes (`?DESCRIBED` in `erx_cpufreq.erl`) beside the schema's.
+* [Low] CPU frequency, a restarting service reads as none (`erx_cpufreq_records.erl` ask/0): between a crash of
+  `erx_cpufreq` and its restart, or once its supervisor gives up, `noproc` shows `[unsupported]`, which the design keeps
+  for a runtime with no frequency service; `erx_app_records` does the same.
 * [Low] PCIe domain rows, the targets figure (`config/manifest/development.txt`, the `runtime_limits pcie` comment): its
   69,957 bytes and 14,580 words were measured before `erx_pcie_function` gained its four virtio regions, whose maps add
   about 285 bytes to each of the 64 layouts the answer may hold; re-measure the widest answer and check it still fits

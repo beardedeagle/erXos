@@ -39,9 +39,9 @@ answer as data.
 -doc "Every CPU clock's record, in the manifest's order, from the frequency service of this runtime.".
 -spec collect() -> {ok, [erx_schema:record()]} | {error, unsupported | failed}.
 collect() ->
-    records(service()).
+    records(ask()).
 
-service() ->
+ask() ->
     try erx_cpufreq:clocks(?ERX_INSPECT_AGENT_WAIT)
     catch
         error:undef -> {error, unsupported};

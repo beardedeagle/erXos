@@ -817,7 +817,7 @@ a number without a unit; a reader who wants hertz reads `frequency`.
 by `erx_schema:validate_record/1`. A runtime with no frequency service
 answers the paths `{error, unsupported}`, and a service that does not
 answer `{error, failed}`. On a machine with no CPU clock, `[cpufreq]`
-lists nothing and `/proc/cpufreq` is an empty directory, which is the
+lists nothing and `/proc/cpufreq` holds only its `status` file, which is the
 true report. No attribute of a CPU's own record repeats the level; a
 reader finds a CPU's clock by `cpus`.
 
