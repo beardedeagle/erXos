@@ -126,13 +126,14 @@
 -define(CLOSED, 2).
 -define(CELLS, 2).
 -define(U64_MAX, 16#ffffffffffffffff).
-%% Stock prim_file's read-ahead for a bare read_ahead option, and the least one read of
-%% read_line asks for.
+%% Stock prim_file's read-ahead for a bare read_ahead option.
 -define(READ_AHEAD, 65536).
--define(LINE_READ, 256).
 %% The most bytes one read answers, 4 KiB short of 2 GiB: a larger count reads short, as a
 %% read may, and the caller reads on.
 -define(READ_MAX, 16#7ffff000).
+%% The most reads of one call in flight at once: 1 MiB of 64 KiB units, a quarter of the
+%% requests a grant holds in flight (design-files.md, Bounds).
+-define(READ_WINDOW, 16).
 %% What read_file asks for at a time of a file whose size is 0, as stock's NIF does.
 -define(END_PIECE, 16384).
 
@@ -662,30 +663,78 @@ read_at(#{access := write}, _, _) ->
 read_at(_, Offset, _) when Offset < 0; Offset > ?ERX_OFF_MAX ->
     {error, einval};
 read_at(File, Offset, Size) ->
-    case read_in_units(File, Offset, min(Size, ?READ_MAX), []) of
+    read_below(File, Offset, Size, unknown).
+
+%% read_at/3 where the bytes below End are known to lie in the file, as read_file knows
+%% them from its getattr, or End is unknown.
+read_below(File, Offset, Size, End) ->
+    case reads(File, Offset, min(Size, ?READ_MAX), End, []) of
         {ok, <<>>} when Size > 0 -> eof;
         Read -> Read
     end.
 
-%% Parts holds the replies so far, newest first, each a whole request's count. A reply
-%% longer than its request, which no server of erXos sends, answers eio; a request whose
-%% offset would pass 2^63 - 1 is not sent, and what was read is answered.
-read_in_units(_, Offset, Size, Parts) when Size =:= 0; Offset > ?ERX_OFF_MAX ->
-    {ok, iolist_to_binary(lists:reverse(Parts, []))};
-read_in_units(#{grant := Grant, fid := Fid, unit := Unit} = File, Offset, Size, Parts) ->
-    Count = min(Size, Unit),
-    case exchange(Grant, [{read, Fid, Offset, Count}]) of
-        [{ok, Data}] when byte_size(Data) =:= Count ->
-            read_in_units(File, Offset + Count, Size - Count, [Data | Parts]);
-        [{ok, Data}] when byte_size(Data) < Count ->
-            {ok, iolist_to_binary(lists:reverse(Parts, [Data]))};
-        [{ok, _}] ->
-            {error, eio};
-        [{error, _} = Error] when Parts =:= [] ->
-            Error;
-        [{error, _}] ->
-            {ok, iolist_to_binary(lists:reverse(Parts, []))}
-    end.
+%% The read's requests go in windows (design-files.md, Open files and offsets): each
+%% window's reads are sent together and their replies taken in order, as if each had
+%% waited for the one before. A read of one unit or less is one request. A longer one
+%% whose End is unknown sends a getattr with its first unit, so End is the file's size
+%% from then on; each window holds the units that start below End, at most ?READ_WINDOW
+%% of them, and at least one. So a file whose size is 0, as a stream file's and a /proc
+%% file's are, is read a unit at a time: a second read in flight on a stream would take
+%% bytes no caller asked for. Parts holds the replies so far, newest first, each a whole
+%% request's count. A reply longer than its request, which no server of erXos sends,
+%% answers eio; a request whose offset would pass 2^63 - 1 is not sent, and what was
+%% read is answered.
+reads(_, Offset, Size, _, Parts) when Size =:= 0; Offset > ?ERX_OFF_MAX ->
+    {ok, joined(Parts, [])};
+reads(#{unit := Unit} = File, Offset, Size, unknown, Parts) when Size > Unit ->
+    #{grant := Grant, fid := Fid} = File,
+    [Attr, Reply] = exchange(Grant, [{getattr, Fid, ?ERX_P9_GETATTR_MASK_SIZE}, {read, Fid, Offset, Unit}]),
+    End = case Attr of
+              {ok, #{size := FileSize}} when is_integer(FileSize) -> FileSize;
+              _ -> 0
+          end,
+    taken([Unit], [Reply], File, Offset, Size, End, Parts);
+reads(#{grant := Grant, fid := Fid, unit := Unit} = File, Offset, Size, End, Parts) ->
+    Counts = window(Offset, Size, Unit, End),
+    Replies = exchange(Grant, [{read, Fid, At, Count} || {At, Count} <- placed(Offset, Counts)]),
+    taken(Counts, Replies, File, Offset, Size, End, Parts).
+
+%% The counts of a window from Offset: whole units while Size lasts, for the units that
+%% start below End and below 2^63 - 1, at most ?READ_WINDOW of them, and at least one.
+window(Offset, Size, Unit, End) ->
+    Below = case End of
+                unknown -> 1;
+                _ -> ceiling(min(End, ?ERX_OFF_MAX + 1) - Offset, Unit)
+            end,
+    counts(max(1, min(?READ_WINDOW, min(ceiling(Size, Unit), Below))), Size, Unit).
+
+ceiling(Bytes, _) when Bytes =< 0 -> 0;
+ceiling(Bytes, Unit) -> (Bytes + Unit - 1) div Unit.
+
+counts(1, Size, Unit) -> [min(Size, Unit)];
+counts(Units, Size, Unit) -> [Unit | counts(Units - 1, Size - Unit, Unit)].
+
+placed(_, []) -> [];
+placed(Offset, [Count | Counts]) -> [{Offset, Count} | placed(Offset + Count, Counts)].
+
+%% A window's replies in order: a whole one reads on, a short one ends the read with its
+%% bytes, an error ends it with the bytes before it, or answers itself if there are none.
+taken([], [], File, Offset, Size, End, Parts) ->
+    reads(File, Offset, Size, End, Parts);
+taken([Count | Counts], [{ok, Data} | Replies], File, Offset, Size, End, Parts)
+  when byte_size(Data) =:= Count ->
+    taken(Counts, Replies, File, Offset + Count, Size - Count, End, [Data | Parts]);
+taken([Count | _], [{ok, Data} | _], _, _, _, _, Parts) when byte_size(Data) < Count ->
+    {ok, joined(Parts, [Data])};
+taken(_, [{ok, _} | _], _, _, _, _, _) ->
+    {error, eio};
+taken(_, [{error, _} = Error | _], _, _, _, _, []) ->
+    Error;
+taken(_, [{error, _} | _], _, _, _, _, Parts) ->
+    {ok, joined(Parts, [])}.
+
+joined(Parts, Last) ->
+    iolist_to_binary(lists:reverse(Parts, Last)).
 
 %% The offset after a read; a server that sent bytes past 2^63 - 1 answers eio.
 moved_past(Cells, Offset) ->
@@ -763,8 +812,11 @@ read_each(_, _, _) ->
 %% The bytes up to and including the next "\n", a "\r\n" given as "\n" as stock gives
 %% it, or the rest of the file before its end; eof at the end. The offset moves past the
 %% line as the file holds it. As stock's read_line_1, it looks in the buffer first and
-%% appends reads of at least ?LINE_READ bytes, or the read-ahead if more, until the buffer
-%% holds a "\n" or the file ends, and the bytes after the line stay buffered.
+%% appends reads until the buffer holds a "\n" or the file ends, and the bytes after the
+%% line stay buffered. Each read asks for a transfer unit, or the read-ahead if more,
+%% where stock's asks for 256 bytes, a call of its host's kernel: here a read is a round
+%% trip, so a line of up to a unit is one. Only the bytes each read appends are searched,
+%% since the buffer held no "\n" before them.
 -spec read_line(#file_descriptor{}) -> {ok, binary()} | eof | {error, posix()}.
 read_line(Fd) ->
     on_open(Fd, fun(#{cells := Cells, buffer := Buffer} = File) ->
@@ -773,12 +825,12 @@ read_line(Fd) ->
                 end).
 
 %% The third argument is prim_buffer:find_byte_index's answer for a "\n" in the buffer.
-line(#{buffer := Buffer, ahead := Ahead} = File, Offset, not_found) ->
+line(#{buffer := Buffer, ahead := Ahead, unit := Unit} = File, Offset, not_found) ->
     Held = prim_buffer:size(Buffer),
-    case read_at(File, Offset + Held, max(?LINE_READ, Ahead)) of
+    case read_at(File, Offset + Held, max(Unit, Ahead)) of
         {ok, Data} ->
             prim_buffer:write(Buffer, [Data]),
-            line(File, Offset, prim_buffer:find_byte_index(Buffer, $\n));
+            line(File, Offset, newline_in(Data, Held));
         eof when Held =:= 0 ->
             eof;
         eof ->
@@ -788,6 +840,13 @@ line(#{buffer := Buffer, ahead := Ahead} = File, Offset, not_found) ->
     end;
 line(#{buffer := Buffer} = File, Offset, {ok, At}) ->
     taken(File, Offset, prim_buffer:read(Buffer, At + 1)).
+
+%% Where the first "\n" of Data lies in the buffer, after the Held bytes before it.
+newline_in(Data, Held) ->
+    case binary:match(Data, <<"\n">>) of
+        {At, 1} -> {ok, Held + At};
+        nomatch -> not_found
+    end.
 
 %% A line taken from the buffer: the offset moves past it as the file holds it.
 taken(#{cells := Cells}, Offset, Line) ->
@@ -834,7 +893,7 @@ to_end(File, Offset, Parts) ->
 contents(_, Offset, Size, Parts) when Offset >= Size ->
     {ok, iolist_to_binary(lists:reverse(Parts, []))};
 contents(File, Offset, Size, Parts) ->
-    case read_at(File, Offset, Size - Offset) of
+    case read_below(File, Offset, Size - Offset, Size) of
         {ok, Data} -> contents(File, Offset + byte_size(Data), Size, [Data | Parts]);
         eof -> contents(File, Size, Size, Parts);
         Error -> Error

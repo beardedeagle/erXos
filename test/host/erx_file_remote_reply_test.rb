@@ -66,7 +66,19 @@ class ErxFileRemoteReplyTest < Minitest::Test
     TextFault.new(name: 'a message exactly at the frame bound refused',
                   from: 'erlang:external_size(Message) > ?ERX_FILES_MAX_FRAME_MIN orelse oversized(Addressed).',
                   to: 'erlang:external_size(Message) >= ?ERX_FILES_MAX_FRAME_MIN orelse oversized(Addressed).',
-                  caught_by: 'write_past_the_frame_bound_is_refused_before_it_is_sent_test_')
+                  caught_by: 'write_past_the_frame_bound_is_refused_before_it_is_sent_test_'),
+    # The read path's counting cases (docs/design-files.md, Open files and offsets).
+    TextFault.new(name: "a large read's units waited for one at a time",
+                  from: '-define(READ_WINDOW, 16).', to: '-define(READ_WINDOW, 1).',
+                  caught_by: 'read_of_a_mib_is_two_waits_test_'),
+    TextFault.new(name: 'a window past the size the getattr answered, which a stream would hang on',
+                  from: '_ -> ceiling(min(End, ?ERX_OFF_MAX + 1) - Offset, Unit)',
+                  to: '_ -> ceiling(?ERX_OFF_MAX + 1 - Offset, Unit)',
+                  caught_by: 'read_of_a_file_of_size_0_is_a_unit_at_a_time_test_'),
+    TextFault.new(name: 'read_line reading 256 bytes at a time',
+                  from: 'case read_at(File, Offset + Held, max(Unit, Ahead)) of',
+                  to: 'case read_at(File, Offset + Held, max(Unit div 256, Ahead)) of',
+                  caught_by: 'read_line_reads_a_unit_test_')
   ].freeze
 
   def test_the_cases_pass

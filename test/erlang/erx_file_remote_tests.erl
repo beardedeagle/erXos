@@ -278,3 +278,120 @@ write_past_the_frame_bound_is_refused_before_it_is_sent_test_() ->
              ?assertEqual(none, Taken(dropped)),
              exit(Server, kill)
      end}.
+
+%% Counting the client's waits for an open file's reads (docs/design-files.md, Open files
+%% and offsets). The stand-in serves one file f holding Data, whose getattr answers the
+%% size Size, and answers nothing until its client has sent all it sends before it waits:
+%% once 100 ms pass with no new request, it answers every request it holds and tells the
+%% test what they were. So each batch it tells is one wait of the client, whatever the
+%% scheduling, since the client sends a batch's requests before it waits for any reply.
+batch_server(Data, Size) ->
+    Test = self(),
+    spawn(fun() -> batch_loop(Test, {Data, Size}, #{?ERX_P9_NOFID => ?QDIR}, []) end).
+
+batch_loop(Test, File, Fids, Held) ->
+    receive
+        {erx_9p, _, _, _} = Message -> batch_loop(Test, File, Fids, [Message | Held])
+    after 100 ->
+            Batch = lists:reverse(Held),
+            Next = lists:foldl(fun({erx_9p, Alias, _, Request}, Acc) ->
+                                       {Reply, After} = batch_reply(Request, File, Acc),
+                                       Alias ! {erx_9p, Alias, Reply},
+                                       After
+                               end, Fids, Batch),
+            [Test ! {batch, self(), [summary(Request) || {erx_9p, _, _, Request} <- Batch]} || Batch =/= []],
+            batch_loop(Test, File, Next, [])
+    end.
+
+batch_reply({read, _, Offset, Count}, {Data, _}, Fids) ->
+    Start = min(Offset, byte_size(Data)),
+    {{ok, binary_part(Data, Start, min(Count, byte_size(Data) - Start))}, Fids};
+batch_reply({getattr, _, _}, {_, Size}, Fids) ->
+    {ok, Attr} = file_attr(),
+    {{ok, Attr#{size := Size}}, Fids};
+batch_reply(Request, _, Fids) ->
+    tree_reply(Request, Fids).
+
+file_attr() ->
+    {ok, #{valid => ?ERX_P9_GETATTR_MASK_SIZE, qid => ?QFILE, mode => ?ERX_P9_S_IFREG bor 8#644,
+           uid => 0, gid => 0, nlink => 1, rdev => 0, size => 0, blksize => 4096, blocks => 0,
+           atime_sec => 0, atime_nsec => 0, mtime_sec => 0, mtime_nsec => 0,
+           ctime_sec => 0, ctime_nsec => 0, btime_sec => 0, btime_nsec => 0,
+           gen => 0, data_version => 0}}.
+
+summary({read, _, Offset, Count}) -> {read, Offset, Count};
+summary(Request) -> element(1, Request).
+
+%% The batches the stand-in told so far; each is told before its replies are sent, so
+%% every batch of a call that has returned is already here.
+batches(Server) ->
+    receive {batch, Server, Batch} -> [Batch | batches(Server)] after 0 -> [] end.
+
+pattern(Bytes) ->
+    << <<(At rem 251)>> || At <- lists:seq(0, Bytes - 1) >>.
+
+opened(Server) ->
+    {ok, Fd} = erx_file_remote:open_flags({Server, <<"t">>, rw}, {target, [<<"f">>]}, 0, none),
+    _ = batches(Server),
+    Fd.
+
+-define(UNIT, 65536).
+-define(MIB, 1048576).
+
+%% A read of 1 MiB is two waits, not sixteen: the getattr with the first unit, then the
+%% other fifteen units, which lie below the file's size, together. A read of the last
+%% bytes is one wait, and so is a read at the end.
+read_of_a_mib_is_two_waits_test_() ->
+    {timeout, 20,
+     fun() ->
+             Data = pattern(?MIB + 100),
+             Server = batch_server(Data, byte_size(Data)),
+             Fd = opened(Server),
+             ?assertEqual({ok, binary_part(Data, 0, ?MIB)}, erx_file_remote:read(Fd, ?MIB)),
+             ?assertEqual([[getattr, {read, 0, ?UNIT}], [{read, At * ?UNIT, ?UNIT} || At <- lists:seq(1, 15)]],
+                          batches(Server)),
+             ?assertEqual({ok, binary_part(Data, ?MIB, 100)}, erx_file_remote:read(Fd, ?MIB)),
+             ?assertEqual([[getattr, {read, ?MIB, ?UNIT}]], batches(Server)),
+             ?assertEqual(eof, erx_file_remote:read(Fd, ?MIB)),
+             ?assertEqual(ok, erx_file_remote:close(Fd))
+     end}.
+
+%% A file whose size is 0, as a stream file's and a /proc file's are, is read a unit at a
+%% time: a second read in flight on a stream would wait for bytes no caller asked for.
+read_of_a_file_of_size_0_is_a_unit_at_a_time_test_() ->
+    {timeout, 20,
+     fun() ->
+             Data = pattern(3 * ?UNIT),
+             Server = batch_server(Data, 0),
+             Fd = opened(Server),
+             ?assertEqual({ok, binary_part(Data, 0, 2 * ?UNIT + 1)}, erx_file_remote:read(Fd, 2 * ?UNIT + 1)),
+             ?assertEqual([[getattr, {read, 0, ?UNIT}], [{read, ?UNIT, ?UNIT}], [{read, 2 * ?UNIT, 1}]],
+                          batches(Server))
+     end}.
+
+%% read_file of 1 MiB reads its sixteen units in one wait, at the size its getattr answered.
+read_file_of_a_mib_reads_in_one_wait_test_() ->
+    {timeout, 20,
+     fun() ->
+             Data = pattern(?MIB),
+             Server = batch_server(Data, ?MIB),
+             ?assertEqual({ok, Data}, erx_file_remote:read_file({Server, <<"t">>, rw}, {target, [<<"f">>]})),
+             ?assertEqual([[walk, lopen], [getattr], [{read, At * ?UNIT, ?UNIT} || At <- lists:seq(0, 15)], [clunk]],
+                          batches(Server))
+     end}.
+
+%% A line of 4 KiB is one read of a unit, and the next line comes from the buffer.
+read_line_reads_a_unit_test_() ->
+    {timeout, 20,
+     fun() ->
+             Long = <<(binary:copy(<<"a">>, 4096))/binary, "\n">>,
+             Data = <<Long/binary, "rest\r\n">>,
+             Server = batch_server(Data, byte_size(Data)),
+             Fd = opened(Server),
+             ?assertEqual({ok, Long}, erx_file_remote:read_line(Fd)),
+             ?assertEqual([[{read, 0, ?UNIT}]], batches(Server)),
+             ?assertEqual({ok, <<"rest\n">>}, erx_file_remote:read_line(Fd)),
+             ?assertEqual([], batches(Server)),
+             ?assertEqual(eof, erx_file_remote:read_line(Fd)),
+             ?assertEqual([[{read, byte_size(Data), ?UNIT}]], batches(Server))
+     end}.
