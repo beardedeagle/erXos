@@ -7,7 +7,7 @@
  *
  * The harness is the effect layer over the split ring's pure core (erx_device_virtio_core.h):
  * it applies each sequence the core returns in erx_device_sequencer.h's order, as erx_device.c's
- * apply_sequence and split_ring_complete do, onto erx_dma_model, the CPU's stores and loads
+ * apply_install, split_ring_post_many and split_ring_complete do, onto erx_dma_model, the CPU's stores and loads
  * through its cache and the maintenance on its lines. The stand-in device is virtio's side of
  * the ring and reads and writes the model's memory alone: after any effect it may take what the
  * available ring shows, read each chain's out bytes and compare them with what the driver

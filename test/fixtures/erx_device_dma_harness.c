@@ -745,6 +745,7 @@ check_post_many(void)
 {
 	static uint8_t header[12], frame[1514];
 	static const erx_device_piece_t receive[] = { { .device_writes = true, .length = NET_BUFFER } };
+	static const erx_device_piece_t empty[] = { { .device_writes = true, .length = 0 } };
 	static const erx_device_piece_t wraps[] = { { .device_writes = true, .length = 0xfffffff0u },
 	    { .device_writes = true, .length = 0x20u } };
 	const erx_device_piece_t transmit[] = { { .data = header, .length = sizeof(header) },
@@ -763,6 +764,9 @@ check_post_many(void)
 	CHECK(erx_device_queue_create(device, 1, NET_QUEUE, NET_BUFFER, &tx) == ERX_OK);
 	CHECK(erx_device_queue_create(device, 2, NET_QUEUE, NET_BUFFER, &other) == ERX_OK);
 	CHECK(erx_device_queue_create(device, 3, 2 * NET_QUEUE, 512, &wide) == ERX_OK);
+	/* Before the queue is ready, a malformed request is refused as malformed and a good one as broken. */
+	CHECK(erx_device_post(device, rx, 1, empty, 1) == ERX_EINVAL);
+	CHECK(erx_device_post(device, rx, 1, receive, 1) == ERX_ECORRUPT);
 	CHECK(negotiate(device) == ERX_OK);
 	for (uint32_t k = 0; k <= NET_QUEUE; k++)
 		requests[k] = (erx_device_request_t){ .tag = k, .pieces = receive, .count = 1 };
@@ -790,6 +794,36 @@ check_post_many(void)
 	for (uint32_t k = 0; k < 17; k++)
 		requests[k] = (erx_device_request_t){ .tag = 200 + k, .pieces = four, .count = 4 };
 	CHECK(post_counted(device, wide, requests, 17, &doorbells) == 16 && doorbells == 2);
+}
+
+/*
+ * A bug of the split ring's core met at the second request of a post of many, run alone with the
+ * core seeded to hand every chain the first buffer, so the first request passes and the second,
+ * naming a buffer the first one's holding holds, fails the check: the call is refused with nothing
+ * published, and the queue is broken until negotiate/2, whose reset takes back the request
+ * decided before it.
+ */
+static void
+check_bug_after_the_first(void)
+{
+	static const erx_device_piece_t one[] = { { .device_writes = true, .length = 64 } };
+	const erx_device_request_t requests[] = { { .tag = 1, .pieces = one, .count = 1 },
+	    { .tag = 2, .pieces = one, .count = 1 } };
+	const erx_device_spec_t spec = given_spec(make_memory(ERX_PAGE_SIZE), make_memory(NET_QUEUE_PAGES * ERX_PAGE_SIZE));
+	const erx_device_t *device = open_given(&spec);
+	uint32_t queue, posted = 0;
+	uint64_t before;
+
+	device_offers();
+	CHECK(erx_device_queue_create(device, 0, NET_QUEUE, NET_BUFFER, &queue) == ERX_OK);
+	CHECK(negotiate(device) == ERX_OK);
+	before = erx_dma_store_waits;
+	CHECK(erx_device_post_many(device, queue, requests, 2, &posted) == ERX_EINVAL && posted == 0);
+	CHECK(erx_dma_store_waits == before);
+	CHECK(erx_device_post(device, queue, 3, one, 1) == ERX_ECORRUPT);
+	CHECK(negotiate(device) == ERX_OK);
+	before = erx_dma_store_waits;
+	CHECK(erx_device_post(device, queue, 3, one, 1) == ERX_OK && erx_dma_store_waits == before + 1);
 }
 
 static void
@@ -1156,12 +1190,15 @@ run(const char *name, scenario_t *scenario)
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
 	bool passed = true;
 
 	virtio = erx_device_peripheral_find("virtio_mmio", 11);
 	CHECK(virtio != NULL);
+	/* The one scenario a seeded core runs (test/host/erx_device_queue_test.rb). */
+	if (argc == 2 && strcmp(argv[1], "bug-after-the-first") == 0)
+		return (run("bug after the first", check_bug_after_the_first) ? 0 : 1);
 	passed &= run("physical", check_physical);
 	passed &= run("queue", check_queue);
 	passed &= run("given", check_given);

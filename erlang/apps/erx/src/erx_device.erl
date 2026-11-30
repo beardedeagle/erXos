@@ -300,8 +300,8 @@ framebuffer() ->
 %% segments total at most that many, their buffers 64 KiB (the first whatever its size)
 %% and the queue has room: `{ok, Posted}`, Posted >= 1. `{error, full}` with nothing
 %% posted; `{error, broken}` as post/4 answers it; badarg, with nothing posted, for a
-%% longer or improper list or any request post/4 refuses. A GENET queue takes a list
-%% of one request.
+%% longer or improper list or any request post/4 refuses, whatever the queue's state, since
+%% every request is checked before any is decided. A GENET queue takes a list of one request.
 -spec post(device(), queue(), [{non_neg_integer(), [segment()]}, ...]) ->
           {ok, pos_integer()} | {error, full | broken}.
 post(_Dev, _Queue, _Requests) ->
@@ -315,7 +315,8 @@ post(_Dev, _Queue, _Requests) ->
 %% Tag, below 2^64, comes back with the completion. `{error, full}` when the queue has too
 %% few free descriptors, so the driver waits for completions; `{error, broken}` when the
 %% queue needs negotiate/2; badarg for segments longer than a buffer, empty or out of
-%% order, and for a region that is not the device's.
+%% order, and for a region that is not the device's, before full or broken. It is post/3
+%% of the one request, `ok` for `{ok, 1}`.
 %%
 %% On an xHCI controller (docs/design-usb.md, "The TRB ring form"), `post(Dev, command, Tag,
 %% Command)` posts a command and `post(Dev, {Slot, Dci}, Tag, Transfer)` a transfer on that

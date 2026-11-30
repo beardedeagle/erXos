@@ -374,26 +374,7 @@ int	erx_device_negotiate(const erx_device_t *device, uint64_t wanted, bool conti
  */
 int	erx_device_stop_register_ring(const erx_device_t *device);
 
-/*
- * Posts one chain: its pieces, readable before writable, laid end to end in a free buffer of
- * the queue, the readable ones copied in, then the descriptors, the available entry and the
- * doorbell, all or nothing. A piece naming a region is written as the region's entry and read
- * by the device. The refusals of a split ring, in order (erx_split_ring_post's after the first
- * two), so a malformed chain is ERX_EINVAL on every ready queue, full or broken:
- *   ERX_EINVAL       no such queue of the device, or a count outside 1..ERX_DEVICE_CHAIN_MAX;
- *   ERX_ECORRUPT     a queue not ready: before its first negotiation or after a failed one;
- *   ERX_EINVAL       pieces longer together than a buffer, an empty piece, one the device reads
- *                    after one it writes, or a region piece the device writes;
- *   ERX_ECORRUPT     a queue needing a reset;
- *   ERX_EWOULDBLOCK  no free buffer, too few free descriptors or a held available entry;
- *   ERX_EINVAL       a region the device does not have.
- * On GENET only the transmit queue takes posts, of pieces the device reads, laid end to end in one
- * buffer as one frame; a post on the receive queue, which is standing, is ERX_EINVAL.
- */
-int	erx_device_post(const erx_device_t *device, uint32_t queue, uint64_t tag, const erx_device_piece_t *requested,
-	    uint32_t count);
-
-/* One request of a post of many: its tag and its `count` pieces, as erx_device_post takes them. */
+/* One request of a post: its tag and its `count` pieces. */
 typedef struct erx_device_request {
 	uint64_t			tag;
 	const erx_device_piece_t	*pieces;
@@ -401,26 +382,44 @@ typedef struct erx_device_request {
 } erx_device_request_t;
 
 /*
- * The bytes one post of many writes into buffers, each buffer whole, before it stops: the bound a
+ * The bytes one post writes into buffers, each buffer whole, before it stops: the bound a
  * completion has; the first request is posted whatever its buffer's size.
  */
 #define ERX_DEVICE_POST_BYTES	ERX_DEVICE_COMPLETE_BYTES
 
 /*
- * Posts `requests` from the first, each as erx_device_post posts it, in one publication: one chain
- * and one holding a request, then one activation and one doorbell after them all
- * (docs/design-runtime.md, "Posting many", "The call's bounds"). Every request is checked first, so
- * a refusal changes nothing. ERX_OK with `*posted`, at least one: requests are posted while their
- * records, a piece each, total at most ERX_DEVICE_POST_RECORDS, the bytes of their buffers at most
- * ERX_DEVICE_POST_BYTES, and the queue has room. Refusals:
- *   ERX_EINVAL       no such queue, no request or more than ERX_DEVICE_POST_RECORDS, or any request
- *                    erx_device_post refuses as malformed, a region the device lacks included;
- *   ERX_ECORRUPT     a queue not ready, or needing a reset;
- *   ERX_EWOULDBLOCK  no room for the first request.
- * A GENET queue takes a list of one request, as erx_device_post; more is ERX_EINVAL.
+ * Posts `requests` from the first in one publication (docs/design-runtime.md, "Posting many",
+ * "The call's bounds"): each request one chain, its pieces, readable before writable, laid end to
+ * end in a free buffer of the queue and the readable ones copied in, and one holding; then one
+ * activation and one doorbell after them all. A piece naming a region is written as the region's
+ * entry and read by the device. Every request is checked whole before any effect, then each is
+ * decided in turn against the ledger as the ones before it left it. ERX_OK with `*posted`, at
+ * least one: requests are posted while their records, a piece each, total at most
+ * ERX_DEVICE_POST_RECORDS, the bytes of their buffers at most ERX_DEVICE_POST_BYTES, and the queue
+ * has room. The refusals of a split ring, in order, so a malformed list is ERX_EINVAL on every
+ * queue, ready or not, full or broken:
+ *   ERX_EINVAL       no such queue of the device, no request or more than ERX_DEVICE_POST_RECORDS,
+ *                    or any request with a count outside 1..ERX_DEVICE_CHAIN_MAX, pieces longer
+ *                    together than a buffer, an empty piece, one the device reads after one it
+ *                    writes, a region piece the device writes or a region the device does not have;
+ *   ERX_ECORRUPT     a queue not ready, before its first negotiation or after a failed one, or
+ *                    needing a reset;
+ *   ERX_EWOULDBLOCK  no room for the first request: no free buffer, too few free descriptors or a
+ *                    held available entry;
+ *   ERX_EINVAL       a plan of the core the check refuses, a bug of the core: nothing is published,
+ *                    and the ring is broken (ERX_ECORRUPT) until a reset takes back any request
+ *                    decided before it.
+ * Any refusal publishes nothing. On GENET only the transmit queue takes posts, one request a call
+ * (TODO.md, GENET's transmit burst), of pieces the device reads, laid end to end in one buffer as
+ * one frame; a post on the receive queue, which is standing, or of more than one request is
+ * ERX_EINVAL.
  */
 int	erx_device_post_many(const erx_device_t *device, uint32_t queue, const erx_device_request_t *requests,
 	    uint32_t count, uint32_t *posted);
+
+/* erx_device_post_many of the one request `tag` and `requested`, ERX_OK when it is posted. */
+int	erx_device_post(const erx_device_t *device, uint32_t queue, uint64_t tag, const erx_device_piece_t *requested,
+	    uint32_t count);
 
 /*
  * Completes the entries the device has returned, in order, until ERX_DEVICE_COMPLETE_BYTES are

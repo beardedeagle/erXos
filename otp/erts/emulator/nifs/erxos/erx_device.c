@@ -1785,7 +1785,7 @@ queue_request(const queue_record_t *record, erx_dma_request_kind_t kind)
 	    .pool_offset = record->pool_offset, .ready = record->ready });
 }
 
-/* One round of a register ring's form; a split ring's core is called directly (split_ring_post). */
+/* One round of a register ring's form; a split ring's core is called directly (split_ring_post_many). */
 static void
 form_round(queue_record_t *record, const erx_dma_request_t *request, erx_dma_round_t *round)
 {
@@ -2020,23 +2020,18 @@ apply_activation(const queue_record_t *record, const erx_dma_activation_t *activ
 	erx_dma_publish_barrier(!record->device->coherent);
 }
 
-/* A split ring's sequence whole: its memory (apply_memory), then an install's registers or a run's activation. */
+/*
+ * A split ring's install sequence whole: its memory (apply_memory), then the queue's registers
+ * under its selector and the ready bit last. A post's runs are applied by split_ring_post_many.
+ */
 static void
-apply_sequence(const queue_record_t *record, const erx_dma_sequence_t *sequence, const erx_dma_piece_t *pieces)
+apply_install(const queue_record_t *record, const erx_dma_sequence_t *sequence)
 {
-	const erx_device_t *const device = record->device;
-	const erx_dma_activation_t *const activation = &sequence->activation;
-
-	apply_memory(record, sequence, pieces);
-	if (activation->kind == ERX_DMA_ACTIVATE_REGISTER) {
-		put(device, record->split.regs.sel, record->index);
-		for (uint32_t at = 0; at < sequence->register_count; at++)
-			put_ring_register(record, sequence->registers[at]);
-		put_ring_register(record, activation->reg);
-		return;
-	}
-	apply_activation(record, activation);
-	put(device, record->split.regs.notify, record->index);
+	apply_memory(record, sequence, NULL);
+	put(record->device, record->split.regs.sel, record->index);
+	for (uint32_t at = 0; at < sequence->register_count; at++)
+		put_ring_register(record, sequence->registers[at]);
+	put_ring_register(record, sequence->activation.reg);
 }
 
 /*
@@ -2050,7 +2045,7 @@ install_apply(queue_record_t *record)
 {
 	if (erx_split_ring_install(&record->split.ring, &ring_sequence) != ERX_OK)
 		return (ERX_EINVAL);
-	apply_sequence(record, &ring_sequence, NULL);
+	apply_install(record, &ring_sequence);
 	record->ready = true;
 	return (ERX_OK);
 }
@@ -2991,45 +2986,32 @@ form_pieces(const erx_device_piece_t *requested, uint32_t count, erx_dma_piece_t
 		    .region = requested[step].region };
 }
 
-/* A split ring's post: the core's sequence, applied whole, or its refusal with nothing applied. */
+/* A register ring's post of one request: the form's round, applied whole, or its refusal with nothing applied. */
 static int
-split_ring_post(queue_record_t *record, uint64_t tag, const erx_dma_piece_t *pieces, uint32_t count)
+register_ring_post(queue_record_t *record, const erx_device_request_t *requested)
 {
-	const int status = erx_split_ring_post(&record->split.ring, pieces, count, tag, &ring_sequence);
-
-	if (status == ERX_OK)
-		apply_sequence(record, &ring_sequence, pieces);
-	return (status);
-}
-
-int
-erx_device_post(const erx_device_t *device, uint32_t queue, uint64_t tag, const erx_device_piece_t *requested,
-    uint32_t count)
-{
-	queue_record_t *const record = queue_of(device, queue);
 	erx_dma_piece_t pieces[ERX_DEVICE_CHAIN_MAX];
-	erx_dma_request_t request;
+	erx_dma_request_t request = queue_request(record, ERX_DMA_REQUEST_POST);
 
-	if (record == NULL || count == 0 || count > ERX_DEVICE_CHAIN_MAX)
+	if (requested->count == 0 || requested->count > ERX_DEVICE_CHAIN_MAX)
 		return (ERX_EINVAL);
-	form_pieces(requested, count, pieces);
-	if (record->form == QUEUE_SPLIT_RING)
-		return (record->ready ? split_ring_post(record, tag, pieces, count) : ERX_ECORRUPT);
-	request = queue_request(record, ERX_DMA_REQUEST_POST);
-	request.tag = tag;
-	request.count = count;
+	form_pieces(requested->pieces, requested->count, pieces);
+	request.tag = requested->tag;
+	request.count = requested->count;
 	request.pieces = pieces;
 	return (run_call(record, &request, NULL, NULL, NULL, NULL));
 }
 
 /*
- * A post of many on a split ring. Every request is checked and every bound summed first, with
- * checked sums, so a malformed request refuses the call before any effect. Then each request is
- * decided in turn against the ledger as the ones before it left it, so each takes a buffer no
- * other holds, and its memory written; the device reads none of it until the one activation, the
- * available index past them all, and the one doorbell after the last. A request the queue has no
- * room for ends the run, and what was decided before it is published. The pieces of every
- * request stay in `pieces` until the call returns, since each sequence's fills read them.
+ * A post on a split ring. Every request is checked and every bound summed first, with checked
+ * sums, so a malformed request refuses the call before any effect, whatever the queue's state.
+ * Then each request is decided in turn against the ledger as the ones before it left it, so each
+ * takes a buffer no other holds, and its memory written; the device reads none of it until the one
+ * activation, the available index past them all, and the one doorbell after the last. A request
+ * the queue has no room for ends the run, and what was decided before it is published; any other
+ * refusal publishes nothing, and one after the first request is the core's bug, which broke the
+ * ring, so the reset that mends it takes back what was decided. The pieces of every request stay
+ * in `pieces` until the call returns, since each sequence's fills read them.
  */
 static int
 split_ring_post_many(queue_record_t *record, const erx_device_request_t *requests, uint32_t count,
@@ -3066,7 +3048,7 @@ split_ring_post_many(queue_record_t *record, const erx_device_request_t *request
 		apply_memory(record, &ring_sequence, &pieces[records]);
 		activation = ring_sequence.activation;
 	}
-	if (done == 0)
+	if (done == 0 || (status != ERX_OK && status != ERX_EWOULDBLOCK))
 		return (status);
 	apply_activation(record, &activation);
 	put(record->device, record->split.regs.notify, record->index);
@@ -3086,12 +3068,22 @@ erx_device_post_many(const erx_device_t *device, uint32_t queue, const erx_devic
 		return (ERX_EINVAL);
 	if (record->form == QUEUE_SPLIT_RING)
 		return (split_ring_post_many(record, requests, count, posted));
-	/* A register ring takes one request a call, erx_device_post's (TODO.md, GENET's transmit burst). */
+	/* A register ring takes one request a call (TODO.md, GENET's transmit burst). */
 	if (count != 1)
 		return (ERX_EINVAL);
-	status = erx_device_post(device, queue, requests[0].tag, requests[0].pieces, requests[0].count);
+	status = register_ring_post(record, &requests[0]);
 	*posted = status == ERX_OK ? 1 : 0;
 	return (status);
+}
+
+int
+erx_device_post(const erx_device_t *device, uint32_t queue, uint64_t tag, const erx_device_piece_t *requested,
+    uint32_t count)
+{
+	const erx_device_request_t request = { .tag = tag, .pieces = requested, .count = count };
+	uint32_t posted;
+
+	return (erx_device_post_many(device, queue, &request, 1, &posted));
 }
 
 /*

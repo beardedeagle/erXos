@@ -165,6 +165,25 @@ end
     assert_match(/FAILED .*erx_device_genet_harness\.c/, output)
   end
 
+  # A bug of the split ring's core at the second request of a post of many, planted by handing
+  # every chain the first buffer, which the check refuses once a holding holds it: the call is refused with nothing published and the queue
+  # broken until negotiate/2, never `{ok, 1}` for the request decided before the bug.
+  def test_a_core_bug_after_the_first_request_publishes_nothing
+    core = File.join(NIFS, 'erx_device_virtio_core.c')
+    seed = ["return (erx_dma_ledger_lowest_free_buffer(", "*buffer = 0;\n\treturn (true || erx_dma_ledger_lowest_free_buffer("]
+    text = File.read(core)
+    assert_includes text, seed.first
+    Dir.mktmpdir('erx-device-core-seed-') do |directory|
+      seeded = File.join(directory, 'erx_device_virtio_core.c')
+      File.write(seeded, text.sub(*seed))
+      sources = device_sources.map { |path| path == core ? seeded : path }
+      output, status = harness_output(File.join(ROOT, 'test/fixtures/erx_device_dma_harness.c'), *sources,
+                                      includes: [File.join(ROOT, 'test/fixtures/device_model')],
+                                      args: ['bug-after-the-first'])
+      assert status.success?, output
+    end
+  end
+
   private
 
   GENET_HARNESS = File.join(ROOT, 'test/fixtures/erx_device_genet_harness.c')

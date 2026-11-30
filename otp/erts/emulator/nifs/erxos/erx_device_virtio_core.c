@@ -211,6 +211,8 @@ erx_split_ring_post(erx_split_ring_t *ring, const erx_dma_piece_t *pieces, uint3
 	case ERX_DMA_BREAKS_ROOM:
 		return (ERX_EWOULDBLOCK);
 	default:
+		/* The check judged the pieces first, so this plan is the core's bug: the ring is not trusted until a reset. */
+		ring->broken = true;
 		return (ERX_EINVAL);
 	}
 }
