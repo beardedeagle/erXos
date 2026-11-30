@@ -136,14 +136,14 @@
           </fields>
         </register>
         <register>
-          <name>CONTROL0</name><ownedByNif>false</ownedByNif>
+          <name>CONTROL0</name>
           <description>SDHCI_HOST_CONTROL, SDHCI_POWER_CONTROL, SDHCI_BLOCK_GAP_CONTROL and SDHCI_WAKE_UP_CONTROL (sdhci.h:163, 175, 181, 183): host control 1, power, block gap and wakeup (HC 2.2.11-2.2.14, p.60-67); FreeBSD names no bit of the last two</description>
           <addressOffset>0x28</addressOffset><access>read-write</access>
           <fields>
             <field><name>LED</name><description>LED control (sdhci.h:164)</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
             <field><name>BUS_4BIT</name><description>4-bit data width (sdhci.h:165)</description><bitOffset>1</bitOffset><bitWidth>1</bitWidth></field>
             <field><name>HISPD</name><description>High speed enable (sdhci.h:166)</description><bitOffset>2</bitOffset><bitWidth>1</bitWidth></field>
-            <field><name>DMA_SELECT</name><description>DMA select: 0 SDMA, 1 reserved, 2 32-bit ADMA2, 3 64-bit ADMA2 (HC 2.2.11, p.60-61; the mask, sdhci.h:170); owned by the NIF</description><bitOffset>3</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>DMA_SELECT</name><description>DMA select: 0 SDMA, 1 reserved, 2 32-bit ADMA2, 3 64-bit ADMA2 (HC 2.2.11, p.60-61; the mask, sdhci.h:170)</description><bitOffset>3</bitOffset><bitWidth>2</bitWidth><ownedByNif>true</ownedByNif></field>
             <field><name>BUS_8BIT</name><description>8-bit data width (sdhci.h:171)</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
             <field><name>CARD_DET</name><description>Card detect test level (sdhci.h:172)</description><bitOffset>6</bitOffset><bitWidth>1</bitWidth></field>
             <field><name>FORCE_CARD</name><description>Card detect signal selection: 1 the test level (sdhci.h:173)</description><bitOffset>7</bitOffset><bitWidth>1</bitWidth></field>
@@ -154,6 +154,8 @@
                 <enumeratedValue><name>V300</name><value>6</value></enumeratedValue>
                 <enumeratedValue><name>V330</name><value>7</value></enumeratedValue>
               </enumeratedValues></field>
+            <field><name>STOP_AT_BLOCK_GAP</name><description>Stop at block gap request: halts a transfer at the next block gap and raises transfer complete with the block gap event (HC 2.2.13, table 2-19, p.66; FreeBSD names it not)</description><bitOffset>16</bitOffset><bitWidth>1</bitWidth><ownedByNif>true</ownedByNif></field>
+            <field><name>CONTINUE_REQUEST</name><description>Continue request: restarts a transfer the stop request halted, cleared by the controller when the transfer restarts (HC 2.2.13, table 2-19, p.65-66; FreeBSD names it not)</description><bitOffset>17</bitOffset><bitWidth>1</bitWidth><ownedByNif>true</ownedByNif></field>
           </fields>
         </register>
         <register>
@@ -276,7 +278,7 @@
           </fields>
         </register>
         <register>
-          <name>CONTROL2</name><ownedByNif>false</ownedByNif>
+          <name>CONTROL2</name>
           <description>SDHCI_ACMD12_ERR and SDHCI_HOST_CONTROL2 (sdhci.h:247, 249): Auto CMD error status and host control 2 (HC 2.2.24-2.2.25, p.94-102)</description>
           <addressOffset>0x3c</addressOffset><access>read-write</access>
           <fields>
@@ -287,10 +289,10 @@
             <field><name>EXEC_TUNING</name><description>Execute tuning (sdhci.h:258)</description><bitOffset>22</bitOffset><bitWidth>1</bitWidth></field>
             <field><name>SAMPLING_CLOCK</name><description>Sampling clock select (sdhci.h:257)</description><bitOffset>23</bitOffset><bitWidth>1</bitWidth></field>
             <field><name>UHS2_IFACE_ENABLE</name><description>UHS-II interface enable (sdhci.h:256)</description><bitOffset>24</bitOffset><bitWidth>1</bitWidth></field>
-            <field><name>ADMA2_LENGTH_MODE</name><description>ADMA2 26-bit data length mode; owned by the NIF (sdhci.h:255)</description><bitOffset>26</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ADMA2_LENGTH_MODE</name><description>ADMA2 26-bit data length mode (sdhci.h:255)</description><bitOffset>26</bitOffset><bitWidth>1</bitWidth><ownedByNif>true</ownedByNif></field>
             <field><name>CMD23_ENABLE</name><description>CMD23 enable (sdhci.h:254)</description><bitOffset>27</bitOffset><bitWidth>1</bitWidth></field>
-            <field><name>HOST_V4_ENABLE</name><description>Host version 4 enable; owned by the NIF, which keeps it clear (sdhci.h:253)</description><bitOffset>28</bitOffset><bitWidth>1</bitWidth></field>
-            <field><name>ADDRESSING_64BIT</name><description>64-bit addressing; owned by the NIF (sdhci.h:252)</description><bitOffset>29</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>HOST_V4_ENABLE</name><description>Host version 4 enable; the NIF keeps it clear (sdhci.h:253)</description><bitOffset>28</bitOffset><bitWidth>1</bitWidth><ownedByNif>true</ownedByNif></field>
+            <field><name>ADDRESSING_64BIT</name><description>64-bit addressing (sdhci.h:252)</description><bitOffset>29</bitOffset><bitWidth>1</bitWidth><ownedByNif>true</ownedByNif></field>
             <field><name>ASYNC_INTR</name><description>Asynchronous interrupt enable (sdhci.h:251)</description><bitOffset>30</bitOffset><bitWidth>1</bitWidth></field>
             <field><name>PRESET_VALUE</name><description>Preset value enable; the driver keeps it clear (sdhci.h:250)</description><bitOffset>31</bitOffset><bitWidth>1</bitWidth></field>
           </fields>

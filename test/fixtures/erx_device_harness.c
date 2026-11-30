@@ -439,6 +439,58 @@ check_shared_page(void)
 }
 
 /*
+ * One owned field of an SD host controller register, which holds `kept`: write/3 refuses a
+ * word that sets the field, write_field/4 refuses it outright, and the register still holds
+ * `kept`.
+ */
+static void
+check_sd_owned_field(const erx_device_peripheral_t *sdhci, const erx_device_t *record, const char *reg_name,
+    const char *field_name, uint64_t kept)
+{
+	const erx_device_register_t *const reg = register_of(sdhci, reg_name);
+	const erx_device_field_t *const field = field_of(sdhci, reg, field_name);
+	uint64_t value = 0;
+
+	CHECK(!erx_device_write(record, reg, plain, kept | field->mask));
+	CHECK(!erx_device_write_field(record, reg, plain, field, 1));
+	CHECK(erx_device_read(record, reg, plain, &value) && value == kept);
+}
+
+/*
+ * SDHCI's owned fields (docs/design-device-dma.md, "Register ownership"): the DMA select and
+ * the stop at block gap and continue requests in control0, and the ADMA2 length mode, host
+ * version 4 enable and 64-bit addressing in control2. A driver's write that would change one
+ * is refused, and one that keeps them as read lands, as the SD driver's power and bus width
+ * writes do. The owned masks are exactly those fields.
+ */
+static void
+check_sd_owned_fields(const erx_device_peripheral_t *sdhci, const erx_device_t *record)
+{
+	const erx_device_register_t *const control0 = register_of(sdhci, "control0");
+	const erx_device_register_t *const control2 = register_of(sdhci, "control2");
+	const erx_device_field_t *const bus_4bit = field_of(sdhci, control0, "bus_4bit");
+	const erx_device_field_t *const cmd23 = field_of(sdhci, control2, "cmd23_enable");
+	const char *const owned0[] = { "dma_select", "stop_at_block_gap", "continue_request" };
+	const char *const owned2[] = { "adma2_length_mode", "host_v4_enable", "addressing_64bit" };
+	uint64_t mask0 = 0, mask2 = 0;
+
+	CHECK(erx_device_write(record, control0, plain, 0) && erx_device_write(record, control2, plain, 0));
+	CHECK(erx_device_write_field(record, control0, plain, bus_4bit, 1));
+	CHECK(erx_device_write_field(record, control2, plain, cmd23, 1));
+	for (size_t at = 0; at < sizeof(owned0) / sizeof(owned0[0]); at++) {
+		check_sd_owned_field(sdhci, record, "control0", owned0[at], bus_4bit->mask);
+		mask0 |= field_of(sdhci, control0, owned0[at])->mask;
+	}
+	for (size_t at = 0; at < sizeof(owned2) / sizeof(owned2[0]); at++) {
+		check_sd_owned_field(sdhci, record, "control2", owned2[at], cmd23->mask);
+		mask2 |= field_of(sdhci, control2, owned2[at])->mask;
+	}
+	CHECK(!control0->owned_by_nif && control0->owned == mask0);
+	CHECK(!control2->owned_by_nif && control2->owned == mask2);
+	CHECK(erx_device_write(record, control0, plain, 0) && erx_device_write(record, control2, plain, 0));
+}
+
+/*
  * An SD command (docs/design-runtime.md, "Issuing an SD command"): write/3 refuses the owned
  * command register, command/2 writes it, and command/2 refuses a word that enables DMA, sets
  * a bit no field holds, or names a device that is not an SD host controller. Returns the
@@ -473,6 +525,7 @@ check_sd_command(uint32_t uart)
 	CHECK(erx_device_read(record, cmdtm, plain, &value) && value == read_block);
 	CHECK(!erx_device_command(erx_device_get(uart), 0));
 	CHECK(erx_device_command(record, 0));
+	check_sd_owned_fields(sdhci, record);
 	return (device);
 }
 #endif

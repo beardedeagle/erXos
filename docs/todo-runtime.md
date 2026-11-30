@@ -117,8 +117,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   a post writes as an out segment's bytes, so the check does not see its address; the check tying a memory
   address's reach to a buffer the plan hands to the device, and a register-published address's to the rings;
   a register-held length (virtio's `QueueNum`) checked against the reaches the install publishes; a descriptor rewritten while its
-  chain is posted, which no view expresses; field-level register ownership, and the ADMA2 (SDHCI)
-  descriptor form. The hosted stand-in GENET's plans run on plain memory, not over
+  chain is posted, which no view expresses; and the ADMA2 (SDHCI) descriptor form, with the fields
+  design-device-dma.md's "Register ownership" owns only while a transfer is in flight (`blksizecnt`,
+  `interrupt`'s end statuses, `irpt_mask`'s required enables), for which the SVD source has no mark yet;
+  until then no SD command enables DMA, since `command/2` refuses one. The hosted stand-in GENET's plans run on plain memory, not over
   `erx_dma_model.c`, and its engine sets no receive error flags, so design-device-dma.md's receive-flags case is not run over it; the register ring's effect layer is tested over a given GENET by
   `test/fixtures/erx_device_genet_harness.c`, coherent caches only. The maintenance step `L` is read from the current CPU's CTR_EL0 at each plan, so CPUs reporting different lines
   would need the smallest taken once. Test gaps: no NIF test drives a refused
