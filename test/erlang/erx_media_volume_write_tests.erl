@@ -969,13 +969,10 @@ timer_committed(Pid, Rounds) ->
 %% and a cut in the last batch between its directory sectors and its FAT sectors
 %% leaves every chain the batch released lost, each file's one cluster, and no
 %% directory entry reaching it.
-%% The host test's seeded-fault runs that another case catches set ERX_SKIP_BOARD, as
-%% this case takes about 20 s.
+%% The workload takes about 20 s. It runs in a fun of the generator's own, so eunit
+%% prints the generator's name on its line, the case a seeded run names.
 the_boards_workload_leaves_no_lost_chain_test_() ->
-    case os:getenv("ERX_SKIP_BOARD") of
-        false -> {timeout, 300, fun board_workload/0};
-        _ -> []
-    end.
+    {timeout, 300, fun() -> board_workload() end}.
 
 board_workload() ->
     Base = stick(),

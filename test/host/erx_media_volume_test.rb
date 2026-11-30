@@ -10,11 +10,13 @@ require_relative '../fixtures/erlang_build'
 require_relative '../fixtures/fat_volumes'
 require_relative '../../tools/lib/erx/fsimg'
 
-# Runs test/erlang/erx_media_volume_tests.erl and erx_media_tree_tests.erl, the EUnit
-# cases of a medium's supervisor, reader and volume processes and of the media tree, against erx_media compiled from source on stock's
-# emulator (ERX_ERL and ERX_ERLC, which make check supplies), over the FAT16 and FAT32
-# volumes fsimg makes (FatVolumes), and seeds the faults docs/design-drives.md's host
-# tests name for them.
+# Runs test/erlang/erx_media_volume_tests.erl, erx_media_tree_tests.erl and
+# erx_media_volume_write_tests.erl, the EUnit cases of a medium's supervisor, reader and
+# volume processes, of the media tree and of a volume's writes, against erx_media compiled
+# from source on stock's emulator (ERX_ERL and ERX_ERLC, which make check supplies), over
+# the FAT16 and FAT32 volumes fsimg makes (FatVolumes), and seeds the faults
+# docs/design-drives.md's host tests name for them, each in a run of the one case that
+# must catch it.
 class ErxMediaVolumeTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   # erx_files and erx_domain for the coordinator of the machine's end (erx_machine).
@@ -23,8 +25,10 @@ class ErxMediaVolumeTest < Minitest::Test
   # Helpers the suites call: erx_crash_run's fsck judge, erx_fault_plan for the window's
   # faults, fsimg's verify and its port, and the EROFS reader's fixtures and their tree.
   HELPERS = %w[erx_fat_alloc_tests erx_fault_plan erx_ram_window erx_crash_run erx_erofs_tests].freeze
-  # The suites.
-  TESTS = (MODULES + HELPERS).map { |name| "test/erlang/#{name}.erl" }.freeze
+  # The suites eunit runs.
+  SUITES = MODULES.map { |name| "test/erlang/#{name}.erl" }.freeze
+  # What the build compiles: the suites and the helpers they call.
+  TESTS = (SUITES + HELPERS.map { |name| "test/erlang/#{name}.erl" }).freeze
   MEDIUM = 'erlang/apps/erx_media/src/erx_media_medium.erl'
   VOLUME = 'erlang/apps/erx_media/src/erx_media_volume.erl'
   PLAN = 'erlang/apps/erx_fat/src/erx_fat_plan.erl'
@@ -35,10 +39,15 @@ class ErxMediaVolumeTest < Minitest::Test
   DURABILITY = 'erlang/apps/erx_media/src/erx_media_durability.erl'
   MACHINE = 'erlang/apps/erx_domain/src/erx_machine.erl'
 
-  Fault = Data.define(:name, :path, :from, :to, :caught_by)
+  # caught_by is the failing line's case as eunit prints it; its leading name is the
+  # test or generator function, the one case the fault's run runs.
+  Fault = Data.define(:name, :path, :from, :to, :caught_by) do
+    def catching_case = caught_by[/\A\w+/] || raise(ArgumentError, "#{name}: caught_by names no case")
+  end
 
   # Each fault replaces one passage of a module; the case named in caught_by must fail.
-  BOARD_CASE = 'board_workload'
+  # The board's workload runs in its generator's one fun, which eunit names so.
+  BOARD_CASE = 'the_boards_workload_leaves_no_lost_chain_test_/0-fun-0-'
   FAULTS = [
     Fault.new(name: 'max_heap_size given media_volume_bytes as words unconverted', path: MEDIUM,
               from: '?ERX_MEDIA_VOLUME_BYTES div erlang:system_info(wordsize)', to: '?ERX_MEDIA_VOLUME_BYTES',
@@ -196,7 +205,9 @@ class ErxMediaVolumeTest < Minitest::Test
   end
 
   def test_the_cases_pass
-    output, status = FatVolumes.with_second_opinion('erx_media_volume', root: ROOT) { |second| eunit({}, board: true, second: second) }
+    output, status = FatVolumes.with_second_opinion('erx_media_volume', root: ROOT) do |second|
+      eunit({}, ErlangBuild.eunit_spec(SUITES), second: second)
+    end
     assert status.success?, output
   end
 
@@ -205,7 +216,7 @@ class ErxMediaVolumeTest < Minitest::Test
       original = File.read(File.join(ROOT, fault.path))
       assert_equal 1, original.scan(fault.from).size, "#{fault.name}: passage not found once"
       output, status = eunit({ fault.path => original.sub(fault.from) { fault.to } },
-                             board: fault.caught_by == BOARD_CASE)
+                             ErlangBuild.eunit_spec(SUITES, fault.catching_case))
       refute status.success?, "#{fault.name}: the tests passed\n#{output}"
       assert_match(/#{Regexp.escape(fault.caught_by)}\.\.\.(?:(?!erx_media_\w+_tests: ).)*?\*failed\*/m,
                    output, fault.name)
@@ -214,19 +225,18 @@ class ErxMediaVolumeTest < Minitest::Test
 
   private
 
-  # Compiles the applications with the replaced module texts, and the suite, and runs it;
-  # second is Erx::FatSecondOpinion's environment, or none.
-  # The board's workload takes about 20 s, so it runs only where it is the case that must
-  # catch the fault (and in the clean run); ERX_SKIP_BOARD leaves it out of the others.
-  def eunit(replaced, board:, second: { 'ERX_FAT_KEEP' => nil })
+  # Compiles the applications with the replaced module texts, and TESTS, and runs spec
+  # (ErlangBuild.eunit_spec's text): every case of SUITES in the clean run, the one case
+  # that must catch the fault in a fault's run. second is Erx::FatSecondOpinion's
+  # environment, or none.
+  def eunit(replaced, spec, second: { 'ERX_FAT_KEEP' => nil })
     Dir.mktmpdir('erx-media-volume-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced)
       env = { 'ERX_FAT_IMAGES' => self.class.images, 'ERX_EROFS_FIXTURES' => File.join(ROOT, 'test/fixtures/erofs'),
               'ERX_FSIMG' => Erx::Fsimg.locate(root: ROOT), **second }
-      env['ERX_SKIP_BOARD'] = '1' unless board
       ErlangBuild.capture_eunit(env,
                                 'gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
-                                ErlangBuild.eunit_eval("[#{MODULES.join(', ')}]"),
+                                ErlangBuild.eunit_eval(spec),
                                 chdir: work, stdin_data: '')
     end
   end

@@ -1433,7 +1433,7 @@ design does not have, to be deleted so no side-by-side table can show it under s
   holds the same OTP 29.1.2 source, so this is upstream behavior (an upstream bug, not fixed here); callers run the
   oracle's `erlc` from a directory that is not a string prefix of their paths.
 * [Low] seeded-fault tests, `test/host/erx_usb_bus_test.rb:197`, `test/host/erx_bt_hci_test.rb:260`,
-  `test/host/erx_domain_test.rb:421`: each runs only the catching case (`ErlangBuild.eunit_spec(TESTS, only)`) with
+  `test/host/erx_domain_test.rb:421`, `test/host/erx_media_volume_test.rb` (its `FAULTS`): each runs only the catching case (`ErlangBuild.eunit_spec(TESTS, only)`) with
   the fault seeded, and takes the failure as the check's catch; nothing checks that the case passes alone, unseeded,
   so a case that fails on its own would pass every seed. Add one unseeded run of each catching case alone.
 * [Low] example gate test, `test/host/example_fetch_test.rb:125`: it refuses the Doom fetch text anywhere in the

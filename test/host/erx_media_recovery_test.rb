@@ -13,9 +13,7 @@ require_relative '../../tools/lib/erx/fsimg'
 # rungs of docs/design-recovery.md over the block window stand-in's faults, against
 # erx_media compiled from source on stock's emulator (ERX_ERL and ERX_ERLC, which make
 # check supplies), over the FAT16 and FAT32 volumes fsimg makes (FatVolumes), and
-# seeds the fault each rung's test exists for. Its own suite, apart from
-# erx_media_volume_test.rb's, because its deadline case waits out the volume's window
-# deadline, which every seeded run of that suite would wait again.
+# seeds the fault each rung's test exists for.
 class ErxMediaRecoveryTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   APPLICATIONS = %w[erx erx_fat erx_media].freeze

@@ -99,12 +99,16 @@ module ErlangBuild
   # that defines it. A case is a function ending in _test, or a generator ending in
   # _test_, and a seeded fault runs the one case that guards it, not every module
   # (the exploring cases take minutes). Raises Error unless the named case is defined
-  # exactly once across the *_tests modules.
+  # exactly once across the *_tests modules, or unless only is not a case's name: eunit
+  # would run any other function as a plain test, and fail it when it is not exported,
+  # which a seeded run would take for the fault's catch.
   def self.eunit_spec(tests, only = nil)
     suites = tests.select { |path| path.end_with?('_tests.erl') }
     return "[#{suites.map { |path| File.basename(path, '.erl') }.join(', ')}]" if only.nil?
 
-    pattern = /^#{Regexp.escape(only)}\(/
+    raise Error, "#{only} is not a case: a case's name ends in _test or _test_" unless only.match?(/_test_?\z/)
+
+    pattern = /^#{Regexp.escape(only)}\(\)/
     owners = suites.flat_map { |path| File.read(File.join(ROOT, path)).scan(pattern).map { path } }
     raise Error, "#{only} is defined #{owners.size} times in the test modules, not once" unless owners.size == 1
 
