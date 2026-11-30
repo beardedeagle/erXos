@@ -257,7 +257,7 @@ open(tty, _Flags, _Fs) ->
 open(Node, Flags, #{dirs := Dirs} = Fs) ->
     case {access(Flags), Dirs} of
         {error, _} -> {error, einval};
-        {{ok, read}, #{Node := Entries}} -> {ok, {entries, listing(Entries, Fs)}};
+        {{ok, read}, #{Node := Entries}} -> {ok, listing(Entries, Fs)};
         {{ok, _}, #{Node := _}} -> {error, eisdir};
         {{ok, Access}, #{}} -> opened(Node, Access, Flags, Fs)
     end.
@@ -272,8 +272,8 @@ access(Flags) ->
     end.
 
 listing(Entries, #{dirs := Dirs, qids := Qids}) ->
-    [{map_get(Node, Qids), Offset, dirent_type(Node, Dirs), Name}
-     || {Offset, {Name, Node}} <- lists:enumerate(1, Entries)].
+    erx_fs_node:listing([{map_get(Node, Qids), dirent_type(Node, Dirs), Name}
+                         || {Name, Node} <- Entries]).
 
 dirent_type(Node, Dirs) when is_map_key(Node, Dirs) -> ?ERX_P9_DT_DIR;
 dirent_type(Node, _Dirs) ->

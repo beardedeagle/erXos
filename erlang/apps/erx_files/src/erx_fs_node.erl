@@ -28,6 +28,9 @@ functions of what it hands them.
 -include("generated/erx_abi.hrl").
 
 -export([attr/3, statfs/1, listing/1, readdir/3, open_by_create/4]).
+-export_type([listing/0]).
+
+-opaque listing() :: {entries, tuple()}.
 
 -define(GETATTR_VALID, (?ERX_P9_GETATTR_MASK_MODE bor ?ERX_P9_GETATTR_MASK_NLINK
                         bor ?ERX_P9_GETATTR_MASK_UID bor ?ERX_P9_GETATTR_MASK_GID
@@ -67,7 +70,7 @@ type and a name, in that order: a tuple of the entries, entry I at offset I
 and at element I, so a page is taken by its offset and costs only its own
 entries, wherever it starts.
 """.
--spec listing([{erx_fs:qid(), 0..255, binary()}]) -> {entries, tuple()}.
+-spec listing([{erx_fs:qid(), 0..255, binary()}]) -> listing().
 listing(Entries) ->
     {entries, list_to_tuple([{Qid, Offset, Type, Name}
                              || {Offset, {Qid, Type, Name}} <- lists:enumerate(1, Entries)])}.
