@@ -553,11 +553,13 @@ a_readdir_is_bounded_by_the_blocks_its_directory_holds_test() ->
 %% A chain to replay, tables past the allowance, a medium that cannot be
 %% read and a window whose requests cannot carry a block each refuse the
 %% mount, and a volume that mounts read-write is still served read-only.
+%% Only the mount reader's verdicts, the chain's and the allowance's, answer
+%% {refused, Errno} (start_link/2); a read the window fails, eio, does not.
 the_mount_refuses_what_it_cannot_serve_test() ->
     {Partition, Chained} = erx_f2fs_mount_tests:chained_volume(),
-    ?assertMatch({{error, eintegrity}, _}, start(image(Partition, Chained), 64, ?ALLOWANCE)),
+    ?assertMatch({{error, {refused, eintegrity}}, _}, start(image(Partition, Chained), 64, ?ALLOWANCE)),
     Fixture = image(Partition, erx_f2fs_mount_tests:fixture_volume()),
-    ?assertMatch({{error, enomem}, _}, start(Fixture, 64, 0)),
+    ?assertMatch({{error, {refused, enomem}}, _}, start(Fixture, 64, 0)),
     ?assertMatch({{error, einval}, _}, start(Fixture, 4, ?ALLOWANCE)),
     Device = device(Fixture, 64),
     ok = gen_server:call(Device, {failing, true}),
@@ -2509,7 +2511,8 @@ a_crafted_xattr_nid_never_frees_another_files_node_test() ->
     Root = root_of(Volume),
     %% The unlink takes the name; the orphan's freeing fails its check and
     %% leaves it an orphan, so g's node is never freed, and a read-write
-    %% mount of what the unmount leaves refuses the orphan.
+    %% mount of what the unmount leaves refuses the orphan: eintegrity, its
+    %% start's, never the mount reader's {refused, eintegrity}.
     ?assertEqual(ok, erx_f2fs:unlink(Root, <<"f">>, file, Volume)),
     Expected = [{[<<"g">>], <<"ggg">>}],
     ?assertEqual(Expected, paths(Volume, Root)),

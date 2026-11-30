@@ -2166,8 +2166,9 @@ makes the kernel set `ERX_BOOT_DATA_FORMAT` in the root task's boot
 information, which the domain library passes to every domain as it
 passes `ERX_BOOT_DEVSYNC`, and only the data partition's mount step reads
 it, through `erx_dist:data_format/0` ([design-kernel.md](design-kernel.md#configuration)). Under it, a
-mount of the data partition whose volume its checks refuse, `eintegrity`,
-formats the partition, whatever its flag or its bytes, after one warning
+mount of the data partition whose blocks the mount reader,
+`erx_f2fs_mount:mount/3`, refuses with `eintegrity` formats the
+partition, whatever its flag or its bytes, after one warning
 line on the console that names the partition and the size before the
 format's first write:
 
@@ -2175,19 +2176,29 @@ format's first write:
 storage: data partition does not mount (eintegrity); erx.data=format: formatting it, SIZE MiB, its files are lost
 ```
 
-and mounts the new volume. Only `eintegrity` formats, since only it says
-what the medium holds: its blocks were read and the volume's checks
-refused them, its orphans' and its mount checkpoint's included, and so
-was any volume erXos does not mount though Linux could, such as one
-holding a roll-forward chain ([design-f2fs.md](design-f2fs.md)). A block
-read that fails (`eio`), tables past the mount's allowance (`enomem`),
-decided from the superblock's counts before the SIT is read, a mount
-checkpoint that finds no room (`enospc`), a rule of erXos's own writer
-that the mount checkpoint's plan breaks (`eio`), which says nothing
-certain of the medium, a window shorter than the volume its superblocks
-describe (`eio`) and any unforeseen failure fail the mount as without the
-option, and the option writes nothing; the domain's paced restart tries
-again. A superblock that disagrees with the window it was read from is a
+and mounts the new volume. Only that refusal formats, since only it says
+what the medium holds: the mount reader reads nothing but the medium's
+blocks, and its checks refused them, as they refuse any volume erXos does
+not mount though Linux could, such as one holding a roll-forward chain
+([design-f2fs.md](design-f2fs.md)). The volume's start answers the
+reader's verdict as `{refused, Errno}` and every failure after it as a
+bare errno (`erx_f2fs_volume:start_link/2`), and the mount step formats
+only on `{refused, eintegrity}`, so what may be erased follows from where
+a failure came from, not from its errno. Once the reader has accepted the
+medium the volume applies the mount, freeing the orphans its checkpoint
+lists and writing the mount checkpoint, and that work runs over state
+erXos's own writer has changed: a check of it named for the medium, such
+as an orphan that keeps a link (`eintegrity`), may be a writer bug over a
+healthy volume, so it fails the mount as without the option, and a
+corrupt medium that only such later work meets is not formatted either. A
+block read that fails (`eio`), tables past the mount's allowance
+(`enomem`), decided from the superblock's counts before the SIT is read,
+a mount checkpoint that finds no room (`enospc`), a rule of erXos's own
+writer that the mount checkpoint's plan breaks (`eio`), which says
+nothing certain of the medium, a window shorter than the volume its
+superblocks describe (`eio`) and any unforeseen failure fail the mount as
+without the option, and the option writes nothing; the domain's paced
+restart tries again. A superblock that disagrees with the window it was read from is a
 question of the partition table, such as a table that shrank the data
 partition, not proof that the volume is corrupt, and formatting would
 write a volume of the window's size over one whose remaining blocks may
@@ -3907,7 +3918,10 @@ paired with the seeded fault it must catch.
   format's first write and formats; one whose every read fails, whose
   orphan's freeing fails a read, whose mount checkpoint's plan breaks a
   rule of erXos's own writer, or whose window is shorter than its volume,
-  answers `eio` with no write and no warning line; and the vault's window
+  answers `eio` with no write and no warning line; one whose orphan, left
+  with a link by the writer's state, fails its freeing's check, or whose
+  mount checkpoint's plan fails a check named for the medium, answers
+  `eintegrity` with no write and no warning line; and the vault's window
   answers `eintegrity` with no write. The volume's host test reads every
   constructor of the failure types from their definitions and checks that
   each has an errno and that each writer rule answers `eio`.
@@ -3915,7 +3929,9 @@ paired with the seeded fault it must catch.
   volume, seen by its file; a request served before the clear's answer;
   the option read by the vault's step, which formats it; a writer rule
   classified `eintegrity`; a short window classified `eintegrity`; a
-  classifier clause removed; the classifier's wildcard back.
+  classifier clause removed; the classifier's wildcard back; the mount
+  step formatting on any `eintegrity` rather than on the reader's
+  `{refused, eintegrity}` alone.
 * *Cuts in the first boot*: the crash states of the format's writes
   ([design-f2fs.md](design-f2fs.md#the-crash-states-as-the-oracle)), of
   the table's three and of the clear, each followed by a boot: every

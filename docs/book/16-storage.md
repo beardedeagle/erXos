@@ -6,7 +6,7 @@
 > ends the domain, its restart mounts `/data` again, and every file
 > synced before the kill is there. The first boot grows the data
 > partition to the medium's end and formats it, and `erx.data=format`
-> formats a data partition whose volume fails its checks. Each user's home, `/root` or
+> formats a data partition whose volume the mount's reading of the medium refuses. Each user's home, `/root` or
 > `/home/NAME`, is served from `/data`. The medium's layout of two
 > slots, the vault's partition and the data partition, the
 > boot-selection record the packer writes, and the QEMU harness that
@@ -134,10 +134,15 @@ read of it that fails, makes it name no partition: a partition already formatted
 still holding its stamp is refused, never mistaken for an old volume. Without a flag, a partition that does not mount
 is refused, never formatted, unless the user boots with
 `erx.data=format`, a recovery option that formats the data partition,
-and never the vault's, whenever the file system's checks refuse its
-volume; a mount that fails a read, that the storage domain's memory
-cannot hold, that breaks a rule of erXos's own writer, or whose partition
-is shorter than the volume on it, is not formatted, since none of these
+and never the vault's, whenever the mount's reader, which reads only the
+medium, refuses its volume. The volume's start answers that verdict in a
+shape of its own, `{refused, eintegrity}`, and only that shape formats,
+so what may be erased follows from where a failure came from: a check
+that fails later, while the volume frees its orphans or writes its mount
+checkpoint over state erXos's own writer changed, is not formatted
+whatever its errno. Nor is a mount that fails a read, that the storage
+domain's memory cannot hold, that breaks a rule of erXos's own writer, or
+whose partition is shorter than the volume on it, since none of these
 says the volume is corrupt, and the domain's paced restart tries again.
 
 ### 16.1.2 Partition windows

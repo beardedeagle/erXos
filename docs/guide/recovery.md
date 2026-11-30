@@ -26,8 +26,9 @@ anything else.
 ## Format the data partition: `erx.data=format`
 
 The kernel command line option `erx.data=format` erases `/data` and
-starts it again empty. With it, when the data partition's volume fails
-the file system's checks, the storage domain formats it, whatever it
+starts it again empty. With it, when the file system's first reading of
+the data partition, which reads only what the card holds, refuses the
+volume as failing its checks, the storage domain formats it, whatever it
 holds, and mounts the new volume. Before its first write it prints one line on the console:
 
 ```text
@@ -44,8 +45,15 @@ for another reason: a read the card fails (`eio`), a volume too large
 for the storage domain's memory (`enomem`) or a data partition shorter
 than the volume on it (`eio`), as a partition table that was edited can
 leave it, fails as without the option, and the domain keeps trying at its
-paced rate. The vault is never formatted, and the option changes nothing
-else on the medium.
+paced rate. Nor is one that this first reading accepts and whose mount
+then fails a check while it finishes, freeing the files that were
+deleted while still open and writing its first checkpoint: that work
+runs over what erXos itself wrote, so its failure may be erXos's bug over
+files that are still there, and the mount fails with `eintegrity` as
+without the option. Copy what you can off the card, then write the card
+again from the image
+([Write the card](raspberry-pi-4.md#write-the-card)). The vault is never
+formatted, and the option changes nothing else on the medium.
 
 When the card cannot be read at all, as when the data partition's first
 blocks, which hold its superblocks, fail every read, the option formats

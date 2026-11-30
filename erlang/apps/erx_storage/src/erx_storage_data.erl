@@ -44,8 +44,8 @@ no longer the stamp. Any other window is mounted and never formatted: blocks
 that hold no volume, or a volume that fails its checks, fail the mount with
 `eintegrity` and stay as they are. The one exception is the recovery option,
 `erx.data=format` (docs/design-storage.md, "The recovery option"): a boot that
-carries it formats the data window whose volume the checks refuse, eintegrity,
-after a warning line, and mounts the new volume, growing nothing and clearing no flag. Only this
+carries it formats the data window whose blocks the mount reader refuses,
+{refused, eintegrity} (erx_f2fs_volume:start_link/2), after a warning line, and mounts the new volume, growing nothing and clearing no flag. Only this
 module reads the option, once, in start_volume/0, and the mount step applies it
 to the data window alone. The volume mounts read-write, but read-only
 on a trial boot (mode/1), whose mount writes nothing: a trial meets a fresh
@@ -169,11 +169,11 @@ start_mint(Tree) ->
 The mount step on Window in Mode under Recovery: {ok, Volume}, the volume
 process mounted on it, linked to the caller, or {error, Reason}, with no
 volume left running: the window's eio, the format's refusal or eio, the
-volume's (eintegrity for blocks that hold no volume or fail a check, enomem,
-enospc, eio, einval) or the clear's. A fresh window is formatted, mounted and then
+volume's errno, its mount reader's or its start's (eintegrity for blocks that
+hold no volume or fail a check, enomem, enospc, eio, einval) or the clear's. A fresh window is formatted, mounted and then
 cleared; any other is mounted alone, except that under Recovery `format`,
-the recovery option, a read-write mount of a data window that answers
-eintegrity is followed by one warning line, a format and a mount, which clear
+the recovery option, a read-write mount of a data window whose blocks the
+mount reader refuses, {refused, eintegrity}, is followed by one warning line, a format and a mount, which clear
 no flag; every other failure is answered as without it
 (docs/design-storage.md, "The recovery option"). start_volume/0 reads the
 option and hands it here, the one place that reads it.
@@ -202,27 +202,29 @@ mount(Window, Mode, Recovery) ->
 first_mount(Window, Sectors) ->
     logger:notice("storage: data partition fresh; formatting f2fs, ~b MiB", [Sectors div ?MIB_SECTORS]),
     ok = formatted(Window),
-    Volume = step(started(Window, read_write)),
+    Volume = volume(started(Window, read_write)),
     ok = cleared(erx_blk_window:clear_fresh(Window), Volume),
     Volume.
 
-%% A window that is not fresh, mounted. Under Recovery format a volume whose
-%% checks refuse what was read, eintegrity, is formatted after the warning
-%% line, which is logged before the format's first write, and the new volume
-%% mounted; every other failure, a read's, the allowance's or one unforeseen,
-%% fails the mount as without the option, and the domain's paced restart
-%% asks again (docs/design-storage.md, "The recovery option").
+%% A window that is not fresh, mounted. Under Recovery format a volume the
+%% mount reader refuses, its verdict {refused, eintegrity} on blocks read
+%% from the medium, is formatted after the warning line, which is logged
+%% before the format's first write, and the new volume mounted. Every other
+%% failure fails the mount as without the option, and the domain's paced
+%% restart asks again: a read's, the allowance's, one unforeseen, and any
+%% failure after the reader's verdict, eintegrity included, which comes from
+%% work over state erXos's own writer may have changed, such as the orphans'
+%% freeing or the mount checkpoint (docs/design-storage.md, "The recovery
+%% option").
 mount_or_recover(Window, Mode, Sectors, Recovery) ->
     case {started(Window, Mode), Recovery} of
-        {{ok, Volume}, _} ->
-            Volume;
-        {{error, eintegrity}, format} ->
+        {{error, {refused, eintegrity}}, format} ->
             logger:warning("storage: data partition does not mount (eintegrity); erx.data=format: formatting it, "
                            "~b MiB, its files are lost", [Sectors div ?MIB_SECTORS]),
             ok = formatted(Window),
-            step(started(Window, Mode));
-        {{error, Reason}, _} ->
-            refused(Reason)
+            volume(started(Window, Mode));
+        {Started, _} ->
+            volume(Started)
     end.
 
 %% The recovery option reaches a read-write mount of the data window alone: a
@@ -233,6 +235,12 @@ recovery(_Role, _Mode, _Recovery) -> none.
 
 started(Window, Mode) ->
     erx_f2fs_volume:start_link(Window, #{allowance => ?ALLOWANCE, mode => Mode}).
+
+%% The volume a start answered, or the mount step's failure, its errno
+%% whether the mount reader refused the medium or the start failed after it.
+volume({ok, Volume}) -> Volume;
+volume({error, {refused, Errno}}) -> refused(Errno);
+volume({error, Errno}) -> refused(Errno).
 
 %% The format of Window, the whole of it, with a version, UUID and times of its
 %% own, so every card's volume differs (docs/design-storage.md, "Formatting").

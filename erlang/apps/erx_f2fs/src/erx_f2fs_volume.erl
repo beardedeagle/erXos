@@ -134,22 +134,25 @@ counter that can draw no more fails the mount, or refuses the step, eio.
 
 -doc """
 The volume over Window, an erx_blk_window, linked to the caller, mounting
-with at most Allowance bytes of tables: {ok, Pid}, or {error, Reason},
-eintegrity for an image whose read blocks fail a check, its orphans' or its
-mount checkpoint's included, or that holds a chain to replay; enomem for one
-whose tables pass the allowance; enospc for a mount checkpoint that finds no
-room; eio for a block read, write or flush that failed, a window whose info
-fails, a file version counter that is exhausted, a rule of erXos's own
-writer that a step broke or a window shorter than the volume its
-superblocks describe; and einval for a window
-whose requests cannot carry a block. Only eintegrity speaks of what the
-medium holds. Mode, read_only unless given,
-asks for a read-write mount; period, in milliseconds, is its checkpoint
-timer's, 30 s unless given.
+with at most Allowance bytes of tables: {ok, Pid}; {error, {refused,
+Errno}} when the mount reader, erx_f2fs_mount:mount/3, which reads only the
+medium, refuses what it holds: eintegrity for read blocks that fail a check
+or a chain to replay, enomem for tables that pass the allowance, eio for a
+window shorter than the volume its superblocks describe; or {error, Errno}
+for a failure of the volume's start outside that verdict: eintegrity for
+orphans whose freeing or a mount checkpoint whose plan fails a check, enospc
+for a mount checkpoint that finds no room, eio for a block read, write or
+flush that failed, a window whose info fails, a file version counter that is
+exhausted or a rule of erXos's own writer that a step broke, and einval for
+a window whose requests cannot carry a block. Only {refused, eintegrity}
+says that the medium holds no volume erXos can read; a later eintegrity
+comes from work over state erXos's own writer may have changed. Mode,
+read_only unless given, asks for a read-write mount; period, in
+milliseconds, is its checkpoint timer's, 30 s unless given.
 """.
 -spec start_link(pid(), #{allowance := non_neg_integer(), mode => read_only | read_write,
                           period => pos_integer()}) ->
-          {ok, pid()} | {error, term()}.
+          {ok, pid()} | {error, {refused, atom()} | atom()}.
 start_link(Window, #{allowance := Allowance} = Options) when is_pid(Window) ->
     gen_server:start_link(?MODULE, {Window, Allowance, maps:get(mode, Options, read_only),
                                     maps:get(period, Options, ?TIMER_PERIOD)}, []).
@@ -208,8 +211,12 @@ init({Window, Allowance, Mode, Period}) ->
                         {error, eio} ->
                             {error, eio}
                     end;
-                {Failed, _Blocks, _Read} ->
-                    {error, refused(Failed)}
+                {{error, _Failure} = Refused, _Blocks, _Read} ->
+                    %% The mount reader's verdict, the one shape a start
+                    %% answers for it (start_link/2).
+                    {error, {refused, refused(Refused)}};
+                {Unread, _Blocks, _Read} ->
+                    {error, refused(Unread)}
             end;
         {ok, #{}} ->
             {error, einval};
@@ -326,10 +333,12 @@ failed(What, Failure) ->
     end.
 
 %% The errno a failure of the mount, the core, the codec or a request
-%% answers, the one place the volume decides it; the recovery option
-%% formats only on eintegrity (docs/design-storage.md, "The recovery
-%% option"), so a failure is eintegrity only when it is a check of blocks
-%% read from the medium:
+%% answers, the one place the volume decides it. A failure is eintegrity
+%% only when it is a check named for blocks read from the medium; whether
+%% the recovery option formats is not decided here but by where the
+%% failure came from, the mount reader's verdict alone answering
+%% {refused, eintegrity} (start_link/2; docs/design-storage.md, "The
+%% recovery option"):
 %%
 %% * eintegrity: a rule the medium's blocks broke, a decoder's (every
 %%   {Structure, Rule} of erx_f2fs_codec:failure(), whose rules are its

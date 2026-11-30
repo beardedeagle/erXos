@@ -199,6 +199,22 @@ a_mount_that_fails_its_reads_is_not_formatted_under_the_option_test() ->
 an_orphan_whose_freeing_fails_a_read_is_not_formatted_under_the_option_test() ->
     unformatted(eio, orphaned(), #{failing => reread}).
 
+%% Only the mount reader's verdict on what the medium holds formats: a check
+%% named for the medium that fails after it, over state erXos's own writer
+%% changed, answers its eintegrity as without the option, with no write and
+%% no warning. Here an orphan the writer left with a link fails its freeing's
+%% {orphan, links}, and a mount checkpoint's plan fails {sit, valid_blocks},
+%% answered through the volume's test hook.
+an_orphan_whose_freeing_fails_a_check_is_not_formatted_under_the_option_test() ->
+    unformatted(eintegrity, linked_orphan(), #{failing => false}).
+
+a_check_the_mount_checkpoint_fails_is_not_formatted_under_the_option_test() ->
+    Medium = unmounted(),
+    persistent_term:put({erx_f2fs_volume, plan}, fun(_Core, _Kind, _Blocks) -> {error, {sit, valid_blocks}} end),
+    try unformatted(eintegrity, Medium, #{failing => false})
+    after persistent_term:erase({erx_f2fs_volume, plan})
+    end.
+
 %% A rule of erXos's own writer that its mount checkpoint's plan breaks, here
 %% {sit, summary}, says nothing of the medium: under the option the mount
 %% answers eio, as without it, with no write and no warning. No medium leads
@@ -241,6 +257,26 @@ orphaned() ->
     {ok, _, Root, _} = erx_f2fs:root(Fs),
     {ok, _Node, _Qid, _Handle} = erx_f2fs:make(Root, <<"orphan">>, ?RDWR, Fs),
     ok = erx_f2fs:unlink(Root, <<"orphan">>, file, Fs),
+    ok = erx_f2fs_volume:checkpoint(Volume, #{freeze => false}),
+    unlink(Volume),
+    exit(Volume, kill),
+    medium(Window).
+
+%% The medium of orphaned/0 with its orphan's inode given a link again by the
+%% writer's own state, as a writer's bug would leave it: the checkpoint lists
+%% an orphan whose freeing fails its check, {orphan, links}.
+linked_orphan() ->
+    Window = window(unmounted(), #{flag => false, failing => false}),
+    {ok, Volume} = erx_storage_data:mount(Window, read_write, none),
+    {ok, Fs} = erx_f2fs:init({Volume, <<"/">>, #{}}),
+    {ok, _, Root, _} = erx_f2fs:root(Fs),
+    {ok, Node, _Qid, _Handle} = erx_f2fs:make(Root, <<"orphan">>, ?RDWR, Fs),
+    ok = erx_f2fs:unlink(Root, <<"orphan">>, file, Fs),
+    Ino = erx_f2fs_core:ref_nid(Node),
+    sys:replace_state(Volume, fun(#{core := Core} = State) ->
+                                      {ok, Inode} = erx_f2fs_core:inode(erx_f2fs_core:view(Core), Ino, #{}),
+                                      State#{core := erx_f2fs_core:put_node(Core, Ino, {inode, Inode#{i_links := 1}})}
+                              end),
     ok = erx_f2fs_volume:checkpoint(Volume, #{freeze => false}),
     unlink(Volume),
     exit(Volume, kill),

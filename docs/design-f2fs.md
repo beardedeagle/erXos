@@ -2012,7 +2012,7 @@ failure named for them:
 
 The storage domain formats a partition that the medium names fresh, on
 the first boot of an installation, and the data partition whose volume
-its checks refuse under the recovery option `erx.data=format`
+its mount reader refuses under the recovery option `erx.data=format`
 ([design-storage.md](design-storage.md#the-first-boot)).
 `erx_f2fs_format:plan(Geometry, Options)` answers the blocks of a new
 volume, every block that must hold given bytes, zeros included, in the
