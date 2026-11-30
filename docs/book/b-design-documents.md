@@ -135,7 +135,7 @@ gives the question the document settles.
 | [design-pinctrl.md](../design-pinctrl.md) | Pin control: a board's pin table, the pin driver, named pin states and plain GPIO |
 | [design-rp1.md](../design-rp1.md) | RP1, the Raspberry Pi 5's I/O controller: its parts, interrupts, Ethernet and USB hosts |
 | [design-board-sensors.md](../design-board-sensors.md) | The Raspberry Pi 4's firmware readings and `/proc/sensors` |
-| [design-frequency.md](../design-frequency.md) | CPU frequency and power: CPU clocks and their levels, floors, caps and wake limits, the cheapest level that is fast enough, idle states, the `pace` facet, energy charged to groups, `/proc/cpufreq` and the operator's limit |
+| [design-frequency.md](../design-frequency.md) | CPU frequency and power: CPU clocks and their levels, floors, caps and wake limits, the cheapest level that is fast enough, idle states, the `pace` facet, power caps and energy allowances, `/proc/cpufreq` and the operator's limit |
 | [design-network-stack.md](../design-network-stack.md) | The TCP/IP stack, FreeBSD's behavior in Erlang, and its fast path |
 | [design-time.md](../design-time.md) | Network time and the clock service |
 | [design-wifi.md](../design-wifi.md) | WiFi on the Raspberry Pi 4's CYW43455 |

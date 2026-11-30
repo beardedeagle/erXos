@@ -872,9 +872,8 @@ it. On the Pi 4 each level is one more row of the platform record, and
 the service asks for a level through the worker that sends the
 readings' rows. The kernel chooses no level. Its quotas and timers
 count time on a counter whose rate does not change with the clock. In
-the design it reports how busy each processor was, chooses how deeply
-an idle processor sleeps within a wake limit, and charges each group
-the energy its work drew.
+the design it reports how busy each processor was and chooses how
+deeply an idle processor sleeps within a wake limit.
 
 The firmware may lower the clock by itself when the chip is hot or the
 supply is weak. In the design the service keeps three values apart:

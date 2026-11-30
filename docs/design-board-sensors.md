@@ -614,8 +614,8 @@ already show.
   charged to no facet: their rate is the poll's nine readings every 5 s,
   the line service's power cycles and the frequency service's sets, one
   at boot, one for each change of its request and one every 5 s while a
-  set fails, which hold the worker for at most a tenth of the time
-  whoever causes them
+  set fails, which hold the worker for at most one set's time and a
+  tenth of the rest, whoever causes them
   ([design-frequency.md](design-frequency.md#setting-a-level)), and the
   system group's grant
   pays for them as for every other system service

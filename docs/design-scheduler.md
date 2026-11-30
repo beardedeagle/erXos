@@ -1027,17 +1027,14 @@ IOMMU's fault records are drained at most `ERX_IOMMU_FAULTS` a period, a
 cross-CPU request is posted by a call that pays for it, and a refill
 timer's release is charged to the group it releases.
 
-**What a charge also counts.** Three counts ride on the charge and
+**What a charge also counts.** Two counts ride on the charge and
 change nothing about who runs or for how long
 ([design-frequency.md](design-frequency.md#what-the-kernel-measures)).
 A charge of a thread whose urgency is below `ERX_URGENCY_BACKGROUND`
 (16) adds to its CPU's background time. A charge of any other thread
 raises the fill of the CPU's watch, where `erx_cpu_watch` armed one,
 and returns the watch's trigger as an effect when the fill reaches its
-depth. And every charge adds to each group on the path the energy the
-time drew: the time multiplied by the CPU's power figure, which
-`erx_cpu_configure` sets, kept in nanojoules and reported as the
-group's `energy`.
+depth, once for the watch.
 
 **Local quota.** A group with a finite quota keeps a pool per period and,
 on each CPU, a local slice drawn from the pool. `erx_sched_charge`
@@ -1921,7 +1918,7 @@ testing](#verification-and-testing)).
 | ERTS | the adapter replaces scheduler sleep and wake, the poll set, and binds executors ([design-runtime.md](design-runtime.md#scheduling)) |
 | System domain | creates a group for each domain under its principal, owns the group tree, grants and capacity, and sizes every shared service's grant for the domains it serves ([design-system.md](design-system.md#creating-a-domain), [design-system.md](design-system.md#resource-policy)) |
 | Inspector | reads `erx_group_info`'s report, through `erx_object_info`'s group topic, and shared areas as kernel-reported values, and a service's per-client attribution as runtime-reported ones ([design-live.md](design-live.md#inspection)) |
-| CPU frequency and power | quotas, periods, slices and deadlines are times on a counter whose rate does not follow the CPU's clock, so the scheduler neither reads nor sets a level. A service of the system domain chooses each CPU clock's level; for it the charge function counts each CPU's background time, fills a watch that rings when a CPU's foreground work passes a rate, and charges each group the energy its time drew ([Charging and quota](#charging-and-quota)), and the idle thread chooses its CPU's idle state within a wake limit. On a machine whose CPUs share one clock a level scales every group alike; on one whose CPUs do not, the policy places each group's run by cost, and capacity stays a count of CPUs ([design-frequency.md](design-frequency.md#the-scheduler)) |
+| CPU frequency and power | quotas, periods, slices and deadlines are times on a counter whose rate does not follow the CPU's clock, so the scheduler neither reads nor sets a level. A service of the system domain chooses each CPU clock's level; for it the charge function counts each CPU's background time and fills a watch that rings when a CPU's foreground work passes a rate ([Charging and quota](#charging-and-quota)), and the idle thread chooses its CPU's idle state within a wake limit. On a machine whose CPUs share one clock a level scales every group alike; on one whose CPUs do not, the policy places each group's run by cost, and capacity stays a count of CPUs ([design-frequency.md](design-frequency.md#the-scheduler)) |
 
 ## Compatibility and migration
 

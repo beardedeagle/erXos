@@ -1795,15 +1795,15 @@ every device row against its tag's declaration in
 
 A platform's CPU clocks reach it the same way, from the platform
 record's `cpu_clocks`: a table `cpu_clocks`, each row a clock's name,
-its CPUs, its control, its levels' place and count, the positions of
-its sustained and efficient levels, its speed and the index of its
-first row among the machine's; and a table `cpu_levels`, each row a
-level, its frequency in hertz and the power a CPU draws busy and idle
-at it, each 0 where the record states none, each clock's in ascending
-order. For a clock the firmware sets, the generator derives one machine
-row per level, after the readings' rows and in level order, so a
-level's row is the clock's first row plus the level's position. The
-tables' bounds are in `abi/formats/cpufreq.txt`
+its CPUs, its control, its levels' place and count, the position of its
+sustained level and the index of its first row among the machine's; and
+a table `cpu_levels`, each row a level, its frequency in hertz and the
+power a CPU draws busy and idle at it, both 0 where the record states
+none, each clock's in ascending order. For a clock the firmware sets,
+the generator derives one machine row per level, after the readings'
+rows and in level order, so a level's row is the clock's first row plus
+the level's position. The tables' bounds are in
+`abi/formats/cpufreq.txt`
 ([design-frequency.md](design-frequency.md#cpu-clocks-and-levels)).
 
 Only an unconfined DMA device has nonzero `dma_memory`; its size is

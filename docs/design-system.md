@@ -3854,8 +3854,9 @@ machine with more than one CPU clock the policy chooses each group's
 clock before its run, by what the group's measured work costs on each,
 and capacity stays a count of CPUs
 ([More than one clock](design-frequency.md#more-than-one-clock)). And a
-row's energy allowance becomes its group's quota: the allowance divided
-by the power the group's work draws
+row's energy allowance tightens its group's quota, to the allowance
+divided by the power a CPU draws busy at the highest level of the
+group's clocks, where that is less than the row's own quota
 ([Energy as a budget](design-frequency.md#energy-as-a-budget)). On a
 machine with one clock and no allowance, neither changes a grant.
 
@@ -4650,7 +4651,7 @@ manifest lists: the vault.
 | facets, `erx_facet` | one process per grant of a service to a domain; admission per client | [design-domains.md](design-domains.md#facets) |
 | resource policy, `erx_policy` | the group tree, grants, capacity, budgets, lane sizes | [Resource policy](#resource-policy) |
 | device service, `erx_devices` | the device catalogue, each device given to the domain the manifest names, `/dev` | [Devices](#devices) |
-| CPU frequency service, `erx_cpufreq` | runs each CPU clock in the range its bounds give: at the platform's sustained level where the board's record states no cost for its levels, and at the cheapest level that is fast enough where it does; reads back what the platform delivers; hands the kernel each CPU's power figure and wake limit; keeps its bounds across its own restart in a table `erx_cpufreq_keeper` holds; serves the `cpufreq` tree, through which root's sessions limit a clock, and the `pace` facet, through which a domain reports its work cycles | [design-frequency.md](design-frequency.md) |
+| CPU frequency service, `erx_cpufreq` | runs each CPU clock in the range its bounds give: at the platform's sustained level where the board's record states no cost for its levels, and at the cheapest level that is fast enough where it does; reads back what the platform delivers; hands the kernel each CPU's wake limit; keeps its bounds across its own restart in a table `erx_cpufreq_keeper` holds; serves the `cpufreq` tree, through which root's sessions limit a clock, and the `pace` facet, through which a domain reports its work cycles | [design-frequency.md](design-frequency.md) |
 | watchdog, `erx_watchdog` | pets the kernel's watchdog every period, at priority `max`, once every service it lists has answered a liveness call | [Boot](#boot) |
 | clock service, `erx_clock` | the wall clock's one setter: takes ntpd's samples and root's sets through the `clock` facet, whose rows grant ntpd's template `sample` alone and root's template `set` alone ([design-time.md](design-time.md#who-may-set-it)), decides each step with `erx_clock_core`, sets the time page through `erx_clock_nif`, and reports `/proc/time` | [design-time.md](design-time.md) |
 | console service, `erx_console` | the two console lines: the UART over its driver in the system domain and the host-link port's bytes; each line's menu and login prompt, the connection of sessions' ttys, and the system-shell facet, which it grants to a login at a secure line, holds for that login and ends with it | [Devices](#devices), [design-live.md](design-live.md#the-console) |
