@@ -307,14 +307,14 @@ its parser.*
 
 The check runs in the calling process, in Erlang, with the runtime's
 SHA-256 built-in. Each process keeps the blocks it has checked, the
-tree's among them, in a cache of its own of at most 256 blocks, so a
+tree's among them, in a cache of its own of at most 128 blocks, so a
 read asks only for the blocks it lacks: on each level one run, the
 data blocks first and then the tree blocks above them, up to the
 first level it already holds, and a read of blocks it holds asks for
 nothing. A block enters that cache only once it matched its chain up
 to the root hash, and only under the image the process opened and the
 block number it asked for, so whatever the server sends can fail a
-read but never put a block in the cache. The image never changes
+read but never put in the cache a block that did not match. The image never changes
 while it is open, so nothing in the cache goes stale.
 The parser still checks every bound itself, and a fuzz target feeds it
 images no tree vouches for.

@@ -264,9 +264,8 @@ an_app_mount_reads_the_package_through_its_record() ->
 %% A reading process asks the package's server for each block once: a walk as the code
 %% server makes for a module (a name that is missing, then one found, its file read)
 %% sends one positioned read for each run of blocks it lacks and one for each level of
-%% the tree above them the first time, and nothing once it holds them, every block it
-%% kept having matched the tree: 3 reads cold, none warm, where a read for each block and
-%% each tree block on its path, every time, took 62 each.
+%% the tree above them the first time, and nothing once it holds them: at most 3 reads
+%% cold, none warm.
 an_app_mount_reads_each_block_once() ->
     {Bytes, _} = package(),
     _ = app_package(Bytes),

@@ -1637,9 +1637,10 @@ parallel.
 4. **Caching.** Every block a read checked, data, metadata and tree
    blocks alike, is kept in a cache of the reading process's own, in its
    process dictionary, so its memory is that process's and it ends with
-   the process. It is two generations of 128 blocks
-   (`verity_cache_blocks`, 256 blocks or 1 MiB in all, for every image
-   the process reads together), each a map from the image and a source
+   the process. It is two generations of 64 blocks
+   (`verity_cache_blocks`, 128 blocks or 512 KiB in all, for every image
+   the process reads together, so a `system` grant's cache fits its heap
+   bound beside 16 replies of 64 KiB), each a map from the image and a source
    block to the block, which is copied on entry to a binary of its own
    4 KiB, so no kept block holds a larger reply alive. A block read
    enters the current generation; when that is full, the older

@@ -954,7 +954,7 @@ is listed with its length, and every read of it answers `eio`. What a
 client already holds stays the old package's bytes: an open's read-ahead
 buffer
 ([design-files.md](design-files.md#erlang-clients-prim_file-and-erx_file_remote))
-and a mount's cache of checked blocks. So an open reads the package it
+and a reading process's cache of checked blocks. So an open reads the package it
 opened or `eio`, no client caches one package's bytes under another's
 identity, and no open reads a mix of two packages. FreeBSD differs:
 there an open file stays readable after its name is removed or
@@ -2144,7 +2144,8 @@ own process, as every EROFS mount is read
 shares an OTP file descriptor, so two processes read at once, and a
 reader's end clunks nothing. An unmount clunks the fid; a read still on
 its way then meets no fid and answers `ebadf`, which `erx_verity`
-answers as `eio`. Nothing in the system domain follows mounts.
+answers as `eio`, while a read of blocks a process's cache holds still
+answers them, each a block that matched the image's root hash. Nothing in the system domain follows mounts.
 
 ## Compatibility and migration
 

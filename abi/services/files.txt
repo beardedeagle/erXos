@@ -21,7 +21,9 @@
 # parameters, whose kinds alone bound them to these members.
 # A facet row the build derives (an app's, docs/design-packaging.md, "The apps row")
 # takes the quantities below: requests of files_max_frame_min bytes, 16 in flight, and a
-# grant process heap of 262144 words (2 MiB), which holds 16 write requests of 64 KiB.
+# grant process heap of 262144 words (2 MiB), which holds 16 write requests of 64 KiB,
+# or, for the system tree's grant, which reads through erx_verity in itself, 16 replies
+# of 64 KiB and its cache of verity_cache_blocks blocks (512 KiB).
 service files 5
   served_as tree
   parameter rights 1 member optional member files_rights checked_by files_grant

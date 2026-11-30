@@ -81,13 +81,16 @@ makes a reference that names the image in the cache, so two handles never
 share a block, and nothing the source answers names one: a block enters
 under the image and source block the read asked for, and only after it
 matched. An image never changes while it is open, so a kept block never
-goes stale; one whose handle is gone stays until the bound drops it. A file's exchange waits as `erx_file_remote` waits, until
+goes stale; one whose handle is gone stays until the bound drops it.
+
+A file's exchange waits as `erx_file_remote` waits, until
 the answers or the server's end, with no deadline of its own. A call to a
 window waits at most `ANSWER_WAIT` for each request; its aliases end with
 it, so an answer that arrives later is dropped by the runtime, and one
 that arrived as it ended is taken out of the mailbox. Like the reader over
 it, it calls only BIFs and preloaded modules, the SHA-256 built-ins of
-`erx_bytes` and `erx_verity_tree` and the 9P client `erx_file_remote`, since it runs in whatever process reads
+`erx_bytes` and `erx_verity_tree` and the 9P client `erx_file_remote`, since it runs in
+whatever process reads
 a path, the code server included.
 
 Every handle has a tree: a drive's volume, which nothing authenticates, is read
@@ -115,6 +118,12 @@ this module.
 %% of its two generations holds.
 -define(CACHE, {?MODULE, cache}).
 -define(GENERATION, (?ERX_VERITY_CACHE_BLOCKS div 2)).
+
+%% A file's run is one positioned read, so the most blocks a read returns must fit a 9P
+%% read.
+-if(?ERX_VERITY_READ_BLOCKS_MAX * ?ERX_EROFS_BLOCK_SIZE > ?ERX_P9_IO_MAX).
+-error("verity_read_blocks_max blocks pass p9_io_max: a file's run would not be one read").
+-endif.
 
 %% An open image: its source, the image's size in blocks, how its blocks are checked, and
 %% the reference that names it in the cache. A tree is checked against its salt (kept as
@@ -146,7 +155,8 @@ this module.
 
 %% The cache: the current generation and the older one, each from an image's name and a
 %% source block to a block that matched the image's tree.
--type cache() :: {#{{reference(), non_neg_integer()} => binary()}, #{{reference(), non_neg_integer()} => binary()}}.
+-type cache() :: {generation(), generation()}.
+-type generation() :: #{{reference(), non_neg_integer()} => binary()}.
 
 -doc """
 Opens the image the window `Window` holds under `Layout`, or answers
@@ -223,7 +233,7 @@ read(#erx_verity{source = Source, blocks = Blocks, tree = Tree, name = Name}, Bl
   when is_integer(Block), Block >= 0, is_integer(Count),
        Count >= 1, Count =< ?ERX_VERITY_READ_BLOCKS_MAX, Block + Count =< Blocks ->
     Last = Block + Count - 1,
-    Held = cached(Name, path(Tree, 0, Block, Last)),
+    Held = take(Name, path(Tree, 0, Block, Last)),
     Spans = wanted(Tree, Held, 0, Block, Last),
     maybe
         {ok, Runs} ?= fetched(Source, [run(Tree, Span) || Span <- Spans]),
@@ -260,7 +270,8 @@ wanted(Tree, Held, Level, First, Last) ->
             To = last(Lacking),
             case Level =:= top(Tree) of
                 true -> [{Level, From, To}];
-                false -> [{Level, From, To} | wanted(Tree, Held, Level + 1, From div ?HASHES, To div ?HASHES)]
+                false ->
+                    [{Level, From, To} | wanted(Tree, Held, Level + 1, From div ?HASHES, To div ?HASHES)]
             end
     end.
 
@@ -278,12 +289,15 @@ top(#{starts := Starts}) -> tuple_size(Starts) - 1.
 fetched(_Source, []) ->
     {ok, []};
 fetched({window, Pid}, Runs) ->
-    case call(Pid, [{read, At * ?SECTORS, ?SECTORS} || {First, Count} <- Runs, At <- indexes(First + Count - 1, First, [])]) of
+    Requests = [{read, At * ?SECTORS, ?SECTORS}
+                || {First, Count} <- Runs, At <- indexes(First + Count - 1, First, [])],
+    case call(Pid, Requests) of
         {ok, Answers} -> grouped(Runs, Answers, []);
         error -> error
     end;
 fetched({file, Grant, Fid}, Runs) ->
-    split_runs(Runs, erx_file_remote:exchange(Grant, [{read, Fid, At * ?BLOCK, Count * ?BLOCK} || {At, Count} <- Runs]), []).
+    Requests = [{read, Fid, At * ?BLOCK, Count * ?BLOCK} || {At, Count} <- Runs],
+    split_runs(Runs, erx_file_remote:exchange(Grant, Requests), []).
 
 %% A window's answers, one a block, as each run's blocks.
 grouped([], [], Groups) ->
@@ -307,7 +321,8 @@ split_runs([], [], Groups) ->
     {ok, lists:reverse(Groups, [])};
 split_runs([{_At, Count} | Runs], [{ok, Data} | Answers], Groups)
   when is_binary(Data), byte_size(Data) =:= Count * ?BLOCK ->
-    split_runs(Runs, Answers, [[binary:part(Data, I * ?BLOCK, ?BLOCK) || I <- indexes(Count - 1, 0, [])] | Groups]);
+    Blocks = [binary:part(Data, I * ?BLOCK, ?BLOCK) || I <- indexes(Count - 1, 0, [])],
+    split_runs(Runs, Answers, [Blocks | Groups]);
 split_runs(_, _, _) ->
     error.
 
@@ -344,7 +359,9 @@ slot(#{root_hash := Root} = Tree, Known, Level, Index) ->
         false ->
             Parent = at(Tree, Level + 1, Index div ?HASHES),
             case Known of
-                #{Parent := Block} -> binary:part(Block, (Index rem ?HASHES) * ?ERX_VERITY_HASH_SIZE, ?ERX_VERITY_HASH_SIZE);
+                #{Parent := Block} ->
+                    Slot = (Index rem ?HASHES) * ?ERX_VERITY_HASH_SIZE,
+                    binary:part(Block, Slot, ?ERX_VERITY_HASH_SIZE);
                 #{} -> none
             end
     end.
@@ -361,21 +378,21 @@ cache() ->
         undefined -> {#{}, #{}}
     end.
 
-%% The blocks of the image Name among the source blocks Ats the cache holds, each found
-%% in the older generation entering the current one.
--spec cached(reference(), [non_neg_integer()]) -> known().
-cached(Name, Ats) ->
-    cached(Name, Ats, cache(), #{}).
+%% Takes from the cache the blocks of the image Name among the source blocks Ats, and
+%% moves each it finds in the older generation into the current one: the cache changes.
+-spec take(reference(), [non_neg_integer()]) -> known().
+take(Name, Ats) ->
+    take(Name, Ats, cache(), #{}).
 
-cached(_Name, [], Cache, Held) ->
+take(_Name, [], Cache, Held) ->
     _ = put(?CACHE, Cache),
     Held;
-cached(Name, [At | Ats], {Current, Older} = Cache, Held) ->
+take(Name, [At | Ats], {Current, Older} = Cache, Held) ->
     Key = {Name, At},
     case {Current, Older} of
-        {#{Key := Block}, _} -> cached(Name, Ats, Cache, Held#{At => Block});
-        {_, #{Key := Block}} -> cached(Name, Ats, kept(Key, Block, Cache), Held#{At => Block});
-        _ -> cached(Name, Ats, Cache, Held)
+        {#{Key := Block}, _} -> take(Name, Ats, Cache, Held#{At => Block});
+        {_, #{Key := Block}} -> take(Name, Ats, kept(Key, Block, Cache), Held#{At => Block});
+        _ -> take(Name, Ats, Cache, Held)
     end.
 
 %% Keeps the blocks a read checked, each copied to a binary of its own.
@@ -436,7 +453,8 @@ drop(Tags) ->
 
 %% lists:seq/2, lists:split/2, lists:zip/2 and lists:last/1, which this module cannot call
 %% (lists is not preloaded; its reverse/2 is a BIF): From to To in order onto a tail, a
-%% list's first N elements and the rest, two lists paired, and a list's last element. As indexes/3 makes no index of an empty
+%% list's first N elements and the rest, two lists paired, and a list's last element. As
+%% indexes/3 makes no index of an empty
 %% range, split/3 takes no element for a count below one.
 indexes(To, From, Indexes) when To < From -> Indexes;
 indexes(To, From, Indexes) -> indexes(To - 1, From, [To | Indexes]).
