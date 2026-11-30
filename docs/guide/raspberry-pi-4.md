@@ -118,7 +118,7 @@ in the record.
 | 5 | system A: the slot's read-only system image | 63 MiB |
 | 6 | system B | 63 MiB |
 | 7 | the vault | 64 MiB |
-| 8 | `/data`, a littlefs volume | 128 MiB or more |
+| 8 | `/data`, an F2FS volume | 128 MiB as written; the first boot grows it to the card's end |
 
 The layout is defined in `abi/medium.txt`. To log in over SSH, put your
 public key in `authorized_keys` on partition 1, the volume named `ERXOS`,
@@ -219,7 +219,7 @@ the DHCP client. In the steps, `%` is the command shell's prompt.
    the driver refused the card, and REASON says at which step.
 
 2. **`/data` is the card's volume.** `mount` lists `PID:/data on /data
-   (littlefs)`. On a freshly written card `ls /data` prints nothing.
+   (f2fs)`. On a freshly written card `ls /data` prints nothing.
    Then
 
    ```sh
@@ -231,7 +231,9 @@ the DHCP client. In the steps, `%` is the command shell's prompt.
    session holds no `data` grant; an I/O error (`eio`) means no volume
    is behind it, which step 1's lines explain.
 
-3. **`/data` survives a reset.** Wait five seconds, press Ctrl-G (the
+3. **`/data` survives a reset.** Wait half a minute, since F2FS puts a
+   file on the card at its next checkpoint, within 30 seconds of the
+   write; then press Ctrl-G (the
    console prints `erx_console: Ctrl-G menu`), press `s` for the system's
    command shell, type `erl` and then `init:reboot().`. The board resets
    and boots again from BL31's banner. At the `%` prompt,

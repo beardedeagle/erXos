@@ -1,10 +1,12 @@
 # Chapter 16. Storage and Updates
 
-> **Status.** **Built:** a storage domain serves `/data` from littlefs
-> over the virtio block driver on QEMU and the SD card driver on the
+> **Status.** **Built:** a storage domain serves `/data` from erXos's
+> F2FS over the virtio block driver on QEMU and the SD card driver on the
 > Raspberry Pi 4; killing the block driver in the middle of a transfer
 > ends the domain, its restart mounts `/data` again, and every file
-> synced before the kill is there. Each user's home, `/root` or
+> synced before the kill is there. The first boot grows the data
+> partition to the medium's end and formats it, and `erx.data=format`
+> formats a data partition that does not mount. Each user's home, `/root` or
 > `/home/NAME`, is served from `/data`. The medium's layout of two
 > slots, the vault's partition and the data partition, the
 > boot-selection record the packer writes, and the QEMU harness that
@@ -13,18 +15,15 @@
 > the EROFS reader in every runtime reads only blocks that pass the
 > tree, and the storage domain serves the partition's packages as the
 > `system` tree. The pure FAT reader that finds root's login keys on
-> the card is built. The F2FS codec, mount core and node-tree reads are built and tested
-> on the host.
+> the card is built.
 > **Designed:** the slot writer, updates with a trial boot and a
 > commit, the reset count, the vault's storage domain, drives, whose
 > FAT and EROFS volumes the media domain serves at `/media`, checking
 > and repairing a drive's FAT volume with `fsck_fat` over its raw sectors,
 > making one with `newfs_msdos`,
-> erXos's F2FS as a mounted file system with its power-cut harness,
-> the SD driver's discard, block drivers that reset their devices and
-> restart without ending their domain, and the first boot that grows the
-> data partition to the card's end and formats it; today the build
-> formats `/data` on the host.
+> the power-cut harness of erXos's F2FS,
+> the SD driver's discard, and block drivers that reset their devices and
+> restart without ending their domain.
 
 **Background needed.** [Chapter 1](01-operating-systems.md) (block
 devices, file systems, journals), [chapter 10](10-domains.md)

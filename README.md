@@ -124,9 +124,9 @@ than mirroring pixels. The [overview](docs/overview.md) tells the longer story.
   ([drivers](docs/design-system.md#drivers),
   [device shim](docs/design-runtime.md#the-device-nif))
 * **Storage in Erlang.** Release images are read-only EROFS, checked block
-  by block: the build writes them and a reader checks them. The design keeps data in F2FS
-  and removable media in FAT; until F2FS is built, a littlefs stopgap
-  serves `/data`. An update will go to a spare slot and commit only after
+  by block: the build writes them and a reader checks them. `/data` is
+  erXos's own F2FS, in Erlang, and the design keeps removable media in
+  FAT. An update will go to a spare slot and commit only after
   a healthy trial boot; none is built yet. A bug in a file system crashes
   a process, not the machine.
   ([storage](docs/design-storage.md))
@@ -405,12 +405,13 @@ Eshell V17.1.1 (type help(). for help)
   or bytes. The file's grant hands such a read to a keeper process, which
   holds the waiting requests, so a program waiting on `/dev/kbd` does not
   hold up its other files, their writes, clunks and flushes.
-* A storage domain serves `/data` from littlefs over a virtio block driver
-  on QEMU and an SD driver on the Pi 4, and restarts cleanly after a
-  failure. A QEMU suite kills the block driver in the middle of a transfer
-  and finds every closed file intact and the file being written cut at a
-  sync. An EROFS reader mounts read-only
-  images.
+* A storage domain serves `/data` from erXos's F2FS over a virtio block
+  driver on QEMU and an SD driver on the Pi 4, and restarts cleanly after
+  a failure. A QEMU suite kills the block driver in the middle of a
+  transfer and finds every synced file intact. The first boot grows the
+  data partition to the medium's end and formats it, and the boot option
+  `erx.data=format` formats a data partition that no longer mounts. An
+  EROFS reader mounts read-only images.
 * The build writes a slot's system partition, an EROFS image of the system
   release's files with its dm-verity hash tree after it, and the manifest's
   `system_image` row records the tree. On a guest, the `medium_boot` QEMU
@@ -424,7 +425,7 @@ Eshell V17.1.1 (type help(). for help)
 * An F2FS codec reads a volume's superblock and checkpoint pack, its node
   and segment tables, journals, inodes and directory entries, and a mount
   core picks the superblock copy and checkpoint pack and decides the mount
-  mode. The file system is not built yet.
+  mode; the volume process built on them serves `/data`.
 * `erx-app pack`, the SDK's packer, compiles an app directory's Erlang
   sources against the SDK and packs it into a `.app` file: a header
   signed by default with a development key the packer makes on the host,
