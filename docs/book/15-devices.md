@@ -13,7 +13,8 @@
 > decoders and the TRB descriptor form. Built as pure code with host
 > tests: the check of the Pi 4's header map. Built: the root's setting
 > of the Pi 4's on-board pins at boot. Designed: MSI delivery, virtio
-> over PCIe, the SD controller's ADMA2 form, the pin driver, which
+> over PCIe, the SD controller's ADMA2 form, the device NIF's FIFO
+> runs and its posting of many buffers in one call, the pin driver, which
 > takes over the root's setting of pins, the Pi 4's header drivers,
 > `/proc/sensors`, and recovery ladders in every driver's core, with
 > paced resets and restarts and fault injection at every layer.
@@ -311,6 +312,18 @@ command word that would start DMA, because the NIF arms no DMA queue
 for the SD controller. So the SD driver moves every
 byte through the data register, by programmed I/O.
 
+A data register such as the SD controller's is a FIFO: each read takes
+the next word of a block, and once the controller says a block is
+ready, all 128 words of it can be read with nothing decided between
+them. A driver reads or writes such a run in one call,
+`erx_device:read_fifo/4` or `write_fifo/3`, which makes every access
+of the run with the same checks a single access has, at most 512 of
+them. A 4 KiB read is then 8 calls rather than 1,024, and the 1,024
+accesses the controller needs stay as they are. The read appends each
+block to the request's one binary, so the answer needs no join
+([design-runtime.md, The device NIF](../design-runtime.md#the-device-nif)).
+This is **Designed**.
+
 ### 15.3.3 Interrupts are messages
 
 A driver binds its device's line through `erx_irq_line`, and each
@@ -349,6 +362,13 @@ the device first, and only once the device reports idle does the NIF
 take back the old buffers and install the queue again. So nothing a
 device may still hold an address for is given out again. This is
 **Built**.
+
+A driver posts many buffers in one call, `erx_device:post/3`, up to
+32: the NIF lays out one chain per buffer, then raises the ring's index
+once and rings the device's doorbell once. Refilling a network card's
+64 receive buffers is two doorbells, not 64, and on QEMU each doorbell
+is an exit from the guest to the host. A burst of transmitted frames
+goes the same way. This is **Designed**.
 
 ## 15.4 DMA: the plan and its check
 

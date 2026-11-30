@@ -459,13 +459,22 @@ reads and none changes.
 | --- | --- | --- |
 | the layout | the record's regions, each holding one structure, with that structure's writer, or a buffer; each table's region, record count and stride | made once at install from the form's layout and the counts read from the device, and checked then: every region whole granules, ascending, disjoint, inside the memory and below the form's address width |
 | the positions | for each ring the CPU writes, the next position the sequencer publishes at, with a TRB ring's cycle state there; for each structure the device writes in order, the next position the CPU consumes, with the event ring's cycle state there | publications and releases |
-| the holdings | one for each publication the device may still act on: the records it made live, the regions it handed to the device, and the report that ends it | publications begin them, releases end them |
+| the holdings | one for each chain or run a publication made live that the device may still act on: the records it made live, the regions it handed to the device, and the report that ends it | publications begin them, one per chain or run, releases end them |
+| the occupancy | which buffers and which records some holding holds: one bit each, the ledger's index of its own holdings | set where a holding begins and cleared where it ends, by the same two transitions and nowhere else |
 | the persistent regions | the device's regions a region entry may name, each by its name, with its device address and whole length: the device record's one region table, read through a pointer | added to the device's table one at a time, each once, under the device lock, the same region again adding nothing; kept for the boot, a reset included |
 | the bindings | the TRB form's: the endpoint each transfer ring is bound to, and while a drop-and-add is in flight an endpoint's old ring and its new one | the publications of the commands that bind, and their completions |
 | the command's reach | the TRB form's: the command in flight's reach, its meaning's `reach` mark, and the endpoints it acts on, which it closes to new transfers; each endpoint's **state**, `disabled`, `running`, `stopped` or `halted` | a command's publication records its reach and its completion ends it, its success retiring every live transfer holding on the rings it restarts or unbinds, the ones live there at its publication since the closure admits no post in between; an endpoint's state changes only on what the trusted side did or consumed: an endpoint no ring is bound to is `disabled`; a binding, or the publication of a transfer, sets `running`; a consumed Stop Endpoint or Reset Endpoint success sets `stopped`; a consumed error event that halts it sets `halted` |
 
 A region's writer is derived: the device's while a holding holds it, the
-CPU's otherwise. A record is live while a holding holds it. A core reads
+CPU's otherwise. A record is live while a holding holds it. Both are read
+from the occupancy, one bit, and the lowest free buffer is the lowest
+clear bit, one word per 64 buffers; the holdings say what each holding
+holds and the occupancy only whether something does, so asking costs no
+search of the holdings. Filling a 64-buffer receive queue reads at most
+64 occupancy words, where a search of every holding for each candidate
+would compare 45,696 times. A host property test drives every form's
+calls and asserts, after each, that the occupancy is the union of the
+holdings, with a seed that leaves one bit set at a release. A core reads
 the ledger through accessors (which buffers are free, a ring's
 positions, a queue's live transfers, whether an endpoint is closed and
 its state) and states no writer itself.
@@ -645,7 +654,11 @@ live. The sequencer:
    consumer index when it hands buffers back; `adma_address`, ahead of
    the command `command/2` writes; an install's ready bit, run bit or
    engine enable; then the doorbell, where the form has one;
-5. records the holding: the positions and records the run made live,
+5. records the holdings, one for each chain of a split ring's
+   publication, each frame of a register ring's, and the run of any other
+   form, under the one activation and the one doorbell above, so a
+   publication of many requests rings once: each holding has the
+   positions and records its chain or run made live,
    every region of the queue's layout its names reach (a region entry's
    persistent region is none of them), and the report that ends it; for a TRB
    command, also its meaning's reach and the endpoints it acts on, which
@@ -1329,7 +1342,7 @@ here lists in full, and the design does not need it to.
 ## The descriptor forms
 
 Each form is a pure core beside `erx_device_sequencer` whose round function
-returns its observations and decisions. `queue_create/4`, `post/4`, `post_frame/5`,
+returns its observations and decisions. `queue_create/4`, `post/3` and `post/4`, `post_frame/4` and `post_frame/5`,
 `complete/2` and `negotiate/2` keep their meaning and their answers for
 every form; the record names the form its peripheral uses.
 
@@ -1795,6 +1808,15 @@ ran.
   run's first TRB lands on the link; `QueueSel` written after `QueueNum`;
   `QueueNum` taken from the descriptor table's region rather than its
   count; each fails its assertion.
+* **One doorbell per publication.** Over the split ring's stand-in,
+  which counts its notify writes and the NIF's calls: a fill of a
+  64-entry receive queue by `post/3` is two calls and two notify
+  writes, and 32 transmit frames by `post_frame/4` one call and one;
+  over GENET's controller model, 32 transmit frames are 32 status stores
+  and one producer index write. Each completion answers its own tag.
+  Seeds: the doorbell moved inside the per-chain step, which the count
+  of notify writes fails; a list of 33, which must be `badarg` with
+  nothing written.
 * **The device acts only on what it holds.** Every stand-in and
   controller model, the split ring's, GENET's, ADMA2's and the TRB
   form's, reads the rings and registers after every store of a decision
@@ -2022,6 +2044,12 @@ zeroing skipped.
   SDHCI's `command/2` does: every driver write is serialised with the
   NIF's sequences, and a stopped transfer only stalls its queue until
   `negotiate/2`.
+* **Honouring virtio's notification suppression** as well as posting
+  many: a doorbell could be skipped while the device says it needs none
+  (Virtio 1.2, section 2.7.13, step 7), at the cost of reading memory
+  the device writes at every publication. Posting many already brings
+  the doorbells to one a burst; whether suppression saves a measurable
+  further share is for `tools/erx bench` under HVF to show first.
 * **A reset after every ADMA2 transfer** instead of owning `blksizecnt`,
   the end statuses and the required enables while a transfer is in
   flight. It costs a reset and a spaced write per command, and the

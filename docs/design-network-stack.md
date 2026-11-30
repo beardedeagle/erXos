@@ -1148,7 +1148,7 @@ holds is not counted, a residual ([Residuals](#residuals)).
 | Path | Local messages | Lane crossings | Copies in the network domain |
 | --- | --- | --- | --- |
 | receive, TCP segment | driver to interface (per batch), interface to connection (per batch); in the owner's domain, socket process to owner (per delivery) | one per push of up to a piece, and one credit message per half of the socket process's target, in every active mode | one, `erx_device:complete/3`, which also sums the frame |
-| transmit, TCP segment | in the owner's domain, caller to socket process and back (per `send` call); connection to driver (per step) | one per piece of a `send`, each sent after the reply to the one before, and one send credit message per half of the send buffer acknowledged | one, `post_frame/5`, which cuts runs and finishes checksums as it copies |
+| transmit, TCP segment | in the owner's domain, caller to socket process and back (per `send` call); connection to driver (per step) | one per piece of a `send`, each sent after the reply to the one before, and one send credit message per half of the send buffer acknowledged | one, `post_frame/4`, which cuts runs and finishes checksums as it copies, one call and one doorbell per burst of up to 32 frames |
 | receive, UDP datagram | driver to interface, interface to socket; in the owner's domain, socket process to owner | one per datagram, and one credit message per half of the socket process's target | one |
 | ARP, neighbour discovery, ICMP echo, SYN | driver to interface; replies interface to driver | none | one each way |
 
@@ -2521,8 +2521,8 @@ only its medium.
 ```erlang
 -callback init(Config :: map()) -> {ok, link_info(), T} | ignore | {error, Reason :: term()}.
 -callback event(Msg :: term(), T) -> {[event()], T} | {stop, Reason :: term()}.
--callback transmit(erx_net_frame:frame() | erx_net_frame:run(), T) ->
-    {ok | {ok, Taken :: pos_integer()} | full | {drop, Reason :: atom()}, T}.
+-callback transmit([erx_net_frame:frame() | erx_net_frame:run(), ...], T) ->
+    {{Taken :: non_neg_integer(), Dropped :: [atom()]}, T}.
 
 -type link_info() :: #{link := ethernet | none,
                        lladdr := <<_:48>> | none,
@@ -2578,12 +2578,16 @@ flapping link moves no configuration generation.
 
 **Transmitting.** A sender hands `{transmit, Frames}` against the
 transmit credit, one unit per frame, a run taking one for each frame it
-holds. `ok` and `{drop, Reason}` take a frame's units; `{ok, Taken}`
-takes the first `Taken` frames of a run and keeps its tail at the head of
-the backlog
-([The fast path](#each-transports-cut));
-`full` keeps that frame and those after it in the backlog, which the next
-`writable` event resumes. A unit is taken when its frame leaves the
+holds. The driver hands the transport the head of its backlog, at most
+32 frames and runs, the most one device call posts, in one `transmit/2`,
+so a burst reaches the device in one call with one doorbell. The answer
+`{Taken, Dropped}` says that the first `Taken` frames left the driver,
+a run counting each frame it holds, and `Dropped` names the reason for
+each of them the transport dropped rather than sent; they take their
+units, and a run cut inside keeps its tail at the head of the backlog
+([The fast path](#each-transports-cut)). A `Taken` of 0 is a full
+device: the backlog keeps everything, and the next `writable` event
+resumes it. A unit is taken when its frame leaves the
 driver, so the transmit credit bounds the driver's mailbox and its
 backlog together. The backlog is kept, rather than a full device queue
 dropping the frame, because FreeBSD's drivers queue in front of the
@@ -2650,11 +2654,20 @@ and a delayed checksum: `copy` for a transport whose copy does it,
 the pipe and the loop, whose frames the frame layer finishes
 ([Checksums in the copy](#checksums-in-the-copy),
 [The fast path](#the-seam)). The
-virtio transport hands each frame and run to `erx_device:post_frame/5`,
-which walks a frame's binaries itself, at most 64, cuts a run and
-finishes a delayed checksum as it copies, so the transport knows nothing
-of a frame's layers; receive completions are summed past the Ethernet
-header. The loop transport makes each frame `{Zone, Packet}` into `{Zone,
+virtio transport hands the frames and runs of one `transmit/2` to one
+`erx_device:post_frame/4`, which walks a frame's binaries itself, at
+most 64, cuts a run and finishes a delayed checksum as it copies, so the
+transport knows nothing of a frame's layers; receive completions are
+summed past the Ethernet header. The receive completions drained in one
+event are answered by one refill, `erx_device:post/3` of as many empty
+buffers, and the start's fill of the queue's 64 is two calls. A burst of
+*n* frames, up to 32, therefore costs the virtio transport one device
+call and one notify write each way, against the *n* of each that one
+post a frame would make, and GENET's register ring *n* status stores and
+one producer index write against 2*n*. The counting test runs 32-frame
+bursts both ways over the split ring's stand-in and GENET's controller
+model and fails above those figures; its seed posts a frame at a time
+([design-device-dma.md](design-device-dma.md#verification)). The loop transport makes each frame `{Zone, Packet}` into `{Zone,
 iolist_to_binary(Packet)}`, the one copy a device makes elsewhere.
 
 **The pipe.** `erx_net_pipe` exchanges Ethernet frames, without their
@@ -4124,8 +4137,8 @@ below the stack, so the frame layer cuts runs and finishes checksums
 itself. The interface keeps `finish` in its row with the MTU, from the
 attach's one answer. Output does not read it: every path gets runs, and
 only the frame layer asks who cuts them. A transport's transmit callback
-takes a frame or a run and answers `ok`, `{ok, Taken}` for a run partly
-taken, `full` or `{drop, Reason}`. `finish` is not configured: each
+takes a list of frames and runs and answers how many frames left and
+which of them it dropped ([The driver](#the-driver)). `finish` is not configured: each
 transport answers it from what its medium offers: `copy` for virtio
 (`device` only with the three bits of [Device
 segmentation](#device-segmentation)), netmap and tap; `none` for the pipe

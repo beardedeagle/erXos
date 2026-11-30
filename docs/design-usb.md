@@ -4049,7 +4049,7 @@ Count}` or `{write, Lun, Sector, Data}` among them, and never a CBW's
 bytes, as the SD device process names its steps and never a command
 word. They are the only callers of `erx_usb_pipe:bulk_out/3`, which
 the chokepoint rule `usb-bulk-out` holds, as `device-posters` holds
-`erx_device:post/4` ([design-storage.md](design-storage.md#data-model)),
+`erx_device:post/3` and `post/4` ([design-storage.md](design-storage.md#data-model)),
 with a seeded violation. HID and hubs use no bulk-out pipe, so the rule
 costs them nothing.
 

@@ -585,7 +585,7 @@ check before any WRITE, and the data phase of a write whose CBW it
 built. The BOT engine names a request and never a CBW's bytes, and these
 functions are the only callers of `erx_usb_pipe:bulk_out/3`, which the
 build check's `usb-bulk-out` rule holds, as `device-posters` holds
-`erx_device:post/4` ([design-usb.md](design-usb.md#the-block-transport)).
+`erx_device:post/3` and `post/4` ([design-usb.md](design-usb.md#the-block-transport)).
 The transfer-mode half of every command word it builds leaves DMA off,
 and `erx_device:command/2` refuses a word that turns it on, so no
 command starts a DMA transfer. DMA through the controller's ADMA2 tables
@@ -956,13 +956,19 @@ below it.
 register set of the SD Host Controller Specification's version 3.00, on
 the card protocol of the Physical Layer Specification. Its first mode
 moves data by programmed I/O through the controller's data port at
-default speed, and nothing below turns DMA on; a later mode moves data
+default speed, a block in one FIFO run, and nothing below turns DMA on;
+it is the mode 0.2 ships and the only one QEMU's `raspi4b` model can
+run, since that model's capabilities offer neither SDMA nor ADMA2
+([research-sdhci-qemu-model.md](research-sdhci-qemu-model.md), item 3).
+A later mode moves data
 through ADMA2 tables as
 [design-device-dma.md](design-device-dma.md#the-descriptor-forms)
 describes, when the controller's record carries DMA memory, which it
 does on both kernels when the device tree the firmware hands over gives
 EMMC2 a range ([design-device-tree.md](design-device-tree.md)), and the
-controller's capabilities offer ADMA2.
+controller's capabilities offer ADMA2, which the board probe reads
+([The board probe](#the-board-probe)). Both modes' costs are under
+[Performance](#performance).
 The specifications are cited by version, section and printed page:
 "Physical Layer" is the Physical Layer Simplified Specification,
 version 9.10, and "Host Controller" the SD Host Controller Simplified
@@ -1088,7 +1094,8 @@ block, is *to be settled by the board probe* and measured by
   `sd_read_plan/3`, `sd_write_plan/3` and `sd_status_plan/1` are the only
   builders of CMD17 and CMD18, CMD24 and CMD25, and CMD13. `sd_issue/2`
   issues a plan and nothing else; `sd_feed/3` writes block `Index` of a
-  write plan's own checked bytes to the data port and refuses an index
+  write plan's own checked bytes to the data port, a sub-binary of the
+  plan's bytes in one `erx_device:write_fifo/3`, and refuses an index
   outside the plan; and `sd_shape/1` gives the device process the
   plan's response and data phase, so the count it transfers is the
   plan's, never one it computes.
@@ -1335,7 +1342,11 @@ specification types as errors: 31 to 26, 24 to 19, 16, 15 and 3
 (Physical Layer Table 4-42, p.120-122). At command complete the device
 process checks the R1; at each buffer-ready event it moves one block,
 128 words with the first byte in the low byte of the first word, through
-`data` (facts record, "PIO data transfer"); at transfer complete the data
+`data` (facts record, "PIO data transfer") in one FIFO run
+([design-runtime.md](design-runtime.md#the-device-nif)): a read appends
+the block to the request's one binary with `erx_device:read_fifo/4`, which
+is the request's answer when its transfer completes, and a write is
+`sd_feed/3`'s one `write_fifo/3`; at transfer complete the data
 phase is done, and on a transfer of more than one block the device
 process checks the R1 of Auto CMD12, which the controller leaves in
 `resp3` (Host Controller p.48). A read by CMD18 that ends at the
@@ -3708,6 +3719,8 @@ runs the driver whole. Each check and the seeded fault it must catch:
 
 | Check | Seeded fault |
 | --- | --- |
+| counting: a 4 KiB read and a 4 KiB write, 8 sectors each, through the device process on the card model and the recording stand-in make exactly 8 FIFO runs of 128 accesses of `data` each and no single access of it, and the read's answer is the binary the runs appended to, with no join | `read_words/2` back to one `erx_device:read/2` a word, which the count of calls on `data` fails (1,024 against 8); the answer built by joining the blocks, which the identity check of the answer's binary fails |
+| a FIFO run over the hosted window makes exactly its count of accesses of the register's width at the register's offset, in order, records one trace entry, takes the device lock once for a write run, and refuses a count of 0 or 513, a binary not a whole number of accesses and an owned register before any access | the run's loop one access short, which the access count fails; the bound checked after the first access, which the refused run's access count fails |
 | CMD8's timeout returns the command-line reset, the data-line reset and CMD55; CMD55's illegal-command bit is accepted after it alone; a timeout anywhere else refuses | the timeout treated as a refusal; the resets dropped |
 | the expected timeout on the `raspi4b` model with a version 1 card (`sd-card`'s `spec_version=1`) on a 1 GiB image identifies a standard-capacity card, its `info/0` detail records CMD8's timeout, and a synced file survives a storage domain restart | the timeout handled as an operational failure |
 | a card is admitted exactly when *Admitting a card* allows, every admitted capacity a whole number of sectors whose last address fits 32 bits | any `READ_BL_LEN` accepted (fails at 15, a 64 GiB card addressed in bytes); the agreement check dropped |
@@ -4254,10 +4267,24 @@ images' sizes.
 The SD controller's programmed I/O moves each 512-byte block as 128
 register accesses through `data` and takes one interrupt per block, all
 on the device process's core; a 4-bit bus at default speed's 25 MHz
-carries at most 12.5 MB/s. Whether the device process keeps up is
-unmeasured: `tools/erx bench blk` on the board measures it, and a C bulk copy of the data port, a per-byte primitive of the
-device NIF, is the measured exception row of the driver table if it does
-not, before DMA replaces the copy altogether.
+carries at most 12.5 MB/s. What a request of *n* sectors costs, and the
+least it needs:
+
+| Per request of *n* sectors | Programmed I/O (0.2) | ADMA2 | Least |
+| --- | --- | --- | --- |
+| data-port accesses | 128*n*, in *n* FIFO runs | 0 | 0 with DMA; 128*n* without |
+| device-NIF calls moving data | *n* (`read_fifo/4` or `write_fifo/3`) | one `post/4`, one `complete/2` | 1 to hand the extent over, 1 to take it back |
+| interrupts | command complete, *n* buffer ready, transfer complete | command complete, transfer complete | 2 |
+| copies of a read's bytes | 1, into the request's binary | 1, the completion's copy out of the pool | 1, since no binary aliases DMA memory (R9) |
+| copies of a write's bytes | 0 beyond the accesses | 1, into the pool | 1 with DMA |
+
+The command words, `blksizecnt`, `arg`, the response reads and a
+write's CMD13 are the same in both modes. One BIF per word would make
+128*n* calls, each decoding the device and looking `data` up, and a
+read's blocks joined into one binary at the end would copy each byte
+twice; the FIFO run removes both. Whether the device process keeps up
+with the bus is unmeasured: `tools/erx bench blk` on the board measures
+it, at default and high speed, and ADMA2 is the fix if it does not.
 
 **The first boot.** erXos's F2FS's format writes mostly the first copy
 of the NAT as zeros, since a reused card's old bytes there would read as
@@ -4595,6 +4622,7 @@ serves every request that can still be answered in time. Rejected.
 | A board firmware's watchdog settings do not behave as documented, or are missing ([design-platforms.md](design-platforms.md#the-watchdog)) | medium | medium | each board's port tests a trial whose firmware stage hangs; without them, such a trial needs a power cycle, as U3 states |
 | An SD card's erase of one allocation unit outlasts a discard's 18 s issue allowance | low | the storage domain restarts at every discard, paced by its hold ([design-recovery.md](design-recovery.md#restarts-are-paced)) | the board probe times one unit's erase and records the SD status's erase fields; a card past the bound is a reason to report `discard => none` for it |
 | Open: requests above 8 KiB on an SD card. Bergmann's card wrote efficiently only from 64 KB, and ADMA2 and high speed would raise the bus rate; the 16-sector limit is the largest power of two whose write, at the allowance the Physical Layer guarantees, is still issued behind one of its length, so the data partition's and the vault's file systems never meet `eio` from each other's largest write on a card within its specification, at twice the commands of 32 sectors | open | slower writes than the card allows | recommendation: keep 16 sectors and let the card profile measure 8, 16, 32, 64 and 128 KiB writes and each write's busy time; when a request is issued already follows from its own allowance and `blk_answer_ms`, so a larger limit needs no new bound, only an allowance the specification still guarantees, never one below it |
+| Open: whether 0.2 moves SD data by ADMA2 on the Raspberry Pi 4. Programmed I/O runs everywhere, QEMU's `raspi4b` model included, which offers no ADMA2, and costs 128 accesses and one interrupt a block on the device process's core; ADMA2 costs none of those, but the controller's capability, whether it fetches the table at the address write and how it reports a length mismatch are left to the board probe | open | the device process's CPU per MB on SD, and the bus rate high speed would allow | recommendation: 0.2 ships programmed I/O with FIFO runs, whose counting test lands with it; ADMA2 follows once the board probe has settled its three questions and `tools/erx bench blk` shows the device process's time per block matters against the bus |
 | Open: the SD card's cache ([Why the cache stays off](#the-sd-host-controller)) | open | A2 cards' small-write figures out of reach | recommendation: keep it off until the card profile shows a gain with one request at a time; turning it on changes the start and the flush alone |
 | The Erlang block driver misses the controller's timing or costs too much of its throughput | medium | slow storage on the boards | `tools/erx bench blk` at gate G9 per controller; completion batching; a per-byte C primitive for the ring work as a measured exception row in the driver table ([design-system.md](design-system.md#the-driver-table)) |
 | The default configuration puts the block device and the data partition's file system in one domain | low | a logic bug in the Erlang file system that reaches the device NIF, or a storage-domain restart that drops every window on the medium | the build check that only the driver's modules reference the NIF; Erlang's memory safety; the native stopgap in a sub-space port; the configuration that gives the device a domain of its own, required where the controller is unconfined and available elsewhere |

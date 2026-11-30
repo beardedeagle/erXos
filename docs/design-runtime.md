@@ -2973,7 +2973,8 @@ its device's capabilities ([design-system.md](design-system.md#drivers)).
 The C under it is `erx_device`, one module that exposes `liberx`'s
 DMA envelope and parses nothing a device wrote. Its register accesses are
 BIFs in ERTS, because a driver makes them one at a time and a BIF costs
-less than a NIF's entry and exit, and so is `erx_device:irq_ack/2`, made once per interrupt; the rest of the module
+less than a NIF's entry and exit, and so are its FIFO runs, a block of a
+data port's accesses in one call, and `erx_device:irq_ack/2`, made once per interrupt; the rest of the module
 is a NIF. Its pure decisions are `erx_device_core` and, for its queues, the DMA ledger, rules and sequencer (`erx_device_ledger`, `erx_device_rules`, `erx_device_sequencer`) under each form's core (`erx_device_virtio_core` for the split ring); its effects are `erx_device.c`, in plain C, under both. A device's record reaches
 the driver from the device service over the system connection: the slots
 of its register windows, IRQ objects and DMA window or contiguous memory,
@@ -3124,6 +3125,48 @@ register does not let it read. A driver reads `dr` once, which pops a byte, and 
 the data and the error bits of that one word with it. A driver clears the interrupts it
 handled with `write(Dev, icr, read(Dev, mis))`, which needs no mask.
 
+**FIFO runs.** A data port, a register that each access fills or drains
+by one word, as the SD host controller's `data` is (Host Controller,
+section 2.2.8, p.49) and a UART's `dr` is, is accessed many times in a row with
+nothing decided between the accesses: once the SD controller reports a
+block ready, the whole block is read without checking again (Host
+Controller, section 1.7.1, item 7), 128 accesses of `data` for 512 bytes. A
+driver makes such a run in one call.
+`erx_device:read_fifo(Dev, Reg, Count, Acc)` makes `Count` reads of
+register `Reg`, each one access of its declared width, and returns `Acc`
+with each value appended in access order, little-endian at that width,
+so the first byte the port gives is the low byte of the first word, as
+the SD controller's data port orders a block
+([research-sdhci-bcm2711.md](research-sdhci-bcm2711.md), "PIO data
+transfer"). `erx_device:write_fifo(Dev, Reg, Binary)` makes one write
+of `Reg` per width of `Binary`, in order, each that many bytes read
+little-endian. Both are BIFs and both are the single accesses' rules
+applied once to the whole run: the register is named as `read/2` names
+it; `read_fifo/4` needs a readable register and `write_fifo/3` a
+writable one the NIF does not own, so a run reaches nothing a single
+access could not, and grants nothing new; `Count` is 1 to 512 and
+`Binary` a whole number of accesses, 1 to 512 of them; anything else is
+`badarg` before any access. The bound keeps one call within a BIF's
+time: it charges reductions in proportion to its accesses, and 512
+covers the SD controller's largest block, 2,048 bytes (Host Controller,
+section 2.2.2, p.37), at 32 bits.
+`read_fifo/4` appends through ERTS's own binary append (`erl_bits.c`,
+the path `<<Acc/binary, ...>>` takes), which extends a writable binary
+in place and copies `Acc` only when it is not writable, so a device
+process that passes the request's binary back each time stores each
+byte once, into the request's one destination, and the request's
+answer is that binary with no join. `write_fifo/3` takes the device lock
+once for the run, as `write/3` takes it for its one access, and makes
+the store wait after the run's last store; under `erx.devsync=1` every
+store of the run waits, as every other store does
+([The device access trace](#the-device-access-trace)). The run's loads
+and stores are one function of `erx_device.c`, `erx_device_fifo`, which
+moves each word between the register and the binary and interprets
+none, so the NIF still holds no parser
+([Chokepoints](#the-device-nif), below). A run's cost is its accesses
+and one call: an SD block is 128 accesses and one BIF call, where one
+BIF per word would decode the device and look the register up 128 times.
+
 **Queues and their pools.** `erx_device:queue_create(Dev, Queue, Size, BufferSize)`
 adds to the device's record its queue `Queue`, of `Size` entries in the
 layout the device uses, and the queue's pool of `Size` buffers of
@@ -3240,6 +3283,29 @@ segments longer than a buffer, empty or out of order are `badarg`. An
 `out` is a binary, never an iolist, so the NIF knows its size before it
 copies or flattens anything.
 
+**Posting many.** `erx_device:post(Dev, Q, Requests)`, where `Requests`
+is a list of 1 to 32 `{Tag, Segments}`, each as `post/4` takes them,
+posts them from the first in one decision and one **publication**: one
+chain per request, each with its own holding and its own completion,
+and one activation and one doorbell after them all, as virtio lets a
+driver add many chains and then raise the available index by their
+number and notify once (Virtio 1.2, section 2.7.13, steps 3, 5 and 7).
+`post/4` is the same call with one request, answering `ok` for
+`{ok, 1}`. The answer is `{ok, Posted}`, the number of requests posted
+from the first, fewer than the list holds when the queue has room for
+fewer;
+`{error, full}` with nothing posted; `{error, broken}` as `post/4`
+answers it; and `badarg`, with nothing posted, when any request is one
+`post/4` refuses, since the whole list is checked before the decision.
+The room is each form's own: a queue whose pool has one buffer, as
+SDHCI's ADMA2 queue has, posts one, and the TRB form's command ring,
+which holds one command at a time, posts one command, with no rule of
+the call's own. 32 is the bound a completion has, so one call's plan
+fits the NIF's fixed scratch. A driver that refills a receive queue
+posts its empty buffers in one call; a virtio network device's 64
+receive buffers are two calls and two doorbells, where one post each
+would be 64 of both, and each doorbell on QEMU is an exit to the host.
+
 The network's form of posting, `erx_device:post_frame(Dev, Q, Tag,
 Prefix, Frame)`, puts `Prefix`, the transport's device header, before
 each frame it posts, one request per frame. `Frame` is a frame as iodata
@@ -3255,8 +3321,13 @@ cut core, `erx_tcp_cut.c`, linked into the NIF, plans and checks whole
 first and then cuts into its frames as the NIF copies them, summing each
 frame's checksums in the same pass
 ([design-network-stack.md](design-network-stack.md#each-transports-cut)).
+`erx_device:post_frame(Dev, Q, Prefix, Requests)` posts a list of 1 to
+32 `{Tag, Frame}`, each a frame, a delayed frame or a run as
+`post_frame/5` takes it, in one publication with one activation and one
+doorbell, as `post/3` does: a transmit burst is one call, and on GENET's
+register ring one status store per frame and one producer index write.
 The answer is `{ok, Posted}`, the frames posted from the first, so a run
-that finds fewer free heads than it has frames is posted in part;
+or a list that finds fewer free heads than it has frames is posted in part;
 `{error, full}` with nothing posted; and `{error, broken}` as `post/4`
 answers it. The cut reads only what the sender passed, the stack's own
 header template and payload, never memory a device can write.
@@ -3424,7 +3495,8 @@ over device-written bytes in the NIF, whose copy at completion is one
 call of the bulk copy, or for `complete/3` one call of the network's
 `erx_inet_copy_sum`, which stores and adds each word it loads and
 interprets none, and which the check names as the second call allowed
-there. The network's cut core, linked in for
+there, and `erx_device_fifo`, a FIFO run's loads and stores, the third.
+The network's cut core, linked in for
 `post_frame/5`, reads only bytes a sender passed and writes them into
 pool buffers, so the rule holds over it as well.
 Only the driver's modules reference the device NIF: ERTS binds a static NIF
@@ -3502,7 +3574,12 @@ can end between any two instructions: an end leaves each entry whole,
 with `seq` zero, with `seq` above `next`, or without `done`, and the
 decoder reads each of these correctly. A call the NIF refuses
 (`badarg`), such as a write to a register its table marks read-only,
-makes no access and records nothing. Rings, buffers and regions, the
+makes no access and records nothing. A FIFO run is one entry, claimed
+before its first access and done after its last, whose `op` marks it a
+run and whose `value` is its number of accesses: the words of a data
+port are payload, like a DMA buffer's bytes, and a 4 KiB read would
+otherwise push 1,024 entries through a ring of 256 and leave none of
+the control accesses that led to an end. Rings, buffers and regions, the
 memory a device reaches by DMA, are never recorded, and neither are the
 hosted stand-in's model's own settings of its registers through
 `store_width`. The 257th access overwrites the oldest.
@@ -4976,6 +5053,27 @@ would be the machine's scheduler. It loses to the two-level design: the kernel
 would carry a runtime's code and its failure modes, a second runtime would
 have no place, and the kernel could account CPU time to nothing but Erlang
 processes. erXos chose generic two-level scheduling.
+
+**A bulk copy of a data port by window and offset.** A per-byte
+primitive of the C kind, given a window and an offset, would move a
+block as FIFO runs do, but an offset in the interface breaks the rule
+that Erlang names registers only ([The device NIF](#the-device-nif)),
+and it would need its own checks of width, access and ownership, which
+a run takes from the register's name.
+
+**A device-NIF call that moves a whole SD request.** One call could wait
+for each buffer-ready itself and move every block, a call a request,
+but it would run the controller's transfer protocol in C, with its
+waits, errors and deadlines, which `erx_blk_sd_host` keeps as a pure
+state machine in Erlang. A run a block costs one call a block, *n* for
+*n* sectors, beside *n* interrupts the protocol takes anyway.
+
+**A post without its doorbell and a call that rings it.** A driver
+could post one chain at a time and ring once at the end, but the result
+would depend on the caller's order of calls, and a driver that crashed
+between them would leave chains live and unannounced. `post/3` decides
+the whole list and rings once, so no order of calls leaves a chain
+posted and not rung.
 
 **A kernel thread per Erlang process.** Each process would be a kernel
 thread, scheduled and accounted by the kernel directly. It loses on cost
