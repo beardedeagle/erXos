@@ -267,10 +267,12 @@ pipe_mutations() ->
 
 %% The busy slots of the replies: slot 3 holds a kill, slot 5 a probe, slot 6 an
 %% lopen, slot 7 a read, slot 8 a clunk, slot 9 a pipe, slot 10 a seek, slot 11 a
-%% pread, slot 12 a getattr, slot 13 a mkdir and slot 14 a stat.
+%% pread, slot 12 a getattr, slot 13 a mkdir, slot 14 a stat, slot 0 an access,
+%% slot 1 a truncate, slot 2 an fsync and slot 15 an fchmod.
 -define(BUSY, #{3 => kill, 5 => probe, 6 => file_lopen, 7 => file_read, 8 => file_clunk, 9 => pipe,
                 10 => local_seek, 11 => file_pread, 12 => file_getattr, 13 => file_mkdir,
-                14 => file_stat}).
+                14 => file_stat, 0 => file_access, 1 => file_truncate, 2 => file_fsync,
+                15 => file_fchmod}).
 %% off_t's bounds, an offset's.
 -define(OFF_MIN, -(1 bsl 63)).
 -define(OFF_MAX, (1 bsl 63) - 1).
@@ -336,6 +338,20 @@ request_valid() ->
      reply(mkdir_eexist, file_mkdir, 13, {error, eexist}),
      reply(stat_mode, file_stat, 14, {ok, #{mode => 8#120777, size => 3}}),
      reply(stat_enoent, file_stat, 14, {error, enoent}),
+     request(access_exists, 11, {file, access, <<"f">>, 0, follow}),
+     request(access_all, 11, {file, access, <<"/data/l">>, 7, nofollow}),
+     request(chmod_least, 12, {file, chmod, <<>>, 0, follow}),
+     request(chmod_max, 12, {file, chmod, binary:copy(<<"f">>, 4096), 8#7777, nofollow}),
+     request(truncate_zero, 13, {file, truncate, <<"f">>, 0}),
+     request(truncate_max, 13, {file, truncate, <<"/data/f">>, ?OFF_MAX}),
+     request(fsync_open, 14, {file, fsync, 16#ffff}),
+     request(ftruncate_max, 14, {file, ftruncate, 0, ?OFF_MAX}),
+     request(fchmod_max, 15, {file, fchmod, 3, 8#7777}),
+     reply(access_ok, file_access, 0, ok),
+     reply(access_eacces, file_access, 0, {error, eacces}),
+     reply(truncate_eisdir, file_truncate, 1, {error, eisdir}),
+     reply(fsync_ok, file_fsync, 2, ok),
+     reply(fchmod_erofs, file_fchmod, 15, {error, erofs}),
      reply(lopen_ok, file_lopen, 6, {ok, 16#ffff}),
      reply(lopen_enoent, file_lopen, 6, {error, enoent}),
      reply(read_eof, file_read, 7, {ok, 0}),
@@ -422,6 +438,14 @@ request_mutations() ->
      {write_slot_past, {frame, request, {erx_prog, 1, 0, {file, write, 0, 1, 16}}}, "range data_slot"},
      {file_unknown_op, {frame, request, {erx_prog, 1, 0, {file, mkdir, <<"d">>}}}, "no_case request"},
      {read_reply_past, {frame, reply, ?BUSY, {erx_prog, 1, 7, {ok, 65537}}}, "range io_done"},
+     {access_mode_past, {frame, request, {erx_prog, 1, 0, {file, access, <<"f">>, 8, follow}}}, "range access_mode"},
+     {access_mode_negative, {frame, request, {erx_prog, 1, 0, {file, access, <<"f">>, -1, follow}}}, "range access_mode"},
+     {chmod_mode_past, {frame, request, {erx_prog, 1, 0, {file, chmod, <<"f">>, 8#10000, follow}}}, "range file_mode"},
+     {truncate_negative, {frame, request, {erx_prog, 1, 0, {file, truncate, <<"f">>, -1}}}, "range file_offset"},
+     {ftruncate_past, {frame, request, {erx_prog, 1, 0, {file, ftruncate, 0, 1 bsl 63}}}, "range file_offset"},
+     {fchmod_mode_past, {frame, request, {erx_prog, 1, 0, {file, fchmod, 0, 8#10000}}}, "range file_mode"},
+     {fsync_open_past, {frame, request, {erx_prog, 1, 0, {file, fsync, 16#10000}}}, "range open"},
+     {access_reply_count, {frame, reply, ?BUSY, {erx_prog, 1, 0, {ok, 1}}}, "no_case done_reply"},
      {lopen_reply_no_case, {frame, reply, ?BUSY, {erx_prog, 1, 6, ok}}, "no_case open_reply"},
      {clunk_reply_no_case, {frame, reply, ?BUSY, {erx_prog, 1, 8, {ok, 1}}}, "no_case clunk_reply"},
      {to_program_idle, {frame, to_program, #{}, {erx_prog, 1, 3, ok}}, "range slot"},

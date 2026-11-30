@@ -21,7 +21,8 @@
 %% The request cases, which name a reply slot's request.
 -define(REQUESTS, [kill, probe, pipe, file_lopen, file_lcreate, file_read, file_write, file_pread, file_pwrite,
                    file_getattr, file_clunk, local_seek, file_mkdir, file_unlinkat, file_renameat,
-                   file_stat]).
+                   file_stat, file_access, file_chmod, file_truncate, file_fsync, file_ftruncate,
+                   file_fchmod]).
 -define(DEPTH, 3).
 -define(PATH_MAX, 4096).
 
@@ -119,7 +120,11 @@ requests() ->
      {local, seek, 1, -1, cur}, {file, getattr, 16#ffff},
      {file, mkdir, <<"d">>, 8#7777}, {file, unlinkat, <<"/data/f">>, 0}, {file, unlinkat, <<"d">>, 16#200},
      {file, renameat, <<"a">>, binary:copy(<<"b">>, ?PATH_MAX)}, {file, stat, <<"/">>, follow},
-     {file, stat, <<"l">>, nofollow}].
+     {file, stat, <<"l">>, nofollow}, {file, access, <<"f">>, 0, follow},
+     {file, access, binary:copy(<<"a">>, ?PATH_MAX), 7, nofollow}, {file, chmod, <<"f">>, 8#7777, nofollow},
+     {file, chmod, <<"/">>, 0, follow}, {file, truncate, <<"f">>, 16#7fffffffffffffff},
+     {file, truncate, <<"f">>, 0}, {file, fsync, 16#ffff}, {file, ftruncate, 0, 16#7fffffffffffffff},
+     {file, fchmod, 3, 8#7777}].
 
 %% A reply of each case of each request's reply, with the request it answers; pipe's
 %% ends are the start value's fds 3 and 2.
@@ -134,7 +139,9 @@ replies() ->
      {local_seek, {ok, 16#7fffffffffffffff}}, {local_seek, {error, eoverflow}},
      {file_getattr, {ok, #{}}}, {file_getattr, {error, eoverflow}}, {file_mkdir, ok},
      {file_mkdir, {error, eexist}}, {file_unlinkat, {error, enotempty}}, {file_renameat, ok},
-     {file_stat, {ok, #{mode => 8#40755}}}, {file_stat, {error, enoent}},
+     {file_stat, {ok, #{mode => 8#40755}}}, {file_stat, {error, enoent}}, {file_access, ok},
+     {file_access, {error, eacces}}, {file_chmod, {error, erofs}}, {file_truncate, {error, eisdir}},
+     {file_fsync, ok}, {file_ftruncate, {error, einval}}, {file_fchmod, ok},
      {file_getattr, {ok, #{mode => 16#ffff, nlink => 16#ffffffff, size => 16#7fffffffffffffff,
                            atime => -16#8000000000000000, atime_nsec => 999999999,
                            mtime => 16#7fffffffffffffff, ctime => 0}}}].

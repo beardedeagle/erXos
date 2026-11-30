@@ -278,7 +278,8 @@ unknown_open_is_ebadf_test_() ->
     [?_assertMatch({_, [?ANSWER(3, {error, ebadf})]},
                    erx_prog_handler_core:step(opened(running(), 7, desc), ?ASK(3, Request)))
      || Request <- [{file, read, 1, 4, 0}, {file, write, 1, 4, 0}, {file, clunk, 1},
-                    {file, pread, 1, 0, 4, 0}, {file, pwrite, 1, 0, 4, 0}, {local, seek, 1, 0, bof}]].
+                    {file, pread, 1, 0, 4, 0}, {file, pwrite, 1, 0, 4, 0}, {local, seek, 1, 0, bof},
+                    {file, getattr, 1}, {file, fsync, 1}, {file, ftruncate, 1, 0}, {file, fchmod, 1, 8#644}]].
 
 %% A pread goes to the description at its own offset, and its bytes are copied as a
 %% read's are, never more than it asked for.
@@ -341,7 +342,18 @@ path_calls_are_relayed_then_answered_test_() ->
     {Unlink, UnlinkSent} = Ask({file, unlinkat, <<"d">>, 16#200}),
     {Rename, RenameSent} = Ask({file, renameat, <<"a">>, <<"/data/b">>}),
     {Stat, StatSent} = Ask({file, stat, <<"l">>, nofollow}),
+    {Access, AccessSent} = Ask({file, access, <<"f">>, 6, follow}),
+    {Chmod, ChmodSent} = Ask({file, chmod, <<"l">>, 8#4755, nofollow}),
+    {Truncate, TruncateSent} = Ask({file, truncate, <<"/data/f">>, 1 bsl 40}),
     [?_assertEqual(Relayed({mkdir, <<"d">>, 8#755}), MkdirSent),
+     ?_assertEqual(Relayed({access, <<"f">>, 6, follow}), AccessSent),
+     ?_assertEqual(Relayed({chmod, <<"l">>, 8#4755, nofollow}), ChmodSent),
+     ?_assertEqual(Relayed({truncate, <<"/data/f">>, 1 bsl 40}), TruncateSent),
+     ?_assertEqual(ok, Done(Access, ok)),
+     ?_assertEqual({error, eacces}, Done(Access, {error, eacces})),
+     ?_assertEqual({error, erofs}, Done(Chmod, {error, erofs})),
+     ?_assertEqual({error, eisdir}, Done(Truncate, {error, eisdir})),
+     ?_assertEqual(ok, Done(Truncate, ok)),
      ?_assertEqual(Relayed({unlinkat, <<"d">>, 16#200}), UnlinkSent),
      ?_assertEqual(Relayed({renameat, <<"a">>, <<"/data/b">>}), RenameSent),
      ?_assertEqual(Relayed({stat, <<"l">>, nofollow}), StatSent),
@@ -353,6 +365,24 @@ path_calls_are_relayed_then_answered_test_() ->
      ?_assertEqual({ok, #{mode => 8#120777, size => 3}}, Done(Stat, {ok, #file_info{mode = 8#120777, size = 3}})),
      ?_assertEqual({error, eoverflow}, Done(Stat, {ok, #file_info{links = 1 bsl 32}})),
      ?_assertEqual({error, enoent}, Done(Stat, {error, enoent}))].
+
+%% An fsync, an ftruncate or an fchmod goes to the open's description, which
+%% answers ok or an errno, and its answer is the reply.
+open_calls_are_relayed_to_the_description_test_() ->
+    Ask = fun(Request) -> erx_prog_handler_core:step(opened(running(), 7, desc), ?ASK(3, Request)) end,
+    Done = fun(C, Result) -> answer(erx_prog_handler_core:step(C, {file_done, 3, Result})) end,
+    {Fsync, FsyncSent} = Ask({file, fsync, 0}),
+    {Ftruncate, FtruncateSent} = Ask({file, ftruncate, 0, 4096}),
+    {Fchmod, FchmodSent} = Ask({file, fchmod, 0, 8#600}),
+    [?_assertEqual([{open_call, desc, 3, fsync}], FsyncSent),
+     ?_assertEqual([{open_call, desc, 3, {ftruncate, 4096}}], FtruncateSent),
+     ?_assertEqual([{open_call, desc, 3, {fchmod, 8#600}}], FchmodSent),
+     ?_assertEqual(ok, Done(Fsync, ok)),
+     ?_assertEqual({error, eio}, Done(Fsync, {error, eio})),
+     ?_assertEqual({error, einval}, Done(Ftruncate, {error, einval})),
+     ?_assertEqual(ok, Done(Fchmod, ok)),
+     ?_assertEqual({error, erofs}, Done(Fchmod, {error, erofs})),
+     ?_assertEqual({error, eio}, Done(Fchmod, {error, badarg}))].
 
 %% A seek goes to the description, which answers the offset it reached or its error.
 seek_answers_the_offset_reached_test_() ->

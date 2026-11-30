@@ -63,6 +63,13 @@ put_text(erx_etf_writer_t *w, erx_profile_text_t t)
 	erx_etf_put_binary(w, t.bytes, t.len);
 }
 
+/* A path call's link: follow or nofollow. */
+static void
+put_link(erx_etf_writer_t *w, uint16_t link)
+{
+	put_atom(w, link == ERX_PROG_LINK_FOLLOW ? "follow" : "nofollow");
+}
+
 /* A named number's protocol name, from the table of its kind word ("?" for none). */
 static void
 put_named(erx_etf_writer_t *w, const char *word, int32_t number)
@@ -583,7 +590,50 @@ put_request(uint8_t slot, const erx_prog_request_t *r, uint8_t *out,
 		put_atom(&w, "file");
 		put_atom(&w, "stat");
 		put_text(&w, r->u.file_stat.file_path);
-		put_atom(&w, r->u.file_stat.link == ERX_PROG_LINK_FOLLOW ? "follow" : "nofollow");
+		put_link(&w, r->u.file_stat.link);
+		break;
+	case ERX_PROG_REQUEST_FILE_ACCESS:
+		erx_etf_put_tuple(&w, 5);
+		put_atom(&w, "file");
+		put_atom(&w, "access");
+		put_text(&w, r->u.file_access.file_path);
+		put_u64(&w, r->u.file_access.access_mode);
+		put_link(&w, r->u.file_access.link);
+		break;
+	case ERX_PROG_REQUEST_FILE_CHMOD:
+		erx_etf_put_tuple(&w, 5);
+		put_atom(&w, "file");
+		put_atom(&w, "chmod");
+		put_text(&w, r->u.file_chmod.file_path);
+		put_u64(&w, r->u.file_chmod.file_mode);
+		put_link(&w, r->u.file_chmod.link);
+		break;
+	case ERX_PROG_REQUEST_FILE_TRUNCATE:
+		erx_etf_put_tuple(&w, 4);
+		put_atom(&w, "file");
+		put_atom(&w, "truncate");
+		put_text(&w, r->u.file_truncate.file_path);
+		erx_etf_put_integer(&w, r->u.file_truncate.file_offset);
+		break;
+	case ERX_PROG_REQUEST_FILE_FSYNC:
+		erx_etf_put_tuple(&w, 3);
+		put_atom(&w, "file");
+		put_atom(&w, "fsync");
+		put_u64(&w, r->u.file_fsync.open);
+		break;
+	case ERX_PROG_REQUEST_FILE_FTRUNCATE:
+		erx_etf_put_tuple(&w, 4);
+		put_atom(&w, "file");
+		put_atom(&w, "ftruncate");
+		put_u64(&w, r->u.file_ftruncate.open);
+		erx_etf_put_integer(&w, r->u.file_ftruncate.file_offset);
+		break;
+	case ERX_PROG_REQUEST_FILE_FCHMOD:
+		erx_etf_put_tuple(&w, 4);
+		put_atom(&w, "file");
+		put_atom(&w, "fchmod");
+		put_u64(&w, r->u.file_fchmod.open);
+		put_u64(&w, r->u.file_fchmod.file_mode);
 		break;
 	case ERX_PROG_REQUEST_FILE_CLUNK:
 		erx_etf_put_tuple(&w, 3);
@@ -738,6 +788,24 @@ put_reply(uint8_t slot, const erx_prog_reply_t *r, uint8_t *out, size_t cap,
 		break;
 	case ERX_PROG_REQUEST_FILE_RENAMEAT:
 		put_ok_or_errno(&w, r->u.file_renameat.which == ERX_PROG_DONE_REPLY_OK, r->u.file_renameat.u.error.errnum);
+		break;
+	case ERX_PROG_REQUEST_FILE_ACCESS:
+		put_ok_or_errno(&w, r->u.file_access.which == ERX_PROG_DONE_REPLY_OK, r->u.file_access.u.error.errnum);
+		break;
+	case ERX_PROG_REQUEST_FILE_CHMOD:
+		put_ok_or_errno(&w, r->u.file_chmod.which == ERX_PROG_DONE_REPLY_OK, r->u.file_chmod.u.error.errnum);
+		break;
+	case ERX_PROG_REQUEST_FILE_TRUNCATE:
+		put_ok_or_errno(&w, r->u.file_truncate.which == ERX_PROG_DONE_REPLY_OK, r->u.file_truncate.u.error.errnum);
+		break;
+	case ERX_PROG_REQUEST_FILE_FSYNC:
+		put_ok_or_errno(&w, r->u.file_fsync.which == ERX_PROG_DONE_REPLY_OK, r->u.file_fsync.u.error.errnum);
+		break;
+	case ERX_PROG_REQUEST_FILE_FTRUNCATE:
+		put_ok_or_errno(&w, r->u.file_ftruncate.which == ERX_PROG_DONE_REPLY_OK, r->u.file_ftruncate.u.error.errnum);
+		break;
+	case ERX_PROG_REQUEST_FILE_FCHMOD:
+		put_ok_or_errno(&w, r->u.file_fchmod.which == ERX_PROG_DONE_REPLY_OK, r->u.file_fchmod.u.error.errnum);
 		break;
 	case ERX_PROG_REQUEST_FILE_CLUNK:
 		put_ok_or_errno(&w, r->u.file_clunk.which == ERX_PROG_CLUNK_REPLY_OK, r->u.file_clunk.u.error.errnum);
