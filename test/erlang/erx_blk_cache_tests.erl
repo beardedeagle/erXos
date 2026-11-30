@@ -19,7 +19,8 @@ kinds() ->
     #{meta => {metadata, fun(<<?BAD, _/binary>>) -> {error, bad}; (<<Tag, _/binary>>) -> {ok, {tag, Tag}} end},
       other => {metadata, fun(<<_, Second, _/binary>>) -> {ok, {second, Second}} end},
       data => {step, fun(Bytes) -> {ok, byte_size(Bytes)} end},
-      raw => {metadata, fun(Bytes) -> {ok, Bytes} end}}.
+      raw => {metadata, fun(Bytes) -> {ok, Bytes} end},
+      big => {metadata, fun(<<Tag, _/binary>>) -> {ok, lists:seq(Tag, Tag + 999)} end}}.
 
 new(ShareBlocks) -> erx_blk_cache:new(#{kinds => kinds(), share => ShareBlocks * ?BLOCK}).
 
@@ -108,6 +109,20 @@ walk_passes_through_probation_test() ->
                            Read
                        end || _ <- lists:seq(1, 5)]),
     ?assertEqual(1, Reads).
+
+%% Forms far larger than their blocks still leave probation room: protected is held to its
+%% part of the share by weight, so each new block used in two steps is read once.
+large_forms_leave_probation_room_test() ->
+    Cache = erx_blk_cache:new(#{kinds => kinds(), share => 100 * 1024}),
+    Medium = maps:from_list([{A, block(A, 0)} || A <- lists:seq(1, 10)]),
+    Reads = lists:sum([begin
+                           {_, First} = read(Cache, Medium, A, big),
+                           erx_blk_cache:trim(Cache),
+                           {_, Second} = read(Cache, Medium, A, big),
+                           erx_blk_cache:trim(Cache),
+                           First + Second
+                       end || A <- lists:seq(1, 10)]),
+    ?assertEqual(10, Reads).
 
 %% A step kind's block is gone after the trim that ends its step.
 step_block_leaves_at_trim_test() ->

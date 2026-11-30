@@ -23,20 +23,23 @@ its entry too leaves at the next trim, so the next request reads the
 block again.
 
 Metadata is held in two least-recently-used segments: probation, which
-every block enters, and protected, which a hit in probation from a later step than the one
-that read the block moves it to; protected holds at most three quarters of the share in block
-bytes, its least recently used entry going back to probation's most
-recent end when a promotion passes that, and trim/1 evicts probation's
-least recently used entry first. Uses of a block in the step that read it,
-which a step's rerun makes, are not reuse: only a hit after a later trim
-promotes. So a walk that meets many blocks once
-passes through probation and leaves the protected ones in place.
+every block enters, and protected. A hit in probation moves the block to
+protected, unless it entered since the last trim: a step run again from
+the start meets its own blocks again, and that is no reuse. Protected
+holds at most three quarters of the share, its least recently used
+entries going back to probation's most recent end when a promotion
+passes that, and trim/1 evicts probation's least recently used entry
+first. So a walk that meets many blocks once passes through probation
+and leaves the protected ones in place.
 
 The charge is the bytes of the blocks held, each copied out of the run
 it arrived in, plus the memory of both tables as ETS reports it, in
 words times the word size; trim/1 evicts until it is within the share.
-The tables are private to the process that made them, so only the
-volume reaches them, and they end with it.
+Each entry also carries its weight, its block's bytes and the growth of
+the entries table's memory its insertion and its forms made, so the
+segments divide the charge rather than the blocks alone. The tables are
+private to the process that made them, so only the volume reaches them,
+and they end with it.
 """.
 
 -export([new/1, form/3, admit/3, written/4, discarded/3, trim/1, charge/1, entries/1]).
@@ -44,6 +47,10 @@ volume reaches them, and they end with it.
 
 -record(cache, {entries :: ets:tid(), order :: ets:tid(), kinds :: kinds(),
                 share :: non_neg_integer()}).
+%% An entry of the entries table; it is kept past a trim while its place
+%% is outside the step segment.
+-record(entry, {address :: non_neg_integer(), bytes :: binary(), place :: place(),
+                forms :: #{kind() => form()}, weight :: non_neg_integer()}).
 
 -opaque cache() :: #cache{}.
 -type kind() :: atom().
@@ -51,14 +58,17 @@ volume reaches them, and they end with it.
 -type decoder() :: fun((binary()) -> form()).
 -type kinds() :: #{kind() => {metadata | step, decoder()}}.
 -type segment() :: probation | protected | step.
-%% An order key: the segment and when the entry last moved there.
+%% An order key: the segment and when the entry last moved there. The
+%% order table also holds a counter row for each segment, keyed
+%% {counter, Segment}, and the mark of the last trim, keyed mark; the atom
+%% counter sorts before every segment's name, so a segment's entries
+%% follow its first key, {Segment, 0}, and nothing else does.
 -type place() :: {segment(), pos_integer()}.
 
-%% An entry: {Address, Bytes, Place, Forms by kind}; it is kept past a
-%% trim while its place is outside the step segment.
--define(BYTES, 2).
--define(PLACE, 3).
--define(FORMS, 4).
+-define(SEGMENTS, [probation, protected, step]).
+%% A segment's counter row: {Key, Bytes of its blocks, Weight of its entries}.
+-define(COUNTER_BYTES, 2).
+-define(COUNTER_WEIGHT, 3).
 %% Both tables are reachable only by the process that made them.
 -define(ACCESS, private).
 
@@ -69,48 +79,56 @@ trims to Share bytes, its tables owned by the calling process.
 -spec new(#{kinds := kinds(), share := non_neg_integer()}) -> cache().
 new(#{kinds := Kinds, share := Share}) ->
     Order = ets:new(erx_blk_cache_order, [ordered_set, ?ACCESS]),
-    ets:insert(Order, [{mark, 0} | [{{bytes, Segment}, 0} || Segment <- [probation, protected, step]]]),
-    #cache{entries = ets:new(erx_blk_cache_entries, [set, ?ACCESS]), order = Order,
-           kinds = Kinds, share = Share}.
+    ets:insert(Order, [{mark, 0} | [{{counter, Segment}, 0, 0} || Segment <- ?SEGMENTS]]),
+    #cache{entries = ets:new(erx_blk_cache_entries, [set, ?ACCESS, {keypos, #entry.address}]),
+           order = Order, kinds = Kinds, share = Share}.
 
 -doc """
 The form of kind Kind of the block at Address: {ok, Form}, or {error,
 Failure} when its decoder refused the bytes, made from the bytes held
 when the entry has no form of that kind yet; miss when the cache holds
-no bytes there. A hit moves the entry to its segment's most recent end,
-or from probation to protected.
+no bytes there. A hit in protected moves the entry to protected's most
+recent end, and one in probation from a later step than the read moves
+it to protected.
 """.
 -spec form(cache(), non_neg_integer(), kind()) -> form() | miss.
 form(#cache{entries = Entries} = Cache, Address, Kind) ->
     case ets:lookup(Entries, Address) of
         [] ->
             miss;
-        [{Address, _Bytes, Place, #{Kind := Form}}] ->
-            touch(Cache, Address, Place),
+        [#entry{forms = #{Kind := Form}} = Entry] ->
+            touch(Cache, Entry),
             Form;
-        [{Address, Bytes, Place, Forms}] ->
+        [#entry{bytes = Bytes, forms = Forms} = Entry] ->
             Form = decode(Cache, Kind, Bytes),
-            ets:update_element(Entries, Address, {?FORMS, Forms#{Kind => Form}}),
+            Decoded = reweigh(Cache, Entry, Forms#{Kind => Form}),
             case Form of
-                {ok, _} -> touch(Cache, Address, Place);
-                {error, _} -> move(Cache, Address, Place, step)
+                {ok, _} -> touch(Cache, Decoded);
+                {error, _} -> move(Cache, Decoded, step)
             end,
             Form
     end.
 
 -doc """
 Takes Bytes, read from the medium at Address for kind Kind, with that
-kind's form decoded, over whatever the cache held there.
+kind's form decoded. Bytes the cache already holds there are the
+medium's, since every write replaces them, so they are kept and only
+the missing form is made from them.
 """.
 -spec admit(cache(), {non_neg_integer(), kind()}, binary()) -> ok.
 admit(Cache, {Address, Kind}, Bytes) ->
-    Own = own(Bytes),
-    Form = decode(Cache, Kind, Own),
-    Segment = case Form of
-                  {ok, _} -> entry_segment(Cache, Kind);
-                  {error, _} -> step
-              end,
-    enter(Cache, Address, Own, Segment, #{Kind => Form}).
+    case form(Cache, Address, Kind) of
+        miss ->
+            Own = own(Bytes),
+            Form = decode(Cache, Kind, Own),
+            Segment = case Form of
+                          {ok, _} -> entry_segment(Cache, Kind);
+                          {error, _} -> step
+                      end,
+            enter(Cache, Address, Own, Segment, #{Kind => Form});
+        _Held ->
+            ok
+    end.
 
 -doc """
 Takes Bytes, which a write answered ok put at Address as kind Kind, over
@@ -128,21 +146,26 @@ written(Cache, Address, Kind, Bytes) ->
 -spec discarded(cache(), non_neg_integer(), non_neg_integer()) -> ok.
 discarded(#cache{entries = Entries} = Cache, First, Count) ->
     Addresses = case Count =< ets:info(Entries, size) of
-                    true -> lists:seq(First, First + Count - 1);
-                    false -> [A || {A, _, _, _} <- ets:tab2list(Entries), A >= First, A < First + Count]
+                    true ->
+                        lists:seq(First, First + Count - 1);
+                    false ->
+                        %% Only the keys leave the table, never the entries.
+                        ets:select(Entries, [{#entry{address = '$1', _ = '_'},
+                                              [{'>=', '$1', First}, {'<', '$1', First + Count}],
+                                              ['$1']}])
                 end,
     lists:foreach(fun(Address) -> remove(Cache, Address) end, Addresses).
 
 -doc """
 Removes every step entry and every entry a decoder refused, then evicts
 probation's least recently used entries, and protected's once probation
-is empty, until the charge is within the share.
+is empty, until the charge is within the share or nothing is left.
 """.
 -spec trim(cache()) -> ok.
-trim(Cache) ->
+trim(#cache{order = Order} = Cache) ->
     drop_segment(Cache, step),
     evict(Cache),
-    ets:insert(Cache#cache.order, {mark, erlang:unique_integer([monotonic, positive])}),
+    ets:insert(Order, {mark, erlang:unique_integer([monotonic, positive])}),
     ok.
 
 -doc """
@@ -151,7 +174,7 @@ reports it.
 """.
 -spec charge(cache()) -> non_neg_integer().
 charge(#cache{entries = Entries, order = Order}) ->
-    Blocks = lists:sum([ets:lookup_element(Order, {bytes, S}, 2) || S <- [probation, protected, step]]),
+    Blocks = lists:sum([ets:lookup_element(Order, {counter, S}, ?COUNTER_BYTES) || S <- ?SEGMENTS]),
     Blocks + (ets:info(Entries, memory) + ets:info(Order, memory)) * erlang:system_info(wordsize).
 
 -doc """
@@ -160,7 +183,7 @@ inspection of what the cache holds against the medium.
 """.
 -spec entries(cache()) -> [{non_neg_integer(), binary(), #{kind() => form()}}].
 entries(#cache{entries = Entries}) ->
-    lists:sort([{Address, Bytes, Forms} || {Address, Bytes, _, Forms} <- ets:tab2list(Entries)]).
+    lists:sort([{A, Bytes, Forms} || #entry{address = A, bytes = Bytes, forms = Forms} <- ets:tab2list(Entries)]).
 
 %%% Entries and their order
 
@@ -185,69 +208,84 @@ own(Bytes) ->
     end.
 
 %% Puts Own, bytes own/1 made, at Address in Segment with Forms, over any
-%% entry there.
+%% entry there, weighed by its bytes and the table memory it added.
 enter(#cache{entries = Entries, order = Order} = Cache, Address, Own, Segment, Forms) ->
     remove(Cache, Address),
     Place = place(Segment),
-    ets:insert(Entries, {Address, Own, Place, Forms}),
+    Before = ets:info(Entries, memory),
+    ets:insert(Entries, #entry{address = Address, bytes = Own, place = Place, forms = Forms, weight = 0}),
+    Weight = byte_size(Own) + table_growth(Entries, Before),
+    ets:update_element(Entries, Address, {#entry.weight, Weight}),
     ets:insert(Order, {Place, Address}),
-    count(Cache, Segment, byte_size(Own)),
+    count(Cache, Segment, byte_size(Own), Weight),
     ok.
 
-%% A hit's move: from probation to protected, unless the entry entered
-%% since the last trim, so the step that read it, rerun, does not count as
-%% its reuse, and then demoting protected's least
-%% recently used entries while protected passes its part of the share;
-%% within protected to its recent end; a step entry stays.
-touch(#cache{order = Order} = Cache, Address, {probation, Tick} = Place) ->
+%% Entry with Forms in place of its forms, its weight grown by what that
+%% added to the table, as the entry now is.
+reweigh(#cache{entries = Entries} = Cache, #entry{address = Address, place = {Segment, _},
+                                                  weight = Weight} = Entry, Forms) ->
+    Before = ets:info(Entries, memory),
+    ets:update_element(Entries, Address, {#entry.forms, Forms}),
+    Growth = table_growth(Entries, Before),
+    ets:update_element(Entries, Address, {#entry.weight, Weight + Growth}),
+    count(Cache, Segment, 0, Growth),
+    Entry#entry{forms = Forms, weight = Weight + Growth}.
+
+table_growth(Table, Before) ->
+    (ets:info(Table, memory) - Before) * erlang:system_info(wordsize).
+
+%% A hit's move: from probation to protected unless the entry entered
+%% since the last trim, then demoting protected's least recently used
+%% entries while protected passes its part of the share; within protected,
+%% to its most recent end; a step entry stays.
+touch(#cache{order = Order} = Cache, #entry{place = {probation, Tick}} = Entry) ->
     case Tick > ets:lookup_element(Order, mark, 2) of
         true -> ok;
-        false -> move(Cache, Address, Place, protected), demote(Cache)
+        false -> move(Cache, Entry, protected), demote(Cache)
     end;
-touch(Cache, Address, {protected, _} = Place) ->
-    move(Cache, Address, Place, protected);
-touch(_Cache, _Address, {step, _}) ->
+touch(Cache, #entry{place = {protected, _}} = Entry) ->
+    move(Cache, Entry, protected);
+touch(_Cache, #entry{place = {step, _}}) ->
     ok.
 
-move(#cache{entries = Entries, order = Order} = Cache, Address, {From, _} = Old, To) ->
+move(#cache{entries = Entries, order = Order} = Cache,
+     #entry{address = Address, bytes = Bytes, place = {From, _} = Old, weight = Weight}, To) ->
     New = place(To),
     ets:delete(Order, Old),
     ets:insert(Order, {New, Address}),
-    ets:update_element(Entries, Address, {?PLACE, New}),
+    ets:update_element(Entries, Address, {#entry.place, New}),
     case From =:= To of
-        true -> ok;
+        true ->
+            ok;
         false ->
-            Size = byte_size(ets:lookup_element(Entries, Address, ?BYTES)),
-            count(Cache, From, -Size),
-            count(Cache, To, Size)
+            count(Cache, From, -byte_size(Bytes), -Weight),
+            count(Cache, To, byte_size(Bytes), Weight)
     end.
 
-%% Protected holds at most three quarters of the share in block bytes.
+%% Protected holds at most three quarters of the share by weight.
 demote(#cache{order = Order, share = Share} = Cache) ->
-    case ets:lookup_element(Order, {bytes, protected}, 2) > Share * 3 div 4 of
+    case ets:lookup_element(Order, {counter, protected}, ?COUNTER_WEIGHT) > Share * 3 div 4 of
         true ->
-            {Place, Address} = oldest(Cache, protected),
-            move(Cache, Address, Place, probation),
+            {_Place, Address} = oldest(Cache, protected),
+            [Entry] = ets:lookup(Cache#cache.entries, Address),
+            move(Cache, Entry, probation),
             demote(Cache);
         false ->
             ok
     end.
 
 evict(#cache{share = Share} = Cache) ->
-    case charge(Cache) > Share of
-        true ->
-            case oldest(Cache, probation) of
-                none ->
-                    case oldest(Cache, protected) of
-                        none -> ok;
-                        {_, Address} -> remove(Cache, Address), evict(Cache)
-                    end;
-                {_, Address} ->
-                    remove(Cache, Address),
-                    evict(Cache)
-            end;
-        false ->
-            ok
+    case charge(Cache) > Share andalso victim(Cache) of
+        {_Place, Address} -> remove(Cache, Address), evict(Cache);
+        _NoneOrWithin -> ok
+    end.
+
+%% The entry an eviction takes: probation's least recently used, else
+%% protected's, else none.
+victim(Cache) ->
+    case oldest(Cache, probation) of
+        none -> oldest(Cache, protected);
+        Oldest -> Oldest
     end.
 
 drop_segment(Cache, Segment) ->
@@ -267,14 +305,14 @@ remove(#cache{entries = Entries, order = Order} = Cache, Address) ->
     case ets:take(Entries, Address) of
         [] ->
             ok;
-        [{Address, Bytes, {Segment, _} = Place, _}] ->
+        [#entry{bytes = Bytes, place = {Segment, _} = Place, weight = Weight}] ->
             ets:delete(Order, Place),
-            count(Cache, Segment, -byte_size(Bytes)),
+            count(Cache, Segment, -byte_size(Bytes), -Weight),
             ok
     end.
 
-count(#cache{order = Order}, Segment, Delta) ->
-    ets:update_counter(Order, {bytes, Segment}, Delta),
+count(#cache{order = Order}, Segment, Bytes, Weight) ->
+    ets:update_counter(Order, {counter, Segment}, [{?COUNTER_BYTES, Bytes}, {?COUNTER_WEIGHT, Weight}]),
     ok.
 
 -spec place(segment()) -> place().

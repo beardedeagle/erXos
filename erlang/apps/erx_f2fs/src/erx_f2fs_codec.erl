@@ -446,9 +446,10 @@ node(Super, Block) ->
 A node form taken as Structure, node Nid of inode Ino at node offset
 Offset of its file's tree ([F 43], [F 53]), once its footer names that
 nid, that inode and that offset: an inode's map, or a direct or indirect
-node's words. The failure names Structure as inode/3, direct_node/4 and
-indirect_node/4 name theirs, so a node met through the cache is refused
-as one decoded at its use is.
+node's words. A node met through the cache is refused wherever one
+decoded at its use is, its footer's mismatch named for Structure as
+inode/3, direct_node/4 and indirect_node/4 name it; a block node/2
+refused keeps node/2's failure, named for the node's own footer.
 """.
 -spec node_as(node_form(), inode | direct_node | indirect_node, non_neg_integer(),
               non_neg_integer(), non_neg_integer()) ->
@@ -1127,8 +1128,8 @@ read_inode(Super, Nid, Block) ->
     check_inode_fields(Super, Nid, Inode),
     check_file_type(Inode, Nids),
     #{i_name := Name, i_namelen := NameLength} = Inode,
-    Body = inode_body(Inode, Words, ExtraSize div ?WORD, XattrWords),
-    Xattr = words_bytes(lists:nthtail(?ERX_F2FS_ADDRS_PER_INODE - XattrWords, Words)),
+    Body = inode_body(Inode, Words, Block, ExtraSize div ?WORD, XattrWords),
+    Xattr = address_bytes(Block, ?ERX_F2FS_ADDRS_PER_INODE - XattrWords, XattrWords),
     Bounded = bound_hash_depth(Inode),
     maps:merge(maps:merge(Bounded, Extra),
                Body#{i_name => binary:part(Name, 0, NameLength),
@@ -1311,24 +1312,30 @@ check_inline_data(Type, #{i_blocks := Blocks, i_xattr_nid := Xattr,
 %% The address array is the 923 - E - X words from word E. An inline inode
 %% keeps that array's first word reserved and its content in the rest, up
 %% to the inline xattr area ([F 48]): a directory's inline dentries, or a
-%% file's first i_size bytes, which must fit.
-inode_body(#{i_inline := Inline, i_size := Size}, Words, ExtraWords,
+%% file's first i_size bytes, which must fit. The content is a part of
+%% Block, so an inode kept in the metadata cache holds no binary of its own
+%% beside its block (docs/design-storage.md, "The metadata cache").
+inode_body(#{i_inline := Inline, i_size := Size}, Words, Block, ExtraWords,
            XattrWords) ->
     Count = ?ERX_F2FS_ADDRS_PER_INODE - ExtraWords - XattrWords,
     Addresses = lists:sublist(Words, ExtraWords + 1, Count),
     if
         Inline band ?ERX_F2FS_INLINE_DENTRY =/= 0 ->
-            #{inline_dentries => inline_content(Addresses)};
+            #{inline_dentries => address_bytes(Block, ExtraWords + 1, Count - 1)};
         Inline band ?ERX_F2FS_INLINE_DATA =/= 0 ->
-            Content = inline_content(Addresses),
+            Content = address_bytes(Block, ExtraWords + 1, Count - 1),
             require(Size =< byte_size(Content), inline_data),
             #{inline_data => binary:part(Content, 0, Size)};
         true ->
             #{addresses => Addresses}
     end.
 
-inline_content([_Reserved | Words]) ->
-    words_bytes(Words).
+%% Count of an inode block's address words from word From, as a part of
+%% the block: the array lies before the node ids and the footer.
+address_bytes(Block, From, Count) ->
+    Array = ?BLOCK_SIZE - ?ERX_F2FS_NODE_FOOTER_SIZE
+        - (?ERX_F2FS_NIDS_PER_INODE + ?ERX_F2FS_ADDRS_PER_INODE) * ?WORD,
+    binary:part(Block, Array + From * ?WORD, Count * ?WORD).
 
 words_bytes(Words) -> << <<Word:32/little>> || Word <- Words >>.
 
