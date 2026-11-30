@@ -2182,9 +2182,22 @@ was any volume erXos does not mount though Linux could, such as one
 holding a roll-forward chain ([design-f2fs.md](design-f2fs.md)). A block
 read that fails (`eio`), tables past the mount's allowance (`enomem`),
 decided from the superblock's counts before the SIT is read, a mount
-checkpoint that finds no room (`enospc`) and any unforeseen failure fail
-the mount as without the option, and the option writes nothing; the
-domain's paced restart tries again. It grows nothing and touches no flag, and it
+checkpoint that finds no room (`enospc`), a rule of erXos's own writer
+that the mount checkpoint's plan breaks (`eio`), which says nothing
+certain of the medium, a window shorter than the volume its superblocks
+describe (`eio`) and any unforeseen failure fail the mount as without the
+option, and the option writes nothing; the domain's paced restart tries
+again. A superblock that disagrees with the window it was read from is a
+question of the partition table, such as a table that shrank the data
+partition, not proof that the volume is corrupt, and formatting would
+write a volume of the window's size over one whose remaining blocks may
+still hold the files. `erx_f2fs_volume:errno/1` is the one place a
+failure gets its errno: it has a clause for every constructor of the
+mount's, the core's and a request's failure types, and one for each of
+the codec's structures and of the superblock's and checkpoint's checks,
+which take any rule of their own; a failure of any other shape has no
+errno, so it ends the volume and formats nothing, and the volume's host
+test fails on a constructor a type gains without a clause. It grows nothing and touches no flag, and it
 applies at every boot whose command line carries it, so the guide tells
 the user to remove it once `/data` mounts again. The vault's mount step
 never reads it: a vault formatted over its sealed keys and credentials
@@ -3891,12 +3904,18 @@ paired with the seeded fault it must catch.
   served; on a window that is not fresh, a failed mount answers
   `eintegrity` with no write; under `ERX_BOOT_DATA_FORMAT` a mount of the data window whose
   superblock or checkpoint the checks refuse logs the warning line before the
-  format's first write and formats; one whose every read fails, or whose
-  orphan's freeing fails a read, answers `eio` with no write and no warning
-  line; and the vault's window answers `eintegrity` with no write.
+  format's first write and formats; one whose every read fails, whose
+  orphan's freeing fails a read, whose mount checkpoint's plan breaks a
+  rule of erXos's own writer, or whose window is shorter than its volume,
+  answers `eio` with no write and no warning line; and the vault's window
+  answers `eintegrity` with no write. The volume's host test reads every
+  constructor of the failure types from their definitions and checks that
+  each has an errno and that each writer rule answers `eio`.
   Seeds: a mount tried first on a fresh window, which reuses the old
   volume, seen by its file; a request served before the clear's answer;
-  the option read by the vault's step, which formats it.
+  the option read by the vault's step, which formats it; a writer rule
+  classified `eintegrity`; a short window classified `eintegrity`; a
+  classifier clause removed; the classifier's wildcard back.
 * *Cuts in the first boot*: the crash states of the format's writes
   ([design-f2fs.md](design-f2fs.md#the-crash-states-as-the-oracle)), of
   the table's three and of the clear, each followed by a boot: every

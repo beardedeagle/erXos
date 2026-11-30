@@ -135,9 +135,10 @@ still holding its stamp is refused, never mistaken for an old volume. Without a 
 is refused, never formatted, unless the user boots with
 `erx.data=format`, a recovery option that formats the data partition,
 and never the vault's, whenever the file system's checks refuse its
-volume; a mount that fails a read, or that the storage domain's memory
-cannot hold, is not formatted, and the domain's paced restart tries
-again.
+volume; a mount that fails a read, that the storage domain's memory
+cannot hold, that breaks a rule of erXos's own writer, or whose partition
+is shorter than the volume on it, is not formatted, since none of these
+says the volume is corrupt, and the domain's paced restart tries again.
 
 ### 16.1.2 Partition windows
 

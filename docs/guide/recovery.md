@@ -40,10 +40,18 @@ again, so an SSH client warns that the host key changed. Only a volume the
 checks refuse is formatted, one that Linux could still mount included,
 such as a volume holding an F2FS roll-forward chain. A data partition
 that still mounts is not formatted, and neither is one whose mount fails
-for another reason: a read the card fails (`eio`) or a volume too large
-for the storage domain's memory (`enomem`) fails as without the option,
-and the domain keeps trying at its paced rate. The vault is never
-formatted, and the option changes nothing else on the medium.
+for another reason: a read the card fails (`eio`), a volume too large
+for the storage domain's memory (`enomem`) or a data partition shorter
+than the volume on it (`eio`), as a partition table that was edited can
+leave it, fails as without the option, and the domain keeps trying at its
+paced rate. The vault is never formatted, and the option changes nothing
+else on the medium.
+
+When the card cannot be read at all, as when the data partition's first
+blocks, which hold its superblocks, fail every read, the option formats
+nothing, since nothing says what the partition holds. Copy what you can
+off the card, then write the card again from the image
+([Write the card](raspberry-pi-4.md#write-the-card)).
 
 The option is read at every boot whose command line carries it. Remove it
 once `/data` mounts again, or the next corruption is formatted over
