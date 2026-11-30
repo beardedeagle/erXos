@@ -25,7 +25,7 @@ ERX_CFLAGS = -std=c17 -O2 -Wall -Wextra -Wpedantic
 NIF_SOURCES = erx_bytes_nif.c erx_iodata.c erx_inet_csum.c erx_siphash.c erx_tcp_merge.c
 NIF_HEADERS = erx_iodata.h erx_inet_csum.h erx_siphash.h erx_tcp_merge.h
 TAP_SOURCES = erx_tap_nif.c erx_inet_csum.c erx_tcp_cut.c
-TAP_HEADERS = erx_inet_csum.h erx_tcp_cut.h
+TAP_HEADERS = erx_inet_csum.h erx_tcp_cut.h erx_net_frame_term.h
 # A NIF library from its sources: the headers of the emulator ERL runs, then
 # uname's way to link a loadable module.
 NIF_BUILD = include=`$(ERL) -noshell -eval 'io:format("~ts", [filename:join([code:root_dir(), "erts-" ++ erlang:system_info(version), "include"])]), halt().'` && \

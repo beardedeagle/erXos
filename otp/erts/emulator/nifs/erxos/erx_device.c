@@ -1977,7 +1977,8 @@ put_ring_register(const queue_record_t *record, erx_dma_register_write_t write)
 
 /*
  * A sequence applied in erx_device_sequencer.h's order: the zeros, the readable pieces' bytes
- * (`pieces[i]` fills sequence->fills[i]), the stores, the clean of every range passing to the
+ * (`pieces[i]` fills sequence->fills[i], through `requested[i]`'s fill when it has one), the
+* stores, the clean of every range passing to the
  * device and the publish barrier; then an install's registers after the queue's select, which
  * the core leaves to this layer because virtio-mmio banks them by it (Virtio 1.2, section 4.2.2),
  * and its ready bit; or a run's available index, the clean of its line, a publish barrier and
@@ -1986,16 +1987,23 @@ put_ring_register(const queue_record_t *record, erx_dma_register_write_t write)
  * the publish barrier.
  */
 static void
-apply_memory(const queue_record_t *record, const erx_dma_sequence_t *sequence, const erx_dma_piece_t *pieces)
+apply_memory(const queue_record_t *record, const erx_dma_sequence_t *sequence, const erx_dma_piece_t *pieces,
+    const erx_device_piece_t *requested)
 {
 	volatile uint8_t *const memory = record->memory;
 
 	for (uint32_t at = 0; at < sequence->zero_count; at++)
 		bzero((void *)(uintptr_t)(memory + sequence->zeros[at].offset), sequence->zeros[at].length);
 	for (uint32_t at = 0; at < sequence->fill_count; at++) {
-		if (sequence->fills[at].length != 0)
-			bcopy(pieces[at].bytes, (void *)(uintptr_t)(memory + sequence->fills[at].offset),
-			    sequence->fills[at].length);
+		const erx_dma_range_t *const fill = &sequence->fills[at];
+		uint8_t *const to = (uint8_t *)(uintptr_t)(memory + fill->offset);
+
+		if (fill->length == 0)
+			continue;
+		if (requested != NULL && requested[at].fill != NULL)
+			requested[at].fill(requested[at].source, to, fill->length);
+		else
+			bcopy(pieces[at].bytes, to, fill->length);
 	}
 	for (uint32_t at = 0; at < sequence->store_count; at++)
 		bcopy(sequence->stores[at].bytes, (void *)(uintptr_t)(memory + sequence->stores[at].offset),
@@ -2027,7 +2035,7 @@ apply_activation(const queue_record_t *record, const erx_dma_activation_t *activ
 static void
 apply_install(const queue_record_t *record, const erx_dma_sequence_t *sequence)
 {
-	apply_memory(record, sequence, NULL);
+	apply_memory(record, sequence, NULL, NULL);
 	put(record->device, record->split.regs.sel, record->index);
 	for (uint32_t at = 0; at < sequence->register_count; at++)
 		put_ring_register(record, sequence->registers[at]);
@@ -2633,7 +2641,7 @@ trb_ring_install(queue_record_t *record)
 		if (!install_words(device, &ring->regs, write, words, &count))
 			return (ERX_EINVAL);
 	}
-	apply_memory(record, &ring_sequence, NULL);
+	apply_memory(record, &ring_sequence, NULL, NULL);
 	for (uint32_t at = 0; at < count; at++)
 		store(device, words[at].r.reg, words[at].r.offset, words[at].word);
 	return (ERX_OK);
@@ -2804,7 +2812,7 @@ doorbell_word(const queue_record_t *record, uint32_t doorbell, uint32_t target, 
 static void
 trb_ring_run(const queue_record_t *record, const erx_dma_piece_t *piece, xhci_word_t doorbell)
 {
-	apply_memory(record, &ring_sequence, piece);
+	apply_memory(record, &ring_sequence, piece, NULL);
 	apply_activation(record, &ring_sequence.activation);
 	store(record->device, doorbell.r.reg, doorbell.r.offset, doorbell.word);
 }
@@ -2930,7 +2938,7 @@ erx_device_trb_complete(const erx_device_t *device, erx_device_trb_sink_t *sink,
 	status = erx_trb_form_complete(form, ring_elements, count, trb_answers, &done, &dequeue, &ring_sequence);
 	/* What the consumed events left to apply, a disabled slot's DCBAA entry cleared, before any answer is given. */
 	if (ring_sequence.clean_count != 0)
-		apply_memory(record, &ring_sequence, NULL);
+		apply_memory(record, &ring_sequence, NULL, NULL);
 	/* ERDP moves past what the core consumed even when an event broke the form, so the controller is never left behind it. */
 	if (trb_ring_dequeue(record, dequeue) != ERX_OK)
 		return (ERX_EINVAL);
@@ -3045,7 +3053,7 @@ split_ring_post_many(queue_record_t *record, const erx_device_request_t *request
 		    &ring_sequence);
 		if (status != ERX_OK)
 			break;
-		apply_memory(record, &ring_sequence, &pieces[records]);
+		apply_memory(record, &ring_sequence, &pieces[records], requests[done].pieces);
 		activation = ring_sequence.activation;
 	}
 	if (done == 0 || (status != ERX_OK && status != ERX_EWOULDBLOCK))

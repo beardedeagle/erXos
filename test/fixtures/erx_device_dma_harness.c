@@ -797,6 +797,83 @@ check_post_many(void)
 }
 
 /*
+ * Posting frames (docs/design-device-dma.md, Verification, "One doorbell per publication"): the
+ * requests of erx_device:post_frame, a frame each, one piece of the 12-byte device header and a
+ * 1,514-byte frame that its fill writes. 32 are one call and one doorbell; 64 are two of each, the
+ * 64 KiB bound cutting the first call at 42 frames. Each frame is written once, whole, into its
+ * own buffer and before the doorbell that publishes it, so no frame is split across calls.
+ */
+typedef struct frame_written {
+	const uint8_t	*dst;
+	uint32_t	length;
+	uint64_t	doorbells;	/* erx_dma_store_waits when it was written */
+} frame_written_t;
+
+static frame_written_t	frames_written[2 * NET_QUEUE];
+static uint32_t		frames_written_count;
+
+static void
+fill_frame(const void *source, uint8_t *dst, uint32_t length)
+{
+	CHECK(frames_written_count < 2 * NET_QUEUE);
+	frames_written[frames_written_count++] = (frame_written_t){ dst, length, erx_dma_store_waits };
+	memset(dst, *(const uint8_t *)source, length);
+}
+
+/* Posts `count` frames from `first` until all are posted: the calls it took. */
+static uint32_t
+post_frames(const erx_device_t *device, uint32_t queue, const erx_device_request_t *first, uint32_t count,
+    uint64_t *doorbells)
+{
+	uint32_t calls = 0;
+
+	for (uint32_t posted = 0; posted < count; calls++) {
+		const uint32_t written = frames_written_count;
+		const uint64_t before = erx_dma_store_waits;
+		const uint32_t now = post_counted(device, queue, &first[posted], count - posted, doorbells);
+
+		CHECK(frames_written_count == written + now);
+		for (uint32_t k = written; k < frames_written_count; k++) {
+			CHECK(frames_written[k].length == NET_BUFFER && frames_written[k].doorbells == before);
+			CHECK(frames_written[k].dst[0] == (uint8_t)(posted + k - written + 1) &&
+			    frames_written[k].dst[NET_BUFFER - 1] == frames_written[k].dst[0]);
+			for (uint32_t j = 0; j < k; j++)
+				CHECK(frames_written[j].dst != frames_written[k].dst);
+		}
+		posted += now;
+	}
+	return (calls);
+}
+
+static void
+check_post_frames(void)
+{
+	static uint8_t marks[NET_QUEUE];
+	static erx_device_piece_t pieces[NET_QUEUE];
+	static erx_device_request_t requests[NET_QUEUE];
+	const erx_device_spec_t spec = given_spec(make_memory(ERX_PAGE_SIZE),
+	    make_memory((2 * NET_QUEUE_PAGES + 20) * ERX_PAGE_SIZE));
+	const erx_device_t *device;
+	uint32_t burst, full;
+	uint64_t doorbells = 0;
+
+	device = open_given(&spec);
+	device_offers();
+	CHECK(erx_device_queue_create(device, 1, NET_QUEUE, NET_BUFFER, &burst) == ERX_OK);
+	CHECK(erx_device_queue_create(device, 2, NET_QUEUE, NET_BUFFER, &full) == ERX_OK);
+	CHECK(negotiate(device) == ERX_OK);
+	for (uint32_t k = 0; k < NET_QUEUE; k++) {
+		marks[k] = (uint8_t)(k + 1);
+		pieces[k] = (erx_device_piece_t){ .fill = fill_frame, .source = &marks[k], .length = NET_BUFFER };
+		requests[k] = (erx_device_request_t){ .tag = k, .pieces = &pieces[k], .count = 1 };
+	}
+	CHECK(post_frames(device, burst, requests, 32, &doorbells) == 1 && doorbells == 1);
+	doorbells = 0;
+	CHECK(post_frames(device, full, requests, NET_QUEUE, &doorbells) == 2 && doorbells == 2);
+	CHECK(frames_written_count == 32 + NET_QUEUE);
+}
+
+/*
  * A bug of the split ring's core met at the second request of a post of many, run alone with the
  * core seeded to hand every chain the first buffer, so the first request passes and the second,
  * naming a buffer the first one's holding holds, fails the check: the call is refused with nothing
@@ -1203,6 +1280,7 @@ main(int argc, char **argv)
 	passed &= run("queue", check_queue);
 	passed &= run("given", check_given);
 	passed &= run("post many", check_post_many);
+	passed &= run("post frames", check_post_frames);
 	passed &= run("coherent queue", check_coherent_queue);
 	passed &= run("non-coherent queue", check_non_coherent_queue);
 	passed &= run("non-coherent maintenance", check_non_coherent_maintenance);

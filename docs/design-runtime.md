@@ -3387,6 +3387,7 @@ frame's checksums in the same pass
 `post_frame/5` takes it, in one publication with one activation and one
 doorbell, within the call's bounds, as `post/3` does: a transmit burst is one call, and on GENET's
 register ring one status store per frame and one producer index write.
+Frame *i* of a run is posted with its entry's `Tag + i`, modulo 2^64.
 The answer is `{ok, Posted}`, the frames posted from the first, so a run
 or a list that finds fewer free heads than it has frames is posted in part;
 `{error, full}` with nothing posted; and `{error, broken}` as `post/4`

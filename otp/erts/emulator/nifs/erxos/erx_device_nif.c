@@ -31,6 +31,9 @@
 #include "erx_region.h"
 #include "liberx/backend/api.h"
 #include "liberx/backend/core/boot_info.h"
+#include "erlang/apps/erx_net/c_src/erx_inet_csum.h"
+#include "erlang/apps/erx_net/c_src/erx_net_frame_term.h"
+#include "erlang/apps/erx_net/c_src/erx_tcp_cut.h"
 
 #define ATOM_TEXT_MAX	64u
 
@@ -1219,6 +1222,277 @@ post_many_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	    post_refused(env, status));
 }
 
+/*
+ * erx_device:post_frame (docs/design-runtime.md, "The device NIF"): each frame one request of one
+ * piece, the transport's prefix and the frame laid end to end in a pool buffer, which fill_frame
+ * writes as the post lays it, walking the frame's terms again then, so no frame is gathered
+ * anywhere first. A frame is iodata of at most FRAME_PIECES binaries, which the NIF walks once to
+ * bound and size before any effect; a delayed frame, {csum, Start, Field, Iodata}, has its bytes
+ * from Start on summed as they are copied and its field at Start + Field set to the complement;
+ * a run is checked and planned whole by the network's cut core, erx_tcp_cut.c, and each of its
+ * frames is cut and summed into its buffer. Frame i of a run is posted with its entry's Tag + i.
+ */
+
+/* A frame's binaries are bounded as a run's payload is, and the list cells around them twice that. */
+#define FRAME_PIECES	ERX_TCP_CUT_PIECES_MAX
+#define FRAME_CELLS	(2u * FRAME_PIECES)
+
+typedef enum frame_kind {
+	FRAME_PLAIN,
+	FRAME_DELAYED,
+	FRAME_CUT
+} frame_kind_t;
+
+/* One frame of a post_frame call, what fill_frame writes from: the prefix, then the frame. */
+typedef struct frame_source {
+	ErlNifEnv			*env;
+	const ErlNifBinary		*prefix;
+	frame_kind_t			kind;
+	ERL_NIF_TERM			iodata;		/* FRAME_PLAIN, FRAME_DELAYED */
+	uint32_t			start, field;	/* FRAME_DELAYED */
+	const erx_tcp_cut_plan_t	*plan;		/* FRAME_CUT: the plan's frame `index` */
+	uint32_t			index;
+} frame_source_t;
+
+/*
+ * Where a walk of a frame's iodata puts its bytes: at `dst`, a delayed frame's from `start` on
+ * summed into `sum` as they are copied; while the walk only sizes the frame, `dst` is NULL.
+ * `at` counts the frame's bytes walked.
+ */
+typedef struct frame_copy {
+	uint8_t		*dst;
+	size_t		at;
+	bool		delayed;
+	uint32_t	start;
+	uint16_t	sum;
+} frame_copy_t;
+
+static bool
+frame_put(frame_copy_t *copy, const uint8_t *data, size_t length)
+{
+	size_t plain = length;
+
+	if (length > ERX_DEVICE_BUFFER_MAX - copy->at)
+		return (false);
+	if (copy->dst != NULL) {
+		if (copy->delayed)
+			plain = copy->at >= copy->start ? 0 : copy->start - copy->at;
+		if (plain > length)
+			plain = length;
+		bcopy(data, copy->dst + copy->at, plain);
+		if (plain < length)
+			copy->sum = erx_inet_copy_sum(copy->sum, copy->dst + copy->at + plain, data + plain,
+			    length - plain, copy->at + plain - copy->start);
+	}
+	copy->at += length;
+	return (true);
+}
+
+/* One binary or byte of a frame's iodata, into copy: false for any other term. */
+static bool
+frame_leaf(ErlNifEnv *env, ERL_NIF_TERM term, bool byte_allowed, frame_copy_t *copy)
+{
+	ErlNifBinary bytes;
+	unsigned value;
+	uint8_t byte;
+
+	if (byte_allowed && enif_get_uint(env, term, &value)) {
+		byte = (uint8_t)value;
+		return (value <= UINT8_MAX && frame_put(copy, &byte, 1));
+	}
+	return (enif_inspect_binary(env, term, &bytes) && frame_put(copy, bytes.data, bytes.size));
+}
+
+/*
+ * Walks a frame's iodata, a binary or a proper list of bytes, binaries and such lists whose tail
+ * may be a binary, putting its bytes into copy in order: false for any other term, or one of more
+ * than FRAME_PIECES binaries and bytes, FRAME_CELLS list cells or ERX_DEVICE_BUFFER_MAX bytes. A
+ * nested list's tail waits on a stack the cell bound sizes, so no input recurses. The walk that
+ * fills walks the terms the sizing walk accepted, so it cannot fail.
+ */
+static bool
+frame_walk(ErlNifEnv *env, ERL_NIF_TERM term, frame_copy_t *copy)
+{
+	ERL_NIF_TERM tails[FRAME_CELLS], head;
+	uint32_t depth = 0, cells = 0, pieces = 0;
+
+	for (;;) {
+		if (enif_get_list_cell(env, term, &head, &term)) {
+			if (++cells > FRAME_CELLS)
+				return (false);
+			if (enif_is_list(env, head)) {
+				tails[depth++] = term;
+				term = head;
+			} else if (++pieces > FRAME_PIECES || !frame_leaf(env, head, true, copy)) {
+				return (false);
+			}
+			continue;
+		}
+		if (!enif_is_empty_list(env, term) && (++pieces > FRAME_PIECES || !frame_leaf(env, term, false, copy)))
+			return (false);
+		if (depth == 0)
+			return (true);
+		term = tails[--depth];
+	}
+}
+
+/*
+ * Writes a frame behind its prefix: the erx_device_fill_t of a post_frame piece, whose length is
+ * the prefix's and the frame's as frame_entry sized them.
+ */
+static void
+fill_frame(const void *source, uint8_t *dst, uint32_t length)
+{
+	const frame_source_t *const frame = source;
+	const size_t prefix = frame->prefix->size;
+	frame_copy_t copy = { .dst = dst + prefix, .delayed = frame->kind == FRAME_DELAYED, .start = frame->start };
+	uint16_t field;
+
+	bcopy(frame->prefix->data, dst, prefix);
+	if (frame->kind == FRAME_CUT) {
+		(void)erx_tcp_cut_frame(frame->plan, frame->index, dst + prefix, length - prefix);
+		return;
+	}
+	(void)frame_walk(frame->env, frame->iodata, &copy);
+	if (copy.delayed) {
+		field = (uint16_t)~copy.sum;
+		copy.dst[frame->start + frame->field] = (uint8_t)(field >> 8);
+		copy.dst[frame->start + frame->field + 1] = (uint8_t)(field & 0xff);
+	}
+}
+
+/*
+ * What one post_frame call decodes and posts, the NIF's own, so it is used only under
+ * device_lock: a source, a piece and a request for each frame posted, and each entry's run.
+ */
+static struct {
+	frame_source_t		frames[ERX_DEVICE_POST_RECORDS];
+	erx_device_piece_t	pieces[ERX_DEVICE_POST_RECORDS];
+	erx_device_request_t	requests[ERX_DEVICE_POST_RECORDS];
+	erx_tcp_run_t		runs[ERX_DEVICE_POST_RECORDS];
+	erx_tcp_cut_plan_t	plans[ERX_DEVICE_POST_RECORDS];
+	erx_tcp_cut_piece_t	payloads[ERX_DEVICE_POST_RECORDS][ERX_TCP_CUT_PIECES_MAX];
+} posting;
+
+/*
+ * Entry `entry` of a post_frame list, `Tag` and `Frame`, checked whole and sized, its frames
+ * appended to posting's requests from *count while fewer than ERX_DEVICE_POST_RECORDS are made,
+ * since no call posts more. False for a tag past 64 bits, a frame shape post_frame does not take,
+ * iodata frame_walk refuses, a delayed frame whose offsets are odd or whose field is past its
+ * end, a run erx_tcp_cut_plan refuses, or a first frame longer with the prefix than any buffer.
+ */
+static bool
+frame_entry(ErlNifEnv *env, const ErlNifBinary *prefix, ERL_NIF_TERM term, uint32_t entry, uint32_t *count)
+{
+	frame_source_t frame = { .env = env, .prefix = prefix };
+	frame_copy_t sizing = { 0 };
+	const ERL_NIF_TERM *pair;
+	ErlNifUInt64 tag;
+	unsigned start = 0, field = 0;
+	uint32_t frames = 1;
+	int arity;
+
+	if (!enif_get_tuple(env, term, &arity, &pair) || arity != 2 || !enif_get_uint64(env, pair[0], &tag))
+		return (false);
+	switch (erx_net_frame_term(env, pair[1], &frame.iodata, &start, &field)) {
+	case ERX_NET_FRAME_RUN:
+		if (!erx_net_run_term(env, pair[1], &posting.runs[entry], posting.payloads[entry]) ||
+		    !erx_tcp_cut_plan(&posting.runs[entry], &posting.plans[entry]))
+			return (false);
+		frame.kind = FRAME_CUT;
+		frame.plan = &posting.plans[entry];
+		frames = frame.plan->frames;
+		sizing.at = erx_tcp_cut_length(frame.plan, 0);
+		break;
+	case ERX_NET_FRAME_DELAYED:
+		/* Both offsets below 2^32, so the field's end is summed without a wrap. */
+		if (!frame_walk(env, frame.iodata, &sizing) || start % 2 != 0 || field % 2 != 0 ||
+		    (uint64_t)start + field + 2 > sizing.at)
+			return (false);
+		frame.kind = FRAME_DELAYED;
+		frame.start = start;
+		frame.field = field;
+		break;
+	case ERX_NET_FRAME_PLAIN:
+		if (!frame_walk(env, frame.iodata, &sizing))
+			return (false);
+		frame.kind = FRAME_PLAIN;
+		break;
+	case ERX_NET_FRAME_BAD:
+		return (false);
+	}
+	/* A run's first frame is its longest; the prefix is at most a buffer, so this cannot wrap. */
+	if (sizing.at > ERX_DEVICE_BUFFER_MAX - prefix->size)
+		return (false);
+	for (uint32_t i = 0; i < frames && *count < ERX_DEVICE_POST_RECORDS; i++, (*count)++) {
+		const uint32_t length = (uint32_t)(prefix->size +
+		    (frame.kind == FRAME_CUT ? erx_tcp_cut_length(frame.plan, i) : sizing.at));
+
+		posting.frames[*count] = frame;
+		posting.frames[*count].index = i;
+		posting.pieces[*count] = (erx_device_piece_t){ .fill = fill_frame, .source = &posting.frames[*count],
+		    .length = length };
+		posting.requests[*count] = (erx_device_request_t){ .tag = tag + i, .pieces = &posting.pieces[*count],
+		    .count = 1 };
+	}
+	return (true);
+}
+
+/*
+ * post_frame(Dev, Q, Prefix, Requests): at most ERX_DEVICE_POST_RECORDS entries, a longer or
+ * improper list refused before any entry is read, every entry checked and sized before the post,
+ * which checks the requests whole before any effect, as post/3's are. {ok, Posted} counts the
+ * frames posted from the first, a run's each.
+ */
+static ERL_NIF_TERM
+post_frames(ErlNifEnv *env, ERL_NIF_TERM dev, ERL_NIF_TERM queue_term, ERL_NIF_TERM prefix_term, ERL_NIF_TERM list)
+{
+	const erx_device_t *const device = device_of(env, dev);
+	ERL_NIF_TERM entries = list, head;
+	ErlNifBinary prefix;
+	uint32_t count = 0, made = 0, posted = 0;
+	unsigned queue;
+	int status = ERX_OK;
+
+	if (device == NULL || !enif_get_uint(env, queue_term, &queue) || !enif_inspect_binary(env, prefix_term, &prefix) ||
+	    prefix.size > ERX_DEVICE_BUFFER_MAX)
+		return (enif_make_badarg(env));
+	while (enif_get_list_cell(env, entries, &head, &entries)) {
+		if (++count > ERX_DEVICE_POST_RECORDS)
+			return (enif_make_badarg(env));
+	}
+	if (!enif_is_empty_list(env, entries))
+		return (enif_make_badarg(env));
+	enif_mutex_lock(device_lock);
+	for (uint32_t entry = 0; entry < count && enif_get_list_cell(env, list, &head, &list); entry++) {
+		if (!frame_entry(env, &prefix, head, entry, &made)) {
+			status = ERX_EINVAL;
+			break;
+		}
+	}
+	if (status == ERX_OK)
+		status = erx_device_post_many(device, queue, posting.requests, made, &posted);
+	enif_mutex_unlock(device_lock);
+	return (status == ERX_OK ? enif_make_tuple2(env, enif_make_atom(env, "ok"), enif_make_uint(env, posted)) :
+	    post_refused(env, status));
+}
+
+/* post_frame(Dev, Q, Prefix, Requests) */
+static ERL_NIF_TERM
+post_frame_many_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+	(void)argc;
+	return (post_frames(env, argv[0], argv[1], argv[2], argv[3]));
+}
+
+/* post_frame(Dev, Q, Tag, Prefix, Frame): post_frame/4 of the one entry {Tag, Frame} */
+static ERL_NIF_TERM
+post_frame_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+	(void)argc;
+	return (post_frames(env, argv[0], argv[1], argv[3], enif_make_list1(env, enif_make_tuple2(env, argv[2], argv[4]))));
+}
+
 /* post(Dev, command, Tag, Command) or post(Dev, {Slot, Dci}, Tag, Transfer) */
 static ERL_NIF_TERM
 trb_post(ErlNifEnv *env, const erx_device_t *device, const ERL_NIF_TERM argv[])
@@ -1538,6 +1812,8 @@ static ErlNifFunc nif_funcs[] = {
 	{ "stop_register_ring", 1, stop_register_ring_nif, 0 },
 	{ "post", 3, post_many_nif, 0 },
 	{ "post", 4, post_nif, 0 },
+	{ "post_frame", 4, post_frame_many_nif, 0 },
+	{ "post_frame", 5, post_frame_nif, 0 },
 	{ "complete", 2, complete_nif, 0 },
 	{ "queue_state", 2, queue_state_nif, 0 },
 #ifdef ERX_DEVICE_STAND_IN

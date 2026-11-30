@@ -131,6 +131,23 @@ POST_MANY_SEEDS = {
   no_byte_bound: ['bytes <= ERX_DEVICE_POST_BYTES', 'bytes <= UINT64_MAX']
 }.freeze
 
+# The seeded faults of posting frames, each failing the post-frames scenario: the doorbell moved
+# inside the per-chain step, so 32 frames ring 32 times; and a frame written in part, as a fill cut
+# short would leave it.
+POST_FRAME_SEEDS = {
+  doorbell_per_chain: POST_MANY_SEEDS.fetch(:doorbell_per_chain),
+  frame_written_in_part: ['requested[at].fill(requested[at].source, to, fill->length);',
+                          'requested[at].fill(requested[at].source, to, fill->length - 1);']
+}.freeze
+
+POST_FRAME_SEEDS.each do |name, seed|
+  define_method(:"test_a_post_of_frames_seeded_with_#{name}_fails_the_harness") do
+    output = seeded_dma_output(seed)
+    assert_match(/FAILED .*erx_device_dma_harness\.c/, output)
+    refute_match(/^post frames ok$/, output)
+  end
+end
+
 POST_MANY_SEEDS.each do |name, seed|
   define_method(:"test_a_post_of_many_seeded_with_#{name}_fails_the_harness") do
     output = seeded_dma_output(seed)

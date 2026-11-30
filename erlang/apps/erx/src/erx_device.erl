@@ -57,10 +57,11 @@
 -export([open/1, elements/2, config_read/4, config_write/5]).
 -export([read/2, write/3, read_field/3, write_field/4, field/4, command/2]).
 -export([irq_bind/2, irq_bind_owner/2, irq_holder/2, irq_ack/2]).
--export([queue_create/4, negotiate/2, stop_register_ring/1, post/3, post/4, complete/2, queue_state/2, region/3, framebuffer/0]).
+-export([queue_create/4, negotiate/2, stop_register_ring/1, post/3, post/4, post_frame/4, post_frame/5,
+         complete/2, queue_state/2, region/3, framebuffer/0]).
 -export([stand_in_fire/2, stand_in_used/3, stand_in_transmitted/1, stand_in_receive/2]).
 
--export_type([device/0, register_name/0, spec/0, queue/0, region/0, framebuffer/0, segment/0]).
+-export_type([device/0, register_name/0, spec/0, queue/0, region/0, framebuffer/0, segment/0, frame/0]).
 -export_type([trb_pipe/0, trb_command/0, trb_transfer/0, trb_answer/0]).
 
 -on_load(init/0).
@@ -85,6 +86,10 @@
 -opaque region() :: non_neg_integer().
 -opaque framebuffer() :: non_neg_integer().
 -type segment() :: {out, binary()} | {out, {region, region()}} | {in, pos_integer()}.
+%% A frame of post_frame/4: iodata, a delayed frame, or a run, erx_net_frame.hrl's #run{}, a
+%% record of the network's application that this one does not include.
+-type frame() :: iodata() | {csum, Start :: non_neg_integer(), Field :: non_neg_integer(), iodata()}
+               | tuple().
 %% An xHCI controller's queue: a slot and an endpoint's device context index.
 -type trb_pipe() :: {Slot :: non_neg_integer(), Dci :: non_neg_integer()}.
 %% A command of the TRB ring form (docs/design-usb.md, "What Erlang names and what the NIF
@@ -334,6 +339,30 @@ post(_Dev, _Queue, _Requests) ->
           (device(), command, non_neg_integer(), trb_command()) -> ok | {error, full | broken | einval};
           (device(), trb_pipe(), non_neg_integer(), trb_transfer()) -> ok | {error, full | halted | broken | einval}.
 post(_Dev, _Queue, _Tag, _Item) ->
+    erlang:nif_error(undef).
+
+%% The network's form of posting (docs/design-runtime.md, "The device NIF"): a list of
+%% `{Tag, Frame}`, each frame one request of one buffer, `Prefix`, the transport's device
+%% header, then the frame, written into the buffer as the NIF walks the frame's terms. A frame
+%% is iodata of at most 64 binaries; a delayed frame `{csum, Start, Field, Iodata}` has its
+%% bytes from Start on summed in the copy and the complement stored at Start + Field, both
+%% even and the field inside the frame; a run (erx_net_frame.hrl's #run{}) is cut into its
+%% frames as they are copied, frame I posted with Tag + I. Posted as post/3 posts its requests,
+%% one doorbell for the call, within its bounds: `{ok, Posted}`, the frames posted from the
+%% first, a run counted by its frames, so a run is posted in part at a frame; `{error, full}`
+%% and `{error, broken}` as post/3 answers them; badarg, with nothing posted, for a list
+%% longer than ?ERX_DEVICE_POST_RECORDS entries or improper, a shape above, a run
+%% erx_tcp_cut.c refuses or a frame longer with the prefix than a buffer. Only a split ring
+%% takes frames: on GENET's register ring it is badarg.
+-spec post_frame(device(), queue(), binary(), [{non_neg_integer(), frame()}, ...]) ->
+          {ok, pos_integer()} | {error, full | broken}.
+post_frame(_Dev, _Queue, _Prefix, _Requests) ->
+    erlang:nif_error(undef).
+
+%% post_frame/4 of the one entry `{Tag, Frame}`.
+-spec post_frame(device(), queue(), non_neg_integer(), binary(), frame()) ->
+          {ok, pos_integer()} | {error, full | broken}.
+post_frame(_Dev, _Queue, _Tag, _Prefix, _Frame) ->
     erlang:nif_error(undef).
 
 %% What the device has returned, in order, as `{Tag, Bytes}`: Bytes is a fresh binary of

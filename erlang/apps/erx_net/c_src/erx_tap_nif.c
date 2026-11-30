@@ -61,6 +61,7 @@
 #include "erl_nif.h"
 
 #include "erx_inet_csum.h"
+#include "erx_net_frame_term.h"
 #include "erx_tcp_cut.h"
 
 #define ERX_TAP_ETHER_HDR_LEN	14
@@ -75,8 +76,6 @@
 #define ERX_TAP_WRITE_TRIES	8
 /* One send/2 call writes at most this many frames of a run. */
 #define ERX_TAP_RUN_FRAMES	64
-/* A run term: {run, Link, Template, Seq, Ack, Flags, Win, Ts, Seg, Payload}. */
-#define ERX_TAP_RUN_ARITY	10
 /* The walk of a frame's iodata gives up, and joins it, past these. */
 #define ERX_TAP_WALK_DEPTH	8
 #define ERX_TAP_WALK_CELLS	256
@@ -128,9 +127,9 @@ typedef enum erx_tap_walk {
 
 static ErlNifResourceType *erx_tap_type;
 
-static ERL_NIF_TERM atom_armed, atom_csum, atom_drop, atom_eof, atom_error,
-    atom_erx_tap, atom_full, atom_malformed, atom_more, atom_none, atom_ok,
-    atom_partial, atom_readable, atom_refused, atom_run, atom_sum,
+static ERL_NIF_TERM atom_armed, atom_drop, atom_eof, atom_error,
+    atom_erx_tap, atom_full, atom_malformed, atom_more, atom_ok,
+    atom_partial, atom_readable, atom_refused, atom_sum,
     atom_too_long, atom_undefined, atom_writable;
 
 /* --- The decision core ------------------------------------------------- */
@@ -586,30 +585,6 @@ erx_tap_recv(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	    end == ERX_TAP_END_EMPTY ? atom_armed : atom_more));
 }
 
-/*
- * The parts of a frame term: a delayed frame {csum, Start, Field, Frame} gives
- * its Frame, Start and Field, with *is_delayed set; any other term is the
- * frame itself.  False for a tuple of another shape.
- */
-static bool
-erx_tap_frame_term(ErlNifEnv *env, ERL_NIF_TERM term, ERL_NIF_TERM *frame,
-    bool *is_delayed, unsigned *start, unsigned *field)
-{
-	const ERL_NIF_TERM *parts;
-	int arity;
-
-	*frame = term;
-	*is_delayed = enif_get_tuple(env, term, &arity, &parts);
-	if (!*is_delayed)
-		return (true);
-	if (arity != 4 || !enif_is_identical(parts[0], atom_csum) ||
-	    !enif_get_uint(env, parts[1], start) ||
-	    !enif_get_uint(env, parts[2], field))
-		return (false);
-	*frame = parts[3];
-	return (true);
-}
-
 /* {ok, N}: N frames taken. */
 static ERL_NIF_TERM
 erx_tap_ok(ErlNifEnv *env, uint32_t n)
@@ -666,70 +641,6 @@ erx_tap_not_taken(ErlNifEnv *env, erx_tap_t *tap, erx_tap_write_kind_t kind,
 }
 
 /*
- * The fields of a run term, {run, Link, Template, Seq, Ack, Flags, Win, Ts,
- * Seg, Payload} (erx_net_frame.hrl's #run{}), in parts, into run, with its
- * payload's binaries in pieces, which has room for ERX_TCP_CUT_PIECES_MAX.
- * Only the term's shape is read here; every length and field width is
- * erx_tcp_cut_plan's to check.  False for a field of another type or a
- * payload of more binaries than pieces holds.
- */
-static bool
-erx_tap_run_term(ErlNifEnv *env, const ERL_NIF_TERM *parts, erx_tcp_run_t *run,
-    erx_tcp_cut_piece_t *pieces)
-{
-	const ERL_NIF_TERM *ts;
-	ERL_NIF_TERM head, tail;
-	ErlNifBinary link, headers, piece;
-	unsigned seq, ack, flags, win, tsval, tsecr, seg;
-	size_t npieces;
-	int arity;
-	bool has_ts;
-
-	if (!enif_inspect_binary(env, parts[1], &link) ||
-	    !enif_inspect_binary(env, parts[2], &headers) ||
-	    !enif_get_uint(env, parts[3], &seq) ||
-	    !enif_get_uint(env, parts[4], &ack) ||
-	    !enif_get_uint(env, parts[5], &flags) ||
-	    !enif_get_uint(env, parts[6], &win) ||
-	    !enif_get_uint(env, parts[8], &seg))
-		return (false);
-	has_ts = !enif_is_identical(parts[7], atom_none);
-	tsval = tsecr = 0;
-	if (has_ts && (!enif_get_tuple(env, parts[7], &arity, &ts) ||
-	    arity != 2 || !enif_get_uint(env, ts[0], &tsval) ||
-	    !enif_get_uint(env, ts[1], &tsecr)))
-		return (false);
-	npieces = 0;
-	for (tail = parts[9]; enif_get_list_cell(env, tail, &head, &tail);
-	    npieces++) {
-		if (npieces == ERX_TCP_CUT_PIECES_MAX ||
-		    !enif_inspect_binary(env, head, &piece))
-			return (false);
-		pieces[npieces].data = piece.data;
-		pieces[npieces].length = piece.size;
-	}
-	if (!enif_is_empty_list(env, tail))
-		return (false);
-	*run = (erx_tcp_run_t){
-		.link = link.data,
-		.link_length = link.size,
-		.headers = headers.data,
-		.headers_length = headers.size,
-		.seq = seq,
-		.ack = ack,
-		.flags = flags,
-		.win = win,
-		.has_ts = has_ts,
-		.tsval = tsval,
-		.tsecr = tsecr,
-		.seg = seg,
-		.pieces = pieces,
-		.npieces = npieces,
-	};
-	return (true);
-}
-
-/*
  * send(Handle, Run) -> {ok, N} | full | {drop, Reason} |
  * {error, Reason}: the frames of a run, from the first, cut by erx_tcp_cut.c
  * straight into one writev(2) each: the headers from a buffer of the NIF's
@@ -744,7 +655,7 @@ erx_tap_run_term(ErlNifEnv *env, const ERL_NIF_TERM *parts, erx_tcp_run_t *run,
  * output bounds a run's payload (erx_tcp_sndbuf:range/4).
  */
 static ERL_NIF_TERM
-erx_tap_send_run(ErlNifEnv *env, erx_tap_t *tap, const ERL_NIF_TERM *parts)
+erx_tap_send_run(ErlNifEnv *env, erx_tap_t *tap, ERL_NIF_TERM term)
 {
 	erx_tcp_cut_piece_t pieces[ERX_TCP_CUT_PIECES_MAX];
 	erx_tcp_cut_piece_t slice[ERX_TCP_CUT_PIECES_MAX];
@@ -757,7 +668,7 @@ erx_tap_send_run(ErlNifEnv *env, erx_tap_t *tap, const ERL_NIF_TERM *parts)
 	uint32_t frames, i;
 	int error;
 
-	if (!erx_tap_run_term(env, parts, &run, pieces) ||
+	if (!erx_net_run_term(env, term, &run, pieces) ||
 	    !erx_tcp_cut_plan(&run, &plan))
 		return (enif_make_badarg(env));
 	if (erx_tcp_cut_length(&plan, 0) >
@@ -798,25 +709,25 @@ erx_tap_send(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	struct iovec iov[ERX_TAP_IOV_MAX], finished[ERX_TAP_IOV_MAX + 2];
 	ERL_NIF_TERM frame;
 	ErlNifBinary joined;
-	const ERL_NIF_TERM *parts;
 	struct iovec *write_iov;
 	erx_tap_t *tap;
 	erx_tap_write_kind_t kind;
 	size_t len;
 	unsigned start, field;
 	uint8_t field_bytes[2];
-	int arity, error, niov, nwrite;
+	erx_net_frame_kind_t shape;
+	int error, niov, nwrite;
 	bool is_delayed;
 
 	(void)argc;
 	if ((tap = erx_tap_handle(env, argv[0])) == NULL)
 		return (enif_make_badarg(env));
-	if (enif_get_tuple(env, argv[1], &arity, &parts) &&
-	    arity == ERX_TAP_RUN_ARITY && enif_is_identical(parts[0], atom_run))
-		return (erx_tap_send_run(env, tap, parts));
-	if (!erx_tap_frame_term(env, argv[1], &frame, &is_delayed, &start,
-	    &field))
+	shape = erx_net_frame_term(env, argv[1], &frame, &start, &field);
+	if (shape == ERX_NET_FRAME_RUN)
+		return (erx_tap_send_run(env, tap, argv[1]));
+	if (shape == ERX_NET_FRAME_BAD)
 		return (enif_make_badarg(env));
+	is_delayed = shape == ERX_NET_FRAME_DELAYED;
 	switch (erx_tap_walk(env, frame, iov, &niov, &len)) {
 	case ERX_TAP_WALK_IOV:
 		break;
@@ -918,7 +829,6 @@ erx_tap_load(ErlNifEnv *env, void **priv, ERL_NIF_TERM info)
 	if (erx_tap_type == NULL)
 		return (1);
 	atom_armed = enif_make_atom(env, "armed");
-	atom_csum = enif_make_atom(env, "csum");
 	atom_drop = enif_make_atom(env, "drop");
 	atom_eof = enif_make_atom(env, "eof");
 	atom_error = enif_make_atom(env, "error");
@@ -926,12 +836,10 @@ erx_tap_load(ErlNifEnv *env, void **priv, ERL_NIF_TERM info)
 	atom_full = enif_make_atom(env, "full");
 	atom_malformed = enif_make_atom(env, "malformed");
 	atom_more = enif_make_atom(env, "more");
-	atom_none = enif_make_atom(env, "none");
 	atom_ok = enif_make_atom(env, "ok");
 	atom_partial = enif_make_atom(env, "partial");
 	atom_readable = enif_make_atom(env, "readable");
 	atom_refused = enif_make_atom(env, "refused");
-	atom_run = enif_make_atom(env, "run");
 	atom_sum = enif_make_atom(env, "sum");
 	atom_too_long = enif_make_atom(env, "too_long");
 	atom_undefined = enif_make_atom(env, "undefined");

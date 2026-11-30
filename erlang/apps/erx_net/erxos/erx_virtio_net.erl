@@ -26,14 +26,14 @@ read the configuration, and post a receive buffer in every entry of the receive 
   between batches. Each completion is a 12-byte `virtio_net_hdr` and a frame: one shorter
   than the header and an Ethernet header is dropped as `malformed`, one longer than the
   MTU and the Ethernet header as `too_long`. No other byte the device wrote is read.
-* **Transmitting.** The frames of one `transmit/2` are posted in one `erx_device:post/3`,
-  as many as its bounds allow, with one doorbell. Each frame is one request of at most
-  four `out` segments:
-  a zero `virtio_net_hdr`, then the frame's own binaries, all but the last two joined into
-  the first when there are more than three, so a payload of one or two binaries is not
-  joined in Erlang.
-  A frame longer than the MTU and its Ethernet header is dropped as `too_long`, and a
-  loopback frame, which names a zone, as `malformed`. A full queue takes nothing; the
+* **Transmitting.** The frames and runs of one `transmit/2` are posted in one
+  `erx_device:post_frame/4`, as many frames as its bounds allow, with one doorbell: each
+  frame one buffer, a zero `virtio_net_hdr` and then the frame, which the device NIF walks,
+  cuts and sums as it copies, so `finish` is `copy` and no frame is joined in Erlang
+  (docs/design-network-stack.md, "Each transport's cut"). A frame or a run's first frame
+  longer than the MTU and its Ethernet header is dropped as `too_long`; a loopback frame,
+  which names a zone, a frame shorter than an Ethernet header and a delayed frame that is
+  not `erx_net_frame:finishable/2` as `malformed`. A full queue takes nothing; the
   interrupt that returns transmit entries is the `writable` event.
 * **A broken queue**, a completion that does not match what is in flight, ends the
   driver: its restart resets the device, as the design's restart of a driver does.
@@ -63,11 +63,6 @@ design places it in the network domain.
 %% Every buffer of both queues holds a header and the largest frame the MTU allows.
 -define(BUFFER, (?HDR + ?ETHER_HDR_LEN + ?MAX_MTU)).
 -define(BATCH_BYTES, 65536).
--define(MAX_OUT, 4).
-%% A frame's own segments after the device header, and how many of its last binaries
-%% segments/1 posts as segments of their own, after the one that joins the rest.
--define(FRAME_SEGMENTS, (?MAX_OUT - 1)).
--define(OWN_SEGMENTS, (?FRAME_SEGMENTS - 1)).
 -define(GENERATION_TRIES, 4).
 -define(WANTED, ((1 bsl ?ERX_VIRTIO_NET_F_MAC) bor (1 bsl ?ERX_VIRTIO_NET_F_MTU)
                  bor (1 bsl ?ERX_VIRTIO_NET_F_STATUS))).
@@ -137,7 +132,7 @@ start(Spec) ->
         {ok, T} ?= refill(?QUEUE_SIZE, T0),
         {ok, #{link => ethernet, lladdr => lladdr(Features, Config), mtu => Mtu,
                state => link_state(Features, Config), tx_limit => ?QUEUE_SIZE,
-               finish => none}, T}
+               finish => copy}, T}
     end.
 
 %% The configuration fields the driver uses, each read by name at its own width from
@@ -266,75 +261,59 @@ frame(<<_Header:?HDR/binary, Frame/binary>>, Mtu, {Drops, Frames}) when byte_siz
 frame(_Short, _Mtu, {Drops, Frames}) ->
     {[{dropped, malformed} | Drops], Frames}.
 
-%% The frames handed in one transmit/2 posted as one burst, one erx_device:post/3 call and
-%% one doorbell (docs/design-network-stack.md, "Transmitting"): every frame is planned first,
-%% a frame it drops taking its units with its reason, and the call posts the requests from
-%% the first while its bounds and the queue's room allow. The frames taken are those before
-%% the first request not posted.
+%% The frames handed in one transmit/2 posted as one burst, one erx_device:post_frame/4 call
+%% and one doorbell (docs/design-network-stack.md, "Transmitting"): every frame is planned
+%% first, a frame it drops taking its units with its reason, and the call posts frames from
+%% the first while its bounds and the queue's room allow, each entry tagged after the frames
+%% before it. The frames taken are those before the first frame not posted.
 -doc false.
 transmit(Frames, #t{dev = Dev, tx = Tx, tag = Tag} = T) ->
     Plans = [plan(Frame, T) || Frame <- Frames],
-    Requests = [{(Tag + K) band 16#ffffffffffffffff, [{out, <<0:(?HDR * 8)>>} | Segments]}
-                || {K, Segments} <- lists:enumerate(0, lists:sublist([Segments || {post, Segments} <- Plans],
-                                                                    ?ERX_DEVICE_POST_RECORDS))],
-    case posted(Dev, Tx, Requests) of
+    {Entries, _} = lists:mapfoldl(fun({post, Units, Frame}, Before) ->
+                                          {{(Tag + Before) band 16#ffffffffffffffff, Frame}, Before + Units}
+                                  end, 0, [Plan || {post, _, _} = Plan <- Plans]),
+    case posted(Dev, Tx, Entries) of
         full -> {taken(Plans, 0, 0, []), T#t{tx_full = true}};
         Posted -> {taken(Plans, Posted, 0, []), advance(T, Posted)}
     end.
 
-%% A frame as the one request it posts, or the reason it is dropped. Its finish is none:
-%% a delayed frame or a run is a shape it does not take.
+%% A frame as the entry it posts, with its units, or the reason it is dropped.
 plan({_Zone, _Packet}, _T) ->
     {drop, malformed, 1};
-plan({csum, _Start, _Field, _Frame}, _T) ->
-    {drop, malformed, 1};
-plan(#run{} = Run, _T) ->
-    {drop, malformed, erx_net_frame:frames(Run)};
-plan(Frame, #t{mtu = Mtu}) ->
-    case iolist_size(Frame) of
-        Size when Size > Mtu + ?ETHER_HDR_LEN -> {drop, too_long, 1};
-        Size when Size < ?ETHER_HDR_LEN -> {drop, malformed, 1};
-        _ -> {post, segments(Frame)}
-    end.
+plan({csum, _Start, _Field, Iodata} = Frame, T) ->
+    Size = iolist_size(Iodata),
+    case erx_net_frame:finishable(Frame, Size) of
+        true -> sized(Size, Frame, 1, T);
+        false -> {drop, malformed, 1}
+    end;
+plan(#run{link = Link, template = Template, seg = Seg, payload = Payload} = Run, T) ->
+    First = byte_size(Link) + byte_size(Template) + min(Seg, iolist_size(Payload)),
+    sized(First, Run, erx_net_frame:frames(Run), T);
+plan(Frame, T) ->
+    sized(iolist_size(Frame), Frame, 1, T).
+
+%% A frame of Size bytes, or a run whose first, longest, frame has them, against the MTU.
+sized(Size, _Frame, Units, #t{mtu = Mtu}) when Size > Mtu + ?ETHER_HDR_LEN -> {drop, too_long, Units};
+sized(Size, _Frame, Units, _T) when Size < ?ETHER_HDR_LEN -> {drop, malformed, Units};
+sized(_Size, Frame, Units, _T) -> {post, Units, Frame}.
 
 posted(_Dev, _Tx, []) ->
     0;
-posted(Dev, Tx, Requests) ->
-    case erx_device:post(Dev, Tx, Requests) of
+posted(Dev, Tx, Entries) ->
+    case erx_device:post_frame(Dev, Tx, <<0:(?HDR * 8)>>, Entries) of
         {ok, Posted} -> Posted;
         {error, full} -> full;
         {error, broken} -> error({virtio_net, broken, tx})
     end.
 
-%% transmit/2's answer for the frames planned, of which the first Posted requests were posted.
+%% transmit/2's answer for the frames planned, of which the first Posted frames were posted;
+%% a run posted in part ends the frames taken there.
 taken([{drop, Reason, Units} | Plans], Posted, Taken, Dropped) ->
     taken(Plans, Posted, Taken + Units, lists:duplicate(Units, Reason) ++ Dropped);
-taken([{post, _} | Plans], Posted, Taken, Dropped) when Posted > 0 ->
-    taken(Plans, Posted - 1, Taken + 1, Dropped);
-taken(_Plans, _Posted, Taken, Dropped) ->
-    {Taken, lists:reverse(Dropped)}.
-
-%% The frame's segments after the device header (docs/design-network-stack.md, "The
-%% driver"): its non-empty binaries in order, or, when it has more than FRAME_SEGMENTS,
-%% all but its last OWN_SEGMENTS joined into the first. A frame of headers and a payload
-%% of one or two binaries so posts its payload without a join in Erlang; the device NIF
-%% copies every segment into its pool buffer.
-segments(Frame) ->
-    case leaves(Frame) of
-        Leaves when length(Leaves) =< ?FRAME_SEGMENTS ->
-            [{out, B} || B <- Leaves];
-        Leaves ->
-            {Joined, Own} = lists:split(length(Leaves) - ?OWN_SEGMENTS, Leaves),
-            [{out, iolist_to_binary(Joined)} | [{out, B} || B <- Own]]
-    end.
-
-%% The binaries of an iodata term in order, a byte of a list as a binary of its own, an
-%% empty binary as none.
-leaves(<<>>) -> [];
-leaves(B) when is_binary(B) -> [B];
-leaves(Byte) when is_integer(Byte) -> [<<Byte>>];
-leaves([]) -> [];
-leaves([Head | Tail]) -> leaves(Head) ++ leaves(Tail).
+taken([{post, Units, _} | Plans], Posted, Taken, Dropped) when Posted >= Units ->
+    taken(Plans, Posted - Units, Taken + Units, Dropped);
+taken(_Plans, Posted, Taken, Dropped) ->
+    {Taken + Posted, lists:reverse(Dropped)}.
 
 %% One line of the kernel log. Every value in it is an integer or a fixed atom of this
 %% transport's or erx_device's, never text the device wrote.

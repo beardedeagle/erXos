@@ -323,9 +323,9 @@ module Erx
         Chokepoints::ErlangForbidden.new(
           name: 'device-posters', rule: "only the block driver's one write path, erx_blk_write, the network transports, the " \
                                         'virtio-gpu, virtio-input and virtio-console drivers and the xHCI controller process call ' \
-                                        'erx_device:post/4, and each builds every request it posts',
+                                        'erx_device:post/3,4 and post_frame/4,5, and each builds every request it posts',
           design: 'docs/design-storage.md#data-model',
-          pattern: ErlangText.calls(module_name: 'erx_device', functions: %w[post]),
+          pattern: ErlangText.calls(module_name: 'erx_device', functions: %w[post post_frame]),
           sites: [BLK_WRITE, 'erlang/apps/erx_net/erxos/erx_virtio_net.erl', 'erlang/apps/erx_net/erxos/erx_genet.erl',
                   'erlang/apps/erx_fb/src/erx_virtio_gpu.erl', 'erlang/apps/erx_fb/src/erx_virtio_input.erl',
                   'erlang/apps/erx_uart/src/erx_virtio_console.erl', XHCI],

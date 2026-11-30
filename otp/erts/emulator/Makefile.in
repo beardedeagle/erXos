@@ -1072,10 +1072,11 @@ $(MONOCYPHER_OBJS): $(OBJDIR)/%.o: $(ERX_TREE)/monocypher/%.c
 	$(V_CC) $(CFLAGS) -c $< -o $@
 
 # erx_net's per-byte cores and their iodata walk (docs/design-network-stack.md, "Two places,
-# four seams"), under erx_bytes's BIFs, built from erx_net's c_src, their one copy, which
-# erx_net's own makefile also builds into the portable library outside erXos.
+# four seams"), under erx_bytes's BIFs, and the cut of a run under the device NIF's post_frame
+# (docs/design-network-stack.md, "Each transport's cut"), built from erx_net's c_src, their one
+# copy, which erx_net's own makefile also builds into the portable library outside erXos.
 ERX_NET_C_OBJS = $(OBJDIR)/erx_inet_csum.o $(OBJDIR)/erx_siphash.o $(OBJDIR)/erx_iodata.o \
-	$(OBJDIR)/erx_tcp_merge.o
+	$(OBJDIR)/erx_tcp_merge.o $(OBJDIR)/erx_tcp_cut.o
 
 $(ERX_NET_C_OBJS): $(OBJDIR)/%.o: $(ERX_TREE)/erlang/apps/erx_net/c_src/%.c
 	$(V_CC) $(CFLAGS) $(INCLUDES) -c $< -o $@

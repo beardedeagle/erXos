@@ -243,16 +243,29 @@ erx_device_bind_t erx_device_bind_check(const erx_device_t *device, uint64_t lin
 #define ERX_DEVICE_COMPLETE_ENTRIES	32u
 
 /*
+ * How a frame of erx_device:post_frame (docs/design-runtime.md, "The device NIF") is written:
+ * the `length` bytes of `source` to `dst`, which the device does not read before the post's
+ * activation, by the layer that made the frame from the terms it walks then, so no frame is
+ * gathered anywhere first. That layer checked the frame whole and sized it as `length` before
+ * the post, so the write cannot fail.
+ */
+typedef void	erx_device_fill_t(const void *source, uint8_t *dst, uint32_t length);
+
+/*
  * One segment of a post: bytes the device reads, a length of buffer the device writes, or a
  * region of the record the device reads, which the post writes as the record's region entry
- * (erx_device_region) and for which `data` and `length` are unused.
+ * (erx_device_region) and for which `data` and `length` are unused. A piece with `fill` is
+ * `length` bytes the device reads that `fill` writes from `source`, `data` unused; only a split
+ * ring takes one.
  */
 typedef struct erx_device_piece {
-	bool		device_writes;
-	bool		names_region;
-	uint32_t	region;		/* with names_region, the region's name */
-	const uint8_t	*data;		/* length bytes to copy in when the device reads them */
-	uint32_t	length;
+	bool				device_writes;
+	bool				names_region;
+	uint32_t			region;		/* with names_region, the region's name */
+	const uint8_t			*data;		/* length bytes to copy in when the device reads them */
+	erx_device_fill_t		*fill;		/* or what writes them, from source */
+	const void			*source;
+	uint32_t			length;
 } erx_device_piece_t;
 
 /* Where a completion's bytes go: `length` writable bytes the caller made for this tag, never NULL. */
@@ -412,7 +425,7 @@ typedef struct erx_device_request {
  * Any refusal publishes nothing. On GENET only the transmit queue takes posts, one request a call
  * (TODO.md, GENET's transmit burst), of pieces the device reads, laid end to end in one buffer as
  * one frame; a post on the receive queue, which is standing, or of more than one request is
- * ERX_EINVAL.
+ * ERX_EINVAL, and so is a frame piece on GENET.
  */
 int	erx_device_post_many(const erx_device_t *device, uint32_t queue, const erx_device_request_t *requests,
 	    uint32_t count, uint32_t *posted);
