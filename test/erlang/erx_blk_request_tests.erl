@@ -7,6 +7,7 @@
 
 -module(erx_blk_request_tests).
 -include_lib("eunit/include/eunit.hrl").
+-include("generated/erx_abi.hrl").
 
 -define(SECTOR, 512).
 
@@ -19,7 +20,7 @@ range_test_() ->
     Max = erx_blk_request:max_sectors(),
     [?_assertEqual(ok, erx_blk_request:range(0, 1, Max, 16)),
      ?_assertEqual(ok, erx_blk_request:range(15, 1, Max, 16)),
-     ?_assertEqual(ok, erx_blk_request:range(8, Max, Max, 16)),
+     ?_assertEqual(ok, erx_blk_request:range(Max, Max, Max, 2 * Max)),
      ?_assertEqual({error, out_of_range}, erx_blk_request:range(16, 1, Max, 16)),
      ?_assertEqual({error, out_of_range}, erx_blk_request:range(15, 2, Max, 16)),
      ?_assertEqual({error, out_of_range}, erx_blk_request:range(-1, 1, Max, 16)),
@@ -32,9 +33,14 @@ range_test_() ->
      ?_assertEqual({error, bad_count}, erx_blk_request:range(0, Max + 1, Max, 1 bsl 20)),
      ?_assertEqual({error, bad_count}, erx_blk_request:range(0, 1.0, Max, 16))].
 
-%% A buffer holds one request of the most sectors: header, sectors, status.
+%% A buffer holds one request of the most sectors: header, sectors, status. The most is
+%% the largest power of two whose request fits the largest buffer the device NIF lends.
 buffer_size_test() ->
-    ?assertEqual(16 + erx_blk_request:max_sectors() * ?SECTOR + 1, erx_blk_request:buffer_size()).
+    Max = erx_blk_request:max_sectors(),
+    ?assertEqual(16 + Max * ?SECTOR + 1, erx_blk_request:buffer_size()),
+    ?assertEqual(0, Max band (Max - 1)),
+    ?assert(erx_blk_request:buffer_size() =< ?ERX_DEVICE_BUFFER_MAX),
+    ?assert(16 + 2 * Max * ?SECTOR + 1 > ?ERX_DEVICE_BUFFER_MAX).
 
 read_segments_test_() ->
     [?_assertEqual({ok, [{out, <<0:32/little, 0:32/little, 3:64/little>>}, {in, 2 * ?SECTOR}, {in, 1}]},

@@ -212,7 +212,8 @@ irq_ack(_Dev, _Line) ->
     erlang:nif_error(undef).
 
 %% The device's queue Index, of Size entries, a power of two up to 256, and as many buffers
-%% of BufferSize bytes, up to 65536, the pool at most 1 MiB; anything else is badarg. Its
+%% of BufferSize bytes, up to device_buffer_max (abi/erx_abi.txt), the pool at most 1 MiB;
+%% anything else is badarg. Its
 %% rings and buffers are memory of the device's record for the boot, whose addresses never
 %% reach Erlang. The same queue again is that queue again, so a restarted driver finds it;
 %% the same Index with another geometry is `{error, ebusy}`. A device that is not

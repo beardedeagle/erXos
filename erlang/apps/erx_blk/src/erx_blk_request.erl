@@ -30,9 +30,6 @@
 
 -include("generated/erx_abi.hrl").
 
-%% The most sectors one request moves, which sizes the queue's buffers: a header, the
-%% sectors and the status byte, end to end in one buffer (erx_device:queue_create/4).
--define(MAX_SECTORS, 8).
 -define(STATUS_BYTES, 1).
 %% The transport contract's one bound (abi/formats/blk.txt): every request is answered
 %% within blk_answer_ms of its acceptance.
@@ -43,12 +40,29 @@
 -type reason() :: out_of_range | bad_count | ioerr | unsupp | {status, 0..255}
                 | {length, non_neg_integer()}.
 
+%% The most sectors one request moves, derived from what the transport takes, since the
+%% device bounds none: virtio 1.2 bounds a read or a write by the capacity and whole
+%% sectors alone (5.2.6.1), and size_max and seg_max belong to features erXos does not
+%% accept (5.2.3). A request is a header, the sectors and the status byte, end to end in
+%% one buffer of the queue, which the device NIF lends up to device_buffer_max bytes
+%% (erx_device:queue_create/4); the limit is the largest power of two of sectors whose
+%% request fits one, 64 (32 KiB): a power of two, as the SD controller's limit is, so a
+%% run of whole F2FS blocks splits into requests of whole blocks.
 -spec max_sectors() -> pos_integer().
-max_sectors() -> ?MAX_SECTORS.
+max_sectors() -> largest_fitting(1).
 
+largest_fitting(Sectors) ->
+    case request_bytes(2 * Sectors) =< ?ERX_DEVICE_BUFFER_MAX of
+        true -> largest_fitting(2 * Sectors);
+        false -> Sectors
+    end.
+
+%% The bytes of the queue's every buffer: one request of max_sectors/0.
 -spec buffer_size() -> pos_integer().
-buffer_size() ->
-    ?ERX_VIRTIO_BLK_REQ_HEADER_SIZE + ?MAX_SECTORS * ?ERX_VIRTIO_BLK_SECTOR_SIZE + ?STATUS_BYTES.
+buffer_size() -> request_bytes(max_sectors()).
+
+request_bytes(Sectors) ->
+    ?ERX_VIRTIO_BLK_REQ_HEADER_SIZE + Sectors * ?ERX_VIRTIO_BLK_SECTOR_SIZE + ?STATUS_BYTES.
 
 %% The transport contract's deadline rule, which every transport keeps
 %% (docs/design-storage.md, "Data model"), in monotonic milliseconds. A request is accepted

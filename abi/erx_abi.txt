@@ -163,6 +163,12 @@ limit device_irqs_max u32 8
 # (abi/manifest.txt), and the manifest check holds every device-tree row of the
 # platform to it.
 limit device_path_max u32 63
+# The largest buffer of a device NIF queue (erx_device:queue_create/4), so a post's copy
+# and a completion's stay within one call's bound. A whole number of pages, so rounding a
+# buffer to its granule keeps it; a driver sizes its requests from it, as virtio-blk's
+# largest request (erx_blk_request:max_sectors/0, docs/design-storage.md, "The block
+# driver").
+limit device_buffer_max u32 65536
 # GENET's register ring, which the device NIF and the Ethernet driver share
 # (docs/design-device-dma.md, "The register ring (GENET)"), from FreeBSD
 # 975e3605ebb1's sys/arm64/broadcom/genet/if_genetreg.h.

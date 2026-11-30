@@ -323,8 +323,16 @@ answers `erange` for any outside it
 medium's capacity, so its `out_of_range` reaches a window only when the
 window itself lies past the medium's end, and the window answers that
 `eio`, as a device error. The maximum request is the
-transport's: 8 sectors on virtio, the sectors one pool buffer holds
-beside its header and status byte; 16 sectors on the SD controller,
+transport's: 64 sectors, 32 KiB, on virtio, the largest power of two
+whose request, its header, sectors and status byte end to end, fits one
+buffer of the device NIF's queue, at most `device_buffer_max` of
+`abi/erx_abi.txt`, 64 KiB (`erx_blk_request:max_sectors/0`): virtio 1.2
+bounds a read or a write by the capacity and whole sectors alone
+(5.2.6.1), and `size_max` and `seg_max` belong to features the start
+does not accept (5.2.3), so the device adds no bound of its own. The
+queue's pool holds 16 such buffers of 32,785 bytes, each rounded up to
+the queue's cache-writeback granule, at most 576 KiB of the block
+record's DMA memory at a page granule; 16 sectors on the SD controller,
 8 KiB (`erx_blk_sd_host:max_sectors/0`, derived from its issue
 allowance), the largest power of two whose write is still issued
 behind one of its length (below); 64 on USB. The fact of the medium that only
@@ -347,6 +355,19 @@ the media domain clamps it to what one call within its grant's
 so no request sized by it is dropped. A device process serves
 its requests one after another in the order they arrive, holding a
 bounded backlog while the controller is busy.
+
+**What a contiguous read costs.** A read of a run of n contiguous
+sectors, which F2FS sends as runs of whole blocks of at most
+`max_sectors`, costs ceil(n / `max_sectors`) requests, each one
+round trip from the window to the device process and, on virtio, one
+chain of three descriptors (the header, the sectors and the status)
+and one notification, and one copy of its sectors out of the pool. A
+32 KiB run on virtio is one request, three descriptors and one
+notification, the least a virtio-blk read takes, and
+`erx_blk_virtio_tests` counts it. A window sends those requests one
+after another (below), so a run longer than `max_sectors` waits for
+each answer before its next request; the least would have them in
+flight together, which the cut below leaves to a measurement.
 
 **Every request is answered within 28 s of its acceptance**
 (`blk_answer_ms` of `abi/formats/blk.txt`), so a device process never
@@ -4520,8 +4541,11 @@ no measurement asks for it. Cut.
 
 **More than one request in flight from a window.** The SD controller
 and the USB Bulk-Only transport run one command at a time, so only
-virtio could use it, and its requests are 4 KiB until its pool buffers
-grow. Cut.
+virtio could use it, and a 32 KiB run, F2FS's longest common read, is
+one virtio request already. Its cost is the backlog argument of the
+answer bound above, which counts one request of each window ahead.
+Cut until a measurement of longer runs asks for it
+([todo-performance.md](todo-performance.md#storage-and-file-systems)).
 
 **A fixed wait limit, admission by the summed worst case of the
 backlog, or an in-flight bound from each request's worst case.** A

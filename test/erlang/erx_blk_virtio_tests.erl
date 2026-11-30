@@ -19,6 +19,8 @@
 
 %% How long a call waits before the case fails: well past both shortened bounds.
 -define(CALL_MS, 5000).
+%% A 32 KiB run, the played device's whole capacity (capacity_low below).
+-define(RUN_SECTORS, 64).
 
 %% A device that takes every request and completes none: the request is answered
 %% answer_bound once the answer bound after its acceptance passes, not its worst case
@@ -137,13 +139,29 @@ completed_request_drops_its_deadline_test_() ->
 
 %% The device process over a played device whose posts answer as Mode says, after any a
 %% failed case left registered, so each case runs on its own.
+%% The cost of a contiguous read (docs/design-storage.md, "The block driver"): 32 KiB, an
+%% F2FS run of eight blocks, split at the driver's max_sectors as every client splits a
+%% long read, is one request of three descriptors (the header, the sectors and the status),
+%% so one notification, which is the least a virtio-blk read takes.
+a_32_kib_read_is_one_request_test_() ->
+    {timeout, 10, fun() ->
+        {Pid, Player} = start(reading),
+        {ok, #{max_sectors := Max}} = gen_server:call(Pid, info, ?CALL_MS),
+        Reads = [{First, min(Max, ?RUN_SECTORS - First)} || First <- lists:seq(0, ?RUN_SECTORS - 1, Max)],
+        Answers = [read(Pid, First, Count) || {First, Count} <- Reads],
+        ?assertEqual(?RUN_SECTORS * ?ERX_VIRTIO_BLK_SECTOR_SIZE,
+                     lists:sum([byte_size(Bytes) || {ok, Bytes} <- Answers])),
+        ?assertEqual(#{requests => 1, descriptors => 3}, posted(Player)),
+        stop(Pid, Player)
+    end}.
+
 start(Mode) ->
     process_flag(trap_exit, true),
     case whereis(erx_blk) of
         undefined -> ok;
         Left -> Ref = monitor(process, Left), exit(Left, kill), receive {'DOWN', Ref, _, _, _} -> ok end
     end,
-    Player = spawn_link(fun() -> player(Mode, []) end),
+    Player = spawn_link(fun() -> case Mode of reading -> reader([], 0, 0); _ -> player(Mode, []) end end),
     {ok, Pid} = erx_blk_virtio:start_link(#{stand_in => Player}),
     {Pid, Player}.
 
@@ -181,6 +199,27 @@ player(Mode, Posted) ->
             player(Mode, Posted)
     end.
 
+%% The played device that completes every read with zeroed sectors and status ok on the
+%% next drain, counting the requests posted and their descriptors, one per segment.
+reader(Pending, Requests, Descriptors) ->
+    receive
+        {posted, Asker} ->
+            Asker ! {posted, #{requests => Requests, descriptors => Descriptors}},
+            reader(Pending, Requests, Descriptors);
+        {erx_device, Driver, {post, _Queue, Tag, Segments}} ->
+            Driver ! {erx_device, ok},
+            Driver ! {erx_irq, {stand_in, self()}, 0},
+            In = lists:sum([Length || {in, Length} <- Segments]),
+            reader([{Tag, <<0:((In - 1) * 8), ?ERX_VIRTIO_BLK_S_OK>>} | Pending], Requests + 1,
+                   Descriptors + length(Segments));
+        {erx_device, Driver, {complete, _Queue}} ->
+            Driver ! {erx_device, {ok, lists:reverse(Pending)}},
+            reader([], Requests, Descriptors);
+        {erx_device, Driver, Call} ->
+            Driver ! {erx_device, answer(reading, Call)},
+            reader(Pending, Requests, Descriptors)
+    end.
+
 answer(_Mode, {read, magic}) -> ?ERX_VIRTIO_MMIO_MAGIC;
 answer(_Mode, {read, version}) -> ?ERX_VIRTIO_MMIO_VERSION;
 answer(_Mode, {read, device_id}) -> ?ERX_VIRTIO_ID_BLOCK;
@@ -198,6 +237,14 @@ now_ms() ->
 
 %% A flush of the current medium as erx_blk:flush/1 sends it, accepted as the call is made.
 flush(Pid) -> gen_server:call(Pid, {flush, current, now_ms()}, ?CALL_MS).
+
+%% A read of Count sectors from Sector of the current medium as erx_blk:read/4 sends it.
+read(Pid, Sector, Count) -> gen_server:call(Pid, {read, current, Sector, Count, now_ms()}, ?CALL_MS).
+
+%% What the reading device has counted.
+posted(Player) ->
+    Player ! {posted, self()},
+    receive {posted, Counts} -> Counts end.
 
 %% How many requests the silent device holds posted.
 posts(Player) ->

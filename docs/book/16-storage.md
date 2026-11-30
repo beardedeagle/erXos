@@ -173,7 +173,7 @@ partition and on the whole record partition, for root's login keys.
 It hands windows only to processes of its own domain. This is built.
 
 A window carries at most its transport's largest request, `max_sectors`
-(8 sectors on virtio, 16 on the SD controller, 64 over USB), and answers
+(64 sectors on virtio, 16 on the SD controller, 64 over USB), and answers
 one request at a time. Every request is answered within 28 seconds of
 its acceptance, which is the moment its caller makes the call, so time
 spent waiting in a device process's mailbox counts. A request is

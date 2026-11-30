@@ -14,7 +14,8 @@
 # transport wait blk_call_timeout_ms, above blk_answer_ms, so the transport answers before
 # its caller gives up. The SD controller's allowance is derived from the Physical Layer
 # (erx_blk_sd_host:issue_allowance_ms/1) and its request limit from that allowance
-# (erx_blk_sd_host:max_sectors/0); virtio-blk's limit comes from its pool buffer and USB's
+# (erx_blk_sd_host:max_sectors/0); virtio-blk's limit from the device NIF's largest queue buffer
+# (device_buffer_max, erx_blk_request:max_sectors/0) and USB's
 # from the xHCI bulk buffer.
 limit blk_call_timeout_ms u32 30000
 limit blk_answer_ms u32 28000

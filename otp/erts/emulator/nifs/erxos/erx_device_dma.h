@@ -38,11 +38,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "erx/abi.h"
+
 /* Bounds of the device NIF, not of a form: a queue's size, and the pieces of one chain. */
 #define ERX_DEVICE_QUEUE_SIZE_MAX	256u
 #define ERX_DEVICE_CHAIN_MAX		4u
-/* A buffer's largest size, so a post's copy and a completion's stay within a call's bound. */
-#define ERX_DEVICE_BUFFER_MAX		65536u
+/* A buffer's largest size is ERX_DEVICE_BUFFER_MAX, device_buffer_max of abi/erx_abi.txt. */
 /* The largest cache-writeback granule a queue lays out on: one page. */
 #define ERX_DEVICE_GRANULE_MAX		4096u
 
