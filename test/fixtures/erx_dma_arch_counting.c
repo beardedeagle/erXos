@@ -24,6 +24,7 @@
 #define HOST_LINE	64u
 
 uint64_t erx_dma_maintenance_count;
+uint64_t erx_dma_store_waits;
 
 #define ERX_DMA_RANGES_KEPT	64u
 
@@ -114,5 +115,6 @@ erx_dma_completion_barrier(void)
 void
 erx_dma_store_wait(void)
 {
+	erx_dma_store_waits++;
 	atomic_thread_fence(memory_order_seq_cst);
 }

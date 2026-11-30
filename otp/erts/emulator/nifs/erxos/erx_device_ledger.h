@@ -73,6 +73,16 @@
 #define ERX_DMA_HELD_RECORDS_MAX	(ERX_DEVICE_CHAIN_MAX + 1u)
 #define ERX_DMA_HELD_BUFFERS_MAX	ERX_DEVICE_CHAIN_MAX
 #define ERX_DMA_HOLDINGS_MAX		ERX_DEVICE_QUEUE_SIZE_MAX
+/*
+ * The occupancy's bounds: the buffers of a layout, a split ring's pool of the largest queue or a
+ * TRB form's pool per block and its command's, and the records of one table, the event ring's, the
+ * largest. A layout past either is refused at erx_dma_ledger_make.
+ */
+#define ERX_DMA_BUFFERS_MAX		ERX_DEVICE_QUEUE_SIZE_MAX
+#define ERX_DMA_TABLE_RECORDS_MAX	ERX_DEVICE_TRB_EVENT_TRBS
+#define ERX_DMA_OCCUPANCY_WORD_BITS	64u
+#define ERX_DMA_BUFFER_WORDS		(ERX_DMA_BUFFERS_MAX / ERX_DMA_OCCUPANCY_WORD_BITS)
+#define ERX_DMA_RECORD_WORDS		(ERX_DMA_TABLE_RECORDS_MAX / ERX_DMA_OCCUPANCY_WORD_BITS)
 
 /*
  * How the sequencer places a table's records, as the form's table says (docs/design-device-dma.md,
@@ -249,6 +259,12 @@ typedef struct erx_dma_position {
  * change it only through hold, acquire, release_holding and reset, so its invariants hold by
  * construction: the layout was checked when the ledger was made, the first `live` holdings are
  * the live ones, and no record or buffer is held twice. Its regions are its device's table.
+ *
+ * The occupancy (docs/design-device-dma.md, "The ledger") is one bit for each buffer and each
+ * record a live holding holds, the ledger's index of its own holdings, which a bit can be because
+ * the holdings are disjoint. It is set where a holding begins and cleared where one ends, in
+ * begin_holding and end_holding of erx_device_ledger.c, and nowhere else, so whether a buffer or a
+ * record is held, and the lowest free buffer, cost no search of the holdings.
  */
 typedef struct erx_dma_ledger {
 	erx_dma_layout_t	layout;
@@ -261,6 +277,8 @@ typedef struct erx_dma_ledger {
 	const erx_dma_regions_t	*regions;	/* the device record's, never NULL */
 	uint64_t		begun;		/* holdings begun, kept across resets: the last serial */
 	uint64_t		command_serial;	/* the serial of the last command held, the live command while a live holding has it */
+	uint64_t		buffers_held[ERX_DMA_BUFFER_WORDS];	/* the occupancy: bit b, buffer b */
+	uint64_t		records_held[ERX_DMA_TABLES_MAX][ERX_DMA_RECORD_WORDS];	/* bit i of table t, its record i */
 } erx_dma_ledger_t;
 
 /*
@@ -351,6 +369,16 @@ int			 erx_dma_ledger_table(const erx_dma_ledger_t *ledger, uint32_t structure);
 erx_dma_position_t	 erx_dma_ledger_position(const erx_dma_ledger_t *ledger, uint32_t table);
 bool			 erx_dma_ledger_record_held(const erx_dma_ledger_t *ledger, erx_dma_place_t place);
 bool			 erx_dma_ledger_buffer_held(const erx_dma_ledger_t *ledger, uint32_t buffer);
+/*
+ * The lowest of the `count` buffers from `first` no holding holds, into `*buffer`, read from the
+ * occupancy a word of 64 buffers at a time; false for none.
+ */
+bool			 erx_dma_ledger_lowest_free_buffer(const erx_dma_ledger_t *ledger, uint32_t first, uint32_t count,
+			    uint32_t *buffer);
+#ifdef ERX_DMA_COUNT_OCCUPANCY
+/* The occupancy words erx_dma_ledger_lowest_free_buffer has read, for the host's counting test. */
+extern uint64_t	erx_dma_occupancy_words_read;
+#endif
 /* The derived writer of a buffer: the device's while a holding holds it. */
 erx_dma_writer_t	 erx_dma_ledger_buffer_writer(const erx_dma_ledger_t *ledger, uint32_t buffer);
 /* The live holding whose head is `head`, its pointer NULL for none, which the pointer names until the ledger changes. */

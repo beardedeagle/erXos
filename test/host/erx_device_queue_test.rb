@@ -118,6 +118,27 @@ class ErxDeviceQueueTest < Minitest::Test
                'device->form == ERX_DEVICE_FORM_PHYSICAL)']
   }.freeze
 
+# The seeded faults of posting many (docs/design-device-dma.md, Verification, "One doorbell per
+# publication"): the doorbell moved inside the per-chain step; a request checked only when its
+# turn comes, so a malformed second one leaves the first posted; and the 64 KiB bound dropped.
+# Each fails the post-many scenario.
+POST_MANY_SEEDS = {
+  doorbell_per_chain: ["\t\tactivation = ring_sequence.activation;\n",
+                       "\t\tactivation = ring_sequence.activation;\n\t\tapply_activation(record, &activation);\n" \
+                       "\t\tput(record->device, record->split.regs.notify, record->index);\n"],
+  list_unchecked: ['if (erx_split_ring_check(ring, &pieces[records], requests[at].count) != ERX_OK)',
+                   'if (false && erx_split_ring_check(ring, &pieces[records], requests[at].count) != ERX_OK)'],
+  no_byte_bound: ['bytes <= ERX_DEVICE_POST_BYTES', 'bytes <= UINT64_MAX']
+}.freeze
+
+POST_MANY_SEEDS.each do |name, seed|
+  define_method(:"test_a_post_of_many_seeded_with_#{name}_fails_the_harness") do
+    output = seeded_dma_output(seed)
+    assert_match(/FAILED .*erx_device_dma_harness\.c/, output)
+    refute_match(/^post many ok$/, output)
+  end
+end
+
   # One test for each seed above, named after it.
   REGION_SEEDS.each do |name, seed|
     define_method(:"test_a_region_seeded_with_#{name}_fails_the_harness") do

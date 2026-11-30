@@ -114,6 +114,13 @@ const erx_dma_ledger_t	*erx_split_ring_ledger(const erx_split_ring_t *ring);
  *                    which the check judges after the room rule) or a bug of this core.
  * Anything but ERX_OK changes nothing.
  */
+/*
+ * Whether erx_split_ring_post would refuse `pieces` whatever the ring holds: ERX_EINVAL for a
+ * count outside 1..ERX_DEVICE_CHAIN_MAX, pieces longer together than a buffer, an empty piece,
+ * one the device reads after one it writes, a region piece the device writes or a region the
+ * device does not have; ERX_OK otherwise. A post of many checks every request with it first.
+ */
+int	erx_split_ring_check(const erx_split_ring_t *ring, const erx_dma_piece_t *pieces, uint32_t count);
 int	erx_split_ring_post(erx_split_ring_t *ring, const erx_dma_piece_t *pieces, uint32_t count, uint64_t tag,
 	    erx_dma_sequence_t *sequence);
 

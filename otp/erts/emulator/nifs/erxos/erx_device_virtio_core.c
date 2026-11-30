@@ -141,19 +141,26 @@ pieces_virtio_valid(const erx_dma_piece_t *pieces, uint32_t count)
 	return (true);
 }
 
-/* The lowest buffer no holding holds; a split ring has one whenever a descriptor is free. */
+/* The lowest buffer no holding holds, from the occupancy; a split ring has one whenever a descriptor is free. */
 static bool
 free_buffer(const erx_split_ring_t *ring, uint32_t *buffer)
 {
-	const uint32_t count = erx_dma_ledger_layout(&ring->ledger)->pools[0].count;
+	return (erx_dma_ledger_lowest_free_buffer(&ring->ledger, 0, erx_dma_ledger_layout(&ring->ledger)->pools[0].count,
+	    buffer));
+}
 
-	for (uint32_t candidate = 0; candidate < count; candidate++) {
-		if (!erx_dma_ledger_buffer_held(&ring->ledger, candidate)) {
-			*buffer = candidate;
-			return (true);
-		}
+int
+erx_split_ring_check(const erx_split_ring_t *ring, const erx_dma_piece_t *pieces, uint32_t count)
+{
+	if (count == 0 || count > ERX_DEVICE_CHAIN_MAX ||
+	    !pieces_fit(pieces, count, erx_dma_ledger_layout(&ring->ledger)->pools[0].size) ||
+	    !pieces_virtio_valid(pieces, count))
+		return (ERX_EINVAL);
+	for (uint32_t index = 0; index < count; index++) {
+		if (pieces[index].names_region && erx_dma_ledger_region(&ring->ledger, pieces[index].region) == NULL)
+			return (ERX_EINVAL);
 	}
-	return (false);
+	return (ERX_OK);
 }
 
 int

@@ -123,6 +123,22 @@
 #else
 #define SEED_PLACE_ONE_OFF	false
 #endif
+#ifdef ERX_DMA_SEED_LEAVE_BIT_AT_RELEASE
+#define SEED_LEAVE_BIT_AT_RELEASE	true
+#else
+#define SEED_LEAVE_BIT_AT_RELEASE	false
+#endif
+#ifdef ERX_DMA_SEED_SEARCH_HOLDINGS
+#define SEED_SEARCH_HOLDINGS	true
+#else
+#define SEED_SEARCH_HOLDINGS	false
+#endif
+#ifdef ERX_DMA_COUNT_OCCUPANCY
+uint64_t erx_dma_occupancy_words_read;
+#define COUNT_WORDS(n)		(erx_dma_occupancy_words_read += (n))
+#else
+#define COUNT_WORDS(n)		((void)0)
+#endif
 #ifdef ERX_DMA_SEED_REGION_MEETS_QUEUE
 #define SEED_REGION_MEETS_QUEUE	true
 #else
@@ -313,13 +329,13 @@ layout_valid(const erx_dma_layout_t *layout)
 	const uint64_t widest = widest_address(layout);
 	uint64_t starts[ERX_DMA_TABLES_MAX + ERX_DMA_POOLS_MAX], ends[ERX_DMA_TABLES_MAX + ERX_DMA_POOLS_MAX];
 	uint64_t end = 0, last;
-	uint32_t regions = 0;
+	uint32_t regions = 0, buffers = 0;
 
 	if (!power_of_two(layout->granule) || layout->address_bits == 0 || layout->address_bits > 64 ||
 	    layout->table_count > ERX_DMA_TABLES_MAX || layout->pool_count == 0 || layout->pool_count > ERX_DMA_POOLS_MAX)
 		return (false);
 	for (uint32_t index = 0; index < layout->table_count; index++, regions++) {
-		if (!table_valid(layout, index, &ends[regions]))
+		if (layout->tables[index].count > ERX_DMA_TABLE_RECORDS_MAX || !table_valid(layout, index, &ends[regions]))
 			return (false);
 		starts[regions] = layout->tables[index].region;
 	}
@@ -328,6 +344,10 @@ layout_valid(const erx_dma_layout_t *layout)
 		const erx_dma_pool_t *pool = &layout->pools[index];
 
 		ends[regions] = 0;
+		/* The occupancy has a bit for each buffer and each record of a table, and no more. */
+		if (pool->count > ERX_DMA_BUFFERS_MAX - buffers)
+			return (false);
+		buffers += pool->count;
 		if (pool->count == 0 || pool->size == 0 || pool->size > pool->stride ||
 		    (!SEED_NO_GRANULE_TEST && (pool->stride & (layout->granule - 1)) != 0) ||
 		    !region_valid(layout, pool->first, (uint64_t)pool->count * pool->stride, &ends[regions]))
@@ -390,6 +410,8 @@ erx_dma_ledger_reset(erx_dma_ledger_t *ledger)
 	bzero(ledger->acquired, sizeof(ledger->acquired));
 	bzero(ledger->bound, sizeof(ledger->bound));
 	bzero(ledger->states, sizeof(ledger->states));
+	bzero(ledger->buffers_held, sizeof(ledger->buffers_held));
+	bzero(ledger->records_held, sizeof(ledger->records_held));
 }
 
 uint32_t
@@ -830,14 +852,42 @@ erx_dma_ledger_position(const erx_dma_ledger_t *ledger, uint32_t table)
 	return (table < ledger->layout.table_count ? ledger->positions[table] : (erx_dma_position_t){ 0, 0 });
 }
 
+static bool
+bit(const uint64_t *words, uint32_t index)
+{
+	return (((words[index / ERX_DMA_OCCUPANCY_WORD_BITS] >> (index % ERX_DMA_OCCUPANCY_WORD_BITS)) & 1u) != 0);
+}
+
+static void
+set_bit(uint64_t *words, uint32_t index, bool value)
+{
+	const uint64_t mask = UINT64_C(1) << (index % ERX_DMA_OCCUPANCY_WORD_BITS);
+
+	words[index / ERX_DMA_OCCUPANCY_WORD_BITS] = value ? words[index / ERX_DMA_OCCUPANCY_WORD_BITS] | mask :
+	    words[index / ERX_DMA_OCCUPANCY_WORD_BITS] & ~mask;
+}
+
 bool
 erx_dma_ledger_record_held(const erx_dma_ledger_t *ledger, erx_dma_place_t place)
 {
-	for (uint32_t live = 0; live < ledger->live; live++) {
-		const erx_dma_holding_t *holding = &ledger->holdings[live];
+	return (place.table < ledger->layout.table_count && place.index < ledger->layout.tables[place.table].count &&
+	    bit(ledger->records_held[place.table], place.index));
+}
 
-		for (uint32_t record = 0; record < holding->record_count; record++) {
-			if (same_place(holding->records[record], place))
+bool
+erx_dma_ledger_buffer_held(const erx_dma_ledger_t *ledger, uint32_t buffer)
+{
+	return (buffer < erx_dma_layout_buffers(&ledger->layout) && bit(ledger->buffers_held, buffer));
+}
+
+/* The search the occupancy replaces, which the counting test's seed restores: a word per buffer a holding holds. */
+static bool
+searched_held(const erx_dma_ledger_t *ledger, uint32_t buffer)
+{
+	for (uint32_t live = 0; live < ledger->live; live++) {
+		for (uint32_t index = 0; index < ledger->holdings[live].buffer_count; index++) {
+			COUNT_WORDS(1);
+			if (ledger->holdings[live].buffers[index] == buffer)
 				return (true);
 		}
 	}
@@ -845,15 +895,32 @@ erx_dma_ledger_record_held(const erx_dma_ledger_t *ledger, erx_dma_place_t place
 }
 
 bool
-erx_dma_ledger_buffer_held(const erx_dma_ledger_t *ledger, uint32_t buffer)
+erx_dma_ledger_lowest_free_buffer(const erx_dma_ledger_t *ledger, uint32_t first, uint32_t count, uint32_t *buffer)
 {
-	for (uint32_t live = 0; live < ledger->live; live++) {
-		const erx_dma_holding_t *holding = &ledger->holdings[live];
+	const uint32_t buffers = erx_dma_layout_buffers(&ledger->layout);
+	const uint32_t end = first < buffers && count <= buffers - first ? first + count : 0;
 
-		for (uint32_t index = 0; index < holding->buffer_count; index++) {
-			if (holding->buffers[index] == buffer)
-				return (true);
+	for (uint32_t at = first; at < end && SEED_SEARCH_HOLDINGS; at++) {
+		if (!searched_held(ledger, at)) {
+			*buffer = at;
+			return (true);
 		}
+	}
+	/* A word at a time, each masked to the buffers of [first, end) it holds. */
+	for (uint32_t at = first; at < end && !SEED_SEARCH_HOLDINGS;) {
+		const uint32_t shift = at % ERX_DMA_OCCUPANCY_WORD_BITS;
+		const uint32_t span = end - at < ERX_DMA_OCCUPANCY_WORD_BITS - shift ? end - at :
+		    ERX_DMA_OCCUPANCY_WORD_BITS - shift;
+		const uint64_t wanted = (span == ERX_DMA_OCCUPANCY_WORD_BITS ? ~UINT64_C(0) :
+		    (UINT64_C(1) << span) - 1u) << shift;
+		const uint64_t clear = ~ledger->buffers_held[at / ERX_DMA_OCCUPANCY_WORD_BITS] & wanted;
+
+		COUNT_WORDS(1);
+		if (clear != 0) {
+			*buffer = at - shift + (uint32_t)__builtin_ctzll(clear);
+			return (true);
+		}
+		at += span;
 	}
 	return (false);
 }
@@ -871,12 +938,8 @@ erx_dma_ledger_free_records(const erx_dma_ledger_t *ledger, uint32_t table)
 
 	if (table >= ledger->layout.table_count)
 		return (0);
-	for (uint32_t live = 0; live < ledger->live; live++) {
-		const erx_dma_holding_t *holding = &ledger->holdings[live];
-
-		for (uint32_t record = 0; record < holding->record_count; record++)
-			held += holding->records[record].table == table;
-	}
+	for (uint32_t word = 0; word < ERX_DMA_RECORD_WORDS; word++)
+		held += (uint32_t)__builtin_popcountll(ledger->records_held[table][word]);
 	return (ledger->layout.tables[table].count - held);
 }
 
@@ -989,6 +1052,33 @@ holding_valid(const erx_dma_ledger_t *ledger, const erx_dma_holding_t *holding, 
 	return (true);
 }
 
+/* Marks `holding`'s records and buffers in the occupancy as held, or as free: its begin and its end. */
+static void
+mark(erx_dma_ledger_t *ledger, const erx_dma_holding_t *holding, bool held)
+{
+	for (uint32_t record = 0; record < holding->record_count; record++)
+		set_bit(ledger->records_held[holding->records[record].table], holding->records[record].index, held);
+	for (uint32_t index = 0; index < holding->buffer_count; index++)
+		set_bit(ledger->buffers_held, holding->buffers[index], held);
+}
+
+/* Begins `holding`, which holding_valid passed: the one place a holding joins the live ones. */
+static void
+begin_holding(erx_dma_ledger_t *ledger, const erx_dma_holding_t *holding)
+{
+	ledger->holdings[ledger->live++] = *holding;
+	mark(ledger, holding, true);
+}
+
+/* Ends live holding `live`: the one place a holding leaves, but the idle report's, which ends them all. */
+static void
+end_holding(erx_dma_ledger_t *ledger, uint32_t live)
+{
+	if (!SEED_LEAVE_BIT_AT_RELEASE)
+		mark(ledger, &ledger->holdings[live], false);
+	ledger->holdings[live] = ledger->holdings[--ledger->live];
+}
+
 /*
  * The holding of `publication` at `records`, with the buffers its names reach, the bindings it
  * carries and its reach. False when there are more records or buffers than a holding holds.
@@ -1026,7 +1116,7 @@ erx_dma_ledger_hold(erx_dma_ledger_t *ledger, const erx_dma_publication_t *publi
 			return (false);
 	}
 	holding.serial = ++ledger->begun;
-	ledger->holdings[ledger->live++] = holding;
+	begin_holding(ledger, &holding);
 	if (takes_commands(&ledger->layout, records[0].table))
 		ledger->command_serial = holding.serial;
 	for (uint32_t table = 0; table < ledger->layout.table_count; table++)
@@ -1116,7 +1206,7 @@ release(erx_dma_ledger_t *ledger, uint32_t reports, erx_dma_found_t found)
 		return (false);
 	for (uint32_t live = 0; live < ledger->live; live++) {
 		if (&ledger->holdings[live] == found.holding) {
-			ledger->holdings[live] = ledger->holdings[--ledger->live];
+			end_holding(ledger, live);
 			ledger->acquired[reports]--;
 			advance(ledger, reports, 1);
 			return (true);
@@ -1146,7 +1236,7 @@ retire(erx_dma_ledger_t *ledger, uint32_t table, erx_dma_place_t retired[ERX_DMA
 	for (uint32_t live = 0; live < ledger->live;) {
 		if (ledger->holdings[live].records[0].table == table) {
 			retired[(*count)++] = ledger->holdings[live].records[0];
-			ledger->holdings[live] = ledger->holdings[--ledger->live];
+			end_holding(ledger, live);
 		} else {
 			live++;
 		}

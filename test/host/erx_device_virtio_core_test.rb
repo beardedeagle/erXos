@@ -20,7 +20,7 @@ class ErxDeviceVirtioCoreTest < Minitest::Test
   HARNESS = File.join(ROOT, 'test/fixtures/erx_device_virtio_core_harness.c')
   SOURCES = %w[erx_device_ledger.c erx_device_rules.c erx_device_sequencer.c erx_device_virtio_core.c]
             .map { |source| File.join(NIFS, source) }.freeze
-  FLAGS = ['-std=c17', '-D_DARWIN_C_SOURCE', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
+  FLAGS = ['-std=c17', '-D_DARWIN_C_SOURCE', '-DERX_DMA_COUNT_OCCUPANCY', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
            '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined'].freeze
   COMPILER = ENV.fetch('ERX_CLANG', 'clang')
   DONE = 'erx_device_virtio_core done'
@@ -37,7 +37,8 @@ class ErxDeviceVirtioCoreTest < Minitest::Test
     'LEN_UNCHECKED' => "a len past the chain's writable bytes is ECORRUPT",
     'INSTALL_NOT_ZEROED' => 'the install zeroes every ring',
     'INSTALL_REGISTER' => "the queue registers name the layout's rings",
-    'INSTALL_UNCLEANED' => 'every byte stored is clean before the activation'
+    'INSTALL_UNCLEANED' => 'every byte stored is clean before the activation',
+    'SEARCH_HOLDINGS' => 'one occupancy word a lookup'
   }.freeze
 
   def test_state_machine

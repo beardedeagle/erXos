@@ -57,7 +57,7 @@
 -export([open/1, elements/2, config_read/4, config_write/5]).
 -export([read/2, write/3, read_field/3, write_field/4, field/4, command/2]).
 -export([irq_bind/2, irq_bind_owner/2, irq_holder/2, irq_ack/2]).
--export([queue_create/4, negotiate/2, stop_register_ring/1, post/4, complete/2, queue_state/2, region/3, framebuffer/0]).
+-export([queue_create/4, negotiate/2, stop_register_ring/1, post/3, post/4, complete/2, queue_state/2, region/3, framebuffer/0]).
 -export([stand_in_fire/2, stand_in_used/3, stand_in_transmitted/1, stand_in_receive/2]).
 
 -export_type([device/0, register_name/0, spec/0, queue/0, region/0, framebuffer/0, segment/0]).
@@ -292,6 +292,19 @@ region(_Dev, _Index, _Bytes) ->
 %% a hosted runtime's among them; `{error, enotsup}` from a hosted runtime given a record.
 -spec framebuffer() -> {ok, framebuffer()} | {error, atom() | {status, integer()}}.
 framebuffer() ->
+    erlang:nif_error(undef).
+
+%% Posts a list of `{Tag, Segments}` requests, each as post/4 takes it, from the first, in
+%% one publication with one doorbell (docs/design-runtime.md, "Posting many"). The list
+%% holds at most ?ERX_DEVICE_POST_RECORDS requests, and the call posts them while their
+%% segments total at most that many, their buffers 64 KiB (the first whatever its size)
+%% and the queue has room: `{ok, Posted}`, Posted >= 1. `{error, full}` with nothing
+%% posted; `{error, broken}` as post/4 answers it; badarg, with nothing posted, for a
+%% longer or improper list or any request post/4 refuses. A GENET queue takes a list
+%% of one request.
+-spec post(device(), queue(), [{non_neg_integer(), [segment()]}, ...]) ->
+          {ok, pos_integer()} | {error, full | broken}.
+post(_Dev, _Queue, _Requests) ->
     erlang:nif_error(undef).
 
 %% Posts one request of 1 to 4 segments, every `out` before every `in`, laid end to end in

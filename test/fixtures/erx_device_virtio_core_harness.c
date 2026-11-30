@@ -724,12 +724,67 @@ test_layout(void)
 	    "a memory without room for the pool");
 }
 
+/*
+ * The occupancy's cost (docs/design-device-dma.md, "The ledger"): a 64-buffer receive queue
+ * filled, then completion and refill cycles of eight chains, each post's lookup of the lowest
+ * free buffer reading at most one occupancy word, where a search of the holdings reads one for
+ * each buffer they hold. ERX_DMA_SEED_SEARCH_HOLDINGS restores that search.
+ */
+#define FILL_SIZE	64u
+#define FILL_CYCLES	32u
+#define FILL_TAKEN	8u
+
+static uint32_t
+fill_post(erx_split_ring_t *ring, uint64_t *lookups)
+{
+	static erx_dma_sequence_t sequence;
+	const erx_dma_piece_t piece = { .length = BUFFER, .device_writes = true };
+
+	EXPECT(erx_split_ring_post(ring, &piece, 1, *lookups, &sequence) == ERX_OK, "a fill's post passes");
+	(*lookups)++;
+	return (erx_dma_ledger_newest(erx_split_ring_ledger(ring)).holding->records[0].index);
+}
+
+static void
+test_fill_lookups(void)
+{
+	static erx_split_ring_t ring;
+	uint32_t heads[FILL_SIZE], oldest = 0, count;
+	uint64_t lookups = 0;
+	uint16_t used = 0;
+	erx_split_ring_answer_t answers[FILL_TAKEN];
+	erx_report_record_t elements[FILL_TAKEN];
+	uint32_t done;
+
+	EXPECT(erx_split_ring_make(&ring, FILL_SIZE, BUFFER, GRANULE, UINT64_C(1) << 24, BASE, 32, &no_regions),
+	    "the 64-entry ring is made");
+	ring.installed = true;
+	erx_dma_occupancy_words_read = 0;
+	for (uint32_t k = 0; k < FILL_SIZE; k++)
+		heads[k] = fill_post(&ring, &lookups);
+	for (uint32_t cycle = 0; cycle < FILL_CYCLES; cycle++) {
+		for (uint32_t k = 0; k < FILL_TAKEN; k++)
+			elements[k] = (erx_report_record_t){ .virtq_used_elem = {
+			    .id = heads[(oldest + k) % FILL_SIZE], .len = 0 } };
+		used = (uint16_t)(used + FILL_TAKEN);
+		EXPECT(erx_split_ring_acquire(&ring, used, FILL_TAKEN, &count) == ERX_OK && count == FILL_TAKEN,
+		    "a cycle's elements acquired");
+		EXPECT(erx_split_ring_complete(&ring, elements, FILL_TAKEN, UINT64_MAX, answers, &done) == ERX_OK &&
+		    done == FILL_TAKEN, "a cycle's chains completed");
+		for (uint32_t k = 0; k < FILL_TAKEN; k++)
+			heads[(oldest + k) % FILL_SIZE] = fill_post(&ring, &lookups);
+		oldest = (oldest + FILL_TAKEN) % FILL_SIZE;
+	}
+	EXPECT(erx_dma_occupancy_words_read <= lookups, "one occupancy word a lookup");
+}
+
 int
 main(void)
 {
 	for (uint32_t byte = 0; byte < BUFFER; byte++)
 		payload[byte] = (uint8_t)(byte * 7 + 1);
 	test_layout();
+	test_fill_lookups();
 	test_beyond_acquisition();
 	test_bad_len_keeps_chain();
 	test_region_piece();

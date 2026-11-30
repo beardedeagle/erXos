@@ -3023,6 +3023,78 @@ erx_device_post(const erx_device_t *device, uint32_t queue, uint64_t tag, const 
 }
 
 /*
+ * A post of many on a split ring. Every request is checked and every bound summed first, with
+ * checked sums, so a malformed request refuses the call before any effect. Then each request is
+ * decided in turn against the ledger as the ones before it left it, so each takes a buffer no
+ * other holds, and its memory written; the device reads none of it until the one activation, the
+ * available index past them all, and the one doorbell after the last. A request the queue has no
+ * room for ends the run, and what was decided before it is published. The pieces of every
+ * request stay in `pieces` until the call returns, since each sequence's fills read them.
+ */
+static int
+split_ring_post_many(queue_record_t *record, const erx_device_request_t *requests, uint32_t count,
+    uint32_t *posted)
+{
+	static erx_dma_piece_t pieces[ERX_DEVICE_POST_RECORDS * ERX_DEVICE_CHAIN_MAX];
+	erx_split_ring_t *const ring = &record->split.ring;
+	const uint64_t buffer = erx_dma_ledger_layout(erx_split_ring_ledger(ring))->pools[0].size;
+	erx_dma_activation_t activation = { 0 };
+	uint32_t records = 0, within = 0, done = 0;
+	uint64_t bytes = 0;
+	int status = ERX_OK;
+
+	for (uint32_t at = 0; at < count; at++) {
+		if (requests[at].count > ERX_DEVICE_CHAIN_MAX)
+			return (ERX_EINVAL);
+		form_pieces(requests[at].pieces, requests[at].count, &pieces[records]);
+		if (erx_split_ring_check(ring, &pieces[records], requests[at].count) != ERX_OK)
+			return (ERX_EINVAL);
+		/* At most 64 requests of at most four pieces each: no sum here can wrap. */
+		records += requests[at].count;
+		bytes += buffer;
+		/* The requests posted are those whose records and bytes fit, the first whatever its size. */
+		if (at == 0 || (records <= ERX_DEVICE_POST_RECORDS && bytes <= ERX_DEVICE_POST_BYTES && within == at))
+			within = at + 1;
+	}
+	if (!record->ready)
+		return (ERX_ECORRUPT);
+	for (records = 0; done < within; records += requests[done++].count) {
+		status = erx_split_ring_post(ring, &pieces[records], requests[done].count, requests[done].tag,
+		    &ring_sequence);
+		if (status != ERX_OK)
+			break;
+		apply_memory(record, &ring_sequence, &pieces[records]);
+		activation = ring_sequence.activation;
+	}
+	if (done == 0)
+		return (status);
+	apply_activation(record, &activation);
+	put(record->device, record->split.regs.notify, record->index);
+	*posted = done;
+	return (ERX_OK);
+}
+
+int
+erx_device_post_many(const erx_device_t *device, uint32_t queue, const erx_device_request_t *requests,
+    uint32_t count, uint32_t *posted)
+{
+	queue_record_t *const record = queue_of(device, queue);
+	int status;
+
+	*posted = 0;
+	if (record == NULL || count == 0 || count > ERX_DEVICE_POST_RECORDS)
+		return (ERX_EINVAL);
+	if (record->form == QUEUE_SPLIT_RING)
+		return (split_ring_post_many(record, requests, count, posted));
+	/* A register ring takes one request a call until its burst is built: erx_device_post's. */
+	if (count != 1)
+		return (ERX_EINVAL);
+	status = erx_device_post(device, queue, requests[0].tag, requests[0].pieces, requests[0].count);
+	*posted = status == ERX_OK ? 1 : 0;
+	return (status);
+}
+
+/*
  * A split ring's completion: on a device that is not coherent, each structure the device wrote
  * invalidated before it is read. The used index is loaded once and the core acquires what it
  * covers; each element is read whole and the core completes them; then each answer's written

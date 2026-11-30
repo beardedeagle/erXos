@@ -1158,6 +1158,68 @@ trb_posted(ErlNifEnv *env, int status, erx_device_trb_verdict_t verdict)
 	}
 }
 
+/*
+ * One `{Tag, Segments}` of a post of many into `request`, its pieces at `pieces`, which has room
+ * for ERX_DEVICE_CHAIN_MAX.
+ */
+static bool
+decode_request(ErlNifEnv *env, ERL_NIF_TERM term, erx_device_piece_t *pieces, erx_device_request_t *request)
+{
+	const ERL_NIF_TERM *pair;
+	ERL_NIF_TERM list, head;
+	ErlNifUInt64 tag;
+	uint32_t count = 0;
+	int arity;
+
+	if (!enif_get_tuple(env, term, &arity, &pair) || arity != 2 || !enif_get_uint64(env, pair[0], &tag))
+		return (false);
+	for (list = pair[1]; enif_get_list_cell(env, list, &head, &list); count++) {
+		if (count == ERX_DEVICE_CHAIN_MAX || !decode_piece(env, head, &pieces[count]))
+			return (false);
+	}
+	*request = (erx_device_request_t){ .tag = tag, .pieces = pieces, .count = count };
+	return (enif_is_empty_list(env, list));
+}
+
+/*
+ * post(Dev, Q, Requests): at most ERX_DEVICE_POST_RECORDS requests, a longer or improper list
+ * refused before any entry is read, every request decoded before the post, which checks them
+ * all before any effect.
+ */
+static ERL_NIF_TERM
+post_many_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+	const erx_device_t *const device = device_of(env, argv[0]);
+	erx_device_piece_t pieces[ERX_DEVICE_POST_RECORDS][ERX_DEVICE_CHAIN_MAX];
+	erx_device_request_t requests[ERX_DEVICE_POST_RECORDS];
+	ERL_NIF_TERM list = argv[2], head;
+	uint32_t count = 0, posted;
+	unsigned queue;
+	int status;
+
+	(void)argc;
+	if (device == NULL || !enif_get_uint(env, argv[1], &queue))
+		return (enif_make_badarg(env));
+	while (enif_get_list_cell(env, list, &head, &list)) {
+		if (++count > ERX_DEVICE_POST_RECORDS)
+			return (enif_make_badarg(env));
+	}
+	if (!enif_is_empty_list(env, list))
+		return (enif_make_badarg(env));
+	list = argv[2];
+	for (uint32_t at = 0; at < count && enif_get_list_cell(env, list, &head, &list); at++) {
+		if (!decode_request(env, head, pieces[at], &requests[at]))
+			return (enif_make_badarg(env));
+	}
+	enif_mutex_lock(device_lock);
+	status = erx_device_post_many(device, queue, requests, count, &posted);
+	enif_mutex_unlock(device_lock);
+	if (status == ERX_EINVAL)
+		return (enif_make_badarg(env));
+	return (status == ERX_OK ? enif_make_tuple2(env, enif_make_atom(env, "ok"), enif_make_uint(env, posted)) :
+	    status_error(env, status));
+}
+
 /* post(Dev, command, Tag, Command) or post(Dev, {Slot, Dci}, Tag, Transfer) */
 static ERL_NIF_TERM
 trb_post(ErlNifEnv *env, const erx_device_t *device, const ERL_NIF_TERM argv[])
@@ -1475,6 +1537,7 @@ static ErlNifFunc nif_funcs[] = {
 	{ "framebuffer", 0, framebuffer_nif, 0 },
 	{ "negotiate", 2, negotiate_nif, 0 },
 	{ "stop_register_ring", 1, stop_register_ring_nif, 0 },
+	{ "post", 3, post_many_nif, 0 },
 	{ "post", 4, post_nif, 0 },
 	{ "complete", 2, complete_nif, 0 },
 	{ "queue_state", 2, queue_state_nif, 0 },

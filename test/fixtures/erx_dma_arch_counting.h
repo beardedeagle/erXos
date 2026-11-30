@@ -11,6 +11,8 @@
 
 /* The cleans and clean-and-invalidates test/fixtures/erx_dma_arch_counting.c has been asked for. */
 extern uint64_t erx_dma_maintenance_count;
+/* The waits after a device register store: a post of many makes one, its doorbell's. */
+extern uint64_t erx_dma_store_waits;
 
 /* Forgets the kept ranges, so erx_dma_maintained answers for what follows. */
 void	erx_dma_forget_ranges(void);

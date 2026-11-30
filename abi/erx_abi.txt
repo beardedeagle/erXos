@@ -157,6 +157,10 @@ limit budget_depth_max u32 16
 # interrupt lines (docs/design-kernel.md, "Resources, DMA windows and consoles").
 limit device_ranges_max u32 8
 limit device_irqs_max u32 8
+# The most records one post of the device NIF describes, and so the most
+# requests of a list it walks (docs/design-runtime.md, "The device NIF", the
+# call's bounds): the size of the post's fixed scratch.
+limit device_post_records u32 64
 # The longest device-tree path of a manifest device, in bytes without its NUL:
 # the PATH word of its device record (docs/design-fiasco.md, "Device
 # records"). The manifest grammar bounds devices[].path by it

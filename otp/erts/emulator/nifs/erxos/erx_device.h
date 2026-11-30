@@ -393,6 +393,35 @@ int	erx_device_stop_register_ring(const erx_device_t *device);
 int	erx_device_post(const erx_device_t *device, uint32_t queue, uint64_t tag, const erx_device_piece_t *requested,
 	    uint32_t count);
 
+/* One request of a post of many: its tag and its `count` pieces, as erx_device_post takes them. */
+typedef struct erx_device_request {
+	uint64_t			tag;
+	const erx_device_piece_t	*pieces;
+	uint32_t			count;
+} erx_device_request_t;
+
+/*
+ * The bytes one post of many writes into buffers, each buffer whole, before it stops: the bound a
+ * completion has; the first request is posted whatever its buffer's size.
+ */
+#define ERX_DEVICE_POST_BYTES	ERX_DEVICE_COMPLETE_BYTES
+
+/*
+ * Posts `requests` from the first, each as erx_device_post posts it, in one publication: one chain
+ * and one holding a request, then one activation and one doorbell after them all
+ * (docs/design-runtime.md, "Posting many", "The call's bounds"). Every request is checked first, so
+ * a refusal changes nothing. ERX_OK with `*posted`, at least one: requests are posted while their
+ * records, a piece each, total at most ERX_DEVICE_POST_RECORDS, the bytes of their buffers at most
+ * ERX_DEVICE_POST_BYTES, and the queue has room. Refusals:
+ *   ERX_EINVAL       no such queue, no request or more than ERX_DEVICE_POST_RECORDS, or any request
+ *                    erx_device_post refuses as malformed, a region the device lacks included;
+ *   ERX_ECORRUPT     a queue not ready, or needing a reset;
+ *   ERX_EWOULDBLOCK  no room for the first request.
+ * A GENET queue takes a list of one request, as erx_device_post; more is ERX_EINVAL.
+ */
+int	erx_device_post_many(const erx_device_t *device, uint32_t queue, const erx_device_request_t *requests,
+	    uint32_t count, uint32_t *posted);
+
 /*
  * Completes the entries the device has returned, in order, until ERX_DEVICE_COMPLETE_BYTES are
  * copied or ERX_DEVICE_COMPLETE_ENTRIES are completed: each one's bytes go to what `sink` gives for its tag, and its buffer back to the

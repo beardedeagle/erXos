@@ -20,7 +20,8 @@ read the configuration, and post a receive buffer in every entry of the receive 
   `VIRTIO_NET_F_STATUS`, read again at each configuration-change interrupt, else `up`;
   the transmit queue's size as `tx_limit`.
 * **Receiving.** At each interrupt the receive queue's completions are taken until
-  64 KiB are copied, one `frames` batch, and a buffer is posted again for each. A batch
+  64 KiB are copied, one `frames` batch, and a buffer is posted again for each, in as
+  few `erx_device:post/3` calls as its bounds allow. A batch
   that reached 64 KiB leaves the rest for a message to itself, so the interface runs
   between batches. Each completion is a 12-byte `virtio_net_hdr` and a frame: one shorter
   than the header and an Ethernet header is dropped as `malformed`, one longer than the
@@ -176,12 +177,15 @@ link_state(Features, #{link_status := Status}) ->
         false -> up
     end.
 
-%% Posts N empty receive buffers.
+%% Posts N empty receive buffers, as many a call as the device NIF takes, each call one
+%% doorbell (docs/design-network-stack.md, "The driver"): the start's fill of 64 is two calls.
 refill(0, T) ->
     {ok, T};
 refill(N, #t{dev = Dev, rx = Rx, tag = Tag} = T) ->
-    case erx_device:post(Dev, Rx, Tag, [{in, ?BUFFER}]) of
-        ok -> refill(N - 1, next_tag(T));
+    Requests = [{(Tag + K) band 16#ffffffffffffffff, [{in, ?BUFFER}]}
+                || K <- lists:seq(0, min(N, ?ERX_DEVICE_POST_RECORDS) - 1)],
+    case erx_device:post(Dev, Rx, Requests) of
+        {ok, Posted} -> refill(N - Posted, T#t{tag = (Tag + Posted) band 16#ffffffffffffffff});
         {error, full} -> {ok, T};
         {error, Reason} -> {error, {post, Reason}}
     end.

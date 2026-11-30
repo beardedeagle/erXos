@@ -717,6 +717,81 @@ post_one(const erx_device_t *device, uint32_t queue, uint64_t tag)
  * memory, rings then pool, each at the next page, the same queue again carving nothing and a
  * queue past the memory's end refused.
  */
+/*
+ * Posting many (docs/design-device-dma.md, Verification, "One doorbell per publication"): a
+ * virtio network device's 64 receive buffers of 1,526 bytes are two calls and two doorbells, the
+ * 64 KiB bound cutting the first at 42, and 32 transmit frames of a header and a frame one call
+ * and one. A list past 64 requests, or one whose second request's lengths wrap, is refused with
+ * nothing written; requests past 64 records are posted in part at the bound.
+ */
+#define NET_BUFFER	1526u
+#define NET_QUEUE	64u
+#define NET_QUEUE_PAGES	(2u + NET_QUEUE * 1536u / ERX_PAGE_SIZE)
+
+static uint32_t
+post_counted(const erx_device_t *device, uint32_t queue, const erx_device_request_t *requests, uint32_t count,
+    uint64_t *doorbells)
+{
+	const uint64_t before = erx_dma_store_waits;
+	uint32_t posted = 0;
+
+	CHECK(erx_device_post_many(device, queue, requests, count, &posted) == ERX_OK);
+	*doorbells += erx_dma_store_waits - before;
+	return (posted);
+}
+
+static void
+check_post_many(void)
+{
+	static uint8_t header[12], frame[1514];
+	static const erx_device_piece_t receive[] = { { .device_writes = true, .length = NET_BUFFER } };
+	static const erx_device_piece_t wraps[] = { { .device_writes = true, .length = 0xfffffff0u },
+	    { .device_writes = true, .length = 0x20u } };
+	const erx_device_piece_t transmit[] = { { .data = header, .length = sizeof(header) },
+	    { .data = frame, .length = sizeof(frame) } };
+	const erx_device_piece_t four[] = { { .data = header, .length = 4 }, { .data = header, .length = 4 },
+	    { .data = header, .length = 4 }, { .data = header, .length = 4 } };
+	const erx_device_spec_t spec = given_spec(make_memory(ERX_PAGE_SIZE), make_memory((3 * NET_QUEUE_PAGES + 20) * ERX_PAGE_SIZE));
+	erx_device_request_t requests[NET_QUEUE + 1];
+	const erx_device_t *device;
+	uint32_t rx, tx, other, wide, posted, calls = 0;
+	uint64_t doorbells = 0, before;
+
+	device = open_given(&spec);
+	device_offers();
+	CHECK(erx_device_queue_create(device, 0, NET_QUEUE, NET_BUFFER, &rx) == ERX_OK);
+	CHECK(erx_device_queue_create(device, 1, NET_QUEUE, NET_BUFFER, &tx) == ERX_OK);
+	CHECK(erx_device_queue_create(device, 2, NET_QUEUE, NET_BUFFER, &other) == ERX_OK);
+	CHECK(erx_device_queue_create(device, 3, 2 * NET_QUEUE, 512, &wide) == ERX_OK);
+	CHECK(negotiate(device) == ERX_OK);
+	for (uint32_t k = 0; k <= NET_QUEUE; k++)
+		requests[k] = (erx_device_request_t){ .tag = k, .pieces = receive, .count = 1 };
+	before = erx_dma_store_waits;
+	CHECK(erx_device_post_many(device, rx, requests, NET_QUEUE + 1, &posted) == ERX_EINVAL && posted == 0);
+	requests[1].pieces = wraps;
+	requests[1].count = 2;
+	CHECK(erx_device_post_many(device, rx, requests, 2, &posted) == ERX_EINVAL && posted == 0);
+	CHECK(erx_device_post_many(device, rx, requests, 0, &posted) == ERX_EINVAL);
+	CHECK(erx_device_post_many(device, rx, requests, 1, &posted) == ERX_OK && posted == 1);
+	CHECK(erx_dma_store_waits == before + 1);
+	requests[1] = (erx_device_request_t){ .tag = 1, .pieces = receive, .count = 1 };
+	/* The fill of the 63 buffers left, then the rest, each call one doorbell. */
+	for (uint32_t filled = 1; filled < NET_QUEUE; calls++)
+		filled += post_counted(device, rx, &requests[filled], NET_QUEUE - filled, &doorbells);
+	CHECK(calls == 2 && doorbells == 2);
+	CHECK(erx_device_post_many(device, rx, requests, 1, &posted) == ERX_EWOULDBLOCK);
+	/* A fresh fill of all 64 on another queue: 42 in the first call, the 64 KiB bound. */
+	CHECK(post_counted(device, other, requests, NET_QUEUE, &doorbells) == ERX_DEVICE_POST_BYTES / NET_BUFFER);
+	for (uint32_t k = 0; k < 32; k++)
+		requests[k] = (erx_device_request_t){ .tag = 100 + k, .pieces = transmit, .count = 2 };
+	doorbells = 0;
+	CHECK(post_counted(device, tx, requests, 32, &doorbells) == 32 && doorbells == 1);
+	/* On a 128-entry queue, sixteen requests of four pieces fill the 64 records; the seventeenth waits. */
+	for (uint32_t k = 0; k < 17; k++)
+		requests[k] = (erx_device_request_t){ .tag = 200 + k, .pieces = four, .count = 4 };
+	CHECK(post_counted(device, wide, requests, 17, &doorbells) == 16 && doorbells == 2);
+}
+
 static void
 check_given(void)
 {
@@ -1090,6 +1165,7 @@ main(void)
 	passed &= run("physical", check_physical);
 	passed &= run("queue", check_queue);
 	passed &= run("given", check_given);
+	passed &= run("post many", check_post_many);
 	passed &= run("coherent queue", check_coherent_queue);
 	passed &= run("non-coherent queue", check_non_coherent_queue);
 	passed &= run("non-coherent maintenance", check_non_coherent_maintenance);
