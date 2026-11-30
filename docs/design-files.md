@@ -641,8 +641,9 @@ long as what holds it: an Erlang process makes its path operations' fids
 and its open files' fids as their owner
 ([Erlang clients](#erlang-clients-prim_file-and-erx_file_remote)), so a
 file closes when the process that opened it ends, as a stock raw file
-closes when its controlling process does; a session's handler walks no
-fid and owns none, since a program's table holds no fid ([Narrowing for a
+closes when its controlling process does; a session's handler hands
+each of its program's file operations to another process and owns no fid
+of the program's, whose table holds none ([Narrowing for a
 program](#narrowing-for-a-program)): an open-file description's process
 walks and owns the description's fids, and a path call's process, which
 the handler starts for one of its program's path operations, walks and

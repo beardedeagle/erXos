@@ -309,9 +309,11 @@ pwrite_answers_its_count_test() ->
 %% gives and no key for one it does not: no uid, no atime and no nanoseconds here.
 getattr_answers_the_attributes_given_test_() ->
     {C1, Relayed} = erx_prog_handler_core:step(opened(running(), 7, desc), ?ASK(3, {file, getattr, 0})),
-    Info = #file_info{size = 5, mode = 8#100600, links = 1, gid = 20, mtime = -1, ctime = 1 bsl 40},
+    Info = #file_info{size = 5, mode = 8#100600, links = 1, gid = 20, mtime = -1, ctime = 1 bsl 40,
+                      inode = (1 bsl 64) - 1, major_device = 7, minor_device = 9},
     [?_assertEqual([{getattr, desc, 3}], Relayed),
-     ?_assertEqual({ok, #{size => 5, mode => 8#100600, nlink => 1, gid => 20, mtime => -1, ctime => 1 bsl 40}},
+     ?_assertEqual({ok, #{size => 5, mode => 8#100600, nlink => 1, gid => 20, mtime => -1, ctime => 1 bsl 40,
+                         ino => (1 bsl 64) - 1, dev => 7, rdev => 9}},
                    answer(erx_prog_handler_core:step(C1, {file_done, 3, {ok, Info}}))),
      ?_assertEqual({error, eio}, answer(erx_prog_handler_core:step(C1, {file_done, 3, {error, eio}})))].
 

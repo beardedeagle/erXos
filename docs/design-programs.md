@@ -580,7 +580,7 @@ job is data of its row in the command server's table, by which a job's
 actions reach the handler. It is to its program what Plan 9's kernel is to a
 process: its process table, its namespace, its file server and its source
 of signals, acting with the session's authority after checking the
-program's own table. It does five things:
+program's own table. It does six things:
 
 * **It keeps the program's table.** The namespace, a list of mount points
   each on the provider of its starter's entry there, rooted at or below
@@ -624,7 +624,9 @@ program's own table. It does five things:
   process that walks a fid owns it
   ([design-files.md](design-files.md#fid-owners)), so its end, at its
   answer or at the handler's, ends them at the grant, and nothing clunks
-  them for it. A path call is a pending request of its slot, so at most
+  them for it. The one walk the handler makes itself is its image's,
+  before the program has a slot, clunked in the same exchange. A path
+  call is a pending request of its slot, so at most
   one such process waits per slot the program has, and the program's
   other slots and signals are served while one waits (P3).
 * **It installs.** Everything that enters the program's table enters

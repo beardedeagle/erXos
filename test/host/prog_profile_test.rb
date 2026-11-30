@@ -204,26 +204,26 @@ class ProgProfileTest < Minitest::Test
     refute compiles?(body.call('void', 'close', '(void)erx_cap_close(s->mtime);')), 'erx_cap_close takes a time'
   end
 
-# A file's or a tree's number is erx_profile_identity_t, of a capability's width
-# but never erx_cap_t, an offset's int64_t or a time: an identity handed to
-# erx_cap_close fails to build, a capability or an offset stored as one fails, and
-# one read as a bare integer fails.
-def test_an_identity_compiles_as_neither_a_capability_nor_an_offset_nor_a_time
-  head = "#include <erx/prog_profile.h>\n#include \"liberx/backend/api.h\"\n"
-  body = lambda do |type, name, text|
-    "#{head}#{type} #{name}(erx_prog_stat_t *s, erx_cap_t cap);\n#{type}\n#{name}(erx_prog_stat_t *s, erx_cap_t cap)\n" \
-      "{\n\t(void)cap;\n\t#{text}\n}\n"
+  # A file's or a tree's number is erx_profile_identity_t, of a capability's width
+  # but never erx_cap_t, an offset's int64_t or a time: an identity handed to
+  # erx_cap_close fails to build, a capability or an offset stored as one fails, and
+  # one read as a bare integer fails.
+  def test_an_identity_compiles_as_neither_a_capability_nor_an_offset_nor_a_time
+    head = "#include <erx/prog_profile.h>\n#include \"liberx/backend/api.h\"\n"
+    body = lambda do |type, name, text|
+      "#{head}#{type} #{name}(erx_prog_stat_t *s, erx_cap_t cap);\n#{type}\n#{name}(erx_prog_stat_t *s, erx_cap_t cap)\n" \
+        "{\n\t(void)cap;\n\t#{text}\n}\n"
+    end
+    assert compiles?(body.call('uint64_t', 'number', 'return (s->ino.value + s->dev.value + s->rdev.value);')),
+           'the control does not compile'
+    refute compiles?(body.call('void', 'close', '(void)erx_cap_close(s->ino);')), 'erx_cap_close takes an identity'
+    refute compiles?(body.call('void', 'store', 's->dev = cap;')), 'a capability stores as an identity'
+    refute compiles?(body.call('void', 'store', 's->ino = s->size;')), 'an offset stores as an identity'
+    refute compiles?(body.call('void', 'store', 's->ino = s->mtime;')), 'a time stores as an identity'
+    refute compiles?(body.call('uint64_t', 'number', 'return (s->ino);')), 'an identity reads as an integer'
   end
-  assert compiles?(body.call('uint64_t', 'number', 'return (s->ino.value + s->dev.value + s->rdev.value);')),
-         'the control does not compile'
-  refute compiles?(body.call('void', 'close', '(void)erx_cap_close(s->ino);')), 'erx_cap_close takes an identity'
-  refute compiles?(body.call('void', 'store', 's->dev = cap;')), 'a capability stores as an identity'
-  refute compiles?(body.call('void', 'store', 's->ino = s->size;')), 'an offset stores as an identity'
-  refute compiles?(body.call('void', 'store', 's->ino = s->mtime;')), 'a time stores as an identity'
-  refute compiles?(body.call('uint64_t', 'number', 'return (s->ino);')), 'an identity reads as an integer'
-end
 
-def test_a_view_is_read_only_by_its_own_list
+  def test_a_view_is_read_only_by_its_own_list
     assert(c_answers(fixture_requests).none? { |answer| answer.split[2] == 'crossed' })
   end
 

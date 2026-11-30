@@ -320,22 +320,22 @@ module Erx
       def time_kind(words, line)
         line.fail!('a time takes no options') unless words.empty?
         min, max = [-INT64_MAX - 1, INT64_MAX].map { |value| { value: value, constant: nil }.freeze }
-  { form: 'integer', base: 'i64'.b, local: false, min: min, max: max, signed: true, time: true }.freeze
-end
+        { form: 'integer', base: 'i64'.b, local: false, min: min, max: max, signed: true, time: true }.freeze
+      end
 
-# "identity NAME": a file's or a tree's number (docs/design-abi.md,
-# "Program protocol"), FreeBSD's ino_t or dev_t: any unsigned 64-bit
-# integer. Its base is a capability's, u64, but it is no capability: the
-# capability walk follows only capability kinds, and its C value is
-# erx_profile_identity_t, a struct of its own, so an identity is never
-# passed where a capability, an offset or a time is expected, nor any of
-# them where an identity is. Profile.u64_rule! admits it by name, so a
-# plain integer of base u64 stays refused.
-def identity_kind(words, line)
-  line.fail!('an identity takes no options') unless words.empty?
-  min, max = [0, (1 << 64) - 1].map { |value| { value: value, constant: nil }.freeze }
-  { form: 'integer', base: 'u64'.b, local: false, min: min, max: max, identity: true }.freeze
-end
+      # "identity NAME": a file's or a tree's number (docs/design-abi.md,
+      # "Program protocol"), FreeBSD's ino_t or dev_t: any unsigned 64-bit
+      # integer. Its base is a capability's, u64, but it is no capability: the
+      # capability walk follows only capability kinds, and its C value is
+      # erx_profile_identity_t, a struct of its own, so an identity is never
+      # passed where a capability, an offset or a time is expected, nor any of
+      # them where an identity is. Profile.u64_rule! admits it by name, so a
+      # plain integer of base u64 stays refused.
+      def identity_kind(words, line)
+        line.fail!('an identity takes no options') unless words.empty?
+        min, max = [0, (1 << 64) - 1].map { |value| { value: value, constant: nil }.freeze }
+        { form: 'integer', base: 'u64'.b, local: false, min: min, max: max, identity: true }.freeze
+      end
 
       # max N, then "utf8", "refuse" and its refusals, "assign", "path",
       # "sum TOTAL" and "length u16|u32", in any order.

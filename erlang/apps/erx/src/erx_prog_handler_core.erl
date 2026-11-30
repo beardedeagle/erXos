@@ -938,9 +938,8 @@ done(C, Slot, Waiting, {error, Errno}) ->
 %% holds a value, so a field the server did not give is no key at all.
 %% The record holds whole seconds and no nanoseconds, so no time's
 %% nanoseconds are given. The file's number, st_ino, is its inode, the qid's
-%% path; its tree's, st_dev, the major_device the namespace numbers each tree
-%% with; and a device's, st_rdev, its minor_device (design-files.md, Erlang
-%% clients).
+%% path; its tree's, st_dev, the record's major_device; and a device's, st_rdev,
+%% its minor_device (design-files.md, Erlang clients).
 stat(#file_info{mode = Mode, links = Links, uid = Uid, gid = Gid, size = Size,
                 atime = ATime, mtime = MTime, ctime = CTime, inode = Inode,
                 major_device = Dev, minor_device = Rdev}) ->

@@ -243,8 +243,25 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   runtime's, never reused) and its owner, then build it once for both `major_device`
   and `st_dev`, with tests: two files of one tree share st_dev and differ in st_ino,
   two trees differ, musl's nftw descends, and `cp` refuses a file onto itself but
-  copies between two distinct files. EROFS trees (`erx_erofs`) all answer
+  copies between two distinct files. The hash also shows a program a function of
+  a grant's pid, which F9 says a program never sees. EROFS trees (`erx_erofs`) all answer
   `major_device = 0` and need the same number.
+* [Medium] Design text on a program's fids (docs/design-files.md "Opening a
+  program's file" and the component and residual tables, design-programs.md's open
+  sequence, design-live.md's inspection path "the fids its handler holds",
+  design-find-act.md, design-packaging.md): each still says the handler walks, clunks
+  or holds a program's fids, where the rule of "Fid owners" makes the open-file
+  description's process or the path call's process their owner. Reword each, and
+  have the inspection path read the owners, so it shows no empty list as the handler's.
+* [Low] `erx_file_description:path_call/4`: the path call's process ends with its
+  handler only because the handler never ends `normal` while a path call is pending
+  (its running-phase ends are shutdowns, `program_lost` or a kill). Make that a
+  property of the core with a test, and have the fid-release case in
+  erx_prog_path_calls_tests probe each walked fid alive before the kill; keep the
+  unlinked-runner seed as a Mutant in erx_prog_handler_test.rb.
+* [Low] `erx_file_description:init/7`: an open still waiting on its server does not
+  end at its handler's end, since the description traps exits but blocks in
+  `prim_file:erx_open_at/5`, so its fids live until the server answers.
 * [Low] `prim_file:erx_open_at/5` and `liberx`'s open pass `07777 & ~umask` to the server
   for an O_CREAT open; FreeBSD's kern_openat drops S_ISTXT. Mask it where mkdir's
   ACCESSPERMS is masked (`erx_call_at/3`), so the mode rule has one home.
