@@ -395,12 +395,13 @@ take(#t{dev = Dev, rx = Rx} = T, Got, Bytes, Count) when Bytes < ?BATCH_BYTES, C
 take(_T, Got, _Bytes, _Count) ->
     {lists:append(lists:reverse(Got)), true}.
 
-%% A post the device NIF answers broken asks the driver, by a message to itself, to end
-%% through event/2, and holds the frame meanwhile as `full`.
+%% Frames are posted one a call (TODO.md, GENET's transmit burst). A post the device NIF
+%% answers broken asks the driver, by a message to itself, to end through event/2, and
+%% takes nothing meanwhile.
 -doc false.
-transmit(Frame, T) ->
-    try transmit_frame(Frame, T)
-    catch throw:{broken, tx} -> self() ! {?MODULE, broken, tx}, {full, T}
+transmit(Frames, T) ->
+    try erx_net_driver:transmit_each(fun transmit_frame/2, Frames, T)
+    catch throw:{broken, tx} -> self() ! {?MODULE, broken, tx}, {{0, []}, T}
     end.
 
 transmit_frame({_Zone, _Packet}, T) ->

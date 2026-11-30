@@ -171,23 +171,26 @@ received(Frame, #process{}) ->
     Frame.
 
 -doc false.
-transmit({_Zone, _Packet}, T) ->
+transmit(Frames, T) ->
+    erx_net_driver:transmit_each(fun transmit_frame/2, Frames, T).
+
+transmit_frame({_Zone, _Packet}, T) ->
     {{drop, malformed}, T};
-transmit({csum, _Start, _Field, Bytes} = Frame, #process{offload = true} = T) ->
+transmit_frame({csum, _Start, _Field, Bytes} = Frame, #process{offload = true} = T) ->
     case erx_net_frame:finishable(Frame, iolist_size(Bytes)) of
-        true -> transmit(erx_net_frame:finish(Frame), T);
+        true -> transmit_frame(erx_net_frame:finish(Frame), T);
         false -> {{drop, malformed}, T}
     end;
-transmit({csum, _Start, _Field, _Bytes}, T) ->
+transmit_frame({csum, _Start, _Field, _Bytes}, T) ->
     {{drop, malformed}, T};
 %% The offload mode's finish is copy, so the frame layer hands it runs, which it cuts and
 %% sends frame by frame; a frame after the first N that is not sent ends it as `{ok, N}`,
 %% and the driver hands the rest again, as the tap does.
-transmit(#run{} = Run, #process{offload = true} = T) ->
+transmit_frame(#run{} = Run, #process{offload = true} = T) ->
     run_frames(erx_net_frame:cut(Run), 0, T);
-transmit(#run{}, T) ->
+transmit_frame(#run{}, T) ->
     {{drop, malformed}, T};
-transmit(Frame, T) ->
+transmit_frame(Frame, T) ->
     case iolist_size(Frame) =< mtu(T) + ?ETHER_HDR_LEN of
         true -> send(Frame, T);
         false -> {{drop, too_long}, T}
@@ -196,7 +199,7 @@ transmit(Frame, T) ->
 run_frames([], _Sent, T) ->
     {ok, T};
 run_frames([Frame | Frames], Sent, T0) ->
-    case {transmit(Frame, T0), Sent} of
+    case {transmit_frame(Frame, T0), Sent} of
         {{ok, T}, _} -> run_frames(Frames, Sent + 1, T);
         {Answer, 0} -> Answer;
         {{_Unsent, T}, _} -> {{ok, Sent}, T}

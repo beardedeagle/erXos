@@ -43,9 +43,12 @@ event({stub, room, Room}, T) -> {[writable], T#{room := Room}};
 event({stub, Events}, T) -> {Events, T};
 event(_Msg, T) -> {[], T}.
 
-transmit(_Frame, #{room := 0} = T) -> {full, T};
+transmit(Frames, T) ->
+    erx_net_driver:transmit_each(fun send/2, Frames, T).
+
+send(_Frame, #{room := 0} = T) -> {full, T};
 %% A run takes the frames there is room for, as a tap that fills in the middle of one.
-transmit(#run{} = Run, #{test := Test, room := Room} = T) ->
+send(#run{} = Run, #{test := Test, room := Room} = T) ->
     Frames = erx_net_frame:cut(Run),
     N = min(Room, length(Frames)),
     [Test ! {sent, iolist_to_binary(F)} || F <- lists:sublist(Frames, N)],
@@ -54,9 +57,34 @@ transmit(#run{} = Run, #{test := Test, room := Room} = T) ->
                  false -> {ok, N}
              end,
     {Answer, T#{room := Room - N}};
-transmit(Frame, #{test := Test, room := Room} = T) ->
+send(Frame, #{test := Test, room := Room} = T) ->
     Test ! {sent, iolist_to_binary(Frame)},
     {ok, T#{room := Room - 1}}.
+
+%% transmit_each/3 sends frames in order until one is not taken whole: a dropped run names
+%% its reason once a frame, and a full answer or a run taken in part ends the answer.
+transmit_each_answers_taken_and_dropped_test() ->
+    Run = #run{template = <<>>, seq = 0, ack = 0, flags = 0, win = 0, ts = none, seg = 10,
+             payload = [<<0:(30 * 8)>>]},
+    Send = fun(<<"full">>, T) -> {full, T};
+              (<<"drop">>, T) -> {{drop, too_long}, T};
+              (#run{}, T) -> {{ok, 2}, T};
+              (_Frame, T) -> {ok, T + 1}
+           end,
+    ?assertEqual({{2, [too_long]}, 1}, erx_net_driver:transmit_each(Send, [<<"a">>, <<"drop">>, <<"full">>, <<"b">>], 0)),
+    ?assertEqual({{3, []}, 1}, erx_net_driver:transmit_each(Send, [<<"a">>, Run, <<"b">>], 0)),
+    ?assertEqual({{0, []}, 0}, erx_net_driver:transmit_each(Send, [<<"full">>], 0)).
+
+%% One frame handed to Transport's transmit/2, its answer in the shape of the frame it
+%% sent: ok, {ok, N} for a run's first N frames, full or {drop, Reason}.
+one(Transport, Frame, T0) ->
+    Units = erx_net_frame:frames(Frame),
+    case Transport:transmit([Frame], T0) of
+        {{Units, []}, T} -> {ok, T};
+        {{_, [Reason | _]}, T} -> {{drop, Reason}, T};
+        {{0, []}, T} -> {full, T};
+        {{N, []}, T} -> {{ok, N}, T}
+    end.
 
 %% --- Fixtures --------------------------------------------------------------------
 
@@ -679,11 +707,11 @@ pipe_offload_mode_test() ->
     Delayed = {csum, 14, 2, [<<0:112>>, <<1, 2, 3>>, <<4, 5, 6>>]},
     Frame = <<0:112, 1, 2, 3>>,
     {ok, #{finish := none}, Plain} = erx_net_pipe:init(Config),
-    ?assertMatch({{drop, malformed}, _}, erx_net_pipe:transmit(Delayed, Plain)),
+    ?assertMatch({{drop, malformed}, _}, one(erx_net_pipe, Delayed, Plain)),
     ?assertEqual({[{frames, [Frame]}], Plain}, erx_net_pipe:event({erx_net_pipe, self(), Frame}, Plain)),
     {ok, #{finish := copy}, Offload} = erx_net_pipe:init(Config#{offload => true}),
-    ?assertMatch({{drop, malformed}, _}, erx_net_pipe:transmit({csum, 13, 2, Frame}, Offload)),
-    ?assertMatch({ok, _}, erx_net_pipe:transmit(Delayed, Offload)),
+    ?assertMatch({{drop, malformed}, _}, one(erx_net_pipe, {csum, 13, 2, Frame}, Offload)),
+    ?assertMatch({ok, _}, one(erx_net_pipe, Delayed, Offload)),
     receive {erx_net_pipe, _, Sent} -> ?assertEqual(erx_net_frame:finish(Delayed), Sent)
     after 1000 -> error(nothing_sent)
     end,
@@ -830,9 +858,9 @@ loop_link_and_drops_test() ->
     ?assertEqual(#{link => none, lladdr => none, mtu => 16384, state => up, tx_limit => 256,
                    finish => none}, Info),
     ?assertEqual({error, {tx_limit, 0}}, erx_net_loop:init(#{tx_limit => 0})),
-    ?assertEqual({{drop, malformed}, Ref}, erx_net_loop:transmit(<<1, 2, 3>>, Ref)),
-    ?assertEqual({{drop, too_long}, Ref}, erx_net_loop:transmit({lo0, <<0:(16385 * 8)>>}, Ref)),
-    ?assertEqual({ok, Ref}, erx_net_loop:transmit({lo0, [<<0:(16384 * 8)>>]}, Ref)),
+    ?assertEqual({{drop, malformed}, Ref}, one(erx_net_loop, <<1, 2, 3>>, Ref)),
+    ?assertEqual({{drop, too_long}, Ref}, one(erx_net_loop, {lo0, <<0:(16385 * 8)>>}, Ref)),
+    ?assertEqual({ok, Ref}, one(erx_net_loop, {lo0, [<<0:(16384 * 8)>>]}, Ref)),
     receive {erx_net_loop, Ref, lo0, Packet} -> ?assertEqual(16384, byte_size(Packet)) end.
 
 loop_driver() ->

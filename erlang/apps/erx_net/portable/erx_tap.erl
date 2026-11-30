@@ -141,25 +141,28 @@ dropped(Drops) ->
                   || {Reason, N} <- lists:sort(maps:to_list(Drops))]).
 
 -doc false.
-transmit({_Zone, _Packet}, T) ->
+transmit(Frames, T) ->
+    erx_net_driver:transmit_each(fun transmit_frame/2, Frames, T).
+
+transmit_frame({_Zone, _Packet}, T) ->
     {{drop, malformed}, T};
-transmit(_Frame, #tap{failed = true} = T) ->
+transmit_frame(_Frame, #tap{failed = true} = T) ->
     {{drop, refused}, T};
 %% The NIF joins a frame of many pieces before it checks its size, so the size is checked
 %% here first, as the pipe checks it.
-transmit({csum, _Start, _Field, Bytes} = Frame, #tap{mtu = Mtu} = T) ->
+transmit_frame({csum, _Start, _Field, Bytes} = Frame, #tap{mtu = Mtu} = T) ->
     Size = iolist_size(Bytes),
     case {Size =< Mtu + ?ETHER_HDR_LEN, erx_net_frame:finishable(Frame, Size)} of
         {false, _} -> {{drop, too_long}, T};
         {true, false} -> {{drop, malformed}, T};
         {true, true} -> send(Frame, T)
     end;
-transmit(Frame, #tap{mtu = Mtu} = T) when is_list(Frame) ->
+transmit_frame(Frame, #tap{mtu = Mtu} = T) when is_list(Frame) ->
     case iolist_size(Frame) =< Mtu + ?ETHER_HDR_LEN of
         true -> send(Frame, T);
         false -> {{drop, too_long}, T}
     end;
-transmit(Frame, T) ->
+transmit_frame(Frame, T) ->
     send(Frame, T).
 
 send(Frame, #tap{handle = Handle} = T) ->

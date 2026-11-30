@@ -26,12 +26,14 @@ read the configuration, and post a receive buffer in every entry of the receive 
   between batches. Each completion is a 12-byte `virtio_net_hdr` and a frame: one shorter
   than the header and an Ethernet header is dropped as `malformed`, one longer than the
   MTU and the Ethernet header as `too_long`. No other byte the device wrote is read.
-* **Transmitting.** Each frame is posted as one request of at most four `out` segments:
+* **Transmitting.** The frames of one `transmit/2` are posted in one `erx_device:post/3`,
+  as many as its bounds allow, with one doorbell. Each frame is one request of at most
+  four `out` segments:
   a zero `virtio_net_hdr`, then the frame's own binaries, all but the last two joined into
   the first when there are more than three, so a payload of one or two binaries is not
   joined in Erlang.
   A frame longer than the MTU and its Ethernet header is dropped as `too_long`, and a
-  loopback frame, which names a zone, as `malformed`. A full queue is `full`; the
+  loopback frame, which names a zone, as `malformed`. A full queue takes nothing; the
   interrupt that returns transmit entries is the `writable` event.
 * **A broken queue**, a completion that does not match what is in flight, ends the
   driver: its restart resets the device, as the design's restart of a driver does.
@@ -185,12 +187,13 @@ refill(N, #t{dev = Dev, rx = Rx, tag = Tag} = T) ->
     Requests = [{(Tag + K) band 16#ffffffffffffffff, [{in, ?BUFFER}]}
                 || K <- lists:seq(0, min(N, ?ERX_DEVICE_POST_RECORDS) - 1)],
     case erx_device:post(Dev, Rx, Requests) of
-        {ok, Posted} -> refill(N - Posted, T#t{tag = (Tag + Posted) band 16#ffffffffffffffff});
+        {ok, Posted} -> refill(N - Posted, advance(T, Posted));
         {error, full} -> {ok, T};
         {error, Reason} -> {error, {post, Reason}}
     end.
 
-next_tag(#t{tag = Tag} = T) -> T#t{tag = (Tag + 1) band 16#ffffffffffffffff}.
+%% The state after N requests took the tags from the next one on.
+advance(#t{tag = Tag} = T, N) -> T#t{tag = (Tag + N) band 16#ffffffffffffffff}.
 
 -doc false.
 event({erx_irq, Dev, ?IRQ_LINE}, #t{dev = Dev} = T0) ->
@@ -263,27 +266,52 @@ frame(<<_Header:?HDR/binary, Frame/binary>>, Mtu, {Drops, Frames}) when byte_siz
 frame(_Short, _Mtu, {Drops, Frames}) ->
     {[{dropped, malformed} | Drops], Frames}.
 
+%% The frames handed in one transmit/2 posted as one burst, one erx_device:post/3 call and
+%% one doorbell (docs/design-network-stack.md, "Transmitting"): every frame is planned first,
+%% a frame it drops taking its units with its reason, and the call posts the requests from
+%% the first while its bounds and the queue's room allow. The frames taken are those before
+%% the first request not posted.
 -doc false.
-transmit({_Zone, _Packet}, T) ->
-    {{drop, malformed}, T};
-%% Its finish is none: a delayed frame or a run is a shape it does not take.
-transmit({csum, _Start, _Field, _Frame}, T) ->
-    {{drop, malformed}, T};
-transmit(#run{}, T) ->
-    {{drop, malformed}, T};
-transmit(Frame, #t{mtu = Mtu} = T) ->
-    case iolist_size(Frame) of
-        Size when Size > Mtu + ?ETHER_HDR_LEN -> {{drop, too_long}, T};
-        Size when Size < ?ETHER_HDR_LEN -> {{drop, malformed}, T};
-        _ -> post(segments(Frame), T)
+transmit(Frames, #t{dev = Dev, tx = Tx, tag = Tag} = T) ->
+    Plans = [plan(Frame, T) || Frame <- Frames],
+    Requests = [{(Tag + K) band 16#ffffffffffffffff, [{out, <<0:(?HDR * 8)>>} | Segments]}
+                || {K, Segments} <- lists:enumerate(0, [Segments || {post, Segments} <- Plans])],
+    case posted(Dev, Tx, Requests) of
+        full -> {taken(Plans, 0, 0, []), T#t{tx_full = true}};
+        Posted -> {taken(Plans, Posted, 0, []), advance(T, Posted)}
     end.
 
-post(Segments, #t{dev = Dev, tx = Tx, tag = Tag} = T) ->
-    case erx_device:post(Dev, Tx, Tag, [{out, <<0:(?HDR * 8)>>} | Segments]) of
-        ok -> {ok, next_tag(T)};
-        {error, full} -> {full, T#t{tx_full = true}};
+%% A frame as the one request it posts, or the reason it is dropped. Its finish is none:
+%% a delayed frame or a run is a shape it does not take.
+plan({_Zone, _Packet}, _T) ->
+    {drop, malformed, 1};
+plan({csum, _Start, _Field, _Frame}, _T) ->
+    {drop, malformed, 1};
+plan(#run{} = Run, _T) ->
+    {drop, malformed, erx_net_frame:frames(Run)};
+plan(Frame, #t{mtu = Mtu}) ->
+    case iolist_size(Frame) of
+        Size when Size > Mtu + ?ETHER_HDR_LEN -> {drop, too_long, 1};
+        Size when Size < ?ETHER_HDR_LEN -> {drop, malformed, 1};
+        _ -> {post, segments(Frame)}
+    end.
+
+posted(_Dev, _Tx, []) ->
+    0;
+posted(Dev, Tx, Requests) ->
+    case erx_device:post(Dev, Tx, Requests) of
+        {ok, Posted} -> Posted;
+        {error, full} -> full;
         {error, broken} -> error({virtio_net, broken, tx})
     end.
+
+%% transmit/2's answer for the frames planned, of which the first Posted requests were posted.
+taken([{drop, Reason, Units} | Plans], Posted, Taken, Dropped) ->
+    taken(Plans, Posted, Taken + Units, lists:duplicate(Units, Reason) ++ Dropped);
+taken([{post, _} | Plans], Posted, Taken, Dropped) when Posted > 0 ->
+    taken(Plans, Posted - 1, Taken + 1, Dropped);
+taken(_Plans, _Posted, Taken, Dropped) ->
+    {Taken, lists:reverse(Dropped)}.
 
 %% The frame's segments after the device header (docs/design-network-stack.md, "The
 %% driver"): its non-empty binaries in order, or, when it has more than FRAME_SEGMENTS,

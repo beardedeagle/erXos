@@ -39,14 +39,16 @@ receive and transmit credits, the transmit backlog and the link state.
   restarts a supervisor above can count. A transport whose `init` fails is not held: it
   never ran, and its start fails.
 * **Transmitting.** A sender hands `{transmit, Frames}` against the transmit credit, one
-  unit per frame, a run counted by its frames (`erx_net_frame:frames/1`). A transport may
-  take a run's first N frames and answer `{ok, N}`; the run's tail
-  (`erx_net_frame:run_tail/2`) goes back to the head of the backlog and is handed to it
-  next, so only the transport's own `full` blocks the backlog.
+  unit per frame, a run counted by its frames (`erx_net_frame:frames/1`). The driver hands
+  the transport the head of its backlog, at most ?TRANSMIT_MOST frames and runs, in one
+  `transmit/2`, which answers `{Taken, Dropped}`: the first Taken frames left the driver,
+  a run counting each frame it holds, and Dropped names the reason of each of them the
+  transport dropped rather than sent. A run cut inside keeps its tail
+  (`erx_net_frame:run_tail/2`) at the head of the backlog, and a Taken of 0 is a full
+  transport, which blocks the backlog until the transport's `writable` event.
   Each frame's unit is taken when the frame leaves the driver, sent or
   dropped, not when its message arrives, so the credit bounds the mailbox and the backlog
-  together; a frame the transport cannot take now (`full`) waits in the backlog, with
-  those after it, until the transport's `writable` event. Before it gives the transport
+  together. Before it gives the transport
   anything, the driver joins the frames of every further `{transmit, ...}` already in its
   mailbox to the backlog, in arrival order (docs/design-network-stack.md, "Processes and
   batching"), so the transport is handed all that waits at once.
@@ -58,7 +60,7 @@ either and only checks a frame's type and length.
 -behaviour(gen_server).
 
 -export([start_link/3, attach/2, counters/1, starts_within/1]).
--export([transport_state/1]).
+-export([transport_state/1, transmit_each/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
 
 -export_type([link_info/0, finisher/0, event/0, rx_frame/0]).
@@ -66,6 +68,9 @@ either and only checks a frame's type and length.
 -define(RETRY_US, 10000).
 %% How long a driver lives at the least: an end sooner waits out the rest.
 -define(HOLD_MS, 1000).
+%% The most frames and runs one transmit/2 is handed: the requests one device call walks
+%% (abi/erx_abi.txt, device_post_records; docs/design-runtime.md, "The call's bounds").
+-define(TRANSMIT_MOST, 64).
 
 -doc """
 What a transport tells of its medium at `init`: the link and link-layer address, the MTU,
@@ -112,8 +117,8 @@ room to transmit again, or a frame it dropped, by reason (`too_long`, `stranger`
 
 -callback init(Config :: map()) -> {ok, link_info(), T :: term()} | ignore | {error, Reason :: term()}.
 -callback event(Msg :: term(), T) -> {[event()], T} | {stop, Reason :: term()} when T :: term().
--callback transmit(erx_net_frame:frame(), T) ->
-    {ok | {ok, Taken :: pos_integer()} | full | {drop, Reason :: atom()}, T}
+-callback transmit([erx_net_frame:frame(), ...], T) ->
+    {{Taken :: non_neg_integer(), Dropped :: [Reason :: atom()]}, T}
     when T :: term().
 
 -record(state, {transport :: module(),
@@ -296,33 +301,73 @@ queued_transmits(Backlog) ->
         Backlog
     end.
 
-%% Gives the transport the backlog's frames in order until it is empty or the transport
-%% is full; each frame that leaves, sent or dropped, takes its unit, a run its frames'
-%% units (erx_net_frame:frames/1). When a transport takes a run's first N frames, the run's
-%% tail goes back to the head of the backlog and is handed to it next, so the transport
-%% itself answers `full`, arming its wake, or drops it: blocked always means a wake is armed.
+%% Hands the transport the head of the backlog, at most ?TRANSMIT_MOST frames and runs, in
+%% one transmit/2, until the backlog is empty or the transport takes nothing. Each frame
+%% that leaves, sent or dropped, takes its unit; a run cut inside keeps its tail at the head
+%% of the backlog, and so does every frame after it. A transport that takes nothing has
+%% armed its wake, so blocked always means a wake is armed.
 drain(#state{blocked = true} = S) ->
     S;
-drain(#state{backlog = Backlog0, transport = Transport, t = T0, tx = Tx} = S) ->
-    case queue:out(Backlog0) of
-        {empty, _} ->
-            S;
-        {{value, Frame}, Backlog} ->
-            Units = erx_net_frame:frames(Frame),
-            case Transport:transmit(Frame, T0) of
-                {ok, T} ->
-                    ok = erx_net_credit:take(Tx, Units),
-                    drain(S#state{backlog = Backlog, t = T});
-                {{ok, N}, T} when is_integer(N), N > 0, N < Units ->
-                    ok = erx_net_credit:take(Tx, N),
-                    drain(S#state{backlog = queue:in_r(erx_net_frame:run_tail(Frame, N), Backlog),
-                                  t = T});
-                {{drop, Reason}, T} ->
-                    ok = erx_net_credit:take(Tx, Units),
-                    drain(count(Reason, Units, S#state{backlog = Backlog, t = T}));
-                {full, T} ->
-                    S#state{t = T, blocked = true}
+drain(#state{backlog = Backlog0, transport = Transport, t = T0, tx = Tx} = S0) ->
+    case head(?TRANSMIT_MOST, Backlog0, []) of
+        {[], _} ->
+            S0;
+        {Handed, Kept} ->
+            {{Taken, Dropped}, T} = Transport:transmit(Handed, T0),
+            Backlog = untaken(Handed, Taken, Kept),
+            S = lists:foldl(fun(Reason, Acc) -> count(Reason, 1, Acc) end,
+                            S0#state{backlog = Backlog, t = T}, Dropped),
+            case Taken of
+                0 ->
+                    S#state{blocked = true};
+                _ ->
+                    ok = erx_net_credit:take(Tx, Taken),
+                    drain(S)
             end
+    end.
+
+%% The first N entries of a backlog, in order, and the rest.
+head(0, Backlog, Head) ->
+    {lists:reverse(Head), Backlog};
+head(N, Backlog0, Head) ->
+    case queue:out(Backlog0) of
+        {{value, Frame}, Backlog} -> head(N - 1, Backlog, [Frame | Head]);
+        {empty, Backlog} -> {lists:reverse(Head), Backlog}
+    end.
+
+%% The backlog after a transport took the first Taken frames of Handed.
+untaken([Frame | Rest] = Handed, Taken, Kept) ->
+    case erx_net_frame:frames(Frame) of
+        Units when Units =< Taken -> untaken(Rest, Taken - Units, Kept);
+        _ when Taken > 0 -> queue:join(queue:from_list([erx_net_frame:run_tail(Frame, Taken) | Rest]), Kept);
+        _ -> queue:join(queue:from_list(Handed), Kept)
+    end;
+untaken([], 0, Kept) ->
+    Kept.
+
+-doc """
+The list form of transmit/2 for a transport that sends a frame at a time: `Send(Frame, T)`
+answers `ok`, `{ok, N}` for a run's first N frames, `full` or `{drop, Reason}`, and the
+frames are sent in order until one is not taken whole. The answer is transmit/2's, a
+dropped run naming its reason once for each of its frames.
+""".
+-spec transmit_each(fun((erx_net_frame:frame(), T) ->
+                            {ok | {ok, pos_integer()} | full | {drop, atom()}, T}),
+                    [erx_net_frame:frame()], T) ->
+          {{non_neg_integer(), [atom()]}, T}.
+transmit_each(Send, Frames, T) ->
+    each(Send, Frames, 0, [], T).
+
+each(_Send, [], Taken, Dropped, T) ->
+    {{Taken, lists:reverse(Dropped)}, T};
+each(Send, [Frame | Frames], Taken, Dropped, T0) ->
+    Units = erx_net_frame:frames(Frame),
+    case Send(Frame, T0) of
+        {ok, T} -> each(Send, Frames, Taken + Units, Dropped, T);
+        {{ok, Units}, T} -> each(Send, Frames, Taken + Units, Dropped, T);
+        {{ok, N}, T} -> {{Taken + N, lists:reverse(Dropped)}, T};
+        {{drop, Reason}, T} -> each(Send, Frames, Taken + Units, lists:duplicate(Units, Reason) ++ Dropped, T);
+        {full, T} -> {{Taken, lists:reverse(Dropped)}, T}
     end.
 
 %% Tells the attached interface the latest link state when it differs from the last one

@@ -420,17 +420,17 @@ transport_receives_and_transmits_test() ->
         ?assertEqual([{dropped, malformed}, {frames, summed([frame(1, 60)])}], Events),
         ok = socket:send(Far, frame(3, 60)),
         ?assertMatch({[{frames, [_]}], _}, erx_tap:event(wake(readable), T1)),
-        ?assertMatch({ok, _}, erx_tap:transmit([frame(4, 60)], T1)),
+        ?assertMatch({ok, _}, one(erx_tap, [frame(4, 60)], T1)),
         ?assertEqual({ok, frame(4, 60)}, socket:recv(Far, 0, ?WAIT_MS)),
-        ?assertMatch({{drop, malformed}, _}, erx_tap:transmit({zone, <<"packet">>}, T1)),
+        ?assertMatch({{drop, malformed}, _}, one(erx_tap, {zone, <<"packet">>}, T1)),
         %% A delayed frame goes out finished; one over the MTU is dropped before the NIF.
         Delayed = {csum, 14, 2, [frame(5, 30), frame(6, 30)]},
-        ?assertMatch({ok, _}, erx_tap:transmit(Delayed, T1)),
+        ?assertMatch({ok, _}, one(erx_tap, Delayed, T1)),
         ?assertEqual({ok, erx_net_frame:finish(Delayed)}, socket:recv(Far, 0, ?WAIT_MS)),
         ?assertMatch({{drop, too_long}, _},
-                     erx_tap:transmit({csum, 14, 2, [frame(7, ?MTU), frame(8, 15)]}, T1)),
+                     one(erx_tap, {csum, 14, 2, [frame(7, ?MTU), frame(8, 15)]}, T1)),
         %% So is one whose offsets do not fit it, as malformed, before the NIF's badarg.
-        [?assertMatch({{drop, malformed}, _}, erx_tap:transmit(Bad, T1))
+        [?assertMatch({{drop, malformed}, _}, one(erx_tap, Bad, T1))
          || Bad <- [{csum, 13, 2, frame(9, 60)}, {csum, 14, 46, frame(9, 61)}]],
         ?assertEqual({error, timeout}, socket:recv(Far, 0, 100))
     end).
@@ -441,10 +441,10 @@ transport_sends_a_run_as_the_reference_cuts_it_test() ->
     with_socket_pair(fun(Near, Far) ->
         {ok, _, T0} = erx_tap:init(#{fd => near_fd(Near), lladdr => ?LLADDR}),
         Run = run(100, 450),
-        ?assertMatch({ok, _}, erx_tap:transmit(Run, T0)),
+        ?assertMatch({ok, _}, one(erx_tap, Run, T0)),
         [?assertEqual({ok, iolist_to_binary(F)}, socket:recv(Far, 0, ?WAIT_MS))
          || F <- erx_net_frame:cut(Run)],
-        ?assertMatch({{drop, too_long}, _}, erx_tap:transmit(run(?MTU, 2 * ?MTU), T0)),
+        ?assertMatch({{drop, too_long}, _}, one(erx_tap, run(?MTU, 2 * ?MTU), T0)),
         ?assertEqual({error, timeout}, socket:recv(Far, 0, 100)),
         flush_more()
     end).
@@ -457,9 +457,9 @@ transport_takes_part_of_a_run_test() ->
         flush_more(),
         _ = transport_fill(T0, 0),
         Run = run(10, 200),
-        ?assertMatch({full, _}, erx_tap:transmit(Run, T0)),
+        ?assertMatch({full, _}, one(erx_tap, Run, T0)),
         _ = read_exactly(Path, 600),
-        {{ok, N}, _} = erx_tap:transmit(Run, T0),
+        {{ok, N}, _} = one(erx_tap, Run, T0),
         ?assert(N > 0 andalso N < erx_net_frame:frames(Run))
     end).
 
@@ -519,9 +519,9 @@ transport_full_and_failed_test() ->
         _ = read_exactly(Path, 600),
         ?assertEqual({[writable], T0}, erx_tap:event(wake(writable), T0)),
         %% Room for ten short frames is less than one long one: the write takes part of it.
-        {{drop, refused}, T1} = erx_tap:transmit(frame(Taken, ?MTU + 14), T0),
+        {{drop, refused}, T1} = one(erx_tap, frame(Taken, ?MTU + 14), T0),
         ?assertEqual({stop, {tap, partial}}, erx_tap:event(failed(), T1)),
-        ?assertEqual({{drop, refused}, T1}, erx_tap:transmit(frame(0, 60), T1))
+        ?assertEqual({{drop, refused}, T1}, one(erx_tap, frame(0, 60), T1))
     end).
 
 %% --- Helpers -----------------------------------------------------------------------
@@ -612,7 +612,7 @@ fill(H, I) when I < 100000 ->
     end.
 
 transport_fill(T, I) when I < 100000 ->
-    case erx_tap:transmit(frame(I, 60), T) of
+    case one(erx_tap, frame(I, 60), T) of
         {ok, T} -> transport_fill(T, I + 1);
         {full, T} -> I
     end.
@@ -652,3 +652,14 @@ start_reader(Path) ->
 %% The reader's result, or `blocked` when its read has not returned within Ms.
 reader_result(Pid, Ms) ->
     receive {read, Pid, Result} -> Result after Ms -> exit(Pid, kill), blocked end.
+
+%% One frame handed to Transport's transmit/2, its answer in the shape of the frame it
+%% sent: ok, {ok, N} for a run's first N frames, full or {drop, Reason}.
+one(Transport, Frame, T0) ->
+    Units = erx_net_frame:frames(Frame),
+    case Transport:transmit([Frame], T0) of
+        {{Units, []}, T} -> {ok, T};
+        {{_, [Reason | _]}, T} -> {{drop, Reason}, T};
+        {{0, []}, T} -> {full, T};
+        {{N, []}, T} -> {{ok, N}, T}
+    end.

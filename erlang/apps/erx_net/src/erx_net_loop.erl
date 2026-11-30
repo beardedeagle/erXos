@@ -50,7 +50,10 @@ event(_Msg, Ref) ->
     {[], Ref}.
 
 -doc false.
-transmit({Zone, Packet}, Ref) when is_binary(Packet); is_list(Packet) ->
+transmit(Frames, T) ->
+    erx_net_driver:transmit_each(fun transmit_frame/2, Frames, T).
+
+transmit_frame({Zone, Packet}, Ref) when is_binary(Packet); is_list(Packet) ->
     case iolist_size(Packet) of
         Size when Size =< ?LOMTU ->
             self() ! {erx_net_loop, Ref, Zone, iolist_to_binary(Packet)},
@@ -58,5 +61,5 @@ transmit({Zone, Packet}, Ref) when is_binary(Packet); is_list(Packet) ->
         _ ->
             {{drop, too_long}, Ref}
     end;
-transmit(_Frame, Ref) ->
+transmit_frame(_Frame, Ref) ->
     {{drop, malformed}, Ref}.
