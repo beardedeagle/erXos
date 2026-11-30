@@ -1954,9 +1954,10 @@ answers `symlink`, `link` and `mknod` with `eperm`. No drive serves it
 **A volume is made only for a new installation, or on request.** A
 mount that finds no volume, or a volume whose metadata fails its checks,
 fails with `eintegrity`, writes nothing and ends the storage domain. The
-domain service restarts the domain within its row's restart intensity,
-each restart's mount fails the same way, and the domain then stays ended
-with its death record. The files stay on the medium for a repair, and a
+domain service starts the domain again, at a paced rate once its row's
+restart intensity is spent ([design-recovery.md](design-recovery.md),
+"A domain is paced too"), and each start's mount fails the same way and
+leaves a death record. The files stay on the medium for a repair, and a
 corrupt volume never comes back as an empty `/data`. A volume is made in
 one place, the storage domain's mount step, and in two cases only: on a
 partition whose fresh flag the medium carries, and on the data partition
@@ -2165,15 +2166,25 @@ makes the kernel set `ERX_BOOT_DATA_FORMAT` in the root task's boot
 information, which the domain library passes to every domain as it
 passes `ERX_BOOT_DEVSYNC`, and only the data partition's mount step reads
 it, through `erx_dist:data_format/0` ([design-kernel.md](design-kernel.md#configuration)). Under it, a
-mount of the data partition that fails formats the partition, whatever
-its flag or its bytes, after one warning line on the console that names
-the partition, the reason and the size before the format's first write:
+mount of the data partition whose volume its checks refuse, `eintegrity`,
+formats the partition, whatever its flag or its bytes, after one warning
+line on the console that names the partition and the size before the
+format's first write:
 
 ```text
-storage: data partition does not mount (REASON); erx.data=format: formatting it, SIZE MiB, its files are lost
+storage: data partition does not mount (eintegrity); erx.data=format: formatting it, SIZE MiB, its files are lost
 ```
 
-and mounts the new volume. It grows nothing and touches no flag, and it
+and mounts the new volume. Only `eintegrity` formats, since only it says
+what the medium holds: its blocks were read and the volume's checks
+refused them, its orphans' and its mount checkpoint's included, and so
+was any volume erXos does not mount though Linux could, such as one
+holding a roll-forward chain ([design-f2fs.md](design-f2fs.md)). A block
+read that fails (`eio`), tables past the mount's allowance (`enomem`),
+decided from the superblock's counts before the SIT is read, a mount
+checkpoint that finds no room (`enospc`) and any unforeseen failure fail
+the mount as without the option, and the option writes nothing; the
+domain's paced restart tries again. It grows nothing and touches no flag, and it
 applies at every boot whose command line carries it, so the guide tells
 the user to remove it once `/data` mounts again. The vault's mount step
 never reads it: a vault formatted over its sealed keys and credentials
@@ -3647,7 +3658,7 @@ from it, that document is the design.
 | A torn or unreadable record | the slot writer's read of the record | both slots complete | none on the machine: no row allows a write; an installation writes the record afresh | the update service reports the record and accepts no update |
 | An EROFS block fails its hash check | the hash-checking reader | the mount, read-only | none needed | `{error, eio}` for the read, and a log line naming the image and block |
 | A verified EROFS block holds a malformed structure | the reader's bounds checks | the mount | none needed | `{error, eio}` for the operation, and a log line naming the image and block |
-| A crafted or corrupt data partition | the file system's bounds checks and checksums | that partition, which a mount that fails never writes | the failing process ends and the storage domain with it; the domain service starts it again from its specification within its restart intensity, and a volume that fails every mount leaves it ended, never formatted, since it is not fresh, unless the boot carries `erx.data=format` ([The first boot](#the-first-boot)) | the domain's death record; that partition's files unavailable |
+| A crafted or corrupt data partition | the file system's bounds checks and checksums | that partition, which a mount that fails never writes | the failing process ends and the storage domain with it; the domain service starts it again from its specification within its restart intensity, and a volume that fails every mount keeps it starting again at its paced rate, never formatted, since it is not fresh, unless the boot carries `erx.data=format` and the volume's checks refuse it ([The first boot](#the-first-boot)) | the domain's death record; that partition's files unavailable |
 | Power cut while the first boot rewrites the table, formats a volume or clears a flag | the next boot: the partition process's read of the fresh sector | before the format's last write, the flag still set over the stamp; after it, the flag over the new volume, which names nothing; during the clear, before its flush, the sector old, new or malformed; any mix of old, new and torn table records; a partial volume, which no client ever wrote | over the stamp, the next boot rewrites the table, formats and clears again; over the new volume, it mounts it; a sector the clear left new mounts the new volume, and one it left malformed is the row below ([The first boot](#the-first-boot), "Retrying") | a longer first boot, or the row below |
 | A clear of a fresh flag fails | the partition process's write, flush or read-back, answered as an error to the mount step | the flag still set in the partition process's state, the sector old, new or malformed, the new volume unserved | the storage domain ends before it serves a request, and its restart reads block 0 anew and mounts the volume the format made; the next boot reads the sector as the failed write left it, as after a cut during the clear | the domain's death record, then a working partition |
 | The fresh sector reads as no encoding, or its read fails, before the first boot has cleared every flag, as a cut of a clear can leave it, or a fault of the device | the partition process's comparison or its read, which then names no partition | each partition whose flag was set: its stamp, a partial volume, or its new volume, never an earlier installation's volume ([The first boot](#the-first-boot), the stamps); a table a cut left mixed; the data partition at its packed length when the data flag was lost before it grew | nothing on erXos writes; a mixed table is refused whole, and a partition that holds no volume fails its mount; after a failed read the next boot reads the sector again, and a flag it reads whole formats as on any first boot | `eintegrity`; the data partition recovers under `erx.data=format`, at its packed length, the vault's only by the next boot's read or by the image written again |
@@ -3878,9 +3889,11 @@ paired with the seeded fault it must catch.
   without a mount, then mounts and clears, and answers no request before
   the clear's answer; a clear that fails ends the step with no request
   served; on a window that is not fresh, a failed mount answers
-  `eintegrity` with no write; under `ERX_BOOT_DATA_FORMAT` a failed mount
-  of the data window logs the warning line before the format's first write and
-  formats, and the vault's window answers `eintegrity` with no write.
+  `eintegrity` with no write; under `ERX_BOOT_DATA_FORMAT` a mount of the data window whose
+  superblock or checkpoint the checks refuse logs the warning line before the
+  format's first write and formats; one whose every read fails, or whose
+  orphan's freeing fails a read, answers `eio` with no write and no warning
+  line; and the vault's window answers `eintegrity` with no write.
   Seeds: a mount tried first on a fresh window, which reuses the old
   volume, seen by its file; a request served before the clear's answer;
   the option read by the vault's step, which formats it.

@@ -6,7 +6,7 @@
 > ends the domain, its restart mounts `/data` again, and every file
 > synced before the kill is there. The first boot grows the data
 > partition to the medium's end and formats it, and `erx.data=format`
-> formats a data partition that does not mount. Each user's home, `/root` or
+> formats a data partition whose volume fails its checks. Each user's home, `/root` or
 > `/home/NAME`, is served from `/data`. The medium's layout of two
 > slots, the vault's partition and the data partition, the
 > boot-selection record the packer writes, and the QEMU harness that
@@ -134,7 +134,10 @@ read of it that fails, makes it name no partition: a partition already formatted
 still holding its stamp is refused, never mistaken for an old volume. Without a flag, a partition that does not mount
 is refused, never formatted, unless the user boots with
 `erx.data=format`, a recovery option that formats the data partition,
-and never the vault's, whenever it does not mount.
+and never the vault's, whenever the file system's checks refuse its
+volume; a mount that fails a read, or that the storage domain's memory
+cannot hold, is not formatted, and the domain's paced restart tries
+again.
 
 ### 16.1.2 Partition windows
 

@@ -410,7 +410,7 @@ Eshell V17.1.1 (type help(). for help)
   a failure. A QEMU suite kills the block driver in the middle of a
   transfer and finds every synced file intact. The first boot grows the
   data partition to the medium's end and formats it, and the boot option
-  `erx.data=format` formats a data partition that no longer mounts. An
+  `erx.data=format` formats a data partition whose volume fails its checks. An
   EROFS reader mounts read-only images.
 * The build writes a slot's system partition, an EROFS image of the system
   release's files with its dm-verity hash tree after it, and the manifest's

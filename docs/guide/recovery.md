@@ -11,8 +11,8 @@ what to do then.
 ## How it shows
 
 The storage domain's mount fails with `eintegrity` and ends the domain;
-the domain service restarts it within its restart limit, each restart
-fails the same way, and the domain then stays ended. `dmesg` shows it
+the domain service starts it again, at a slow, paced rate once its
+restart limit is spent, and each start fails the same way. `dmesg` shows it
 ending, and `/data` answers `eio`: programs that read
 it, such as `erx_starter` reading `start.conf`, fail with `eio` too. The
 rest of the machine runs, and the vault, a separate partition, is not
@@ -26,19 +26,24 @@ anything else.
 ## Format the data partition: `erx.data=format`
 
 The kernel command line option `erx.data=format` erases `/data` and
-starts it again empty. With it, when the data partition does not mount,
-the storage domain formats it, whatever it holds, and mounts the new
-volume. Before its first write it prints one line on the console:
+starts it again empty. With it, when the data partition's volume fails
+the file system's checks, the storage domain formats it, whatever it
+holds, and mounts the new volume. Before its first write it prints one line on the console:
 
 ```text
-storage: data partition does not mount (REASON); erx.data=format: formatting it, SIZE MiB, its files are lost
+storage: data partition does not mount (eintegrity); erx.data=format: formatting it, SIZE MiB, its files are lost
 ```
 
 Every file on `/data` is lost: the users' files, the settings, the
 installed packages and the SSH host key, which the machine then makes
-again, so an SSH client warns that the host key changed. A data partition
-that still mounts is not formatted, the vault is never formatted, and the
-option changes nothing else on the medium.
+again, so an SSH client warns that the host key changed. Only a volume the
+checks refuse is formatted, one that Linux could still mount included,
+such as a volume holding an F2FS roll-forward chain. A data partition
+that still mounts is not formatted, and neither is one whose mount fails
+for another reason: a read the card fails (`eio`) or a volume too large
+for the storage domain's memory (`enomem`) fails as without the option,
+and the domain keeps trying at its paced rate. The vault is never
+formatted, and the option changes nothing else on the medium.
 
 The option is read at every boot whose command line carries it. Remove it
 once `/data` mounts again, or the next corruption is formatted over
@@ -71,5 +76,5 @@ packed again from the tree gets a new copy, with a new `/data`, anyway.
 Whoever writes the kernel command line, the host on QEMU and whoever can
 write the card's boot partition on a board, can already write the data
 partition itself, so the option gives no one a new power: a release build
-accepts it as a development build does. It erases only a volume that
-already fails to mount.
+accepts it as a development build does. It erases only a volume whose
+checks already refuse it.

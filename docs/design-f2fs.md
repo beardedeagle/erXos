@@ -2011,8 +2011,8 @@ failure named for them:
 ## Formatting a volume
 
 The storage domain formats a partition that the medium names fresh, on
-the first boot of an installation, and the data partition whose mount
-fails under the recovery option `erx.data=format`
+the first boot of an installation, and the data partition whose volume
+its checks refuse under the recovery option `erx.data=format`
 ([design-storage.md](design-storage.md#the-first-boot)).
 `erx_f2fs_format:plan(Geometry, Options)` answers the blocks of a new
 volume, every block that must hold given bytes, zeros included, in the
@@ -2331,10 +2331,10 @@ card is among them.
 | a block write or flush fails | the window's answer | the durable view; claims and dirty state die with the process | the volume ends, the storage domain with it; the domain service restarts it and the mount recovers | `eio` on pending requests; the domain's death record |
 | a block read fails | the window's answer | everything | none | `eio` for the operation; a log line |
 | a structure fails its checks while serving | the codec | the volume; the operation changed nothing | none; `FSCK` is set in later checkpoints | `eio` for the operation; a log line naming the block |
-| the mount's checks or replay fail | `erx_f2fs_mount` | the medium as it was; nothing written | none on erXos; the partition is repaired with `fsck.f2fs`, or mounted once by Linux, elsewhere | `eintegrity`; the storage domain stays ended after its restarts, never formatted |
-| the SIT, the footprint or replay passes the mount's allowance | the mount's admission | the medium as it was; nothing written | none on erXos; the chain is replayed by Linux elsewhere, or the grant is resized | `enomem` and a log line naming the allowance; the storage domain stays ended after its restarts, never formatted |
+| the mount's checks or replay fail | `erx_f2fs_mount` | the medium as it was; nothing written | none on erXos; the partition is repaired with `fsck.f2fs`, or mounted once by Linux, elsewhere | `eintegrity`; the storage domain is started again at its paced rate, and the volume formatted only under `erx.data=format` |
+| the SIT, the footprint or replay passes the mount's allowance | the mount's admission | the medium as it was; nothing written | none on erXos; the chain is replayed by Linux elsewhere, or the grant is resized | `enomem` and a log line naming the allowance; the storage domain is started again at its paced rate, and the volume never formatted, `erx.data=format` included |
 | another writer's volume leaves its mount checkpoint no room, or has a main area of 16 sections or fewer | the mount's room check; the space a volume offers | the medium as it was | none | a read-only mount and a log line naming the shortfall |
-| a chain longer than erXos's own writer leaves, which only Linux writes | the walk's bound | the medium as it was; nothing written | none on erXos; one mount in Linux replays the chain and writes a checkpoint | `eintegrity` and a log line saying so and naming that remedy; the storage domain stays ended after its restarts, never formatted |
+| a chain longer than erXos's own writer leaves, which only Linux writes | the walk's bound | the medium as it was; nothing written | none on erXos; one mount in Linux replays the chain and writes a checkpoint | `eintegrity` and a log line saying so and naming that remedy; the storage domain is started again at its paced rate, and the volume formatted only under `erx.data=format` |
 | the volume is full | the space check | everything | the cleaner, when invalid blocks can be reclaimed | `enospc` |
 | the room rule holds a request back | the step's room check | everything | the cleaner and checkpoints | the request waits; `enospc` only when the space check fails or no victim gains |
 | the volume process crashes | its supervisor | the durable view | as for a failed write | as for a failed write |
