@@ -42,7 +42,12 @@ mounted, and only then is its flag cleared, so a cut before the clear leaves a
 volume no client has written, which the next boot mounts since its block 0 is
 no longer the stamp. Any other window is mounted and never formatted: blocks
 that hold no volume, or a volume that fails its checks, fail the mount with
-`eintegrity` and stay as they are. The volume mounts read-write, but read-only
+`eintegrity` and stay as they are. The one exception is the recovery option,
+`erx.data=format` (docs/design-storage.md, "The recovery option"): a boot that
+carries it formats the data window whose mount fails, after a warning line,
+and mounts the new volume, growing nothing and clearing no flag. Only this
+module reads the option, once, in start_volume/0, and the mount step applies it
+to the data window alone. The volume mounts read-write, but read-only
 on a trial boot (mode/1), whose mount writes nothing: a trial meets a fresh
 window only if the medium was written again after its update, and refuses it
 with erofs before any write, so the trial is unhealthy and the committed slot
@@ -73,8 +78,12 @@ machine without a data window starts none of them.
 -include("generated/erx_abi.hrl").
 
 -export([start_link/0, start_volume/0, start_grant/0, start_mint/1]).
--export([mount/2, mode/1, trees/0, minted/1, args/3, make_layout/2]).
+-export([mount/3, mode/1, trees/0, minted/1, args/3, make_layout/2]).
 -export([init/1]).
+-export_type([recovery/0]).
+
+%% Whether the boot carries the recovery option, erx.data=format: format, or none.
+-type recovery() :: format | none.
 
 %% The file system of the partition and the name its volume is registered as.
 -define(FS, erx_f2fs).
@@ -112,7 +121,7 @@ init([]) ->
 start_volume() ->
     case erx_blk_service:window(data) of
         {ok, Window} ->
-            case mount(Window, mode(erx_device_record:records())) of
+            case mount(Window, mode(erx_device_record:records()), recovery()) of
                 {ok, Volume} = Mounted ->
                     true = register(?NAME, Volume),
                     Mounted;
@@ -126,6 +135,14 @@ start_volume() ->
         {error, Reason} ->
             logger:notice("storage: no volume on the data window: ~0p", [Reason]),
             ignore
+    end.
+
+%% The recovery option as the domain library handed it to this domain, read here
+%% alone (the chokepoint data-format-reader), so no other mount step has it.
+recovery() ->
+    case erx_dist:data_format() of
+        true -> format;
+        false -> none
     end.
 
 -doc false.
@@ -149,28 +166,27 @@ start_mint(Tree) ->
     end.
 
 -doc """
-The mount step on Window in Mode: {ok, Volume}, the volume process mounted
-on it, linked to the caller, or {error, Reason}, with no volume left
-running: the window's eio, the format's refusal or eio, the volume's
-(eintegrity for blocks that hold no volume or fail a check, enomem, eio,
-einval) or the clear's. A fresh window is formatted, mounted and then
-cleared; any other is mounted alone.
+The mount step on Window in Mode under Recovery: {ok, Volume}, the volume
+process mounted on it, linked to the caller, or {error, Reason}, with no
+volume left running: the window's eio, the format's refusal or eio, the
+volume's (eintegrity for blocks that hold no volume or fail a check, enomem,
+eio, einval) or the clear's. A fresh window is formatted, mounted and then
+cleared; any other is mounted alone, except that under Recovery `format`,
+the recovery option, a read-write mount of a data window that fails is
+followed by one warning line, a format and a mount, which clear no flag
+(docs/design-storage.md, "The recovery option"). start_volume/0 reads the
+option and hands it here, the one place that reads it.
 """.
--spec mount(pid(), read_only | read_write) -> {ok, pid()} | {error, term()}.
-mount(Window, Mode) ->
+-spec mount(pid(), read_only | read_write, recovery()) -> {ok, pid()} | {error, term()}.
+mount(Window, Mode, Recovery) ->
     try
-        #{fresh := Fresh, sectors := Sectors} = step(erx_blk_window:info(Window)),
-        ok = case {Fresh, Mode} of
-                 {true, read_write} -> formatted(Window, Sectors);
-                 %% A trial writes nothing, so it formats nothing (design-storage's U4).
-                 {true, read_only} -> step({error, erofs});
-                 {false, _} -> ok
-             end,
-        Volume = step(erx_f2fs_volume:start_link(Window, #{allowance => ?ALLOWANCE, mode => Mode})),
-        ok = case Fresh of
-                 true -> cleared(erx_blk_window:clear_fresh(Window), Volume);
-                 false -> ok
-             end,
+        #{role := Role, fresh := Fresh, sectors := Sectors} = step(erx_blk_window:info(Window)),
+        Volume = case {Fresh, Mode} of
+                     {true, read_write} -> first_mount(Window, Sectors);
+                     %% A trial writes nothing, so it formats nothing (design-storage's U4).
+                     {true, read_only} -> step({error, erofs});
+                     {false, _} -> mounted(Window, Mode, Sectors, recovery(Role, Mode, Recovery))
+                 end,
         logger:notice("storage: data partition mounted, f2fs, ~b MiB", [Sectors div ?MIB_SECTORS]),
         ok = case Mode of
                  read_write -> make_layout(?FS, Volume);
@@ -181,10 +197,42 @@ mount(Window, Mode) ->
         throw:{?MODULE, Reason} -> {error, Reason}
     end.
 
-%% The format of a fresh window of Sectors, with a version, UUID and times of
-%% its own, so every card's volume differs (docs/design-storage.md, "Formatting").
-formatted(Window, Sectors) ->
+%% A fresh window's first boot: formatted, mounted, and only then cleared.
+first_mount(Window, Sectors) ->
     logger:notice("storage: data partition fresh; formatting f2fs, ~b MiB", [Sectors div ?MIB_SECTORS]),
+    ok = formatted(Window),
+    Volume = step(started(Window, read_write)),
+    ok = cleared(erx_blk_window:clear_fresh(Window), Volume),
+    Volume.
+
+%% A window that is not fresh, mounted; under Recovery format a mount that
+%% fails, for any reason, formats the window after the warning line, which is
+%% logged before the first write, and mounts the new volume.
+mounted(Window, Mode, Sectors, Recovery) ->
+    case {started(Window, Mode), Recovery} of
+        {{ok, Volume}, _} ->
+            Volume;
+        {{error, Reason}, format} ->
+            logger:warning("storage: data partition does not mount (~0p); erx.data=format: formatting it, "
+                           "~b MiB, its files are lost", [Reason, Sectors div ?MIB_SECTORS]),
+            ok = formatted(Window),
+            step(started(Window, Mode));
+        {Failed, none} ->
+            step(Failed)
+    end.
+
+%% The recovery option reaches a read-write mount of the data window alone: a
+%% trial writes nothing, and the vault, or any other window, is never formatted
+%% by it.
+recovery(data, read_write, format) -> format;
+recovery(_Role, _Mode, _Recovery) -> none.
+
+started(Window, Mode) ->
+    erx_f2fs_volume:start_link(Window, #{allowance => ?ALLOWANCE, mode => Mode}).
+
+%% The format of Window, the whole of it, with a version, UUID and times of its
+%% own, so every card's volume differs (docs/design-storage.md, "Formatting").
+formatted(Window) ->
     Began = erlang:monotonic_time(millisecond),
     Options = #{start => ?ERX_MEDIUM_DATA_START, version => rand:uniform(1 bsl 30) * 2 - 1,
                 uuid => rand:bytes(16), time => os:system_time(second)},

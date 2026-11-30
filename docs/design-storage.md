@@ -2177,7 +2177,12 @@ and mounts the new volume. It grows nothing and touches no flag, and it
 applies at every boot whose command line carries it, so the guide tells
 the user to remove it once `/data` mounts again. The vault's mount step
 never reads it: a vault formatted over its sealed keys and credentials
-needs the vault's own enrolment, which no boot option should start. A
+needs the vault's own enrolment, which no boot option should start.
+`erx_storage_data` reads it once, as its volume starts, and hands it to
+its mount step, which applies it to a read-write mount of the data
+window alone; the build check `data-format-reader` refuses a call of
+`erx_dist:data_format/0` from any other module, so no other mount step
+has the option to act on. A
 release build accepts it, since it destroys only a volume that already
 fails to mount, and whoever sets the command line, the host on QEMU and
 the writer of the boot partition on a board, can already write the

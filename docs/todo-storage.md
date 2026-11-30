@@ -1139,13 +1139,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   The fresh sector's rows and the stamp are in `abi/medium.txt`, every medium writer writes both, and the
   partition process reads the sector and each flagged partition's block 0, names each window's `fresh` (flag
   and stamp), serves `clear_fresh` by the calling window's pid, and grows a fresh data partition to the grown
-  end before admission (`erx_blk_table:grow/2`); what remains: (5) The storage domain's mount step
-  (`erx_storage_data:mount/2`, built for a fresh window and a mount): under `ERX_BOOT_DATA_FORMAT` on the data
-  partition, a failed mount's warning line, `format/2` and a mount. The step reads the boot words for a trial
-  (`erx_storage_data:mode/1`) beside `erx_blk_table:boot_slot/1`, which parses the same `boot VALUE SLOT`
-  list; fold both into one parser in `erx_blk_table`. (6) `erx.data=format`:
-  the mount step of (5) reads `ERX_BOOT_DATA_FORMAT` with `erx_dist:data_format/0`, which the Fiasco root sets
-  and every domain inherits. (7) Delete `Erx::DataVolume`'s littlefs format, `tools/host/lfs_format.c` and its `PackTools`
+  end before admission (`erx_blk_table:grow/2`), and the storage domain's mount step formats a fresh window and,
+  under `erx.data=format`, a data window whose mount fails; what remains: (5) The mount step reads the boot
+  words for a trial (`erx_storage_data:mode/1`) beside `erx_blk_table:boot_slot/1`, which parses the same
+  `boot VALUE SLOT` list; fold both into one parser in `erx_blk_table`. (6) The QEMU recovery test of
+  [design-storage.md](design-storage.md#verification-and-testing). (7) Delete `Erx::DataVolume`'s littlefs format, `tools/host/lfs_format.c` and its `PackTools`
   recipe, and keep its `f2fs` plan runner, through which host tests format on the host's stock OTP
   (`test/host/erx_f2fs_format_test.rb`); no medium writer places a volume, so the data partition's stamp is no
   longer under one (`Erx::MediumImage`, the site's disk in `tools/lib/erx/site.rb`); `site/README.md` follows. (8) Check that no start deadline of the storage domain ends it during a first boot's
