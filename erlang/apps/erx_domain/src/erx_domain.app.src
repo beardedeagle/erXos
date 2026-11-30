@@ -12,6 +12,8 @@
   {vsn, "1"},
   {modules, [erx_app_admit,
              erx_code_objects_facet,
+             erx_cpufreq_core,
+             erx_cpufreq_vc,
              erx_devfs,
              erx_devfs_core,
              erx_devices,
