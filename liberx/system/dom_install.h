@@ -32,8 +32,8 @@
  * undo clears them as it did then: each passed copy names an object the
  * undo destroys, which frees every entry naming it, or sits in the table
  * of a space the undo destroys. A give's kept memory, which no undo
- * destroys, is its plan's last install (erx_dom_plan_unit_give), so it is
- * its run's last item and no refused item follows it in the pass.
+ * destroys, is among its plan's last installs (erx_dom_plan_unit_give),
+ * into the holder's space, which the creation made and its undo destroys.
  *
  * The library never moves a capability and never passes out of another
  * domain's table, so this file holds its only erx_cap_pass, which

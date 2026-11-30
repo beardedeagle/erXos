@@ -3581,10 +3581,12 @@ installs before the refused item, which per-install passes leave too, and
 the creation's or the connection's undo clears them the same way: each
 names an object the undo destroys, which frees every entry naming it, or
 sits in the table of the space the undo destroys. A give's kept memory,
-which no undo destroys, stays its give's last install, so no refused item
-follows it in its pass. The domain library's host drivers count the passes
-and their items through a spy of `erx_cap_pass`
-(`test/fixtures/dom_install_spy.c`) and fail above ceil(K / 4).
+which no undo destroys, is among its give's last installs, into the
+holder's space, which the creation made and its undo destroys. The domain
+library's host drivers walk each plan's installs by `erx_dom_install_run`
+through `erx_dom_install` and a spy of `erx_cap_pass`
+(`test/fixtures/dom_install_spy.c`), and expect exactly ceil(K / 4)
+passes for each creation, connection and give they plan.
 
 Every install and every pass intersects rights with a mask, and a pass
 between two spaces of which the caller is not the creator also with its

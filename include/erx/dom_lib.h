@@ -145,7 +145,8 @@ typedef struct erx_dom_lib {
 	bool		 fail_made;	/* fail it once it has made its object, as
 					 * a refused bind or configure does; else
 					 * before it is applied */
-	uint32_t	 failed_at;	/* the step the last refused one stopped at */
+	uint32_t	 failed_at;	/* the step the last refused one stopped at:
+					 * a refused run of installs, its last */
 #endif
 } erx_dom_lib_t;
 

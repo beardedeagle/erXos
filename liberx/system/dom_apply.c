@@ -224,8 +224,10 @@ hook_step(const erx_dom_lib_t *lib, uint32_t step, bool after, erx_status_t stat
 
 /*
  * The width of the run of installs at step `at` (erx_dom_install_run) that
- * the hooked failure leaves: its step ends the run, or starts the next, so
- * it fails at the step it names, as each install did alone.
+ * the hooked failure leaves, so it fails at the step it names, as each
+ * install did alone: a failure after its step is applied keeps that step
+ * as the run's last, and one before ends the run ahead of it, unless it
+ * is the run's first, which then fails alone.
  */
 static uint32_t
 hook_width(const erx_dom_lib_t *lib, uint32_t at, uint32_t width)
