@@ -118,6 +118,16 @@ class RunnerTest < Minitest::Test
     assert_operator error.result.fetch('elapsed_seconds'), :<, 15
   end
 
+  # A command that outlives its TERM is KILLed with its whole process group, the deadline
+  # tool among them, so the runner sees the tool end by SIGKILL rather than exit 137.
+  def test_timeout_past_the_grace_is_an_error
+    error = assert_raises(Erx::CommandError) do
+      @runner.run([RbConfig.ruby, '-e', 'trap("TERM") {}; sleep 30'], name: 'timeout-killed', deadline: 1)
+    end
+    assert_equal 'timed_out', error.result.fetch('state')
+    assert_equal Signal.list.fetch('KILL'), error.result.fetch('signal')
+  end
+
   def test_success_predicate_stops_guest
     result = ruby('STDOUT.sync = true; puts "banner"; sleep 20',
                   success: ->(path) { File.read(path).include?("banner\n") })

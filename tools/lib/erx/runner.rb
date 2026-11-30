@@ -43,6 +43,8 @@ module Erx
     FIRST_POLL_SECONDS = 0.001
     POLL_SECONDS = 0.05
     PROGRESS_SECONDS = 30
+    # The deadline tool's wait between its TERM and its KILL (gtimeout -k).
+    KILL_GRACE_SECONDS = 10
     # A command's name, which names its log and report files.
     COMMAND_NAME = /\A[a-z0-9][a-z0-9_.-]*\z/.freeze
 
@@ -103,7 +105,7 @@ module Erx
           if output_limit
             spawn_options.merge!(rlimit_fsize: [file_limit, file_limit], rlimit_core: [0, 0])
           end
-          pid = Process.spawn(env, @timeout_program, '-k', '10',
+          pid = Process.spawn(env, @timeout_program, '-k', KILL_GRACE_SECONDS.to_s,
                               deadline.to_s, *argv, **spawn_options)
           reader&.close
           feed = start_feed(stdin, sink) if sink
@@ -230,7 +232,8 @@ module Erx
     def classify(status, elapsed:, deadline:)
       return 'succeeded' if status.success?
       return 'timed_out' if status.exitstatus == 124 && elapsed >= deadline
-      return 'timed_out' if status.exitstatus == 137 && elapsed >= deadline + 10
+      # Past the grace the tool KILLs its whole process group, itself included.
+      return 'timed_out' if status.termsig == Signal.list.fetch('KILL') && elapsed >= deadline + KILL_GRACE_SECONDS
 
       'failed'
     end
