@@ -288,7 +288,7 @@ read next" names.
 | [13](13-native-programs.md) | design-programs.md; design-pipes.md; design-shell.md; design-fiasco.md (vCPU upcalls on Fiasco) |
 | [14](14-files.md) | design-files.md; design-tmp.md; design-app-trees.md; design-live.md (`/proc`) |
 | [15](15-devices.md) | design-system.md (devices and drivers); design-runtime.md (the device NIF); design-device-dma.md; design-device-tree.md; design-shared-devices.md; design-pcie.md; design-usb.md; design-header-io.md; design-board-sensors.md |
-| [16](16-storage.md) | design-storage.md; design-stopgap.md; design-drives.md; design-f2fs.md; design-platforms.md; design-fiasco.md (the end path) |
+| [16](16-storage.md) | design-storage.md; design-stopgap.md; design-drives.md; design-f2fs.md; design-platforms.md; design-fiasco.md (the end path); research-fs-caching.md |
 | [17](17-network.md) | design-network-stack.md; design-time.md |
 | [18](18-wifi.md), [19](19-bluetooth.md) | design-wifi.md; design-bluetooth.md; design-shared-devices.md |
 | [20](20-shell.md) | design-shell.md; design-vi.md; design-ssh.md; design-live.md (ttys); design-apps.md; design-root-session.md |

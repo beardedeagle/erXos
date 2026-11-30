@@ -1588,7 +1588,7 @@ Two things finish volumes:
   The bound does not cover all a volume makes the runtime hold: a heap
   is checked only at its collections, so it may pass the bound between
   them, and the decoder's block cache and each volume's metadata
-  cache, which live in ETS, the second bounded by its share,
+  cache, which live in ETS, the second bounded by its share and headroom,
   `media_cache_bytes`
   ([design-storage.md](design-storage.md#the-metadata-cache)), and the
   queues between processes, a volume's own off its heap,

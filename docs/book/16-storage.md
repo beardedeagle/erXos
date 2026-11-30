@@ -537,21 +537,32 @@ again from the start. So the core never waits, and a host test can call
 any step with exactly the blocks it needs: chapter 6's pattern of a
 pure decision that returns a plan.
 
-What the process has read stays read. Its metadata cache, which the FAT
-server shares ([design-storage.md, The metadata
-cache](../design-storage.md#the-metadata-cache)), keeps each block
-under its address with the forms decoded from it: an inode's fields, a
-directory block's entries, a NAT block's bytes, from which a lookup
-takes one entry at its offset. A block is decoded once, when it enters,
-so a file opened a hundred times has its inode decoded once. The cache
-stays right by one construction: an entry is what the medium holds at
-its address, and the volume process, the medium's only writer, passes
-every write it makes through the cache. An unlink, a truncate or the
-cleaner's moves then need no rule of their own, since they change the
-medium only by writes. Data blocks and metadata have separate shares,
-so a long read does not push out the directories in use, and the table
-is private to the process, so it ends with the mount and never meets
-another medium.
+What the process has read of the volume's metadata stays read. Its
+metadata cache, which the FAT server shares ([design-storage.md, The
+metadata cache](../design-storage.md#the-metadata-cache)), keeps each
+metadata block under its address with the forms decoded from it: an
+inode's fields, a directory block's entries, a NAT block's bytes, from
+which a lookup takes one entry at its offset. A form is made once, from
+the block's bytes, the first time it is needed, so a file opened a
+hundred times has its inode decoded once. The cache stays right by one
+construction: an entry is what the medium holds at its address, and the
+volume process, the medium's only writer, passes every write it makes
+through the cache, as bytes. An unlink, a truncate or the cleaner's
+moves then need no rule of their own, since they change the medium only
+by writes. A block enters on probation and is protected only once it is
+used again, so a long walk or a `find` passes through without pushing
+out the directories in use. The table is private to the process, so it
+ends with the mount and never meets another medium, and it holds clean
+blocks only: what is dirty stays where the checkpoint's crash argument
+already covers it.
+
+File data is not kept here. As in the systems that unify files with
+virtual memory, it belongs to the file rather than to a disk address:
+the session's file objects hold it under the file's identity and version
+([design-programs.md, File objects](../design-programs.md#file-objects)), and a file-backed memory object with pages the kernel may
+drop is planned for files larger than memory. A copy in the server
+would save a disk read but not the trip between domains, and would
+double every page a program maps.
 
 ### 16.4.3 Crash states as the oracle
 

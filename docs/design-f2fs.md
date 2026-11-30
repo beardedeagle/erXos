@@ -389,8 +389,8 @@ block the cache does not hold as the kind it needs answers `{need,
 Blocks}`, each an address and a kind; the volume process reads the
 addresses whose bytes the cache lacks, admits each block as its kind,
 which decodes it once, and runs the step again from the start against
-the state and the cache as they are then. The cache trims to its shares
-only after the step answers its plan or fails, so every block a step was
+the state and the cache as they are then. The cache never trims while
+a step runs, only after it answers its plan or fails, so every block a step was
 given stays until then. The core therefore never waits, never sees a
 partial read and never decodes a block's bytes, and a step is a function
 of its arguments and of the cache's entries, which nothing changes while
@@ -698,8 +698,9 @@ The state is one record that `erx_f2fs_core` alone constructs:
 
 **What the state holds is admitted against memory.** The mount's
 allowance ([Mount](#mount)) admits the SIT; the metadata cache trims to
-its shares after each step, its shares a fixed part of the storage
-domain's grant beside the dirty state's; and the epoch's **dirty
+its share after each step and each written run, its share and headroom
+(below) a fixed part of the storage domain's grant beside the dirty
+state's; and the epoch's **dirty
 state**, its dirty nodes and dentry blocks, dirty NAT entries and
 unpublished summaries, is counted in bytes against a fixed share of the
 storage domain's grant. Repeated writes can cross many data segments
@@ -713,22 +714,39 @@ as at the bound of 2^32 epochs ([Inodes](#inodes)), and the restart
 begins a new life without them; the files' versions are kept for at most
 `f2fs_versions_max` files ([Nodes and identity](#the-interface)).
 
-**Every fact is decoded once.** The metadata cache keeps each block the
-volume read or wrote as its bytes and the forms its kinds decode to,
-each made once, when the block enters as that kind
+**Every fact is decoded once.** The metadata cache keeps each metadata
+block the volume read or wrote as its bytes and the forms its kinds
+decode to, each made once, by the kind's decoder from those bytes, the
+first time a step needs the block as that kind
 ([design-storage.md](design-storage.md#the-metadata-cache)). Its kinds:
 
-| Kind | Class | Form |
+| Kind | Kept | Form |
 | --- | --- | --- |
 | `node` | metadata | the node as its footer makes it: an inode's fields, or a direct or indirect node's footer, with its address or node id words as a part of the block's bytes, read by index; the checks of one block ([F 41], [F 42], [F 43], [F 50]) made when it enters, and the comparison of its footer with the nid, inode and offset a reader expects made at each use |
 | `dentry` | metadata | the block's slots, as `erx_f2fs_codec:dentry_block/1` answers them |
 | `nat` | metadata | the bytes; a lookup reads its one entry at the entry's offset |
 | `summary` | metadata | the bytes; a lookup reads its one entry at the entry's offset |
-| `data` | data | the bytes |
+| `data` | for its step only | the bytes |
 
-A node a checkpoint writes enters with the value the state held for it,
-so it is never decoded back from the bytes just encoded. Three more
-facts are made once rather than once per use, by the core alone:
+A block a plan writes enters as the bytes the window answered `ok`, so
+a node a checkpoint wrote is decoded once, at its first use after, from
+exactly what the medium holds, never taken from the value the plan
+encoded, which the encoder completes with its footer's next block,
+normalizes and checksums. A file's data is not kept past the step that
+read it: it is cached at the client, by the file's identity and version
+([design-storage.md](design-storage.md#the-metadata-cache)).
+
+The cache's **headroom**, which the storage domain reserves beside its
+share, is the most blocks one step needs: a walk's at most 64 nodes and
+the NAT and summary blocks they fall in, a write's data blocks, at most
+`p9_io_max` of them, with their nodes, and a checkpoint plan's NAT and
+summary blocks, as many as the dirty state's share allows changed
+entries to fall in. The peak test of
+[design-storage.md](design-storage.md#the-metadata-cache) measures it
+over the largest of each.
+
+Three more facts are made once rather than once per use, by the core
+alone:
 
 * **a dirty node is read as its value.** The NAT's one lookup answers a
   node the epoch holds dirty as the value the state holds, never encoded
@@ -2400,8 +2418,8 @@ must lie within the window, so the SIT, loaded whole at about 160 bytes a
 segment, holds at most one entry per 2 MiB of the window, and the
 mount's allowance admits the SIT before it is read, and the footprint
 and replay's dirty blocks as they grow ([Mount](#mount)); the metadata
-cache's classes are bounded by their shares and trim only after a step
-answers, so a step's blocks stay for that step alone; and every step needs a bounded number of blocks
+cache is bounded by its share and headroom, trims after each step and
+each written run, and keeps a step's blocks for that step alone; and every step needs a bounded number of blocks
 ([One process owns a volume](#one-process-owns-a-volume)). An image that
 fails a check fails the mount with `eintegrity`, and one that passes the
 allowance with `enomem`; neither writes anything.
@@ -3128,8 +3146,10 @@ watch list ([todo-performance.md](todo-performance.md)):
 * `fsync` latency: two flushes and one block written twice per record,
   against Linux's one preflush and FUA write;
 * small writes without a buffer: a write of less than a block rewrites
-  the whole block out of place, so a stream of short appends rewrites its
-  last block each time, which on an SD card may cost more than the
+  the whole block out of place, so a stream of short appends reads its
+  last block from the medium and rewrites it each time, since the
+  volume keeps no file data past a step
+  ([design-storage.md](design-storage.md#the-metadata-cache)), which on an SD card may cost more than the
   cleaning it causes; whether a bounded per-file buffer of dirty blocks
   ([Alternatives considered](#alternatives-considered)) earns its
   complexity is a question the card measurement settles, with short
@@ -3171,7 +3191,8 @@ the cache for a block's first read, and none for a block the cache holds:
 | a write of B blocks in one direct node | B decodes of the node and of its slots' summaries | one of each, none when cached | one, none warm |
 | reading a node the epoch holds dirty | one encode and one decode, and two checksums of an inode | none | none |
 | a checkpoint of N dirty nodes | N calls of `epoch/1`, each sorting N nodes and expanding every summary | one | one |
-| a node used again after more than 1,024 data blocks entered | read again, with one first-in first-out order of 1,024 blocks for both | not read while the metadata class holds it | none |
+| a node in use while a read of many data blocks or a one-time walk passes | read again after 1,024 other blocks, with one first-in first-out order for every kind | not read while it stays in the protected segment | none |
+| a short append into a file's last block | its old bytes found among the last 1,024 blocks read or written | one read of the block from the medium a write | none, with a per-file buffer the card measurement decides |
 
 Each row has a counting test on the host, over a fake window that counts
 requests, with call counts (`erlang:trace_pattern/3` with `call_count`)
@@ -3184,28 +3205,39 @@ must fail it:
   no NAT block decoded whole, and no window request after the first.
   Seeded with a cache that keeps only bytes and decodes at each use.
 * A write of 64 adjacent blocks inside one direct node, cold and warm:
-  at most one decode of the node and of each summary block cold, none
-  warm. Seeded with the range's slots checked one block at a time.
+  one walk of the node tree for the range, counted by call counts on the
+  core's walk, at most one decode of the node and of each summary block
+  cold, none warm. Seeded with the range's slots checked one block at a
+  time, which the walk count fails even when every node is cached.
 * Lookups, stats and writes of a file whose inode and direct node are
   dirty: no node encoded outside a checkpoint's plan. Seeded with the NAT
   lookup encoding a dirty node.
 * Checkpoints with 1, 64 and 512 dirty nodes: one call of `epoch/1`
   each. Seeded with the dirty node's allocation reading the epoch.
-* Lookups of one name interleaved with a read of 4,096 data blocks: the
-  name's inode and dentry blocks are read once. Seeded with one
-  least-recently-used order for both classes.
+* Lookups of one name interleaved with a read of 4,096 data blocks and
+  with a walk of 4,096 inodes met once: the name's inode and dentry
+  blocks are read once. Seeded with data kept past its step, and with a
+  single least-recently-used order.
 * After a checkpoint and after a cleaning pass, the nodes they wrote are
-  read with no window request, and every cache entry equals the fake
-  window's block at its address. Seeded with the cleaner's moves written
-  past the cache.
+  read with no window request, every cache entry's bytes equal the fake
+  window's block at its address, and every node's form equals the
+  codec's decoding of those bytes. Seeded with the cleaner's moves
+  written past the cache, and with a written node entering with the
+  value its plan encoded from.
+* A warm cache meets an alias: a NAT entry, clean and dirty, placing one
+  inode's node at the address of another inode's cached node. The
+  lookup is refused by the footer's comparison with the expected nid,
+  inode and offset, with the hostile image's rule named. Seeded with the
+  comparison skipped for a form found in the cache.
 
 ## Alternatives considered
 
 * **A cache of clean blocks as bytes, decoded at each use**, one map of
   1,024 blocks in first-in first-out order for every kind. Simple, but
   every access decodes and checks its blocks again, a NAT lookup decodes
-  455 entries for one, and a stream of data evicts the inodes and
-  directories in use. Rejected for the metadata cache of
+  455 entries for one, a stream of data evicts the inodes and
+  directories in use, and file data kept by block address in the server
+  is a second copy of what a client maps. Rejected for the metadata cache of
   [design-storage.md](design-storage.md#the-metadata-cache), shared with
   the FAT server.
 * **Every `fsync` a checkpoint** (the research record's proposal).
