@@ -40,13 +40,13 @@ module Erx
   # system shell's does (MediumBoot::UNAME_A), the build facts among them, and `uname -b`
   # the build identifier, so none is `unknown`. The session's Erlang shell answers
   # node() as root_1@erxos, passes bytes between its processes through the session's pipes
-  # (PIPES), writes a line to /data/across, the storage domain's tree
-  # through the session's `data` facet, once that grant has arrived (with_data), syncs it,
-  # since the storage domain's end below keeps only what an fsync or a checkpoint made
-  # durable (docs/design-f2fs.md, "What is durable when"), and reads it back, and writes
-  # 64 KiB in numbered lines while Ctrl-G opens the menu and Esc leaves it mid-burst; the
-  # serial log, with the menu taken out, holds every line whole
-  # and in order (burst_whole!).
+  # (PIPES), and writes 64 KiB in numbered lines while Ctrl-G opens the menu and Esc leaves
+  # it mid-burst; the serial log, with the menu taken out, holds every line whole and in
+  # order (burst_whole!). Before the burst it writes a line to /data/across, the storage
+  # domain's tree, through the session's `data` facet once that grant has arrived
+  # (with_data), syncs the file and reads it back: the storage domain's restart
+  # (RESTART_STORAGE) keeps only what an fsync or a checkpoint made durable
+  # (docs/design-f2fs.md, "What is durable when").
   # halt(3) ends the session's domain: the console writes `session root_1 ended:
   # {halt,3}` and logs root in again, and the new session, root_1 again in a new domain,
   # takes the line. The menu lists it, refuses "start a session" past the principal's
@@ -169,8 +169,9 @@ module Erx
     PIPES_LOST_ANSWER = '{pipes_lost,epipe,{error,eio},<<"z">>}'
     # The file root's session writes and every later step reads, in Erlang and at the system
     # shell, and its one line, `across`, as file:read_file/1 answers it in the shell. The
-    # write ends in file:sync, the volume's fsync: the storage domain is killed before its
-    # volume's 30-second checkpoint, and a killed volume keeps only its durable view.
+    # write ends in file:sync, the volume's fsync: the storage domain may be killed before
+    # the volume's next checkpoint, one at least every 30 s while anything is dirty, and a
+    # killed volume keeps only its durable view.
     WRITE_ACROSS = '{ok, AcrossF} = file:open("/data/across", [write, binary]), ' \
                    'ok = file:write(AcrossF, <<"across\n">>), ok = file:sync(AcrossF), ' \
                    'ok = file:close(AcrossF), file:read_file("/data/across")'
