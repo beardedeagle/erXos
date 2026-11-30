@@ -206,6 +206,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Medium] files, `erlang/apps/erx_files/src/erx_fs_grant.erl` (the setattr dispatch): the grant hands a tree's
+  `setattr/3` 9P's attribute map, and each tree decodes it on its own: `erx_ramfs` and `erx_f2fs` through
+  `erx_fs:setattr_changes/1`, `erx_media_tree` and `erx_lfs` by testing `valid` bits themselves. A tree that
+  takes the wrong form answers every chmod `einval` (erXos's F2FS did, and the SSH host key was never made on
+  `/data`) or crashes. Decode once in the grant, give the callback a named `erx_fs:changes()` type, and let
+  `erx_media_tree` and `erx_lfs` read keys.
+* [Low] files, `erlang/apps/erx_files/src/erx_fs.erl` (`setattr_changes/1`): an `atime_nsec` or `mtime_nsec` of
+  10^9 or more carries into the seconds, where `utimensat` answers `EINVAL`. Only a native program can send one.
+
 * [Medium] Files, a full listing page against a small message heap (`abi/services/files.txt`,
   `erx_file_remote:arrived/1`): a `readdir` of `p9_io_max` bytes answers up to
   `p9_dirents_max` entries, about 60,000 words decoded and 113 KB encoded at worst, and

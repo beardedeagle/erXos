@@ -204,7 +204,7 @@ in_parent(Side, Path, Fun) ->
     at(Side, Dirs, fun(Dir) -> Fun(Dir, Name) end).
 
 setattr(#{volume := Volume} = Side, Path, Changes) ->
-    at(Side, Path, fun(Node) -> erx_f2fs:setattr({node, Node}, Changes, Volume) end).
+    at(Side, Path, fun(Node) -> erx_f2fs_volume:call(Volume, {setattr, {{node, Node}, Changes}}) end).
 
 %% Path made as What, a directory, symlink or link: ok, or its error.
 made(#{volume := Volume} = Side, Path, What) ->

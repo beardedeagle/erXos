@@ -50,7 +50,7 @@ reaches the client as `eio`.
 -export([start_link/3, start_link/4, start_mounted/4, start_mounted/5, reserve_words/2]).
 -export([init/2, loop/2, drain/1, format_status/1]).
 -export([handle_tree/1]).
--export([open_permitted/3, search_permitted/1, setattr_permitted/5]).
+-export([open_permitted/3, search_permitted/1, setattr_changes/1, setattr_permitted/5]).
 
 -include("erx_fs_waits.hrl").
 -include("generated/erx_abi.hrl").
@@ -58,6 +58,7 @@ reaches the client as `eio`.
 -define(OWNER_READ, 8#400).
 -define(OWNER_WRITE, 8#200).
 -define(OWNER_SEARCH, 8#100).
+-define(NS, 1000000000).
 
 -export_type([qid/0, attr/0, statfs/0, dirent/0, what/0, wait/0, grant_handle/0]).
 
@@ -131,8 +132,10 @@ reaches the client as `eio`.
 -callback make(Dir :: term(), Name :: binary(), What :: what(), Fs :: term()) ->
               answer({ok, Node :: term(), qid(), Handle :: term()}
                     | {ok, Node :: term(), qid()} | {error, file:posix()}).
+%% Attr is 9P's setattr attributes as the grant decoded the frame, valid naming the
+%% fields set; setattr_changes/1 turns them into the Changes setattr_permitted/5 takes.
 -callback setattr(Target :: {open, Handle :: term()} | {node, Node :: term()},
-                  Changes :: map(), Fs :: term()) ->
+                  Attr :: map(), Fs :: term()) ->
               answer(ok | {error, file:posix()}).
 -callback unlink(Dir :: term(), Name :: binary(),
                  Kind :: file | directory | {node, Node :: term()},
@@ -366,6 +369,29 @@ search_permitted(Mode) ->
         0 -> {error, eacces};
         _ -> ok
     end.
+
+-doc """
+The Changes a tree's setattr/3 takes, from the attributes of 9P's setattr as
+the grant hands them over: each field its valid bit names, mode, uid, gid
+and size as given, and a time in nanoseconds since the epoch, or now when
+its _SET bit is clear: the time the change is made.
+""".
+-spec setattr_changes(Attr :: #{atom() => non_neg_integer()}) ->
+          #{mode | uid | gid | size | atime | mtime => non_neg_integer() | now}.
+setattr_changes(#{valid := Valid, mode := Mode, uid := Uid, gid := Gid, size := Size,
+                  atime_sec := Asec, atime_nsec := Ansec, mtime_sec := Msec, mtime_nsec := Mnsec}) ->
+    Fields = [{?ERX_P9_SETATTR_VALID_MODE, mode, Mode},
+              {?ERX_P9_SETATTR_VALID_UID, uid, Uid},
+              {?ERX_P9_SETATTR_VALID_GID, gid, Gid},
+              {?ERX_P9_SETATTR_VALID_SIZE, size, Size},
+              {?ERX_P9_SETATTR_VALID_ATIME, atime,
+               set_time(Valid band ?ERX_P9_SETATTR_VALID_ATIME_SET, Asec, Ansec)},
+              {?ERX_P9_SETATTR_VALID_MTIME, mtime,
+               set_time(Valid band ?ERX_P9_SETATTR_VALID_MTIME_SET, Msec, Mnsec)}],
+    maps:from_list([{Key, Value} || {Bit, Key, Value} <- Fields, Valid band Bit =/= 0]).
+
+set_time(0, _Sec, _Nsec) -> now;
+set_time(_Set, Sec, Nsec) -> Sec * ?NS + Nsec.
 
 -doc """
 Whether a setattr of Changes applies to a node of Kind and Mode, reached

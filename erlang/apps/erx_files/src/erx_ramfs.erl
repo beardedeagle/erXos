@@ -150,7 +150,7 @@ make(Dir, Name, What, Tree) ->
 
 -doc false.
 setattr(Target, Attr, Tree) ->
-    step({setattr, Target, changes(Attr)}, Tree).
+    step({setattr, Target, erx_fs:setattr_changes(Attr)}, Tree).
 
 -doc false.
 unlink(Dir, Name, Kind, Tree) ->
@@ -218,20 +218,3 @@ what({file, Mode, Flags}) -> {file, Mode, open_flags(Flags)};
 %% The tree keeps stored directories, which outlive their maker: a mkdir's Owner is dropped.
 what({directory, Mode, _Owner}) -> {directory, Mode};
 what(What) -> What.
-
-%% setattr's valid bits name the fields set; a time without its _SET bit is
-%% the time of the step.
-changes(#{valid := Valid, mode := Mode, uid := Uid, gid := Gid, size := Size,
-          atime_sec := Asec, atime_nsec := Ansec, mtime_sec := Msec, mtime_nsec := Mnsec}) ->
-    Fields = [{?ERX_P9_SETATTR_VALID_MODE, mode, Mode},
-              {?ERX_P9_SETATTR_VALID_UID, uid, Uid},
-              {?ERX_P9_SETATTR_VALID_GID, gid, Gid},
-              {?ERX_P9_SETATTR_VALID_SIZE, size, Size},
-              {?ERX_P9_SETATTR_VALID_ATIME, atime,
-               time(Valid band ?ERX_P9_SETATTR_VALID_ATIME_SET, Asec, Ansec)},
-              {?ERX_P9_SETATTR_VALID_MTIME, mtime,
-               time(Valid band ?ERX_P9_SETATTR_VALID_MTIME_SET, Msec, Mnsec)}],
-    maps:from_list([{Key, Value} || {Bit, Key, Value} <- Fields, Valid band Bit =/= 0]).
-
-time(0, _Sec, _Nsec) -> now;
-time(_Set, Sec, Nsec) -> Sec * ?NS + Nsec.

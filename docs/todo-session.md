@@ -5,6 +5,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Low] SSH, `erlang/apps/erx_session/src/erx_ssh_dev.erl` (`install/3`): a stop between the key's sync and its
+  rename leaves a `.new.N` file holding a private key, 0600, in `/data/ssh` that nothing removes; and the rename
+  is not followed by a sync of the directory, so a power cut within F2FS's checkpoint window after the first
+  boot loses the key and the next boot makes a new one, which SSH clients see as a changed host key.
+
 * [Medium] login, a message grant's parameters (`erx_domain_srv:served_grant/3`): the row's
   parameters are merged into the grant map beside the keys the facet and its callback read
   (`behind`, `scope`, `worker`), which stay intact only because the domain service

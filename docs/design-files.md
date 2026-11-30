@@ -2457,8 +2457,9 @@ writes in Erlang form the `erx_files` application
 -callback make(Dir :: term(), Name :: binary(), What :: what(), Fs :: term()) ->
               {ok, Node :: term(), qid(), Handle :: term()}
             | {ok, Node :: term(), qid()} | {error, file:posix()}.
+%% Attr is setattr's map of 9P2000.L's fields, as the grant decodes the frame.
 -callback setattr(Target :: {open, Handle :: term()} | {node, Node :: term()},
-                  Changes :: map(), Fs :: term()) ->
+                  Attr :: map(), Fs :: term()) ->
               ok | {error, file:posix()}.
 -callback unlink(Dir :: term(), Name :: binary(),
                  Kind :: file | directory | {node, Node :: term()},
