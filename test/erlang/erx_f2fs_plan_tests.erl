@@ -649,6 +649,96 @@ valid_node_summaries(State, #{logs := Logs, sit := Sit}) ->
      || {Type, Segno, _, _} <- Logs, Type >= ?ERX_F2FS_LOG_HOT_NODE,
         {_, Entries} <- [lists:keyfind(Segno, 1, Summaries)]].
 
+%%% Facts made once (docs/design-f2fs.md, "Every fact is decoded once"
+%%% and "Performance"), counted by call counts on the functions that make them
+
+%% A checkpoint of a state with many dirty nodes reads the epoch once:
+%% after creates of 1, 64 and 512 files, each plan calls epoch/1 one time,
+%% where reading it once per dirty node would cost one sort of the nodes
+%% and one expansion of the summaries each. The plan is counted on a cache
+%% its first run filled, so it runs once, needing nothing.
+a_checkpoint_reads_the_epoch_once_test_() ->
+    {timeout, 300,
+     fun() ->
+             {_Partition, Medium} = Fresh = fresh(),
+             {ok, Mounted} = mount(Fresh),
+             State = state(Mounted, Medium),
+             Cache = erx_f2fs_cached:cache(Mounted),
+             lists:foreach(
+               fun(Files) ->
+                       Made = created(Cache, State, Files, Medium),
+                       #{nodes := Dirty} = erx_f2fs_core:dirty(Made),
+                       ?assert(length(Dirty) > Files),
+                       Plan = fun() ->
+                                      {ok, _, _} = erx_f2fs_cached:over(
+                                                     Cache, fun(B) -> erx_f2fs_plan:checkpoint(Made, ordinary, B) end,
+                                                     Medium, ?ROUNDS)
+                              end,
+                       Plan(),
+                       ?assertEqual(#{{erx_f2fs_core, epoch, 1} => 1}, calls([{erx_f2fs_core, epoch, 1}], Plan))
+               end, [1, 64, 512])
+     end}.
+
+%% Lookups, stats and a write of a file whose inode and direct node are
+%% dirty read each as the value the state holds: no node block is
+%% encoded, and none decoded, outside a checkpoint's plan.
+a_dirty_node_is_read_as_its_value_test() ->
+    {_Partition, Medium} = Fresh = fresh(),
+    {ok, Mounted} = mount(Fresh),
+    State = state(Mounted, Medium),
+    Cache = erx_f2fs_cached:cache(Mounted),
+    {ok, {{made, Ino, _}, _, Made}} =
+        erx_f2fs_cached:pooled(Cache, State, fun(S, B) -> erx_f2fs_core:change(S, create(), 0, B) end, Medium, ?ROUNDS),
+    {ok, #{addresses := Array}} = erx_f2fs_cached:over(Cache, fun(B) -> erx_f2fs_core:inode(erx_f2fs_core:view(Made), Ino, B) end,
+                                                        Medium, ?ROUNDS),
+    First = byte_size(Array) div 4,
+    Written = written_block(Cache, Made, Ino, First, Medium),
+    #{nodes := Dirty} = erx_f2fs_core:dirty(Written),
+    ?assert(lists:keymember(Ino, 1, Dirty)),
+    ?assert(lists:any(fun({_Nid, Kind, Of}) -> Kind =:= direct andalso Of =:= Ino end, Dirty)),
+    Uses = fun() ->
+                   View = erx_f2fs_core:view(Written),
+                   [begin
+                        {ok, Root} = erx_f2fs_cached:over(Cache, fun(B) -> erx_f2fs_core:inode(View, ?ERX_F2FS_ROOT_INO, B) end, Medium, ?ROUNDS),
+                        {ok, #{ino := Ino}} = erx_f2fs_cached:over(Cache, fun(B) -> erx_f2fs_core:lookup(View, Root, <<"f">>, B) end, Medium, ?ROUNDS),
+                        {ok, _} = erx_f2fs_cached:over(Cache, fun(B) -> erx_f2fs_core:inode(View, Ino, B) end, Medium, ?ROUNDS)
+                    end || _ <- lists:seq(1, 10)],
+                   written_block(Cache, Written, Ino, First + 1, Medium)
+           end,
+    Made0 = maps:from_keys(node_codec(), 0),
+    ?assertEqual(Made0, calls(node_codec(), Uses)).
+
+%% The codec's node encoders and its node decoder.
+node_codec() ->
+    [{erx_f2fs_codec, encode_inode, 2}, {erx_f2fs_codec, encode_direct_node, 2},
+     {erx_f2fs_codec, encode_indirect_node, 2}, {erx_f2fs_codec, node, 2}].
+
+%% State with Files more files created in the root, through Cache.
+created(Cache, State, Files, Medium) ->
+    lists:foldl(fun(N, S) ->
+                        Name = integer_to_binary(N),
+                        Create = fun(S1, B) -> erx_f2fs_core:change(S1, {create, ?ERX_F2FS_ROOT_INO, Name, regular, 8#644}, 0, B) end,
+                        {ok, {{made, _, _}, _, Made}} = erx_f2fs_cached:pooled(Cache, S, Create, Medium, ?ROUNDS),
+                        Made
+                end, State, lists:seq(1, Files)).
+
+%% State with block Block of file Ino written at a fresh address.
+written_block(Cache, State, Ino, Block, Medium) ->
+    {ok, [Address], Claimed} = erx_f2fs_core:allocate(State, ?WARM_DATA, 1),
+    Write = fun(S, B) -> erx_f2fs_core:write(S, Ino, [{Block, Address}], (Block + 1) * ?BLOCK, 0, B) end,
+    {ok, {_, Written}} = erx_f2fs_cached:pooled(Cache, Claimed, Write, Medium, ?ROUNDS),
+    Written.
+
+%% How many times each of MFAs is called while Fun runs, by any process.
+calls(MFAs, Fun) ->
+    [erlang:trace_pattern(MFA, true, [call_count]) || MFA <- MFAs],
+    try
+        Fun(),
+        maps:from_list([{MFA, element(2, erlang:trace_info(MFA, call_count))} || MFA <- MFAs])
+    after
+        [erlang:trace_pattern(MFA, false, [call_count]) || MFA <- MFAs]
+    end.
+
 %%% The free nid scan
 
 %% A sparse write that makes three nodes, a direct node under the inode's

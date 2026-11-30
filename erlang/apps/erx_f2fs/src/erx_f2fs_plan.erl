@@ -108,14 +108,24 @@ Needs} naming the NAT and SSA blocks it needs and their kinds, or {error, Failur
           {error, erx_f2fs_core:failure()}.
 checkpoint(State0, Kind, Blocks) ->
     try
-        #{dentries := Dentries, nodes := Dirty} = erx_f2fs_core:epoch(State0),
-        {DentryWrites, State1} = lists:mapfoldl(fun(D, S) -> dentry(D, S, Blocks) end, State0, Dentries),
-        {Leaves, Indirect} = lists:partition(fun({_, {NodeKind, _, _}}) -> NodeKind =/= indirect;
-                                                (_) -> true end, Dirty),
-        {NodeWrites, State2} = lists:mapfoldl(fun(N, S) -> node(N, S, Blocks) end, State1,
+        #{dentries := Slots, nodes := Dirty} = erx_f2fs_core:dirty(State0),
+        {DentryPlaces, State1} = lists:mapfoldl(fun(Slot, S) -> dentry(Slot, S, Blocks) end, State0, Slots),
+        {Leaves, Indirect} = lists:partition(fun({_Nid, NodeKind, _Ino}) -> NodeKind =/= indirect end, Dirty),
+        {NodePlaces, State2} = lists:mapfoldl(fun(N, S) -> node(N, S, Blocks) end, State1,
                                               Leaves ++ Indirect),
-        #{volume := #{superblock := Super, pack := Pack}} = Epoch =
-            erx_f2fs_core:epoch(State2),
+        %% Placing changes no dirty value but the dentry addresses set in
+        %% their owners: every node moves from NEW_ADDR or a real address to a
+        %% real one, which changes no count, so the epoch read after every
+        %% placement holds what each block encodes.
+        #{volume := #{superblock := Super, pack := Pack, checkpoint := Committed},
+          dentries := Dentries, nodes := Nodes} = Epoch = erx_f2fs_core:epoch(State2),
+        DentryBlocks = maps:from_list(Dentries),
+        NodeValues = maps:from_list(Nodes),
+        DentryWrites = [{Address, erx_f2fs_codec:encode_dentry_block(maps:get(Slot, DentryBlocks))}
+                        || {Slot, Address} <- DentryPlaces],
+        NodeWrites = [{Address, erx_f2fs_core:encode_node(Super, completed(maps:get(Nid, NodeValues),
+                                                                           fun(Footer) -> footer(Footer, Committed, Next) end))}
+                      || {Nid, Address, Next} <- NodePlaces],
         {NatWrites, NatBitmap} = nat(Epoch, Blocks),
         {SitWrites, SitBitmap} = sit(Epoch),
         Header = header(Epoch, Kind, NatBitmap, SitBitmap),
@@ -132,27 +142,20 @@ checkpoint(State0, Kind, Blocks) ->
         throw:{?MODULE, failure, Failure} -> {error, Failure}
     end.
 
-%% A dirty dentry block, allocated in the warm data log and set in its slot.
-dentry({{Owner, Index}, Dentries}, State, Blocks) ->
+%% A dirty dentry block's slot given an address in the warm data log:
+%% {Slot, Address}, and the state with the slot set.
+dentry({Owner, Index} = Slot, State, Blocks) ->
     {[Address], State1} = allocate(State, ?WARM_DATA),
-    {{Address, erx_f2fs_codec:encode_dentry_block(Dentries)},
-     result(erx_f2fs_core:set_slot(State1, Owner, Index, Address, Blocks))}.
+    {{Slot, Address}, result(erx_f2fs_core:set_slot(State1, Owner, Index, Address, Blocks))}.
 
-%% A dirty node, allocated in the warm node log; its footer names the
-%% log's next block, read after the allocation.
-node({Nid, _}, State, Blocks) ->
+%% A dirty node given an address in the warm node log: {Nid, Address,
+%% Next}, Next the log's next block, read after the allocation, which its
+%% footer names; and the state with its NAT entry set. Its block is
+%% encoded once every node is placed, from the epoch's one reading.
+node({Nid, _Kind, Ino}, State, Blocks) ->
     {[Address], State1} = allocate(State, ?WARM_NODE),
     Next = lists:nth(?WARM_NODE + 1, erx_f2fs_core:logs(State1)),
-    #{nodes := Nodes, volume := #{superblock := Super, checkpoint := Committed}} =
-        erx_f2fs_core:epoch(State1),
-    {Nid, Value} = lists:keyfind(Nid, 1, Nodes),
-    Ino = ino(Nid, Value),
-    State2 = result(erx_f2fs_core:set_node(State1, Nid, Ino, Address, Blocks)),
-    {{Address, erx_f2fs_core:encode_node(Super, completed(Value, fun(Footer) -> footer(Footer, Committed, Next) end))},
-     State2}.
-
-ino(_Nid, {inode, #{footer := #{ino := Ino}}}) -> Ino;
-ino(_Nid, {_Kind, _Body, #{ino := Ino}}) -> Ino.
+    {{Nid, Address, Next}, result(erx_f2fs_core:set_node(State1, Nid, Ino, Address, Blocks))}.
 
 %% A node's value with its footer completed by Complete.
 completed({inode, #{footer := Footer} = Inode}, Complete) -> {inode, Inode#{footer := Complete(Footer)}};

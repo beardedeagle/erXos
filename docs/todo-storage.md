@@ -1079,7 +1079,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the next allocation scans the same NAT blocks again (fix: erx_f2fs_core:pooled/3 answers the
   scanned core with every answer, which erx_f2fs_volume's tried/2 and applied/2 keep); the `nid_cursor` could be a NAT block index,
   which removes scan/2's dead rounding; a crafted inode with no links,
-  or a directory with fewer than two, has its count driven below them; a new inode takes its
+  or a directory with fewer than two, has its count driven below them, as a truncate drives a crafted
+  i_blocks smaller than its slots below zero, which a read of the dirty inode no longer refuses; a new inode takes its
   parent's uid and gid, which the design does not state. A change that leaves a Linux inline file or
   directory inline (rename, mode, link, unlink to an orphan) is checked only by the codec's and the
   fuzz target's write-back round trips. The conversions of inline files and directories are tested
@@ -1095,6 +1096,18 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   image inode in a NAT block the free nid scan has not reached, which only its pending mark keeps
   from a new inode until the commit
   ([design-f2fs.md](design-f2fs.md#directories)).
+* [Medium] storage, F2FS facts made once and the cost table's counting tests (erx_f2fs_core,
+  test/erlang/erx_f2fs_plan_tests.erl): a write still resolves its range one block at a time,
+  held_slot/4 walking the node tree and set_slot/5 reading the slot's NAT entry and summary for
+  each block, where design-f2fs.md's "a write resolves its range in one walk" walks it once.
+  Of the counting tests design-f2fs.md's "Performance" lists, the epoch read once and a dirty
+  node read as its value are written (call counts on epoch/1 and the codec's node encoders and
+  decoder) and the two NAT scan tests; still to write: 100 opens, stats, reads and lookups of
+  one file of a warm volume against a fake window that counts requests; the write of 64
+  adjacent blocks cold and warm with its walk count; lookups between a read of 4,096 data
+  blocks and a walk of 4,096 inodes; the nodes a checkpoint and a cleaning pass wrote read
+  with no request and equal to the window's bytes; the alias refused in a warm cache
+  ([design-f2fs.md](design-f2fs.md#performance)).
 * [Medium] test, F2FS checkpoint writer's remaining table rows and seeds: a property that every valid
   block's summary names its owner after each commit, with the "SSA blocks written only for the
   segments a log left" seed; the shared-section and hot-data-log seeds; an inode created and freed
@@ -1131,8 +1144,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   records must add, with their blocks in need's chain, when they are built; no volume case drives a
   write past the space to enospc but the cleaner's filling cases (erx_f2fs_clean_volume_tests);
   the write move's
-  allocation and pairing sit in erx_f2fs_volume rather than the pure step; erx_f2fs_plan's `ino/2`
-  copies erx_f2fs_core's; the walk
+  allocation and pairing sit in erx_f2fs_volume rather than the pure step; the walk
   reruns the whole mount per block it reads
   ([design-f2fs.md](design-f2fs.md#operations)).
 * [Medium] storage, the first boot ([design-storage.md](design-storage.md#the-first-boot); `abi/medium.txt`,

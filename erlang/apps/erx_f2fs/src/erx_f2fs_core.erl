@@ -63,12 +63,12 @@ set_slot/5 and set_node/5, which keep the SIT's valid maps, the
 unpublished summaries and the counters, and put_node/3 and
 put_dentries/3, which make a block dirty, write/6, which sets a
 file's written blocks in their slots, and change/4, which makes a change
-of the namespace ("Directories", "Operations"). erx_f2fs_plan reads it through
-epoch/1 and hands back the state its checkpoint commits through
+of the namespace ("Directories", "Operations"). erx_f2fs_plan places what
+dirty/1 names, reads the rest through epoch/1 once and hands back the state its checkpoint commits through
 committed/3, the one place sections join the free set. Reads of a
 read-write volume take view/1, the volume as the state holds it: a dirty
-node or dentry block is read as the block the next checkpoint writes for
-it, and a data
+node is read as the value the state holds and a dirty dentry block as the
+slots it holds, and a data
 block's owner is judged against the state's summaries, so a read sees
 every change since the checkpoint and no summary a commit replaced. A
 frozen volume reads frozen_view/1, the same volume with nothing to change.
@@ -76,7 +76,7 @@ frozen volume reads frozen_view/1, the same volume with nothing to change.
 
 -export([kinds/1, forms/3, written_kind/3, nat/2, inode/3, file_ref/1, ref_nid/1, largest_ref/0, presented/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
 -export([state/2, allocate/3, set_slot/5, set_node/5, put_node/3, put_dentries/3, logs/1,
-         free_sections/1, charge/1, charge_bound/0, room/2, cut_free/3, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
+         free_sections/1, charge/1, charge_bound/0, room/2, cut_free/3, changed/1, dirty/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
          change/4, scan/2, pooled/3, free_nids/1, max_size/1, hold/4, release/4, release_grant/2, walked/2, unheld_orphans/1]).
 -export([closed/1, segment/3, held_node/3, value_slot/2, victim/1, put_victim/2, passed/1, pass_over/2]).
 -export([frozen_view/1]).
@@ -376,18 +376,19 @@ readdir(Volume, Dir, Position, Blocks) ->
 %%% The NAT
 
 %% The form of node Nid of inode Ino, as erx_f2fs_codec:node/2 makes it: a
-%% dirty node's from the block the next checkpoint writes for it, else the
-%% cache's. Nid names a node, past the reserved
+%% dirty node's from the value the state holds, never encoded into a block
+%% and decoded again (docs/design-f2fs.md, "Every fact is decoded once"),
+%% else the cache's. Nid names a node, past the reserved
 %% nids, whose NAT entries place no node ([F 6]). Its NAT entry is the
 %% journal's or its block's in the copy
 %% the version bitmap selects ([F 34], [F 35]); the entry is used, owned by
 %% Ino and places the node at a valid block of a node log's segment. The
 %% owner is checked here as well as in the node's footer, so another file's
 %% node is refused before its block is asked for.
-node_form(#{superblock := Super, dirty := Dirty}, Nid, Ino, _Blocks) when is_map_key(Nid, Dirty) ->
+node_form(#{dirty := Dirty}, Nid, Ino, _Blocks) when is_map_key(Nid, Dirty) ->
     Value = maps:get(Nid, Dirty),
     require(node_ino(Value) =:= Ino, {nat, owner}),
-    ok(erx_f2fs_codec:node(Super, encode_node(Super, Value)));
+    value_form(Value);
 node_form(#{superblock := Super, checkpoint := Header, nat := Journal} = Volume, Nid, Ino, Blocks) ->
     require(erx_f2fs_codec:valid_nid(Super, Nid), {nat, nid}),
     #{block_addr := Address, ino := Owner} =
@@ -405,6 +406,11 @@ node_form(#{superblock := Super, checkpoint := Header, nat := Journal} = Volume,
     require(block_kind(Volume, Address) =:= node, {nat, block_addr}),
     [Node] = fetch(Blocks, node, [Address]),
     Node.
+
+%% A dirty node's value as the form of its block: an inode's map as it is,
+%% a direct or indirect node's words packed as the block holds them.
+value_form({inode, _Inode} = Form) -> Form;
+value_form({_Kind, Words, Footer}) -> {node, Footer, << <<Word:32/little>> || Word <- Words >>}.
 
 %% A node form's footer.
 form_footer({inode, #{footer := Footer}}) -> Footer;
@@ -1482,6 +1488,18 @@ place_block(State0, Ino, Block, Address, Blocks) ->
     {State, Owner, Index, _Old} = held_slot(State0, Ino, Block, Blocks),
     ok(set_slot(State, Owner, Index, Address, Blocks)).
 
+-doc """
+What the next checkpoint must place, from State: the dirty dentry blocks'
+slots and the dirty nodes, each with its kind and inode, in order, for a
+plan that allocates their addresses before it reads the epoch once
+(docs/design-f2fs.md, "Every fact is decoded once").
+""".
+-spec dirty(state()) -> #{dentries := [{non_neg_integer(), non_neg_integer()}],
+                          nodes := [{non_neg_integer(), inode | direct | indirect, non_neg_integer()}]}.
+dirty(#state{nodes = Nodes, dentries = Dentries}) ->
+    #{dentries => lists:sort(maps:keys(Dentries)),
+      nodes => lists:sort([{Nid, element(1, Value), node_ino(Value)} || Nid := Value <- Nodes])}.
+
 -doc "What the next checkpoint writes, from State.".
 -spec epoch(state()) -> epoch().
 epoch(#state{volume = #{nat := Nat} = Volume, sit_dirty = Sit, summaries = Summaries, nodes = Nodes,
@@ -2027,7 +2045,7 @@ number of nodes, so it runs a bounded number of times.
 """.
 -spec pooled(fun((state(), blocks()) -> stepped(Value)), state(),
              fun((fun((blocks()) -> stepped(Value) | result(state()))) -> Answer)) ->
-          Answer | stepped(Value) when Value :: term(), Answer :: term().
+          Answer when Value :: term(), Answer :: term().
 pooled(Step, State, Run) ->
     case Run(fun(Given) -> Step(State, Given) end) of
         nids ->

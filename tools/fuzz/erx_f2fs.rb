@@ -109,16 +109,16 @@ module ErxF2fsFuzz
              anchor: '        {ok, [Phase1, [{Last, Copy}]], ',
              replacement: '        {ok, [Phase1, [{Last, binary:copy(<<0>>, byte_size(Copy))}]], ', failure: 'remount'),
     Seed.new(fault: "a dirty node written over the block before its allocation, the walk's end", target: :plan,
-             anchor: '    {{Address, erx_f2fs_core:encode_node(Super, completed(',
-             replacement: '    {{Address - 1, erx_f2fs_core:encode_node(Super, completed(', failure: 'plan'),
+             anchor: '        NodeWrites = [{Address, erx_f2fs_core:encode_node(Super, completed(',
+             replacement: '        NodeWrites = [{Address - 1, erx_f2fs_core:encode_node(Super, completed(', failure: 'plan'),
     Seed.new(fault: "a NAT block written over its current copy", target: :plan,
              anchor: '    Writes = [{erx_f2fs_codec:table_block(nat, Super, 1 - erx_f2fs_codec:bit(Bitmap, Index), Index),',
              replacement: '    Writes = [{erx_f2fs_codec:table_block(nat, Super, erx_f2fs_codec:bit(Bitmap, Index), Index),',
              failure: 'plan'),
     Seed.new(fault: "a dirty node written two blocks before its allocation, over a block the SIT holds valid",
              target: :plan,
-             anchor: '    {{Address, erx_f2fs_core:encode_node(Super, completed(',
-             replacement: '    {{Address - 2, erx_f2fs_core:encode_node(Super, completed(', failure: 'plan'),
+             anchor: '        NodeWrites = [{Address, erx_f2fs_core:encode_node(Super, completed(',
+             replacement: '        NodeWrites = [{Address - 2, erx_f2fs_core:encode_node(Super, completed(', failure: 'plan'),
     Seed.new(fault: "a SIT block written over its current copy", target: :plan,
              anchor: '    Writes = [{erx_f2fs_codec:table_block(sit, Super, 1 - erx_f2fs_codec:bit(Bitmap, Index), Index),',
              replacement: '    Writes = [{erx_f2fs_codec:table_block(sit, Super, erx_f2fs_codec:bit(Bitmap, Index), Index),',
@@ -127,8 +127,8 @@ module ErxF2fsFuzz
              anchor: '        NewPack = other_pack(Super, Pack),',
              replacement: '        NewPack = Pack,', failure: 'plan'),
     Seed.new(fault: "a dirty node's NAT entry left at its old block", target: :plan,
-             anchor: '    State2 = result(erx_f2fs_core:set_node(State1, Nid, Ino, Address, Blocks)),',
-             replacement: '    State2 = State1,', failure: 'remount')
+             anchor: '    {{Nid, Address, Next}, result(erx_f2fs_core:set_node(State1, Nid, Ino, Address, Blocks))}.',
+             replacement: '    {{Nid, Address, Next}, State1}.', failure: 'remount')
   ].freeze
 
   module_function

@@ -26,6 +26,22 @@ class ErxF2fsPlanTest < Minitest::Test
   Seed = Data.define(:fault, :file, :anchor, :replacement, :case_name)
 
   SEEDS = [
+    Seed.new(fault: 'the NAT lookup encoding a dirty node', file: CORE,
+             anchor: "node_form(\#{dirty := Dirty}, Nid, Ino, _Blocks) when is_map_key(Nid, Dirty) ->\n" \
+                     "    Value = maps:get(Nid, Dirty),\n" \
+                     "    require(node_ino(Value) =:= Ino, {nat, owner}),\n" \
+                     "    value_form(Value);\n",
+             replacement: "node_form(\#{dirty := Dirty, superblock := Super}, Nid, Ino, _Blocks) when is_map_key(Nid, Dirty) ->\n" \
+                          "    Value = maps:get(Nid, Dirty),\n" \
+                          "    require(node_ino(Value) =:= Ino, {nat, owner}),\n" \
+                          "    _ = value_form(Value),\n" \
+                          "    ok(erx_f2fs_codec:node(Super, encode_node(Super, Value)));\n",
+             case_name: 'a_dirty_node_is_read_as_its_value_test'),
+    Seed.new(fault: "the dirty node's allocation reading the epoch", file: PLAN,
+             anchor: "    Next = lists:nth(?WARM_NODE + 1, erx_f2fs_core:logs(State1)),\n",
+             replacement: "    Next = lists:nth(?WARM_NODE + 1, erx_f2fs_core:logs(State1)),\n" \
+                          "    _ = erx_f2fs_core:epoch(State1),\n",
+             case_name: 'a_checkpoint_reads_the_epoch_once_test_'),
     Seed.new(fault: 'a section added to the free set before its commit', file: CORE,
              anchor: "        true -> valid_bit(State, Address, 0, none);\n",
              replacement: '        true -> #state{volume = #{superblock := #{main_blkaddr := M, segs_per_sec := SS}}} = ' \
