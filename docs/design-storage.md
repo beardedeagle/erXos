@@ -1948,7 +1948,9 @@ which also runs one request at a time, has the same queue
 ([design-f2fs.md](design-f2fs.md#processes-and-ownership)). littlefs states that it has no
 unbounded recursion ([research](research-boards-storage.md#file-systems)).
 littlefs keeps no links and no device nodes, so its callback module
-answers `symlink`, `link` and `mknod` with `eperm`. No drive serves it
+answers `symlink`, `link` and `mknod` with `eperm`; it keeps no modes and
+no times either, so a `setattr` of a mode or a time answers `enotsup`
+before anything changes, and one of a size alone truncates. No drive serves it
 ([design-stopgap.md](design-stopgap.md#littlefs-on-a-drive)).
 
 **A volume is made only for a new installation, or on request.** A

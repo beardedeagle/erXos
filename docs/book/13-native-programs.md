@@ -206,10 +206,16 @@ of the session.
 The handler's decisions are one pure state machine, the functional
 core of [section 6.3](06-construction.md#631-the-shape), tested on the
 host. The Built requests are the file calls, making a pipe, and
-`kill`. A path is
+`kill`. Besides opening, reading and writing, the file calls include
+the **path calls**, which name a path instead of an open (`mkdir`,
+`unlinkat`, `renameat`, `stat`, `access`, `chmod` and `truncate`), and
+`fsync`, `ftruncate` and `fchmod` of an open. A path is
 resolved over the program's narrowed namespace alone, so a file the
 starter could not reach is not found
-([chapter 14](14-files.md)).
+([chapter 14](14-files.md)), and a call that changes a file reaches no
+further than the table entry it resolved through: a `chmod` or a
+`truncate` through an entry that takes no write answers `EROFS`, as on
+a read-only mount, and `access` answers from the same entry's rights.
 
 ### 13.2.3 The command server
 

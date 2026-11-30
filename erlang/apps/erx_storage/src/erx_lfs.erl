@@ -55,8 +55,9 @@ numbers, so the owner draws a qid path from the domain's counter the first
 time it meets a path and keeps it in a table of at most 65,536 paths, which a
 rename moves and a remove drops (design-storage.md, "littlefs and FAT").
 littlefs keeps no modes, owners, times, links or device nodes: files show as
-0644, directories as 0755, times as 0, and a make of a link or a node is
-`eperm`.
+0644, directories as 0755, times as 0, a make of a link or a node is
+`eperm`, and a setattr of a mode or a time is `enotsup` before anything
+changes.
 
 The handle `erx_fs` passes every callback is the owner's pid and a reference
 it made at its start, published under its registered name; the owner acts
