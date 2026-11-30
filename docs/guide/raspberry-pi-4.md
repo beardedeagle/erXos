@@ -231,8 +231,8 @@ the DHCP client. In the steps, `%` is the command shell's prompt.
    session holds no `data` grant; an I/O error (`eio`) means no volume
    is behind it, which step 1's lines explain.
 
-3. **`/data` survives a reset.** Wait a minute, since F2FS puts a
-   file on the card at its next checkpoint, within 30 seconds of the
+3. **`/data` survives a reset.** Wait ten seconds, since F2FS puts a
+   file on the card at its next checkpoint, within 5 seconds of the
    write; then press Ctrl-G (the
    console prints `erx_console: Ctrl-G menu`), press `s` for the system's
    command shell, type `erl` and then `init:reboot().`. The board resets

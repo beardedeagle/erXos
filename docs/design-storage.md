@@ -1915,6 +1915,10 @@ has a design of its own, [design-f2fs.md](design-f2fs.md); in brief:
   flushes; every resulting state must mount at the last completed
   checkpoint, with every acknowledged `fsync` recovered, and pass
   `fsck.f2fs`.
+* **A 5 s window.** A change no `fsync` commits is durable at the next
+  checkpoint, at most about 5 s on, and closing a file commits nothing; a
+  file renamed over another's name is durable only with its data
+  ([design-f2fs.md](design-f2fs.md#what-is-durable-when)).
 * **Hostile media.** An image is untrusted input: every structure is
   decoded by binary matching with checked bounds and has a fuzz target,
   run on the host's stock OTP. F2FS checksums its checkpoints and, with

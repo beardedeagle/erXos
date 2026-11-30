@@ -398,3 +398,8 @@ limit f2fs_name_slot_size u32 8
 # most files whose versions a read-write volume keeps apart from its
 # mount's value (docs/design-f2fs.md, "Nodes and identity").
 limit f2fs_versions_max u32 1024
+# erXos's own bound, not on the medium: the period of a read-write volume's
+# checkpoint timer, so a change no fsync commits is durable within about
+# this long of being made, as ZFS's transaction groups and ext4's journal
+# commits are (docs/design-f2fs.md, "What is durable when").
+limit f2fs_checkpoint_period_ms u32 5000

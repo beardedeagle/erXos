@@ -1233,6 +1233,73 @@ an_idle_clean_volume_writes_nothing_test_() ->
              stop(Volume)
      end}.
 
+%% A volume started with no period ticks f2fs_checkpoint_period_ms, 5 s,
+%% after its mount: a write made just after the mount is in no checkpoint
+%% half that period on, and is in the one the tick took two seconds past
+%% it ("What is durable when").
+the_default_timer_checkpoints_an_unsynced_write_within_five_seconds_test_() ->
+    {timeout, 60,
+     fun() ->
+             Medium = fresh(),
+             V0 = version(Medium),
+             ok = erx_fs_version:init(),
+             Device = recorder(Medium),
+             {ok, Volume} = erx_f2fs_volume:start_link(window_on(Medium, Device),
+                                                       #{allowance => ?ALLOWANCE, mode => read_write}),
+             Mounted = erlang:monotonic_time(millisecond),
+             {_Nid, Handle} = file(Volume, root_of(Volume), <<"f">>),
+             Bytes = binary:copy(<<16#3c>>, 100),
+             ?assertEqual({ok, 100, 0}, erx_f2fs:write(Handle, 0, Bytes, Volume)),
+             Early = medium_at(Device, Mounted + 2500),
+             ?assertEqual(V0 + 1, version(Early)),
+             After = medium_at(Device, Mounted + 7000),
+             ?assertEqual(V0 + 2, version(After)),
+             ?assertEqual([{[<<"f">>], Bytes}], paths_on(After)),
+             stop(Volume)
+     end}.
+
+%% Device's medium at monotonic millisecond Time.
+medium_at(Device, Time) ->
+    timer:sleep(max(0, Time - erlang:monotonic_time(millisecond))),
+    {Medium, _Journal} = gen_server:call(Device, journal),
+    Medium.
+
+%% A light steady load, one 100-byte write a second to one file for a
+%% minute, with a checkpoint each period's worth of writes, as the timer
+%% takes one: the blocks written and the flushes in that minute, at the
+%% 30 s period and at f2fs_checkpoint_period_ms's 5 s, each no more than
+%% docs/design-f2fs.md, "Performance", states.
+the_checkpoint_periods_cost_test_() ->
+    {timeout, 120,
+     fun() ->
+             Costs = [{Period, steady_load_cost(Period)}
+                      || Period <- [30, ?ERX_F2FS_CHECKPOINT_PERIOD_MS div 1000]],
+             ?debugFmt("blocks written and flushes a minute, by period in s: ~p", [Costs]),
+             ?assertMatch([{30, {Blocks30, Flushes30}}, {5, {Blocks5, Flushes5}}]
+                            when Blocks30 =< 76 andalso Flushes30 =< 4
+                                 andalso Blocks5 =< 156 andalso Flushes5 =< 24, Costs)
+     end}.
+
+%% The blocks written and the flushes of steady_load_cost/1's minute at a
+%% checkpoint every Period writes, after the mount checkpoint.
+steady_load_cost(Period) ->
+    Medium = fresh(),
+    {Volume, Device} = start_on(Medium, read_write),
+    {_Nid, Handle} = file(Volume, root_of(Volume), <<"log">>),
+    ?assertEqual(ok, erx_f2fs_volume:checkpoint(Volume, #{freeze => false})),
+    {_Medium, Before} = gen_server:call(Device, journal),
+    [begin
+         ?assertEqual({ok, 100, 0}, erx_f2fs:write(Handle, 0, binary:copy(<<Second>>, 100), Volume)),
+         case Second rem Period of
+             0 -> ?assertEqual(ok, erx_f2fs_volume:checkpoint(Volume, #{freeze => false}));
+             _ -> ok
+         end
+     end || Second <- lists:seq(1, 60)],
+    {_Medium1, After} = gen_server:call(Device, journal),
+    stop(Volume),
+    Minute = lists:nthtail(length(Before), After),
+    {lists:sum([length(Blocks) || {write, Blocks} <- Minute]), length([flush || flush <- Minute])}.
+
 %% A read-write volume over Medium whose checkpoint timer runs every
 %% Period milliseconds, and its device.
 start_timed(Medium, Period) ->
@@ -2080,6 +2147,46 @@ links_symlinks_and_appends_survive_fsync_unmount_and_every_cut_test_() ->
                                                         _ -> {[], []}
                                                     end,
                                            ?assertEqual({V, Linked}, {V, linked_paths_on(Crashed)})
+                                   end)
+     end}.
+
+%% A file replaced as editors and package managers replace one: a new file
+%% made, written and closed with no fsync, then renamed over the old one's
+%% name. The rename is durable only with the new file's data: every crash
+%% state of what the volume wrote mounts with the old file whole under the
+%% name until the checkpoint that commits the rename, and the new file whole
+%% from it on, never the name on a file whose data is missing or zeros
+%% ("What is durable when").
+a_rename_over_a_name_is_durable_only_with_the_files_data_test_() ->
+    {timeout, 900,
+     fun() ->
+             Medium = fresh(),
+             V0 = version(Medium),
+             {Volume, Device} = start_on(Medium, read_write),
+             Root = root_of(Volume),
+             Old = binary:copy(<<16#11>>, 3 * ?BLOCK + 100),
+             New = binary:copy(<<16#77>>, 2 * ?BLOCK + 7),
+             {_B, BH} = file(Volume, Root, <<"b">>),
+             ?assertEqual({ok, byte_size(Old), 0}, erx_f2fs:write(BH, 0, Old, Volume)),
+             ok = erx_f2fs:clunk(BH, Volume),
+             ?assertEqual(ok, erx_f2fs_volume:checkpoint(Volume, #{freeze => false})),
+             {_T, TH} = file(Volume, Root, <<"b.new">>),
+             ?assertEqual({ok, byte_size(New), 0}, erx_f2fs:write(TH, 0, New, Volume)),
+             ok = erx_f2fs:clunk(TH, Volume),
+             ?assertEqual(ok, erx_f2fs:rename(Root, <<"b.new">>, Root, <<"b">>, Volume)),
+             ?assertEqual([{[<<"b">>], New}], paths(Volume, Root)),
+             ?assertEqual(ok, erx_f2fs_volume:unmount(Volume)),
+             {After, Journal} = gen_server:call(Device, journal),
+             ?assertEqual(V0 + 3, version(After)),
+             ?assertEqual([{[<<"b">>], New}], paths_on(After)),
+             cuts(Medium, Journal, fun(Crashed) ->
+                                           V = version(Crashed),
+                                           Expected = case V - V0 of
+                                                          3 -> [{[<<"b">>], New}];
+                                                          2 -> [{[<<"b">>], Old}];
+                                                          K when K =:= 0; K =:= 1 -> []
+                                                      end,
+                                           ?assertEqual({V, Expected}, {V, paths_on(Crashed)})
                                    end)
      end}.
 

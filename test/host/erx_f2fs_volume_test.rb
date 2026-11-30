@@ -263,7 +263,13 @@ class ErxF2fsVolumeTest < Minitest::Test
     Seed.new(fault: "the classifier's wildcard back, answering eintegrity", source: VOLUME,
              anchor: "errno({refused, enametoolong}) -> enametoolong.",
              replacement: "errno({refused, enametoolong}) -> enametoolong;\nerrno(_) -> eintegrity.",
-             caught_by: 'every_failure_has_an_errno_test')
+             caught_by: 'every_failure_has_an_errno_test'),
+    Seed.new(fault: "a checkpoint's phases written without the flushes between them, so its commit " \
+                    "may land before the data of a file renamed over another's name",
+             source: VOLUME,
+             anchor: 'end, {ok, State}, Plan) of',
+             replacement: 'end, {ok, State}, [lists:append(Plan)]) of',
+             caught_by: 'a_rename_over_a_name_is_durable_only_with_the_files_data_test_')
   ].freeze
 
   def test_eunit_cases_pass

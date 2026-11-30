@@ -891,8 +891,8 @@ than 2^32 epochs**: the checkpoint whose version is 2^32 above the
 mounted one ends the volume after its commit, as a failed write does,
 and the storage domain's restart begins a new life. Within a life no two
 inodes at one nid share a generation, whichever writer made the first.
-The bound is 49 days at a checkpoint every millisecond, and thousands of
-years at the 30-second timer. The freed generations hold one entry per
+The bound is 49 days at a checkpoint every millisecond, and about 680
+years at the 5-second timer. The freed generations hold one entry per
 free nid that held an inode in this mount, dropped when an inode takes
 the nid, and are admitted against memory as
 [The volume state](#the-volume-state) says.
@@ -1207,13 +1207,44 @@ checkpoint, waits for a checkpoint instead, which makes the whole tree
 durable as it stands. So `sync; rename(a, b); fsync(b)` leaves `b`, and
 no `a`, after any later cut.
 
-A checkpoint runs at least every 30 s while anything is dirty, when the
+A checkpoint runs at least every 5 s while anything is dirty, the period
+`f2fs_checkpoint_period_ms` of `abi/formats/f2fs.txt`, when the
 epoch's charge or its dirty state reaches its bound, when the cleaner
 needs prefree sections
 freed, at an `fsync` that a record cannot express, and on the durability
 facet. A tick that falls due during a long request is taken before that
 request's next step, not after its answer. A write the volume answered is in the next checkpoint whatever its
-file's state, since the checkpoint writes every dirty node.
+file's state, since the checkpoint writes every dirty node. So a change
+no `fsync` commits is lost to a cut for at most about 5 s, the window of
+ZFS's transaction groups and of ext4's journal commits, where FreeBSD's
+syncer leaves about 30 s ([research-close-sync.md](research-close-sync.md));
+closing a file commits nothing, there as here. An idle volume writes
+nothing, and the period's cost to a light load is in
+[Performance](#performance).
+
+**A file replaced by a rename** is durable only with its data. A program
+that replaces a file writes a new one, closes it and renames it over the
+old name, often with no `fsync`. ext4 orders that case on purpose: with
+`auto_da_alloc`, on by default, it forces a new file's data out before a
+rename over an existing name commits in its journal, so a cut never
+leaves the name on a file of zero length; it promises the order only,
+not that the rename is durable
+([research-close-sync.md](research-close-sync.md), from ext4's
+administration guide). erXos's F2FS gives the same order by
+construction, with no mechanism of its own and no write beyond the
+checkpoint the rename waits for anyway. A write's data blocks are
+written and answered before the state that maps them is adopted, and a
+checkpoint's first flush covers them before its last block is written
+(ordering 1); a checkpoint commits a prefix of the volume's steps, every
+step adopted before it began, so one that commits a rename commits every
+write answered before the rename, whole. No record makes a rename
+durable ahead of a checkpoint: a file renamed since the checkpoint takes
+none ([fsync](#fsync)), and a record carries only its own file's name.
+So after a cut the replaced name holds the old file whole until the
+checkpoint that commits the rename, and the new file whole from it on,
+never a name on missing or zeroed data. As on ext4, the rename itself is
+durable only at that checkpoint, within the period, or once an `fsync`
+of the file or its directory answers.
 
 ### Checkpoints
 
@@ -3215,6 +3246,23 @@ watch list ([todo-performance.md](todo-performance.md)):
   with two logs on an SD card, and the overprovisioning of 16 sections;
 * memory: the SIT, about 160 bytes a segment, 5 MiB for 64 GiB, the
   metadata cache's shares and the freed generations.
+
+**The checkpoint period's cost.** A light, steady load pays for the
+5 s period in checkpoints, each a fixed set of blocks and two flushes.
+Counted on the host, over a fresh volume of the data partition's least
+size: one 100-byte write a second to one file for a minute, each
+rewriting its block out of place, with a checkpoint each period's worth
+of writes, writes 76 blocks and 4 flushes at a 30 s period (60 data
+blocks and two checkpoints of 8 blocks) and 156 blocks and 24 flushes at
+5 s (twelve checkpoints). So the 5 s period about doubles what such a
+load writes, 624 KiB a minute against 304 KiB, near 0.9 GiB a day, and
+adds 20 flushes a minute. A load that writes more between ticks pays
+less in proportion, since a checkpoint's cost grows with what changed,
+not with time, and an idle volume writes nothing. The counting test,
+`the_checkpoint_periods_cost_test_` in
+`test/erlang/erx_f2fs_volume_tests.erl`, fails above these figures; what
+the flushes cost on the Pi 4's card, in time and in wear, is a card
+measurement ([todo-performance.md](todo-performance.md)).
 
 The common operations' costs in the volume process, with K accesses to
 an unchanged file, B the blocks of one write inside one direct node and

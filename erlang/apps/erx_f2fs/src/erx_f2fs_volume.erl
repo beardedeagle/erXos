@@ -59,13 +59,16 @@ nothing it does writes again; its orphans are listed in that checkpoint,
 for the next mount to free.
 
 A read-write volume runs the checkpoint timer of "What is durable when":
-a tick every period from its mount, 30 s unless start_link is given
-another, on which the volume checkpoints what the epoch holds, if
-anything: between two requests, or, when the tick falls due while a
-request runs, before that request's next step. So a change no fsync
-commits is durable within about one period of being made, whichever
-request, release or step made it and however long a request runs,
-and a volume with nothing to commit writes nothing.
+a tick every period from its mount, f2fs_checkpoint_period_ms (5 s)
+unless start_link is given another, on which the volume checkpoints what
+the epoch holds, if anything: between two requests, or, when the tick
+falls due while a request runs, before that request's next step. So a
+change no fsync commits is durable within about one period of being
+made, whichever request, release or step made it and however long a
+request runs, and a volume with nothing to commit writes nothing. A
+checkpoint commits a prefix of the requests answered, a write's blocks
+with it, so a rename over an existing name is durable only with the
+data its file was given before it.
 
 A read-write volume runs erx_f2fs_clean's steps ("The cleaner"). After
 each request, while the cleaner is due, it asks itself for one cleaning
@@ -130,9 +133,6 @@ counter that can draw no more fails the mount, or refuses the step, eio.
 -define(CACHE_SHARE, 4194304).
 %% The log a write's blocks are claimed in (docs/design-f2fs.md, "Scope: features and forms").
 -define(WARM_DATA, 1).
-%% The checkpoint timer's period unless start_link is given one, 30 s in
-%% milliseconds (docs/design-f2fs.md, "What is durable when").
--define(TIMER_PERIOD, 30000).
 
 -doc """
 The volume over Window, an erx_blk_window, linked to the caller, mounting
@@ -150,14 +150,15 @@ a window whose requests cannot carry a block. Only {refused, eintegrity}
 says that the medium holds no volume erXos can read; a later eintegrity
 comes from work over state erXos's own writer may have changed. Mode,
 read_only unless given, asks for a read-write mount; period, in
-milliseconds, is its checkpoint timer's, 30 s unless given.
+milliseconds, is its checkpoint timer's, f2fs_checkpoint_period_ms unless
+given.
 """.
 -spec start_link(pid(), #{allowance := non_neg_integer(), mode => read_only | read_write,
                           period => pos_integer()}) ->
           {ok, pid()} | {error, {refused, atom()} | atom()}.
 start_link(Window, #{allowance := Allowance} = Options) when is_pid(Window) ->
     gen_server:start_link(?MODULE, {Window, Allowance, maps:get(mode, Options, read_only),
-                                    maps:get(period, Options, ?TIMER_PERIOD)}, []).
+                                    maps:get(period, Options, ?ERX_F2FS_CHECKPOINT_PERIOD_MS)}, []).
 
 -doc """
 Checkpoints Volume, the durability facet's call (docs/design-f2fs.md, "The
