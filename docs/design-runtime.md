@@ -3105,9 +3105,9 @@ rule, and GENET's and SDHCI's owned registers and fields, are in
 [design-device-dma.md](design-device-dma.md#register-ownership). `write/3` and `write_field/4` refuse an owned
 register with `badarg`, so only the NIF's own sequences write one
 (`negotiate/2`, `post/4` and `command/2`), with values and addresses it
-built itself; a driver may still read one. Every `write/3` and `write_field/4`
-takes the device lock that the queue calls hold, so no driver write, a reset
-included, lands inside one of those sequences
+built itself; a driver may still read one. Every `write/3`, `write_field/4`,
+`write_fifo/3` and `command/2` takes the device lock that the queue calls
+hold, so no driver write, a reset included, lands inside one of those sequences
 ([design-device-dma.md](design-device-dma.md#register-ownership)).
 Only `erx_device.c` holds the raw accessors, so
 nothing else in C can store to an owned register either; its sequences

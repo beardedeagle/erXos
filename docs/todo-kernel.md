@@ -104,7 +104,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   table): nothing in the build limits who calls `erx_region_view` (only `erx_memdraw_nif.c`) or
   `erx_device_region_memory` (only `erx_device_nif.c`), each a writable pointer into memory a device reads. Add both
   rules to `tools/lib/erx/chokepoint_rules/`, each with a seeded violation.
-* [Low] `tools/lib/erx/chokepoint_rules/device.rb`: "no loop over device-written bytes in the NIF" and "within `erx_device.c` only `write_address` writes a ring's address register" have no check: the first holds as `erx_device_complete` copies with `bcopy` alone, the second by reading the file; a check needs a function-level site.
+* [Low] `tools/lib/erx/chokepoint_rules/device.rb`: "no loop over device-written bytes in the NIF" ([design-runtime.md](design-runtime.md#the-device-nif), Chokepoints, which allows only the bulk copy, `erx_inet_copy_sum` and `erx_device_fifo`) and "within `erx_device.c` only `write_address` writes a ring's address register" have no check: the first holds as `erx_device_complete` copies with `bcopy` alone and a FIFO run's words move only in `erx_device_fifo`, the second by reading the file; a check needs a function-level site.
 * [Medium] watchdog, `liberx/backend/api.h`: `erx_watchdog_pet` takes no `POWER` resource as `design-kernel.md`'s does.
 * [Medium] kernel, `kernel/core/debug_log.c` keeps the ring and its console
   buffers in file statics, and `tools/fuzz/dispatch_fuzz.c` a static UTCB and

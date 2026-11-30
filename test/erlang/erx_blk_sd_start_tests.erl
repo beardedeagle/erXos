@@ -5,8 +5,8 @@
 %% controller", The start sequence) over the recording stand-in for the device NIF, whose
 %% reads answer as QEMU's raspi4b model reads (docs/research-sdhci-qemu-model.md, findings
 %% 2 and 3): the controller's steps all pass and the start issues the card's first command.
-%% No interrupt ever arrives, so identification then fails at its step deadline; the log
-%% line that follows is the device NIF's and raises on the host, which the test catches.
+%% No interrupt ever arrives, so identification then fails at its step deadline, and init/1
+%% logs that to the stand-in log (test/erlang/stand_in/erx_log.erl) and returns ignore.
 
 -module(erx_blk_sd_start_tests).
 
@@ -20,7 +20,7 @@
 start_reaches_the_first_command_test() ->
     erx_device:script(#{present => [?PRESENT], capabilities => [?CAPABILITIES], slotisr_ver => [?VERSION],
                         {control1, clock_int_stable} => [1], {control0, power_on} => [1]}),
-    _ = try erx_blk_sd:init(#{}) catch error:undef -> log_raised end,
+    ignore = erx_blk_sd:init(#{}),
     Calls = [Op || {_Us, Op} <- erx_device:calls()],
     ?assertMatch([_ | _], [Word || {command, Word} <- Calls]),
     %% The interrupt enables come before the first command.

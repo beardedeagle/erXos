@@ -22,11 +22,13 @@ class ErxBlkSdTest < Minitest::Test
   TESTS = %w[test/erlang/erx_blk_sd_card_model.erl test/erlang/erx_blk_sd_card_tests.erl test/erlang/erx_blk_write_sd_tests.erl
              test/erlang/erx_blk_sd_host_tests.erl test/erlang/stand_in/erx_device.erl
              test/erlang/erx_blk_sd_issue_tests.erl test/erlang/stand_in/erx_irq_line.erl
-             test/erlang/erx_blk_sd_start_tests.erl test/erlang/erx_blk_sd_events_tests.erl].freeze
+             test/erlang/erx_blk_sd_start_tests.erl test/erlang/erx_blk_sd_events_tests.erl
+             test/erlang/stand_in/erx_log.erl test/erlang/erx_blk_sd_read_tests.erl].freeze
   CARD = 'erlang/apps/erx_blk/src/erx_blk_sd_card.erl'
   HOST = 'erlang/apps/erx_blk/src/erx_blk_sd_host.erl'
   WRITE = 'erlang/apps/erx_blk/src/erx_blk_write.erl'
   REGS = 'erlang/apps/erx_blk/src/erx_blk_sd_regs.erl'
+  SD = 'erlang/apps/erx_blk/src/erx_blk_sd.erl'
 
   # Each fault: the module, the text replaced, its replacement, and the cases that catch it.
   Fault = Data.define(:name, :source, :from, :to, :cases)
@@ -92,6 +94,23 @@ class ErxBlkSdTest < Minitest::Test
               to: '    lists:foreach(fun(Word) -> erx_device:write(Dev, data, Word) end, ' \
                   '[W || <<W:32/little>> <= binary:part(Feed, Index * Size, Size)]);',
               cases: 'erx_blk_sd_issue_tests'),
+    # The read counting test's seeds: a block read one read/2 a word, 1,024 calls on `data`
+    # where the runs make 8; each run given <<>> and the blocks joined after it, which
+    # answers the same bytes but gives no run the blocks before it; and a read answered
+    # with only its last block.
+    Fault.new(name: 'a block read a word a call', source: SD,
+              from: '            Appended = erx_device:read_fifo(State#state.dev, data, ?BLOCK_WORDS, Read),',
+              to: '            Appended = <<Read/binary, << <<(erx_device:read(State#state.dev, data)):32/little>> ' \
+                  '|| _ <- lists:seq(1, ?BLOCK_WORDS) >>/binary>>,',
+              cases: 'erx_blk_sd_read_tests'),
+    Fault.new(name: 'each run given <<>> and the blocks joined', source: SD,
+              from: '            Appended = erx_device:read_fifo(State#state.dev, data, ?BLOCK_WORDS, Read),',
+              to: '            Appended = <<Read/binary, (erx_device:read_fifo(State#state.dev, data, ?BLOCK_WORDS, <<>>))/binary>>,',
+              cases: 'erx_blk_sd_read_tests'),
+    Fault.new(name: 'a read answered with its last block only', source: SD,
+              from: 'reply(#job{op = read}, ok, Read) -> {ok, Read};',
+              to: 'reply(#job{op = read}, ok, Read) -> {ok, binary:part(Read, byte_size(Read), -512)};',
+              cases: 'erx_blk_sd_read_tests'),
     Fault.new(name: "inhibit not awaited", source: WRITE,
               from: "erx_blk_sd_host:inhibited(erx_device:read(Dev, present), Dat) of",
               to: "erx_blk_sd_host:inhibited(erx_device:read(Dev, present), Dat) andalso false of",
@@ -159,7 +178,7 @@ class ErxBlkSdTest < Minitest::Test
     Dir.mktmpdir('erx-blk-sd-test') do |work|
       ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS)
       %w[erx_blk_sd_card_tests erx_blk_sd_host_tests erx_blk_write_sd_tests erx_blk_sd_issue_tests
-         erx_blk_sd_start_tests erx_blk_sd_events_tests].each do |cases|
+         erx_blk_sd_start_tests erx_blk_sd_events_tests erx_blk_sd_read_tests].each do |cases|
         output, status = eunit(work, cases)
         assert ErlangBuild.eunit_passed?(output, status), output
       end

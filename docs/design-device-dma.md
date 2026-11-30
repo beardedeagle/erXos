@@ -1245,13 +1245,14 @@ read, modify and write of a shared register as it is: the owned field
 goes back as it was read. A field may be owned only while a transfer is
 in flight, marked so in the SVD source; SDHCI's are the only such fields.
 
-**Every driver write takes the device lock.** `write/3` and
-`write_field/4` take the device lock that every queue call holds, for
-every register, owned field or not. So no driver write lands between a
+**Every driver write takes the device lock.** `write/3`,
+`write_field/4`, `write_fifo/3` and `command/2` take the device lock
+that every queue call holds, for every register, owned field or not, a
+FIFO run once for the whole run. So no driver write lands between a
 check a queue call makes and the write that check guards, and the check
 of an owned field reads the register under the same lock. The device
-lock is held for one queue call or one register write and never across a
-service call or a wait, so a register write waits at most for one queue
+lock is held for one queue call, one register write or one FIFO run and
+never across a service call or a wait, so a register write waits at most for one queue
 call; opens and bindings keep a lock of their own.
 
 **Resets.** A software reset is a write like any other, and the rule

@@ -1213,12 +1213,13 @@ model harness drive `erx_device.c` itself. `erx_device_dma_check` and `erx_devic
   `IMAN`, SDHCI's `CONTROL0` and `CONTROL2`) is not ordered against a `negotiate/2` another process of the domain runs on the same device. One driver
   process holds each device, so no driver interleaves them today.
 * [Medium] device NIF and SD driver, FIFO runs ([design-runtime.md](design-runtime.md#the-device-nif), [design-storage.md](design-storage.md#verification-and-testing)):
-  three of the design's tests are not built: the device-process counting test of a 4 KiB read on the card model
-  and the recording stand-in (8 `read_fifo/4` runs, 10 interrupt status events, each run given the blocks before
-  it, the answer the last run's result; the write half is `four_kib_write_test` in
-  `test/erlang/erx_blk_sd_issue_tests.erl`), the ERTS host-build count of the bytes `read_fifo/4`'s append moves
-  (at most 11,264 besides the 8,192 stored for 16 sectors), and a test that `write_fifo/3` takes the device lock
-  once, which lives in `erx_device_bif.c` where the hosted-window harness cannot see it. The access trace
+  two of the design's tests are not built, because nothing builds ERTS's BIFs for the host: the count of the bytes
+  `read_fifo/4`'s append moves (at most 11,264 besides the 8,192 stored for 16 sectors, seeded with a copy of `Acc`
+  at every run), which needs `erl_bits.c`'s append and `erts_bin_realloc` counted in a host build of ERTS, and a
+  test that `write_fifo/3` and `command/2` take the device lock once, which `erx_device_bif.c` takes around
+  `erx_device.c`'s calls where the hosted-window harness cannot see it. Either needs a host harness that compiles
+  `erx_device_bif.c` (and for the first `erl_bits.c`) against ERTS's headers with the allocator and process
+  stubbed, which is a package of its own. The access trace
   ([design-runtime.md](design-runtime.md#the-device-access-trace)) is not built, so a run records no trace
   entry and `abi/erx_abi.txt` has no run mark yet; the run mark lands with the trace.
 * [Medium] device NIF, `otp/erts/emulator/nifs/erxos/erx_device_nif.c`, `open/1`: a spec's `peripheral` is the

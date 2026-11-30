@@ -12,8 +12,8 @@
 %% data end on a command with neither data nor busy, which FreeBSD ignores
 %% (sdhci.c:2242-2249). Identification must pass CMD7, the first command with busy, and
 %% issue CMD55 and ACMD51 after it. The script ends there, so ACMD51 fails at its
-%% deadline; the log line that follows is the device NIF's and raises on the host, which
-%% the test catches.
+%% deadline, and init/1 logs that to the stand-in log (test/erlang/stand_in/erx_log.erl)
+%% and returns ignore.
 
 -module(erx_blk_sd_events_tests).
 
@@ -56,7 +56,7 @@ through(Words) ->
                         {resp, 2} => [lists:nth(3, Cid), lists:nth(3, Csd)],
                         {resp, 3} => [lists:nth(4, Cid), lists:nth(4, Csd)]}),
     lists:foreach(fun(_) -> self() ! {erx_irq, dev, 0} end, Flat),
-    _ = try erx_blk_sd:init(#{}) catch error:undef -> log_raised end,
+    ignore = erx_blk_sd:init(#{}),
     flush(),
     [(Word bsr 24) band 63 || {_Us, {command, Word}} <- erx_device:calls()].
 
