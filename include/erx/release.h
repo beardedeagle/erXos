@@ -29,13 +29,25 @@ typedef struct erx_release_entry {
 } erx_release_entry_t;
 
 /*
- * Keeps the archive erx_pack_open accepted into *pack as this domain's release,
- * once a name list can name each file of it (erx_release_fs_add_name); the archive
- * is not checked again. The bytes stay immutable and mapped for the domain's life.
+ * A root's start from its boot archive (design-fiasco.md, "The boot"): checks the
+ * archive at bytes (erx_pack_open), then its system manifest's file (erx_pack_manifest),
+ * then binds it (erx_release_bind), so each check runs once, here, and the Fiasco root
+ * and the hosted entry start the same way. *pack and *manifest are what the checks accepted, for the
+ * caller's own reads; the bytes stay immutable and mapped for the domain's life.
  * Called once, before any thread reads the release. Returns 0, or ERX_EINVAL with
- * the name of the check that refused it in *reason.
+ * the name of the check that refused in *reason.
  */
-int		erx_release_bind(const erx_pack_view_t *, const char **);
+int		erx_release_open(const uint8_t *bytes, size_t length, erx_pack_scratch_t *,
+		    erx_blake3_ctx_t *, erx_pack_accepted_t *pack, erx_manifest_accepted_t *manifest,
+		    const char **reason);
+/*
+ * Keeps the archive erx_pack_open accepted as this domain's release, once a name
+ * list can name each file of it (erx_release_fs_add_name); the archive is not checked
+ * again. erx_release_open is a root's one caller; the tests and the fuzz target
+ * bind an archive with no other start. Returns 0, or ERX_EINVAL with the name of the
+ * check that refused it in *reason.
+ */
+int		erx_release_bind(const erx_pack_accepted_t *, const char **);
 /* The index-th entry of the release, in sorted order; past it, ERX_ERANGE. */
 int		erx_release_entry(uint64_t, erx_release_entry_t *);
 const uint8_t	*erx_release_addr(void);

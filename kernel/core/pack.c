@@ -58,6 +58,8 @@ static bool erx_pack_file_run(const erx_pack_view_t *, uint32_t,
     erx_blake3_ctx_t *, erx_pack_error_t *, erx_manifest_view_t *);
 static bool erx_pack_manifest_valid(const uint8_t *, size_t, uint32_t,
     erx_pack_error_t *, uint32_t, erx_manifest_view_t *);
+static erx_pack_view_t *erx_pack_slot(erx_pack_accepted_t *);
+static erx_manifest_view_t *erx_manifest_slot(erx_manifest_accepted_t *);
 static bool erx_entry_decode(const uint8_t *, size_t,
     const erx_pack_header_t *, uint32_t, erx_pack_entry_t *);
 static bool erx_index_check(const uint8_t *, size_t, erx_blake3_ctx_t *,
@@ -518,8 +520,9 @@ erx_release_step(erx_release_t *release, const erx_pack_entry_t *entry,
  */
 bool
 erx_pack_open(const uint8_t *bytes, size_t length, erx_pack_scratch_t *scratch,
-    erx_blake3_ctx_t *hasher, erx_pack_view_t *result, erx_pack_error_t *error)
+    erx_blake3_ctx_t *hasher, erx_pack_accepted_t *accepted, erx_pack_error_t *error)
 {
+	erx_pack_view_t *const result = accepted == NULL ? NULL : erx_pack_slot(accepted);
 	erx_pack_view_t view;
 	erx_pack_entry_t entry;
 	erx_release_t release;
@@ -590,25 +593,49 @@ erx_pack_file_check(const erx_pack_view_t *view, uint32_t index,
 
 /*
  * The system manifest's file, found by its path and checked as
- * erx_pack_file_check checks it. The reader's view that check opened is
- * *manifest's, so a caller that reads the manifest never opens it again.
+ * erx_pack_file_check checks it. The manifest the reader accepted in that
+ * check is *manifest, so a caller that reads the manifest never opens it
+ * again; a refusal leaves *manifest zero, whichever check refused.
  */
 bool
-erx_pack_manifest(const erx_pack_view_t *view, erx_blake3_ctx_t *hasher,
-    erx_manifest_view_t *manifest, erx_pack_error_t *error)
+erx_pack_manifest(const erx_pack_accepted_t *pack, erx_blake3_ctx_t *hasher,
+    erx_manifest_accepted_t *manifest, erx_pack_error_t *error)
 {
+	const erx_pack_view_t *view;
 	const uint8_t *path;
 	size_t path_length;
 
-	if (view == NULL)
+	if (pack == NULL || manifest == NULL)
 		return (erx_pack_fail(error, UINT32_MAX, "system_manifest_missing"));
+	view = erx_pack_accepted_view(pack);
+	*erx_manifest_slot(manifest) = (erx_manifest_view_t){0};
 	for (uint32_t index = 0; index < view->header.nentries; index++) {
-		if (erx_pack_path_at(view, index, &path, &path_length) &&
-		    erx_is_manifest_path(path, path_length))
-			return (erx_pack_file_run(view, index, hasher, error,
-			    manifest));
+		if (!erx_pack_path_at(view, index, &path, &path_length) ||
+		    !erx_is_manifest_path(path, path_length))
+			continue;
+		if (erx_pack_file_run(view, index, hasher, error,
+		    erx_manifest_slot(manifest)))
+			return (true);
+		*erx_manifest_slot(manifest) = (erx_manifest_view_t){0};
+		return (false);
 	}
 	return (erx_pack_fail(error, UINT32_MAX, "system_manifest_missing"));
+}
+
+/*
+ * The writable view in an accepted archive's or manifest's bytes, for the
+ * calls that accept one here; pack.h's accessors read it.
+ */
+static erx_pack_view_t *
+erx_pack_slot(erx_pack_accepted_t *pack)
+{
+	return ((erx_pack_view_t *)(void *)pack->reader_opaque);
+}
+
+static erx_manifest_view_t *
+erx_manifest_slot(erx_manifest_accepted_t *manifest)
+{
+	return ((erx_manifest_view_t *)(void *)manifest->reader_opaque);
 }
 
 /*

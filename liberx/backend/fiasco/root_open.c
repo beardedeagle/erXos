@@ -35,8 +35,10 @@ root_bytes_equal(const uint8_t *first, const uint8_t *second, size_t length)
 }
 
 const char *
-erx_fiasco_root_open(erx_boot_handoff_view_t *handoff, erx_pack_view_t *pack)
+erx_fiasco_root_open(erx_boot_handoff_view_t *handoff, erx_pack_accepted_t *accepted,
+    erx_manifest_accepted_t *manifest)
 {
+	const erx_pack_view_t *const pack = erx_pack_accepted_view(accepted);
 	erx_pack_error_t pack_error = { 0 };
 	erx_pack_entry_t entry;
 	const char *reason;
@@ -57,10 +59,11 @@ erx_fiasco_root_open(erx_boot_handoff_view_t *handoff, erx_pack_view_t *pack)
 	for (size_t offset = 0; offset < root_tree_size; offset += ERX_PAGE_SIZE)
 		(void)*(const volatile uint8_t *)((const char *)root_tree + offset);
 
-	if (!erx_pack_open((const uint8_t *)(uintptr_t)handoff->image.start,
-	    (size_t)handoff->image.size, &root_scratch, &root_hasher, pack,
-	    &pack_error))
-		return (pack_error.reason);
+	/* The record is compared once the archive's own checks accepted its index. */
+	if (erx_release_open((const uint8_t *)(uintptr_t)handoff->image.start,
+	    (size_t)handoff->image.size, &root_scratch, &root_hasher, accepted, manifest,
+	    &reason) != 0)
+		return (reason);
 	if (!root_bytes_equal(pack->header.index_hash, handoff->index_hash,
 	    sizeof(handoff->index_hash)))
 		return ("archive is not the one the record names");
@@ -89,14 +92,4 @@ erx_boot_tree(const void **bytes, size_t *size)
 	*bytes = root_tree;
 	*size = root_tree_size;
 	return (ERX_OK);
-}
-
-const char *
-erx_fiasco_root_read_manifest(const erx_pack_view_t *pack, erx_manifest_view_t *manifest)
-{
-	erx_pack_error_t pack_error = { 0 };
-
-	if (!erx_pack_manifest(pack, &root_hasher, manifest, &pack_error))
-		return (pack_error.reason);
-	return (NULL);
 }

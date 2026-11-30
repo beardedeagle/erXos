@@ -42,37 +42,36 @@ class RootStartCountTest < Minitest::Test
   def teardown = FileUtils.remove_entry(@directory)
 
   def test_each_check_runs_once_and_the_views_are_handed_on
-    run, steps = counts(build_driver('driver'))
+    (run, index), steps = counts(build_driver('driver'))
     assert_operator run, :>, 0
-    assert_operator steps.fetch('open').fetch(:index), :>, 0, 'the archive is opened with its index hashed'
-    assert_equal stated(run, steps), steps
+    assert_operator index, :>, 0, 'the archive is opened with its index hashed'
+    assert_equal stated(run, index), steps
   end
 
   # Each seed brings back one verification the handed-on views made unnecessary.
   SEEDS = {
-    'manifest_checked_twice' => ['kernel/core/pack.c', "\t\t\t    manifest));\n",
-                                 "\t\t\t    manifest) && erx_pack_file_check(view, index, hasher, error));\n"],
-    'bind_reopens_the_archive' => ['liberx/release.c', "\trelease_view = *pack;\n",
-                                   "\trelease_view = *pack;\n\t{\n\t\tstatic erx_pack_scratch_t again;\n" \
+    'manifest_checked_twice' => ['kernel/core/pack.c', "\t\t    erx_manifest_slot(manifest)))\n",
+                                 "\t\t    erx_manifest_slot(manifest)) && erx_pack_file_check(view, index, hasher, error))\n"],
+    'bind_reopens_the_archive' => ['liberx/release.c', "\trelease_view = *erx_pack_accepted_view(pack);\n",
+                                   "\trelease_view = *erx_pack_accepted_view(pack);\n\t{\n\t\tstatic erx_pack_scratch_t again;\n" \
                                    "\t\terx_blake3_ctx_t hasher;\n\t\terx_pack_error_t error;\n\n" \
-                                   "\t\t(void)erx_pack_open(pack->bytes, pack->length, &again, &hasher, &release_view, &error);\n\t}\n"]
+                                   "\t\terx_pack_accepted_t reopened;\n\n\t\t(void)erx_pack_open(release_view.bytes, release_view.length, &again, &hasher, &reopened, &error);\n\t}\n"]
   }.freeze
 
   def test_seeded_second_verifications_fail
     SEEDS.each do |name, (path, from, to)|
-      run, steps = counts(build_driver("seed_#{name}", replace: { path => [from, to] }))
-      refute_equal stated(run, steps), steps, "seed #{name} passed"
+      (run, index), steps = counts(build_driver("seed_#{name}", replace: { path => [from, to] }))
+      refute_equal stated(run, index), steps, "seed #{name} passed"
     end
   end
 
   NONE = { index: 0, manifest: 0, opens: 0 }.freeze
 
-  # The stated figures (docs/design-fiasco.md, "The boot"): the index once, at the open,
-  # whatever its size; the manifest's run once and one reader open, at its check; nothing in
-  # the release's bind or the boot page's read of the manifest.
-  def stated(run, steps)
-    { 'open' => NONE.merge(index: steps.fetch('open').fetch(:index)), 'manifest' => NONE.merge(manifest: run, opens: 1),
-      'bind' => NONE, 'boot' => NONE }
+  # The stated figures (docs/design-fiasco.md, "What accepting the archive costs"): in the
+  # start, the index once, as much as one open hashes, the manifest's run once and one reader
+  # open; nothing in the boot page's read of the manifest.
+  def stated(run, index)
+    { 'start' => NONE.merge(index: index, manifest: run, opens: 1), 'boot' => NONE }
   end
 
   private
@@ -141,16 +140,17 @@ class RootStartCountTest < Minitest::Test
                  '-c', source, '-o', object], name: "compile-#{File.basename(object)}", deadline: 120)
   end
 
-  # The run's length and each step's counts; a refused step fails the test.
+  # The run's length and one open's index bytes, and each step's counts; a refused step fails
+  # the test.
   def counts(driver)
     record = @runner.run([driver, @archive], name: "#{File.basename(File.dirname(driver))}-run", deadline: 60)
     lines = File.readlines(record.fetch('log'), chomp: true)
     refute(lines.any? { |line| line.start_with?('refused') }, lines.join("\n"))
-    run = Integer(lines.first.delete_prefix('run '))
+    _run, run, _index, index_bytes = lines.first.split
     steps = lines.drop(1).to_h do |line|
       name, _index, index, _manifest, manifest, _opens, opens = line.split
       [name, { index: Integer(index), manifest: Integer(manifest), opens: Integer(opens) }]
     end
-    [run, steps]
+    [[Integer(run), Integer(index_bytes)], steps]
   end
 end

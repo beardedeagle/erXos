@@ -65,13 +65,13 @@ same_device(const erx_boot_device_t *a, const erx_boot_device_t *b)
 
 /* Without the host link the reader accepts what it accepted with it, and gives its records less the host link's. */
 static void
-check_without_the_hostlink(const erx_manifest_view_t *view, const erx_boot_manifest_t *with)
+check_without_the_hostlink(const erx_manifest_accepted_t *accepted, const erx_boot_manifest_t *with)
 {
 	erx_boot_manifest_t without;
 	const char *reason = NULL;
 	size_t kept = 0;
 
-	if (!erx_boot_manifest_read(view, false, &without, &reason))
+	if (!erx_boot_manifest_read(accepted, false, &without, &reason))
 		abort();
 	for (size_t at = 0; at < with->device_count; at++) {
 		/* A framebuffer row has no role: it is never the host link's. */
@@ -158,20 +158,21 @@ int
 LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t length)
 {
 	erx_boot_manifest_t manifest;
-	erx_manifest_view_t view;
+	erx_manifest_accepted_t accepted = { 0 };
+	const erx_manifest_view_t *const view = erx_manifest_accepted_view(&accepted);
 	erx_abi_error_t error = { 0 };
 	const char *reason = NULL;
 	const uint8_t *args;
 	uint64_t dma_total;
 
-	if (!erx_manifest_open(bytes, length, &view, &error)) {
+	if (!erx_manifest_accept(bytes, length, &accepted, &error)) {
 		if (error.reason == NULL || error.reason[0] == '\0')
 			abort();
 		return (0);
 	}
 	/* The root's contiguous pool total walks the whole device table of any manifest that opens. */
-	(void)erx_boot_manifest_dma_total(&view, &dma_total);
-	if (!erx_boot_manifest_read(&view, true, &manifest, &reason)) {
+	(void)erx_boot_manifest_dma_total(view, &dma_total);
+	if (!erx_boot_manifest_read(&accepted, true, &manifest, &reason)) {
 		if (reason == NULL || reason[0] == '\0')
 			abort();
 		return (0);
@@ -187,7 +188,7 @@ LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t length)
 			abort();
 	}
 	check_the_page_says_the_same(&manifest);
-	check_without_the_hostlink(&view, &manifest);
+	check_without_the_hostlink(&accepted, &manifest);
 	check_the_words_fit(&manifest);
 	return (0);
 }

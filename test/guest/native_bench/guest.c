@@ -383,8 +383,12 @@ erx_fiasco_root_main(void)
 {
 	static erx_boot_handoff_view_t handoff;
 	/* The boot archive, which a benchmark's test task loads its program from. */
+	static erx_pack_accepted_t root_accepted;
+	static erx_manifest_accepted_t root_manifest;
 	static erx_pack_view_t pack;
-	const char *reason = erx_fiasco_root_open(&handoff, &pack);
+	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, &root_manifest);
+
+	pack = *erx_pack_accepted_view(&root_accepted);
 
 	if (reason == NULL && !read_name(&handoff))
 		bench_fail("erx: bench: no boot name\n");

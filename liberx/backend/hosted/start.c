@@ -139,12 +139,13 @@ keep_report_words(void)
 }
 
 /*
- * The archive and its manifest, each checked once, here, and handed on as their readers'
- * views: the release binds the archive's, and the boot page reads the manifest's.
+ * The archive and its manifest, each checked once by erx_release_open, and held as what
+ * the checks accepted: the release binds the archive, and the boot page reads the manifest.
  */
 static erx_pack_scratch_t release_scratch;
 static erx_blake3_ctx_t release_hasher;
-static erx_pack_view_t release_pack;
+static erx_pack_accepted_t release_pack;
+static erx_manifest_accepted_t release_manifest;
 
 /*
  * Maps the archive read-only for the process's life, checks it and makes it the release. A
@@ -153,7 +154,6 @@ static erx_pack_view_t release_pack;
 static void
 release_map(const char *path)
 {
-	erx_pack_error_t error = { .reason = "archive", .entry = UINT32_MAX };
 	struct stat status;
 	const char *reason;
 	void *bytes;
@@ -166,9 +166,8 @@ release_map(const char *path)
 	close(descriptor);
 	if (bytes == MAP_FAILED)
 		refuse_archive("unreadable");
-	if (!erx_pack_open(bytes, (size_t)status.st_size, &release_scratch, &release_hasher, &release_pack, &error))
-		refuse_archive(error.reason);
-	if (erx_release_bind(&release_pack, &reason) != 0)
+	if (erx_release_open(bytes, (size_t)status.st_size, &release_scratch, &release_hasher, &release_pack,
+	    &release_manifest, &reason) != 0)
 		refuse_archive(reason);
 }
 
@@ -179,13 +178,9 @@ release_map(const char *path)
 static void
 manifest_read(erx_boot_manifest_t *manifest)
 {
-	erx_pack_error_t error = { .reason = "manifest", .entry = UINT32_MAX };
-	erx_manifest_view_t view;
 	const char *reason;
 
-	if (!erx_pack_manifest(&release_pack, &release_hasher, &view, &error))
-		refuse_archive(error.reason);
-	if (!erx_boot_manifest_read(&view, false, manifest, &reason))
+	if (!erx_boot_manifest_read(&release_manifest, false, manifest, &reason))
 		refuse_archive(reason);
 }
 int

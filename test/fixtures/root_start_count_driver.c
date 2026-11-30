@@ -5,13 +5,14 @@
 
 /*
  * Counts what the root's startup spends on its archive and manifest
- * (docs/design-fiasco.md, "The boot"): it runs the steps the root and the
- * hosted entry run, in their order, over an archive from a file, and after each
+ * (docs/design-fiasco.md, "The boot"): it calls erx_release_open, the start every
+ * backend makes, then reads the manifest it accepted for the boot page, over an
+ * archive from a file, and after each step
  * prints the BLAKE3 bytes hashed over the manifest's run, those hashed over
  * anything else (the index), and how many times the manifest reader opened the
  * manifest:
  *
- *	run <bytes of the manifest's page-rounded run>
+ *	run <bytes of the manifest's page-rounded run> index <bytes one open hashes>
  *	<step> index <bytes> manifest <bytes> opens <count>
  *
  * The test builds pack.c, release.c and boot_manifest.c with erx_blake3_update
@@ -104,9 +105,9 @@ main(int argc, char **argv)
 	static erx_pack_scratch_t scratch;
 	static erx_blake3_ctx_t hasher;
 	erx_pack_error_t pack_error = { .reason = "archive", .entry = UINT32_MAX };
-	erx_manifest_view_t view;
+	erx_pack_accepted_t probe, pack;
+	erx_manifest_accepted_t accepted;
 	erx_boot_manifest_t manifest;
-	erx_pack_view_t pack;
 	const char *reason = "none";
 	uint8_t *bytes;
 	long length;
@@ -119,22 +120,18 @@ main(int argc, char **argv)
 		return (2);
 	fclose(input);
 
-	if (!erx_pack_open(bytes, (size_t)length, &scratch, &hasher, &pack, &pack_error))
-		return (refused("open", pack_error.reason));
-	if (!manifest_run(&pack))
-		return (refused("open", "no manifest"));
-	printf("run %zu\n", run_length);
-	step("open");
-
-	if (!erx_pack_manifest(&pack, &hasher, &view, &pack_error))
-		return (refused("manifest", pack_error.reason));
-	step("manifest");
-
-	if (erx_release_bind(&pack, &reason) != 0)
-		return (refused("bind", reason));
-	step("bind");
-
-	if (!erx_boot_manifest_read(&view, false, &manifest, &reason))
+	/* Where the manifest's run lies, from an open of its own that the counts then forget. */
+	if (!erx_pack_open(bytes, (size_t)length, &scratch, &hasher, &probe, &pack_error))
+		return (refused("probe", pack_error.reason));
+	if (!manifest_run(erx_pack_accepted_view(&probe)))
+		return (refused("probe", "no manifest"));
+	printf("run %zu index %llu\n", run_length, (unsigned long long)index_bytes);
+	index_bytes = manifest_bytes = opens = 0;
+	/* The domain's start, as every backend makes it. */
+	if (erx_release_open(bytes, (size_t)length, &scratch, &hasher, &pack, &accepted, &reason) != 0)
+		return (refused("start", reason));
+	step("start");
+	if (!erx_boot_manifest_read(&accepted, false, &manifest, &reason))
 		return (refused("boot", reason));
 	step("boot");
 	free(bytes);

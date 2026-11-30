@@ -26,11 +26,14 @@
  *     manifest an executable image or the system configuration carries,
  *     over a view erx_pack_open accepted;
  * erx_pack_manifest checks the system manifest's file as
- *     erx_pack_file_check does and hands on the reader's view of it.
+ *     erx_pack_file_check does and hands on the manifest the reader
+ *     accepted; erx_manifest_accept does the reader's part alone, for a
+ *     manifest outside an archive.
  *
  * Each reads only the bytes it is given and returns a verdict; none
- * allocates or keeps state between calls. A refused erx_pack_open leaves
- * its view zero, and a refused erx_boot_locate leaves its range untouched.
+ * allocates or keeps state between calls. A refused erx_pack_open,
+ * erx_pack_manifest or erx_manifest_accept leaves what it fills zero, and a
+ * refused erx_boot_locate leaves its range untouched.
  */
 
 /* The reason of a refused version, whose error names the version found. */
@@ -41,6 +44,8 @@ typedef struct erx_boot_locate_inputs erx_boot_locate_inputs_t;
 typedef struct erx_pack_error erx_pack_error_t;
 typedef struct erx_pack_scratch erx_pack_scratch_t;
 typedef struct erx_pack_view erx_pack_view_t;
+typedef struct erx_pack_accepted erx_pack_accepted_t;
+typedef struct erx_manifest_accepted erx_manifest_accepted_t;
 
 /*
  * A refusal: the check that failed, the entry it concerns (UINT32_MAX for
@@ -65,6 +70,24 @@ struct erx_pack_view {
 };
 
 /*
+ * An archive erx_pack_open accepted, and a system manifest erx_pack_manifest
+ * or erx_manifest_accept accepted. Their callers hold them by value, as
+ * reader_opaque bytes whose layout only kernel/core/pack.c knows, so a caller
+ * has no member to name and cannot make one from bytes no check read; a build
+ * check keeps the name to that file and this one. A call that must be given
+ * checked bytes (erx_release_bind, erx_boot_manifest_read) takes one of these;
+ * erx_pack_accepted_view and erx_manifest_accepted_view lend the view each
+ * holds, for the calls that read what was checked. A zero one is an archive or
+ * manifest with nothing in it.
+ */
+struct erx_pack_accepted {
+	_Alignas(erx_pack_view_t) unsigned char reader_opaque[sizeof(erx_pack_view_t)];
+};
+struct erx_manifest_accepted {
+	_Alignas(erx_manifest_view_t) unsigned char reader_opaque[sizeof(erx_manifest_view_t)];
+};
+
+/*
  * What the first stage knows at entry, read once by its caller: its locator
  * and where it runs, from its own image; the rest from the device tree.
  * memory and reserved are borrowed for the call.
@@ -86,11 +109,38 @@ struct erx_boot_locate_inputs {
 bool erx_boot_locate(const erx_boot_locate_inputs_t *, erx_boot_range_t *,
     erx_pack_error_t *);
 bool erx_pack_open(const uint8_t *, size_t, erx_pack_scratch_t *,
-    erx_blake3_ctx_t *, erx_pack_view_t *, erx_pack_error_t *);
+    erx_blake3_ctx_t *, erx_pack_accepted_t *, erx_pack_error_t *);
 bool erx_pack_file_check(const erx_pack_view_t *, uint32_t,
     erx_blake3_ctx_t *, erx_pack_error_t *);
-bool erx_pack_manifest(const erx_pack_view_t *, erx_blake3_ctx_t *,
-    erx_manifest_view_t *, erx_pack_error_t *);
+bool erx_pack_manifest(const erx_pack_accepted_t *, erx_blake3_ctx_t *,
+    erx_manifest_accepted_t *, erx_pack_error_t *);
+
+/* The view an accepted archive or manifest holds; only pack.c writes it. */
+static inline const erx_pack_view_t *
+erx_pack_accepted_view(const erx_pack_accepted_t *pack)
+{
+	return ((const erx_pack_view_t *)(const void *)pack->reader_opaque);
+}
+
+static inline const erx_manifest_view_t *
+erx_manifest_accepted_view(const erx_manifest_accepted_t *manifest)
+{
+	return ((const erx_manifest_view_t *)(const void *)manifest->reader_opaque);
+}
+
+/*
+ * The generated reader's check of a manifest outside an archive, as the tools
+ * and the tests read one; at boot erx_pack_manifest's check is the reader's.
+ */
+static inline bool
+erx_manifest_accept(const uint8_t *bytes, size_t length,
+    erx_manifest_accepted_t *manifest, erx_abi_error_t *error)
+{
+	erx_manifest_view_t *const view = (erx_manifest_view_t *)(void *)manifest->reader_opaque;
+
+	*view = (erx_manifest_view_t){0};
+	return (erx_manifest_open(bytes, length, view, error));
+}
 bool erx_pack_entry_at(const erx_pack_view_t *, uint32_t,
     erx_pack_entry_t *);
 bool erx_pack_path_at(const erx_pack_view_t *, uint32_t,

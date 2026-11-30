@@ -60,7 +60,7 @@ erx_release_names_fit(const uint8_t *path, size_t length)
 }
 
 int
-erx_release_bind(const erx_pack_view_t *pack, const char **reason)
+erx_release_bind(const erx_pack_accepted_t *pack, const char **reason)
 {
 	const uint8_t *path;
 	size_t path_length;
@@ -68,7 +68,7 @@ erx_release_bind(const erx_pack_view_t *pack, const char **reason)
 
 	release_first = 0;
 	release_count = 0;
-	release_view = *pack;
+	release_view = *erx_pack_accepted_view(pack);
 	first = 0;
 	count = 0;
 	/* The index is sorted, so the paths under the prefix form one run. */
@@ -88,6 +88,21 @@ erx_release_bind(const erx_pack_view_t *pack, const char **reason)
 	release_first = first;
 	release_count = count;
 	return (0);
+}
+
+int
+erx_release_open(const uint8_t *bytes, size_t length, erx_pack_scratch_t *scratch,
+    erx_blake3_ctx_t *hasher, erx_pack_accepted_t *pack, erx_manifest_accepted_t *manifest,
+    const char **reason)
+{
+	erx_pack_error_t error = { .reason = "archive", .entry = UINT32_MAX };
+
+	if (!erx_pack_open(bytes, length, scratch, hasher, pack, &error) ||
+	    !erx_pack_manifest(pack, hasher, manifest, &error)) {
+		*reason = error.reason;
+		return (ERX_EINVAL);
+	}
+	return (erx_release_bind(pack, reason));
 }
 
 int

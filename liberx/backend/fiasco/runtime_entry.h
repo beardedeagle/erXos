@@ -82,7 +82,7 @@ const char	*erx_fiasco_program_board(const erx_dt_t *tree, const erx_manifest_vi
  * accepted. Returns only on a refusal, with the reason. A root built without a program
  * answers this with root_no_program.c.
  */
-const char	*erx_fiasco_program_start(const erx_boot_handoff_view_t *handoff, const erx_manifest_view_t *manifest,
+const char	*erx_fiasco_program_start(const erx_boot_handoff_view_t *handoff, const erx_manifest_accepted_t *manifest,
 	    const erx_pack_view_t *pack, const erx_dt_t *tree, const erx_boot_args_t *boot_args);
 
 /*

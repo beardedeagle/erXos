@@ -894,6 +894,36 @@ service_test_() ->
                           fun session_ends_with/0, fun start_in_flight/0, fun release_wait_bound/0,
                           fun service_end_ends_domain_pids/0]} end}.
 
+%% The service's start reads the system manifest once and parses it once for every
+%% fact it starts from (erx_build:system_facts/0): init/1 itself is counted, so a
+%% second reader of the manifest in the start (erx_build:development/0 beside it, say)
+%% fails here. The host has no manifest at the system domain's path, so the one read
+%% fails and gives the release build's answers, which the given principals stand beside.
+init_reads_the_manifest_once_test_() ->
+    {setup,
+     fun() ->
+             persistent_term:put({erx_domain_fake_lib, boot}, #{domains => []}),
+             ok = erx_domain_fake_lib:start_ns(),
+             {module, erx_build} = code:ensure_loaded(erx_build),
+             1 = erlang:trace_pattern({erx_build, system_manifest, 0}, true, [call_count]),
+             1 = erlang:trace_pattern({erx_build, system_facts, 1}, true, [call_count]),
+             Log = erx_domain_fake_lib:start_log(),
+             {ok, Service} = erx_domain_srv:start_link(#{lib => erx_domain_fake_lib, agent => erx_domain_fake_lib,
+                                                          exports => erx_domain_fake_lib,
+                                                          principals => ?PRINCIPALS}),
+             unlink(Service),
+             {Log, Service}
+     end,
+     fun(Started) ->
+             _ = erlang:trace_pattern({erx_build, '_', '_'}, false, [call_count]),
+             stop_service(Started),
+             persistent_term:erase({erx_domain_fake_lib, boot})
+     end,
+     fun() ->
+             ?assertEqual({call_count, 1}, erlang:trace_info({erx_build, system_manifest, 0}, call_count)),
+             ?assertEqual({call_count, 1}, erlang:trace_info({erx_build, system_facts, 1}, call_count))
+     end}.
+
 %% Ends a fixture's service and its call log, each registered by name.
 stop_service({Log, Service}) ->
     erx_domain_fake_lib:kill_and_await([Service, Log]),

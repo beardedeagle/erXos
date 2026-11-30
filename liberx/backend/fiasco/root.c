@@ -62,7 +62,7 @@ ERX_DECLARE_ABI_NOTE(erx_fiasco_root_abi_note);
  * the library's view reads its entries. Its bytes are the handoff's image, mapped
  * for the root's life.
  */
-static erx_pack_view_t root_pack;
+static erx_pack_accepted_t root_pack;
 /* The firmware's device tree, accepted once, whose devices' facts the program's start reads. */
 static erx_dt_t root_tree;
 
@@ -71,7 +71,7 @@ void erx_fiasco_root_main(void);
 static void root_append(char *, size_t *, const char *);
 static void root_append_decimal(char *, size_t *, uint64_t);
 static void root_append_hex(char *, size_t *, const uint8_t *, size_t);
-static const char *root_boot(erx_boot_handoff_view_t *, erx_manifest_view_t *, erx_boot_args_t *);
+static const char *root_boot(erx_boot_handoff_view_t *, erx_manifest_accepted_t *, erx_boot_args_t *);
 static uint64_t root_image_bytes(void);
 static bool root_memory_fits(uint64_t, uint64_t, uint64_t);
 static void root_report(const erx_boot_handoff_view_t *, uint32_t);
@@ -84,30 +84,29 @@ void
 erx_fiasco_root_main(void)
 {
 	erx_boot_handoff_view_t handoff;
-	erx_manifest_view_t manifest;
+	erx_manifest_accepted_t manifest;
 	erx_boot_args_t boot_args;
 	const char *reason;
 
 	reason = root_boot(&handoff, &manifest, &boot_args);
 	if (reason == NULL)
-		reason = erx_fiasco_program_start(&handoff, &manifest, &root_pack, &root_tree, &boot_args);
+		reason = erx_fiasco_program_start(&handoff, &manifest, erx_pack_accepted_view(&root_pack),
+		    &root_tree, &boot_args);
 	erx_fiasco_end_boot_refused(reason);
 }
 
 static const char *
-root_boot(erx_boot_handoff_view_t *handoff, erx_manifest_view_t *manifest, erx_boot_args_t *boot_args)
+root_boot(erx_boot_handoff_view_t *handoff, erx_manifest_accepted_t *accepted, erx_boot_args_t *boot_args)
 {
+	const erx_manifest_view_t *const manifest = erx_manifest_accepted_view(accepted);
 	erx_fiasco_seeds_t seeds;
 	const char *reason;
 	uint64_t dma_bytes;
 
-	reason = erx_fiasco_root_open(handoff, &root_pack);
+	reason = erx_fiasco_root_open(handoff, &root_pack, accepted);
 	if (reason != NULL)
 		return (reason);
 	erx_fiasco_service_boot(handoff);
-	reason = erx_fiasco_root_read_manifest(&root_pack, manifest);
-	if (reason != NULL)
-		return (reason);
 	if (!erx_boot_args_parse(handoff->bootargs, handoff->bootargs_len, boot_args))
 		return ("the kernel command line: a word of erx. that this build refuses");
 	if (!erx_boot_manifest_dma_total(manifest, &dma_bytes))
@@ -141,7 +140,7 @@ root_boot(erx_boot_handoff_view_t *handoff, erx_manifest_view_t *manifest, erx_b
 	reason = erx_fiasco_watchdog_start(&config, mode, &board.watchdog);
 	if (reason != NULL)
 		return (reason);
-	root_report(handoff, root_pack.header.nentries);
+	root_report(handoff, erx_pack_accepted_view(&root_pack)->header.nentries);
 	root_report_manifest(manifest, free_pages);
 	root_report_watchdog(&config, mode, board.watchdog_found);
 	root_report_mailbox(board.mailbox_found);

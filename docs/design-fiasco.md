@@ -2099,27 +2099,28 @@ they come from, as Fiasco's are.
 
 **The boot.** The root reports the build identifier, index hash and entry count; then, as numbers
 only, `root_memory`, `system_baseline`, the unit count and the pool's free pages; then
-`erx: root task: watchdog P,D,B` with the numbers it runs on, or `off` under `erx.det=1`; then it
-binds the archive as the release, `erx_release_bind` over the view of the handoff's archive
-that its start accepted, whose files under `system/` are what `prim_file` serves, and
-`erx_boot_manifest_read` gives the page the manifest's `system_args` from the reader's view
-its check of the manifest's file opened; and it enters musl's start
+`erx: root task: watchdog P,D,B` with the numbers it runs on, or `off` under `erx.det=1`; then
+`erx_boot_manifest_read` gives the page the manifest's `system_args` from the manifest its
+start accepted; and it enters musl's start
 path. ERTS's first line says `erx: erts: erl_start runs, N arguments`, under the native build's
 `ERX_TRACE_START`: the program's name, the node flag with its name, the manifest's words and each
 `erx.arg` word. On a machine smaller than `root_memory` the same image ends at the refusal of step 5,
 and a command line with a refused `erx.` word at the refusal of step 4. The boot suite's root, built from `NativeRoot::NO_PROGRAM`, says it holds no
 program and ends the machine with `ERX_END_OFF`.
 
-**What accepting the archive costs.** The root verifies the archive and its manifest once
-each, at its start, and hands the readers' views on, since neither changes for the root's
-life: one hash and one validation of the index (`erx_pack_open`, then the handoff's index
-hash compared), one hash of the last file's run, which shows the whole archive reached the
-task, and one hash of the manifest's run with one open of its reader, which also checks the
-build kind it carries (`erx_pack_manifest`). Binding the release and reading the manifest
-into the page take those views and verify nothing again. The hosted entry runs the same
-steps less the handoff's comparison and the last file's check, which only the handoff needs. That is the least the boundary needs: each of these checks runs once, and
-the manifest is parsed once. `test/host/root_start_count_test.rb` counts each step's hashing
-and reader opens over an archive `Erx::PackWire` wrote, and seeded second checks fail it.
+**What accepting the archive costs.** A root, and the hosted entry, start from the archive through
+one call, `erx_release_open`: one hash and one validation of the index (`erx_pack_open`), one hash of
+the manifest's run with one open of its reader, which also checks the build kind it carries
+(`erx_pack_manifest`), and the release's bind, whose files under `system/` are what
+`prim_file` serves. The root wraps it, at its start, with the handoff's checks: the
+handoff's index hash compared and one hash of the last file's run, which shows the whole
+archive reached the task; the hosted entry calls it alone. What the checks accepted is held
+as `erx_pack_accepted_t` and `erx_manifest_accepted_t`, whose bytes only the validator
+writes, so the bind and the page's read of the manifest (`erx_boot_manifest_read`) take only
+checked bytes and verify nothing again. That is the least the boundary needs: each of these
+checks runs once, and the manifest is parsed once. `test/host/root_start_count_test.rb`
+counts `erx_release_open`'s hashing and reader opens, then the page's read's, over an
+archive `Erx::PackWire` wrote, and seeded second checks fail it.
 
 The same flag makes `erts_start_schedulers` wait for every normal and dirty CPU scheduler to hold its slot and say `erx: erts: N schedulers and M dirty CPU schedulers hold executor slots`, before any scheduler runs Erlang code, so the line's place in the transcript is fixed.
 
@@ -4971,7 +4972,7 @@ These differ from the native backend, and a caller must not depend on either sid
 * **A fault is the host's**: the process ends with the host's signal, under `lldb` or a sanitizer, and writes no crash record.
 * **A runtime links libSystem.** ERTS's threads are libSystem's pthreads with libSystem's TLS, and `erx_utcb_self` is a thread-local block (`hosted/log.c:40`), so it works on any host thread. Only a thread that `erx_thread_create` or `erx_pthread_create_executor` made has a slot; for one that plain `pthread_create` made, `erx_executor_slot` says none and `erx_park` is `ERX_ETYPE`, as for a worker natively.
 * **Time.** `erx_clock_ns` is the host's `CLOCK_UPTIME_RAW`, the raw counter that stock OTP also takes on macOS and that the hosted wait's `OS_CLOCK_MACH_ABSOLUTE_TIME` counts in: nanoseconds, stopped during a sleep of the machine, and never below a thread's earlier read, which ERTS's time supervisor checks on every read and stops the runtime over. `CLOCK_MONOTONIC` does not keep that promise on macOS, since it is the wall clock less the boot time. `erx_time_wall_ns` adds one offset that the entry reads from `CLOCK_REALTIME` at its start, as the time page's wall offset does natively, so a later step of the host's clock does not reach ERTS, and wall time runs behind by the length of any sleep of the machine until the next start. `erlang:system_info(os_monotonic_time_source)` and `os_system_time_source` name these two calls as their functions, and report their unit as the resolution, since neither backend says how fine its clock ticks. The zone is UTC whatever the host's `TZ` says. `statistics(runtime)` fails with `notsup`, as on Fiasco, though the host could answer, so nothing comes to depend on it; no start path calls it.
-* **The entry maps an archive.** `liberx/backend/hosted/start.c` holds `main(ARCHIVE, ARGS...)`: it `mmap`s the file read-only, closes it, runs `erx_pack_open` and the manifest reader, builds [the boot information page](#boot-information) and calls `erx_runtime_main`. A missing file or a refusal prints its reason and exits with status 1. A file truncated during the run faults, as the host's. `erx.*` words do not exist here: arguments after the archive's path are `init`'s.
+* **The entry maps an archive.** `liberx/backend/hosted/start.c` holds `main(ARCHIVE, ARGS...)`: it `mmap`s the file read-only, closes it, starts from it through `erx_release_open` (the archive, its manifest and the release, each checked once), builds [the boot information page](#boot-information) and calls `erx_runtime_main`. A missing file or a refusal prints its reason and exits with status 1. A file truncated during the run faults, as the host's. `erx.*` words do not exist here: arguments after the archive's path are `init`'s.
 * **The archive has a root that never runs.** `erx_pack_open` requires a root image and a manifest (`pack.c:405`, `:505`), and the packer sizes the root as an executable for the target. A hosted release is packed by the same `Pack#build`, with the same manifest and the same entries under `system/` and `domains/erxos/`, and a minimal static executable as `system/root` and again at `runtimes/emu`, so the manifest's references resolve as they do natively and hosted iteration needs neither Fiasco's build nor the cross-compiled ERTS; neither executable runs, since hosted the domain service makes no domain. A test compares the two archives' release files, path and hash, the root, the manifest and the notices excepted; `tools/lib/erx/release_files.rb` lists the files, each with a build receipt naming its source.
 * **No watchdog.** A pet is accepted and does nothing, so a process stopped under `lldb` lives, and `erx_watchdog` runs as natively.
 * **No domain library in one process.** The one-process form is the system domain alone and builds no library, as a domain's runtime builds none: both link `liberx/system/dom_lib_none.c` in its place, so the domain service's NIF module `erx_domain_lib` loads as natively and answers every well-formed call `{error, enotsup}`, and the domain service runs with no library. `erx_mem_create`, `erx_cap_close` and `erx_gate_bind`, which that module links for the library's crash copies and fault gate, are `ERX_ENOTSUP`.

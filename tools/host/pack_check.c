@@ -25,7 +25,8 @@ main(int argc, char **argv)
 	erx_pack_error_t error;
 	erx_pack_scratch_t *scratch;
 	erx_blake3_ctx_t hasher;
-	erx_pack_view_t view;
+	erx_pack_accepted_t pack = { 0 };
+	const erx_pack_view_t *const view = erx_pack_accepted_view(&pack);
 	uint8_t *bytes;
 	size_t length;
 	bool accepted;
@@ -42,12 +43,12 @@ main(int argc, char **argv)
 		fputs("cannot read image within host budget\n", stderr);
 		return (1);
 	}
-	accepted = erx_pack_open(bytes, length, scratch, &hasher, &view, &error);
-	for (uint32_t index = 0; accepted && index < view.header.nentries;
+	accepted = erx_pack_open(bytes, length, scratch, &hasher, &pack, &error);
+	for (uint32_t index = 0; accepted && index < view->header.nentries;
 	    index++)
-		accepted = erx_pack_file_check(&view, index, &hasher, &error);
+		accepted = erx_pack_file_check(view, index, &hasher, &error);
 	if (accepted) {
-		printf("ok %u\n", view.header.nentries);
+		printf("ok %u\n", view->header.nentries);
 	} else if (strcmp(error.reason, ERX_PACK_REASON_VERSION) == 0) {
 		printf("error version %llu, expected %u %u\n",
 		    (unsigned long long)error.found, (unsigned)ERX_PACK_VERSION,

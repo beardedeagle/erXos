@@ -86,7 +86,8 @@ LLVMFuzzerTestOneInput(const uint8_t *input, size_t size)
 	static _Thread_local erx_pack_scratch_t scratch;
 	static _Thread_local erx_blake3_ctx_t hasher;
 	erx_pack_error_t error;
-	erx_pack_view_t view;
+	erx_pack_accepted_t accepted = { 0 };
+	const erx_pack_view_t *const view = erx_pack_accepted_view(&accepted);
 	erx_pack_entry_t entry;
 	const uint8_t *path;
 	uint8_t *bytes;
@@ -99,15 +100,15 @@ LLVMFuzzerTestOneInput(const uint8_t *input, size_t size)
 	if (bytes == NULL)
 		abort();
 	memcpy(bytes, input + 1, length);
-	memset(&view, 0xa5, sizeof(view));
+	memset(&accepted, 0xa5, sizeof(accepted));
 	if ((input[0] & 2) != 0)
 		fix_files(bytes, length, &hasher);
 	if ((input[0] & 3) != 0)
 		fix_index(bytes, length, &hasher);
-	if (erx_pack_open(bytes, length, &scratch, &hasher, &view, &error)) {
-		for (uint32_t index = 0; index < view.header.nentries; index++) {
-			if (!erx_pack_entry_at(&view, index, &entry) ||
-			    !erx_pack_path_at(&view, index, &path, &path_length) ||
+	if (erx_pack_open(bytes, length, &scratch, &hasher, &accepted, &error)) {
+		for (uint32_t index = 0; index < view->header.nentries; index++) {
+			if (!erx_pack_entry_at(view, index, &entry) ||
+			    !erx_pack_path_at(view, index, &path, &path_length) ||
 			    entry.data_off > length ||
 			    entry.data_size > length - entry.data_off ||
 			    path < bytes || path_length > length ||
@@ -115,13 +116,13 @@ LLVMFuzzerTestOneInput(const uint8_t *input, size_t size)
 			    (entry.kind == ERX_ENTRY_DIRECTORY &&
 			    entry.data_size != 0))
 				abort();
-			if (!erx_pack_file_check(&view, index, &hasher, &error) &&
+			if (!erx_pack_file_check(view, index, &hasher, &error) &&
 			    (error.reason == NULL || error.entry != index))
 				abort();
 		}
-	} else if (view.bytes != NULL || view.length != 0 ||
-	    view.header.nentries != 0 || view.header.total_size != 0 ||
-	    view.header.version != 0 || error.reason == NULL) {
+	} else if (view->bytes != NULL || view->length != 0 ||
+	    view->header.nentries != 0 || view->header.total_size != 0 ||
+	    view->header.version != 0 || error.reason == NULL) {
 		abort();
 	}
 	free(bytes);

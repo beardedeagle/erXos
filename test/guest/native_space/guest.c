@@ -1424,8 +1424,12 @@ void
 erx_fiasco_root_main(void)
 {
 	erx_boot_handoff_view_t handoff;
+	static erx_pack_accepted_t root_accepted;
+	static erx_manifest_accepted_t root_manifest;
 	static erx_pack_view_t pack;
-	const char *reason = erx_fiasco_root_open(&handoff, &pack);
+	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, &root_manifest);
+
+	pack = *erx_pack_accepted_view(&root_accepted);
 	uint32_t release_first = 0, image_entry = 0;
 
 	if (reason == NULL)

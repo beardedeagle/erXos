@@ -549,7 +549,8 @@ erx_boot_load_plan(const erx_boot_load_request_t *request,
 	erx_boot_range_t archive;
 	erx_boot_load_plan_t plan;
 	erx_pack_error_t pack_error;
-	erx_pack_view_t view;
+	erx_pack_accepted_t accepted = { 0 };
+	const erx_pack_view_t *const view = erx_pack_accepted_view(&accepted);
 	uint64_t behind;
 
 	if (request == NULL || workspace == NULL || result == NULL)
@@ -583,22 +584,22 @@ erx_boot_load_plan(const erx_boot_load_request_t *request,
 		    archive.start));
 	if (!erx_pack_open((const uint8_t *)((uintptr_t)request->window +
 	    (uintptr_t)(archive.start - request->window_start)), (size_t)archive.size,
-	    &work->scratch, &work->hasher, &view, &pack_error))
+	    &work->scratch, &work->hasher, &accepted, &pack_error))
 		return (erx_boot_fail(error, pack_error.reason, NULL,
 		    pack_error.entry, pack_error.found, 0));
 	for (size_t slot = 0; slot < ERX_BOOT_ROLES; slot++)
 		work->present[slot] = false;
 	for (size_t slot = 0; slot < ERX_BOOT_ROLES; slot++) {
-		if (!erx_boot_plan_role(&view, slot, request, work, error))
+		if (!erx_boot_plan_role(view, slot, request, work, error))
 			return (false);
 	}
 	plan = (erx_boot_load_plan_t){ .archive = archive,
-	    .archive_loaded = archive, .flags = view.header.flags,
-	    .root_entry = view.header.root_entry };
+	    .archive_loaded = archive, .flags = view->header.flags,
+	    .root_entry = view->header.root_entry };
 	for (size_t index = 0; index < ERX_BUILD_ID_SIZE; index++)
-		plan.build_id[index] = view.header.build_id[index];
+		plan.build_id[index] = view->header.build_id[index];
 	for (size_t index = 0; index < ERX_PACK_HASH_SIZE; index++)
-		plan.index_hash[index] = view.header.index_hash[index];
+		plan.index_hash[index] = view->header.index_hash[index];
 	if (!erx_boot_hold_apart(request, &work->clear, error))
 		return (false);
 	/*

@@ -331,9 +331,10 @@ erx_boot_pin_rows(const erx_manifest_view_t *view, uint32_t device, uint32_t fir
 }
 
 bool
-erx_boot_manifest_read(const erx_manifest_view_t *view, bool hostlink, erx_boot_manifest_t *result,
+erx_boot_manifest_read(const erx_manifest_accepted_t *manifest, bool hostlink, erx_boot_manifest_t *result,
     const char **reason)
 {
+	const erx_manifest_view_t *const view = erx_manifest_accepted_view(manifest);
 	uint32_t line_uart;
 	erx_mf_runtime_limits_t limits;
 	const uint8_t *host;

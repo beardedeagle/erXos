@@ -131,7 +131,7 @@ LLVMFuzzerTestOneInput(const uint8_t *input, size_t size)
 	static _Thread_local erx_pack_scratch_t scratch;
 	erx_pack_error_t error = { .reason = NULL, .entry = UINT32_MAX };
 	erx_blake3_ctx_t hasher;
-	erx_pack_view_t view;
+	erx_pack_accepted_t accepted = { 0 };
 	const char *reason;
 	uint8_t *bytes;
 	size_t length;
@@ -147,10 +147,10 @@ LLVMFuzzerTestOneInput(const uint8_t *input, size_t size)
 	if ((input[0] & 1) != 0)
 		fix_index(bytes, length);
 	reason = NULL;
-	if (!erx_pack_open(bytes, length, &scratch, &hasher, &view, &error)) {
+	if (!erx_pack_open(bytes, length, &scratch, &hasher, &accepted, &error)) {
 		if (error.reason == NULL)
 			abort();
-	} else if (erx_release_bind(&view, &reason) != 0) {
+	} else if (erx_release_bind(&accepted, &reason) != 0) {
 		if (reason == NULL || erx_release_entry(0, &entry) != ERX_ERANGE)
 			abort();
 	} else {

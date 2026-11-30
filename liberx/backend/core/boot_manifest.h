@@ -12,6 +12,7 @@
 #include "erx/abi.h"
 #include "erx/abi_reader.h"
 #include "erx/core/dt.h"
+#include "erx/pack.h"
 #include "erx/boot_words.h"
 #include "liberx/backend/api.h"
 #include "liberx/backend/core/boot_info.h"
@@ -103,12 +104,12 @@ typedef struct erx_boot_manifest {
 } erx_boot_manifest_t;
 
 /*
- * Fills *result from *view, the reader's view of a manifest that erx_manifest_open accepted
- * (at boot, the one erx_pack_manifest's check of the manifest's file opened), or returns
- * false and names the check that refused it in *reason. hostlink is whether the boot asks for the host link; without it the
- * host link's UART gives no device record.
+ * Fills *result from *manifest, which the reader accepted (at boot, erx_pack_manifest's
+ * check of the manifest's file; elsewhere erx_manifest_accept), or returns false and names
+ * the check that refused it in *reason. hostlink is whether the boot asks for the host link;
+ * without it the host link's UART gives no device record.
  */
-bool	erx_boot_manifest_read(const erx_manifest_view_t *view, bool hostlink, erx_boot_manifest_t *result,
+bool	erx_boot_manifest_read(const erx_manifest_accepted_t *manifest, bool hostlink, erx_boot_manifest_t *result,
 	    const char **reason);
 
 /*

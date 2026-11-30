@@ -46,7 +46,6 @@
 
 int	main(int, char **, char **);
 
-static const char	*release_read(const erx_manifest_view_t *, const erx_pack_view_t *, bool, erx_boot_manifest_t *);
 static const char	*gather_args(const erx_boot_handoff_view_t *, const erx_boot_manifest_t *, size_t *);
 static const char	*library_view(const erx_manifest_view_t *, const erx_pack_view_t *);
 static const char	*library_up(const erx_boot_handoff_view_t *);
@@ -128,9 +127,10 @@ library_up(const erx_boot_handoff_view_t *handoff)
 }
 
 const char *
-erx_fiasco_program_start(const erx_boot_handoff_view_t *handoff, const erx_manifest_view_t *view,
+erx_fiasco_program_start(const erx_boot_handoff_view_t *handoff, const erx_manifest_accepted_t *accepted,
     const erx_pack_view_t *pack, const erx_dt_t *tree, const erx_boot_args_t *boot_args)
 {
+	const erx_manifest_view_t *const view = erx_manifest_accepted_view(accepted);
 	erx_boot_inputs_t inputs = { 0 };
 	erx_cpu_features_t features;
 	erx_boot_manifest_t manifest;
@@ -140,8 +140,11 @@ erx_fiasco_program_start(const erx_boot_handoff_view_t *handoff, const erx_manif
 	uint64_t cpuset;
 	size_t nargs = 0;
 
-	reason = release_read(view, pack, boot_args->hostlink, &manifest);
-	if (reason != NULL)
+	/*
+	 * The manifest the root's start accepted (erx_fiasco_root_open), read, not opened again; the
+	 * host link's record is there only under erx.hostlink=1.
+	 */
+	if (!erx_boot_manifest_read(accepted, boot_args->hostlink, &manifest, &reason))
 		return (reason);
 	if (!erx_boot_console_matches(&manifest, handoff->stdout_path, handoff->stdout_path_len))
 		return (console_refusal(&manifest, handoff));
@@ -230,25 +233,6 @@ line_append(char *line, size_t used, erx_boot_words_t words)
 	for (size_t at = 0; at < length; at++)
 		line[used + at] = words.bytes[at];
 	return (used + length);
-}
-
-/*
- * Binds the boot archive as the release, then reads its manifest into *manifest, from the
- * views the root's one check of each handed on (erx_fiasco_root_open,
- * erx_fiasco_root_read_manifest): neither is opened or hashed again. The archive is the one
- * sigma0 mapped one to one for the root's life. The host link's record is there only under
- * erx.hostlink=1 (hostlink). Returns NULL, or the reason the release or its manifest was
- * refused.
- */
-static const char *
-release_read(const erx_manifest_view_t *view, const erx_pack_view_t *pack, bool hostlink,
-    erx_boot_manifest_t *manifest)
-{
-	const char *reason;
-
-	if (erx_release_bind(pack, &reason) != 0 || !erx_boot_manifest_read(view, hostlink, manifest, &reason))
-		return (reason);
-	return (NULL);
 }
 
 /*

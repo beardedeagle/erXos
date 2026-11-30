@@ -9,21 +9,18 @@
 #include "erx/abi_reader.h"
 #include "erx/core/boot_handoff.h"
 #include "erx/pack.h"
+#include "erx/release.h"
 
 /*
  * The root's steps before its memory: finds bootstrap's handoff record through the
- * kernel information page, accepts it, opens the archive the record names, checks its
- * last entry, and names it as the archive tasks' programs are read from
- * (erx_fiasco_task_set_archive), so pack outlives the root. Returns NULL, or why the boot
- * cannot go on.
+ * kernel information page and accepts it, starts from the archive the record names as
+ * the hosted entry does (erx_release_open: the archive, its system manifest and the release,
+ * each checked once), checks that the archive is the one the record names and its last
+ * entry, and names it as the archive tasks' programs are read from
+ * (erx_fiasco_task_set_archive), so pack outlives the root. *manifest is the manifest the
+ * reader accepted, pointing into the archive. Returns NULL, or why the boot cannot go on.
  */
-const char	*erx_fiasco_root_open(erx_boot_handoff_view_t *handoff, erx_pack_view_t *pack);
-
-/*
- * Finds the system manifest in the open archive, checks its file hash and reads it
- * through the generated C reader, which allocates nothing and leaves the view
- * pointing into the archive. Returns NULL, or why the boot cannot go on.
- */
-const char	*erx_fiasco_root_read_manifest(const erx_pack_view_t *pack, erx_manifest_view_t *manifest);
+const char	*erx_fiasco_root_open(erx_boot_handoff_view_t *handoff, erx_pack_accepted_t *pack,
+		    erx_manifest_accepted_t *manifest);
 
 #endif /* ERX_FIASCO_ROOT_OPEN_H */
