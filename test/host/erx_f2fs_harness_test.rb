@@ -63,9 +63,11 @@ class ErxF2fsHarnessTest < Minitest::Test
              source: FORMAT,
              edits: [
                Edit.new(anchor: "                               ++ root(Layout, Super, Version, Time, Zero)),\n" \
-                                '              [{1, SuperBlock}, {0, SuperBlock}]]}',
+                                "              [{1, SuperBlock}],\n" \
+                                '              [{0, SuperBlock}]]}',
                         replacement: "                               ++ root(Layout, Super, Version, Time, Zero))\n" \
                                      "              ++ [{1, SuperBlock}, {0, SuperBlock}],\n" \
+                                     "              [],\n" \
                                      '              []]}')
              ],
              caught_by: 'a_cut_format_test_',

@@ -1145,11 +1145,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   derivation for that length; a pure function derives the three records for a length, keeping sector 0's bytes
   before its entries. (3) `erx_blk_service`: under the data flag write the records that differ from the grown
   length's, flush, then admit, when the data partition is fresh (`erx_blk_table:fresh/2`), never on the flag
-  alone. (4) `erx_f2fs_format`'s order: phase 1 writes the partition stamp over blocks 0 and 1, phase 3
-  copy 2, a flush, then copy 1 as the last write ([design-f2fs.md](design-f2fs.md#formatting-a-volume)).
-  (5) The storage domain's mount step: on a fresh
-  window `format/2`, mount, `clear_fresh`, and only then serve; otherwise mount, and on failure `eintegrity`, or
-  under `ERX_BOOT_DATA_FORMAT` on the data partition the warning line, `format/2` and a mount. (6) `erx.data=format`:
+  alone. (5) The storage domain's mount step (`erx_storage_data:mount/2`, built for a fresh window and a
+  mount): under `ERX_BOOT_DATA_FORMAT` on the data partition, a failed mount's warning line, `format/2` and a
+  mount. The step reads the boot words for a trial (`erx_storage_data:mode/1`) beside
+  `erx_blk_table:boot_slot/1`, which parses the same `boot VALUE SLOT` list; fold both into one parser in
+  `erx_blk_table` once partition growth lands there. (6) `erx.data=format`:
   the kernel's and the Fiasco root's command-line key and `ERX_BOOT_DATA_FORMAT` in `abi/erx_abi.txt`, passed to
   every domain as `ERX_BOOT_DEVSYNC` is; the guide's recovery section, which says to remove the option once
   `/data` mounts. (7) Delete `Erx::DataVolume`'s littlefs format, `tools/host/lfs_format.c` and its `PackTools`

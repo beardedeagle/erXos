@@ -175,7 +175,9 @@ format(#{geometry := Geometry, seed := Seed} = Options, Workload) ->
     [Root] = erx_f2fs_model:acceptable(erx_f2fs_model:new(), {next, none}),
     Empty = erx_f2fs_model:listing(Root),
     erx_f2fs_listing:diff(Empty, Fresh) =:= [] orelse (Fail(none, none))({not_empty, erx_f2fs_listing:diff(Empty, Fresh)}),
-    Expected = #{1 => listed(Earlier, Fail(none, none)), 2 => none, 3 => Fresh},
+    %% A cut of the stamp's phase may leave an earlier copy whole; until the
+    %% second copy's flush nothing mounts, and from it the new volume does.
+    Expected = #{1 => listed(Earlier, Fail(none, none)), 2 => none, 3 => Fresh, 4 => Fresh},
     lists:foldl(fun({Number, #{writes := Writes} = Phase}, #{enumerated := E, sampled := S} = Report) ->
                         rand:seed(exsss, {Seed, Number, 1}),
                         {Enumerated, Sampled} = states(Writes, Options),

@@ -6,8 +6,9 @@
 The format of a new F2FS volume (docs/design-f2fs.md, "Formatting a
 volume"): a pure function from the partition's geometry and the
 installation's options to every block the new volume needs written, zeros
-included, in three phases. The installation's medium writer runs it on the
-host and writes each phase, ending each in a flush; a mount never formats.
+included, in phases. The storage domain's mount step writes each phase to a
+fresh window, ending each in a flush (erx_f2fs:format/2), and host tests run it
+on the host; a mount never formats.
 [F n] cites fact n of the F2FS facts record, part 1, and [T n] fact n of
 its f2fs-tools record.
 
@@ -34,10 +35,13 @@ other block of both tables' first copies zeros, and their second copies
 unselected; pack 1 an unmount checkpoint with normal summaries and empty
 journals, and pack 2's header zeros, which no mount reads as a pack.
 
-The phases: zeros over the superblock copies first, so no copy an earlier
-volume left survives; then every other block; then the second superblock
-copy and the first, so a copy reaches the medium only after everything it
-describes.
+The phases: the partition stamp of abi/medium.txt over the superblock
+copies first, so no copy an earlier volume left survives; then every other
+block; then the second superblock copy; then the first, the format's last
+write and the only one that removes the stamp from block 0. So a copy
+reaches the medium only after everything it describes, and a fresh
+partition stays fresh, its block 0 the stamp, until the format is whole
+(docs/design-storage.md, "The first boot").
 """.
 
 -export([plan/2]).
@@ -91,7 +95,7 @@ installation and fixed for a test.
 """.
 -type options() :: #{version := pos_integer(), uuid := <<_:128>>, time := non_neg_integer()}.
 -doc """
-The three phases, each a list of blocks to write, an address in the
+The four phases, each a list of blocks to write, an address in the
 partition and its 4096 bytes; a phase starts only after the flush that
 ends the one before it.
 """.
@@ -108,11 +112,13 @@ plan(Geometry, Options) ->
         Layout = layout(Geometry),
         Super = superblock(Layout, Uuid),
         Zero = <<0:(?BLOCK_SIZE * 8)>>,
+        Stamp = binary:copy(?ERX_MEDIUM_PARTITION_STAMP_BYTES, ?BLOCK_SIZE div ?ERX_MEDIUM_PARTITION_STAMP_SIZE),
         SuperBlock = erx_f2fs_codec:encode_superblock(Super),
-        {ok, [[{0, Zero}, {1, Zero}],
+        {ok, [[{0, Stamp}, {1, Stamp}],
               lists:keysort(1, tables(Layout, Super, Zero) ++ checkpoint(Layout, Super, Version, Zero)
                                ++ root(Layout, Super, Version, Time, Zero)),
-              [{1, SuperBlock}, {0, SuperBlock}]]}
+              [{1, SuperBlock}],
+              [{0, SuperBlock}]]}
     catch
         throw:{?MODULE, Failure} -> {error, Failure}
     end.

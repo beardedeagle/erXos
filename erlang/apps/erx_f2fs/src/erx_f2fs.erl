@@ -27,14 +27,22 @@ time, so the walk refuses `.` and `..` as every walk does, and the grant
 holds its root for its life; a root the volume lacks fails the grant's
 start. A grant's tree is the volume and its root's path, or the volume's
 pid alone for its root, as the volume's own tests hold it.
+
+format/2 writes a new volume to a window before any volume process runs on
+it: the storage domain's mount step formats a fresh window with it and then
+starts the volume (docs/design-storage.md, "The first boot").
 """.
 -behaviour(erx_fs).
 
+-export([format/2]).
 -export([init/1, subtree/3, root/1, largest_node/0, walk/3, forget/2, getattr/2, open/3, read/4, readdir/4, readlink/2, statfs/1,
          clunk/2, write/4, make/4, setattr/3, unlink/4, rename/5, fsync/2, xattr/3]).
 
+-include("generated/erx_abi.hrl").
+
 %% The tree littlefs serves, which F2FS replaces.
 -define(TREE, <<"data">>).
+-define(SECTORS_PER_BLOCK, ((1 bsl ?ERX_F2FS_LOG_BLOCK_SIZE) div ?ERX_VIRTIO_BLK_SECTOR_SIZE)).
 
 -type node_ref() :: erx_f2fs_request:node_ref().
 -type error() :: {error, file:posix()}.
@@ -42,6 +50,61 @@ pid alone for its root, as the volume's own tests hold it.
 -type args() :: {pid(), binary() | none, erx_fs_grants:rules()}.
 %% A grant's tree: the volume and its root's path, or the volume alone for its root.
 -type fs() :: pid() | {pid(), binary()}.
+
+-doc """
+Formats Window with a new volume (docs/design-f2fs.md, "Formatting a volume"):
+erx_f2fs_format:plan/2's phases for a partition of the window's length whose
+first sector on the medium is Options' start, with Options' version, UUID and
+time. Each phase's blocks are written in order, contiguous ones as one
+request of at most the window's max_sectors, then flushed, and the next
+phase starts only once that flush is answered, so the superblock's first
+copy, the last write, reaches the medium only after everything it
+describes. ok, the plan's refusal, or eio for a window whose info, a write
+or a flush failed, which stops the format there.
+""".
+-spec format(pid(), #{start := non_neg_integer(), version := pos_integer(), uuid := <<_:128>>,
+                      time := non_neg_integer()}) ->
+          ok | {error, eio | erx_f2fs_format:failure()}.
+format(Window, #{start := Start} = Options) ->
+    case erx_blk_window:info(Window) of
+        {ok, #{sectors := Sectors, max_sectors := Max}} when is_integer(Max), Max >= ?SECTORS_PER_BLOCK ->
+            case erx_f2fs_format:plan(#{start => Start, sectors => Sectors}, Options) of
+                {ok, Phases} -> phases_written(Phases, Window, Max div ?SECTORS_PER_BLOCK);
+                {error, _} = Refused -> Refused
+            end;
+        _Failed ->
+            {error, eio}
+    end.
+
+phases_written([], _Window, _Max) ->
+    ok;
+phases_written([Phase | Rest], Window, Max) ->
+    case runs_written(runs(lists:keysort(1, Phase), Max), Window) of
+        ok -> phases_written(Rest, Window, Max);
+        {error, _} -> {error, eio}
+    end.
+
+%% Each run written, stopping at the first that fails, then the flush; a
+%% medium that cannot flush keeps no order, as the volume's flushes take it.
+runs_written([], Window) ->
+    case erx_blk_window:flush(Window) of
+        {error, enotsup} -> ok;
+        Flushed -> Flushed
+    end;
+runs_written([{First, Bytes} | Rest], Window) ->
+    case erx_blk_window:write(Window, First * ?SECTORS_PER_BLOCK, Bytes) of
+        ok -> runs_written(Rest, Window);
+        {error, _} = Failed -> Failed
+    end.
+
+%% Sorted blocks as runs {First, Bytes} of at most Max contiguous blocks.
+runs([], _Max) -> [];
+runs([{First, Block} | Rest], Max) -> runs(First, 1, [Block], Rest, Max).
+
+runs(First, Count, Run, [{Next, Block} | Rest], Max) when Next =:= First + Count, Count < Max ->
+    runs(First, Count + 1, [Block | Run], Rest, Max);
+runs(First, _Count, Run, Rest, Max) ->
+    [{First, iolist_to_binary(lists:reverse(Run))} | runs(Rest, Max)].
 
 %% A grant of a tree with no root of its own (root none) is refused by the guard.
 -doc false.

@@ -7,8 +7,9 @@ EUnit cases for erx_f2fs_format (docs/design-f2fs.md, "Formatting a volume"
 and "Unit and property tests"): a fresh volume mounts read-write in erXos's
 own mount, every table check passing, and its root lists only "." and "..";
 over generated geometries, from the smallest partition the format takes to
-8 GiB, the plan writes only inside the partition, in its three phases, with
-one segment a section, segment 0 on an absolute segment boundary of the
+8 GiB, the plan writes only inside the partition, in its four phases, with
+the partition stamp first over both superblock blocks and the second copy
+before the first, the format's last write, one segment a section, segment 0 on an absolute segment boundary of the
 medium, each log in its own section and the SIT's valid blocks exactly the
 main-area blocks the plan fills. Whether
 Linux's fsck.f2fs and mount accept the volume is the oracle guest's check.
@@ -72,7 +73,7 @@ the_data_partitions_segment0_is_at_592_mib_test() ->
     ?assertMatch(#{segment0_blkaddr := 512}, superblock(data())).
 
 superblock(Geometry) ->
-    {ok, [_, _, [{1, Block}, {0, Block}]]} = erx_f2fs_format:plan(Geometry, options()),
+    {ok, [_, _, [{1, Block}], [{0, Block}]]} = erx_f2fs_format:plan(Geometry, options()),
     {ok, Super} = erx_f2fs_codec:superblock(Block),
     Super.
 
@@ -117,7 +118,7 @@ geometries() ->
 a_large_volume_carries_the_sit_bitmap_in_payload_blocks_test_() ->
     {timeout, 120,
      fun() ->
-             {ok, [_, Body, [{1, Block} | _]]} =
+             {ok, [_, Body, [{1, Block}], _]} =
                  erx_f2fs_format:plan(#{start => 0, sectors => 7 bsl 31}, options()),
              {ok, #{cp_payload := Payload, cp_blkaddr := Pack} = Super} = erx_f2fs_codec:superblock(Block),
              ?assert(Payload > 0),
@@ -134,10 +135,14 @@ each_plan_writes_a_valid_volume_inside_its_partition_test_() ->
 
 valid(#{start := Start, sectors := Sectors} = Geometry) ->
     Partition = Sectors div 8,
-    {ok, [Zeros, Body, Supers] = Plan} = erx_f2fs_format:plan(Geometry, options()),
+    {ok, [Stamps, Body, Second, First] = Plan} = erx_f2fs_format:plan(Geometry, options()),
     Zero = <<0:(?BLOCK * 8)>>,
-    ?assertEqual([{0, Zero}, {1, Zero}], Zeros),
-    ?assertMatch([{1, Block}, {0, Block}], Supers),
+    %% The stamp over both copies first, so block 0 holds it until the
+    %% format's last write, the first copy, which follows the second's flush.
+    Stamp = binary:copy(?ERX_MEDIUM_PARTITION_STAMP_BYTES, ?BLOCK div ?ERX_MEDIUM_PARTITION_STAMP_SIZE),
+    ?assertEqual([{0, Stamp}, {1, Stamp}], Stamps),
+    ?assertMatch([{1, _}], Second),
+    ?assertEqual([{0, element(2, hd(Second))}], First),
     ?assertEqual([], [A || {A, _} <- Body, A < 2]),
     ?assertEqual([], [A || {A, Block} <- lists:append(Plan), A >= Partition orelse
                                                              byte_size(Block) =/= ?BLOCK]),

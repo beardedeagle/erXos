@@ -253,7 +253,10 @@ class ErxF2fsVolumeTest < Minitest::Test
              caught_by: 'inline_files_convert_to_blocks_at_their_first_change_test_'),
     Seed.new(fault: 'a mount left with orphans serving the checkpoint it mounted after its cleaning committed',
              source: VOLUME, anchor: '#{} -> {freeze, Freed}', replacement: '#{} -> {ok, State}',
-             caught_by: 'read_only_from_freezes_once_the_header_moved_test')
+             caught_by: 'read_only_from_freezes_once_the_header_moved_test'),
+    Seed.new(fault: "the volume's window monitor removed", source: VOLUME,
+             anchor: "            _ = monitor(process, Window),\n", replacement: '',
+             caught_by: 'an_ended_window_ends_the_volume_test')
   ].freeze
 
   def test_eunit_cases_pass

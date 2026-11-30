@@ -1,9 +1,11 @@
 %% Copyright (c) 2026, Stanislav Sedov <stas@deglitch.com>
 %% SPDX-License-Identifier: BSD-2-Clause
 
-%% The storage domain (docs/design-stopgap.md, "littlefs in the storage domain"): littlefs's
-%% volume on the block driver's data window, its owner erx_lfs over the NIF
-%% erx_littlefs, mounted at the domain's /data. Only the storage domain's boot
+%% The storage domain (docs/design-storage.md, "Read-write storage"): erXos's F2FS volume
+%% on the block driver's data window, erx_f2fs_volume, which erx_storage_data's mount step
+%% formats on the first boot and mounts, served at the domain's /data. erx_lfs and the NIF
+%% erx_littlefs stay built, and unstarted, until littlefs is deleted (docs/design-f2fs.md,
+%% "What the switch deletes"). Only the storage domain's boot
 %% script boots it; its supervisor starts the block driver's, erx_blk_sup, first, whose
 %% windows it reads, erx_blk being a library application, as is erx_fat, whose read
 %% core reads the record volume. The system release does not
@@ -13,7 +15,7 @@
   {vsn, "1"},
   {modules, [erx_lfs, erx_littlefs, erx_storage_app, erx_storage_data, erx_storage_sup, erx_storage_login_keys,
               erx_storage_system]},
-  {registered, [erx_storage_sup, erx_lfs]},
-  {applications, [kernel, stdlib, erx, erx_files, erx_blk, erx_fat]},
+  {registered, [erx_storage_sup, erx_storage_volume]},
+  {applications, [kernel, stdlib, erx, erx_files, erx_blk, erx_fat, erx_f2fs]},
   {mod, {erx_storage_app, []}},
   {env, []}]}.

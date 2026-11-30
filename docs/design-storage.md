@@ -2196,7 +2196,12 @@ storage: data partition formatted in SECONDS s
 ```
 
 and on every later boot neither step runs: both flags are clear, so the
-driver writes nothing and the mount step mounts. A data partition
+driver writes nothing and the mount step mounts. Every boot's mount of the
+data partition, the first's after its format, shows
+
+```text
+storage: data partition mounted, f2fs, SIZE MiB
+``` A data partition
 shorter than the grown end with no flag, such as a QEMU disk enlarged
 after its first boot, is left as it is.
 
@@ -2226,7 +2231,8 @@ bytes before its entries, the disk identifier among them, are kept as
 read.
 
 **Formatting.** erXos's F2FS's callback module offers
-`format(Window, Options)` beside `mount`, which runs
+`format(Window, Options)` beside the volume's mount
+(`erx_f2fs_volume:start_link/2`), which runs
 `erx_f2fs_format:plan/2` and writes its phases to the window, each ending
 in a flush; the first phase writes the partition stamp over the two
 superblock blocks, so no earlier volume's superblock survives into a cut

@@ -35,6 +35,18 @@ class ErxF2fsFormatTest < Minitest::Test
              anchor: "                ?WARM_DATA -> 1;\n",
              replacement: '',
              failure: VALID),
+    Seed.new(fault: 'zeros, not the partition stamp, over the superblock blocks',
+             anchor: '        {ok, [[{0, Stamp}, {1, Stamp}],',
+             replacement: '        {ok, [[{0, Zero}, {1, Zero}],',
+             failure: VALID),
+    Seed.new(fault: "the superblock's first copy written before its second",
+             anchor: "              [{1, SuperBlock}],\n              [{0, SuperBlock}]]}",
+             replacement: "              [{0, SuperBlock}],\n              [{1, SuperBlock}]]}",
+             failure: VALID),
+    Seed.new(fault: 'both superblock copies written before one flush',
+             anchor: "              [{1, SuperBlock}],\n              [{0, SuperBlock}]]}",
+             replacement: "              [{1, SuperBlock}, {0, SuperBlock}]]}",
+             failure: VALID),
     Seed.new(fault: "the NAT written as the copy its zero version bits do not select",
              anchor: '        [{erx_f2fs_codec:table_block(nat, Super, 0, Index),',
              replacement: '        [{erx_f2fs_codec:table_block(nat, Super, 1, Index),',
@@ -65,7 +77,7 @@ class ErxF2fsFormatTest < Minitest::Test
       volume = Erx::DataVolume.f2fs(root: ROOT, runner: runner(directory), directory: directory, start: start,
                                     sectors: Erx::MediumImage::PACKED_DATA_SECTORS, version: 0x2468ace1,
                                     uuid: "\x5a".b * 16, time: 1_700_000_000)
-      assert_equal 3, volume.phases.size
+      assert_equal 4, volume.phases.size
       medium = Erx::MediumImage.create(directory: directory, name: 'medium.img', pieces: volume.pieces,
                                        data_sectors: Erx::MediumImage::PACKED_DATA_SECTORS)
       File.open(medium, 'rb') do |image|

@@ -38,7 +38,26 @@ class ErxStorageDataTest < Minitest::Test
     Seed.new(fault: "a grant's root path not walked", source: F2FS,
              anchor: 'names({_Volume, Root}) -> binary:split(Root, <<"/">>, [global, trim_all]);',
              replacement: 'names({_Volume, _Root}) -> [];',
-             caught_by: 'a_state_tree_reaches_only_its_own_test')
+             caught_by: 'a_state_tree_reaches_only_its_own_test'),
+    Seed.new(fault: 'a mount step that formats on any failed mount', source: LAYOUT,
+             anchor: "        Volume = step(erx_f2fs_volume:start_link(Window, \#{allowance => ?ALLOWANCE, mode => Mode})),\n",
+             replacement: "        Volume = case erx_f2fs_volume:start_link(Window, \#{allowance => ?ALLOWANCE, mode => Mode}) of\n" \
+                          "                     {ok, Mounted} -> Mounted;\n" \
+                          "                     {error, _} -> formatted(Window, Sectors),\n" \
+                          "                                   step(erx_f2fs_volume:start_link(Window, \#{allowance => ?ALLOWANCE, mode => Mode}))\n" \
+                          "                 end,\n",
+             caught_by: 'a_partition_without_a_volume_is_refused_and_written_nothing_test'),
+    Seed.new(fault: 'the make step left out after a format', source: LAYOUT,
+             anchor: '                 read_write -> make_layout(?FS, Volume);',
+             replacement: '                 read_write when Fresh -> ok; read_write -> make_layout(?FS, Volume);',
+             caught_by: 'a_fresh_partition_is_formatted_mounted_and_laid_out_once_test'),
+    Seed.new(fault: 'the flag cleared before the mount', source: LAYOUT,
+             anchor: "        ok = case Fresh of\n                 true -> formatted(Window, Sectors);",
+             replacement: "        ok = case Fresh of\n                 true -> formatted(Window, Sectors), ok = erx_blk_window:clear_fresh(Window);",
+             caught_by: 'a_fresh_partition_is_formatted_mounted_and_laid_out_once_test'),
+    Seed.new(fault: 'a trial boot mounting read-write', source: LAYOUT,
+             anchor: '        [_ | _] -> read_only', replacement: '        [_ | _] -> read_write',
+             caught_by: 'a_trial_boot_mounts_read_only_test')
   ].freeze
 
   def test_eunit_cases_pass

@@ -464,6 +464,23 @@ a_failed_read_answers_eio_test() ->
     ?assertMatch({ok, _, _}, erx_f2fs:walk(Root, hd(maps:get(file, Paths)), Volume)),
     stop(Volume).
 
+%% A window that ends while the volume is idle ends the volume, so an fsync
+%% with nothing to commit, which would not reach the window, answers eio
+%% rather than ok over a medium the volume can no longer write.
+an_ended_window_ends_the_volume_test() ->
+    {Volume, Device} = start_on(fresh(), read_write),
+    unlink(Volume),
+    Ended = monitor(process, Volume),
+    {ok, Handle} = erx_f2fs:open(root_of(Volume), 0, Volume),
+    %% The device's links are the caller's and the window's, which window_on moved to it.
+    {links, Links} = process_info(Device, links),
+    [Window] = Links -- [self()],
+    unlink(Device),
+    exit(Window, kill),
+    receive {'DOWN', Ended, process, Volume, _} -> ok after 2000 -> error(volume_outlived_its_window) end,
+    ?assertEqual({error, eio}, erx_f2fs:fsync(Handle, Volume)),
+    exit(Device, kill).
+
 %%% Requests over the core's fixtures
 
 %% The node of inode Ino on a view, as a walk answers it.

@@ -5,9 +5,9 @@
 -moduledoc """
 The data partition (docs/design-storage.md, "Interfaces"): its layout, which
 the storage domain decides and no file system knows, and the supervisor that
-serves it. The file system is one `erx_fs` callback module, `erx_lfs`, and its
-volume, littlefs's owner `erx_lfs` on the block service's data window
-(docs/design-stopgap.md#littlefs-in-the-storage-domain).
+serves it. The file system is erXos's F2FS, one `erx_fs` callback module,
+`erx_f2fs`, and its volume process, `erx_f2fs_volume`, on the block service's
+data window (docs/design-f2fs.md, "The switch").
 
 **The layout.** The partition holds the trees the storage domain serves,
 each a files service of its name (trees/0): `data`, the whole volume;
@@ -35,10 +35,19 @@ when the volume lacks it, so a user's first login creates the home. The home
 tree has no root of its own (root `none`, which the file system's init
 refuses), so a home grant whose row states no tree is not started.
 
-**The mount step** (start_volume/0) starts the volume and then makes each
-directory of made/0 the volume lacks, each after the one it lies within. One
-it cannot make is logged and costs only the grants rooted there, whose starts
-then fail at the file system's root/1, never the volume or the `data` tree.
+**The mount step** (mount/2, docs/design-storage.md, "The first boot") asks
+the window whether its partition is fresh, its first boot's flag set over the
+stamp the packer wrote. A fresh window is formatted (erx_f2fs:format/2), then
+mounted, and only then is its flag cleared, so a cut before the clear leaves a
+volume no client has written, which the next boot mounts since its block 0 is
+no longer the stamp. Any other window is mounted and never formatted: blocks
+that hold no volume, or a volume that fails its checks, fail the mount with
+`eintegrity` and stay as they are. The volume mounts read-write, but read-only
+on a trial boot (mode/1), whose mount writes nothing. After a read-write mount
+the step makes each directory of made/0 the volume lacks, each after the one
+it lies within; one it cannot make is logged and costs only the grants rooted
+there, whose starts then fail at the file system's root/1, never the volume or
+the `data` tree. A read-only mount makes nothing.
 
 **The supervisor.** The volume, the grant that mounts its `data` tree at
 `/data` in this domain, and, for each tree this domain's declaration names a
@@ -61,12 +70,17 @@ machine without a data window starts none of them.
 -include("generated/erx_abi.hrl").
 
 -export([start_link/0, start_volume/0, start_grant/0, start_mint/1]).
--export([trees/0, minted/1, args/3, make_layout/2]).
+-export([mount/2, mode/1, trees/0, minted/1, args/3, make_layout/2]).
 -export([init/1]).
 
 %% The file system of the partition and the name its volume is registered as.
--define(FS, erx_lfs).
--define(NAME, erx_lfs).
+-define(FS, erx_f2fs).
+-define(NAME, erx_storage_volume).
+%% What the volume's mount may hold of its tables, a fixed share of the storage
+%% domain's memory (docs/design-f2fs.md, "The mount's allowance"): the SIT of a
+%% 32 GiB card, about 2.6 MiB, with room for a chain erXos writes.
+-define(ALLOWANCE, (8 bsl 20)).
+-define(MIB_SECTORS, ((1 bsl 20) div ?ERX_VIRTIO_BLK_SECTOR_SIZE)).
 -define(ROOT, <<"/">>).
 -define(POINT, <<"/data">>).
 
@@ -93,12 +107,22 @@ init([]) ->
 -doc false.
 -spec start_volume() -> {ok, pid()} | ignore | {error, term()}.
 start_volume() ->
-    case erx_lfs:start_link(data, ?NAME) of
-        {ok, _Volume} = Started ->
-            ok = make_layout(?FS, ?NAME),
-            Started;
-        Other ->
-            Other
+    case erx_blk_service:window(data) of
+        {ok, Window} ->
+            case mount(Window, mode(erx_device_record:records())) of
+                {ok, Volume} = Mounted ->
+                    true = register(?NAME, Volume),
+                    Mounted;
+                {error, _} = Refused ->
+                    Refused
+            end;
+        {error, {refused, no_device}} ->
+            %% No block driver: a machine without a disk, which has no line, or a disk
+            %% erx_blk refused and has already logged. No second line either way.
+            ignore;
+        {error, Reason} ->
+            logger:notice("storage: no volume on the data window: ~0p", [Reason]),
+            ignore
     end.
 
 -doc false.
@@ -107,9 +131,9 @@ start_grant() ->
     case whereis(?NAME) of
         undefined ->
             ignore;
-        _ ->
-            ok = code:ensure_modules_loaded([erx_fs, erx_fs_grant, ?FS, erx_littlefs]),
-            erx_fs:start_mounted(?FS, args(?FS, ?NAME, data), rw, ?POINT)
+        Volume ->
+            ok = code:ensure_modules_loaded([erx_fs, erx_fs_grant, ?FS]),
+            erx_fs:start_mounted(?FS, args(?FS, Volume, data), rw, ?POINT)
     end.
 
 -doc false.
@@ -118,7 +142,76 @@ start_mint(Tree) ->
     case whereis(?NAME) of
         undefined -> ignore;
         %% The volume has mounted, so the mint's mount answers its arguments.
-        _Volume -> erx_fs_mint:start_link(Tree, ?FS, fun() -> args(?FS, ?NAME, Tree) end)
+        Volume -> erx_fs_mint:start_link(Tree, ?FS, fun() -> args(?FS, Volume, Tree) end)
+    end.
+
+-doc """
+The mount step on Window in Mode: {ok, Volume}, the volume process mounted
+on it, linked to the caller, or {error, Reason}, with no volume left
+running: the window's eio, the format's refusal or eio, the volume's
+(eintegrity for blocks that hold no volume or fail a check, enomem, eio,
+einval) or the clear's. A fresh window is formatted, mounted and then
+cleared; any other is mounted alone.
+""".
+-spec mount(pid(), read_only | read_write) -> {ok, pid()} | {error, term()}.
+mount(Window, Mode) ->
+    try
+        #{fresh := Fresh, sectors := Sectors} = step(erx_blk_window:info(Window)),
+        ok = case Fresh of
+                 true -> formatted(Window, Sectors);
+                 false -> ok
+             end,
+        Volume = step(erx_f2fs_volume:start_link(Window, #{allowance => ?ALLOWANCE, mode => Mode})),
+        ok = case Fresh of
+                 true -> cleared(erx_blk_window:clear_fresh(Window), Volume);
+                 false -> ok
+             end,
+        logger:notice("storage: data partition mounted, f2fs, ~b MiB", [Sectors div ?MIB_SECTORS]),
+        ok = case Mode of
+                 read_write -> make_layout(?FS, Volume);
+                 read_only -> ok
+             end,
+        {ok, Volume}
+    catch
+        throw:{?MODULE, Reason} -> {error, Reason}
+    end.
+
+%% The format of a fresh window of Sectors, with a version, UUID and times of
+%% its own, so every card's volume differs (docs/design-storage.md, "Formatting").
+formatted(Window, Sectors) ->
+    logger:notice("storage: data partition fresh; formatting f2fs, ~b MiB", [Sectors div ?MIB_SECTORS]),
+    Began = erlang:monotonic_time(millisecond),
+    Options = #{start => ?ERX_MEDIUM_DATA_START, version => rand:uniform(1 bsl 30) * 2 - 1,
+                uuid => rand:bytes(16), time => os:system_time(second)},
+    ok = step(erx_f2fs:format(Window, Options)),
+    logger:notice("storage: data partition formatted in ~.1f s",
+                  [(erlang:monotonic_time(millisecond) - Began) / 1000]).
+
+%% The flag cleared once the volume has mounted; a clear that fails ends the
+%% volume, whose window stays fresh, so the domain's restart asks again.
+cleared(ok, _Volume) ->
+    ok;
+cleared({error, _} = Failed, Volume) ->
+    unlink(Volume),
+    exit(Volume, kill),
+    step(Failed).
+
+%% A step's answer, or the mount step's failure.
+step(ok) -> ok;
+step({ok, Value}) -> Value;
+step({error, Reason}) -> throw({?MODULE, Reason}).
+
+-doc """
+The mode the data volume mounts in on a boot of Records, the domain library's
+`-erx_record` word lists (erx_device_record:records/0): read_only on a trial
+boot, `boot trial SLOT`, whose mount writes nothing (docs/design-f2fs.md,
+F2-R5), and read_write on any other.
+""".
+-spec mode([[string()]]) -> read_only | read_write.
+mode(Records) ->
+    case [Slot || ["boot", "trial", Slot] <- Records] of
+        [] -> read_write;
+        [_ | _] -> read_only
     end.
 
 %% ---------------------------------------------------------------------------

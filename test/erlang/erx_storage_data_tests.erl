@@ -8,6 +8,8 @@
 %% the grant arguments name and a fun that ends it. Its EUnit cases run over erXos's
 %% F2FS on a RAM window (test/host/erx_storage_data_test.rb); the littlefs runner runs
 %% the same cases over erx_lfs and the host NIF (test/fixtures/erx_littlefs_tests.erl).
+%% The mount step's cases, F2FS's alone, run over a window of the partition process
+%% that this module stands in, which names its partition fresh and clears the flag.
 %% Nodes are opaque here: a node of one grant is compared with another's by its qid
 %% path, the identity both grants share.
 -module(erx_storage_data_tests).
@@ -20,6 +22,8 @@
 -include("generated/erx_abi.hrl").
 
 -define(RDWR, {file, 8#644, ?ERX_P9_O_RDWR}).
+-define(BLOCK, 4096).
+-define(SECTOR, 512).
 -define(DIRECTORY, {directory, 8#755, self()}).
 
 -doc "The layout's cases, each run by run/2.".
@@ -47,6 +51,136 @@ a_grant_without_its_root_is_not_started_test() -> run(a_grant_without_its_root_i
 f2fs() ->
     {Volume, _Device} = erx_f2fs_volume_tests:start_on(erx_f2fs_volume_tests:fresh(), read_write),
     {erx_f2fs, Volume, fun() -> true = erx_f2fs_volume_tests:stop(Volume), ok end}.
+
+%%% The mount step (docs/design-storage.md, "The first boot")
+
+%% A partition whose blocks 0 and 1 carry littlefs's superblock name at byte
+%% 8, the probe's test image, over a window that fails every write: the mount
+%% step refuses it, eintegrity, and sends no write and no flush, whether its
+%% fresh flag is clear or set, since block 0 is not the stamp.
+a_partition_without_a_volume_is_refused_and_written_nothing_test() ->
+    Littlefs = <<0:64, "littlefs", 0:((?BLOCK - 16) * 8)>>,
+    Medium = {partition(), #{0 => Littlefs, 1 => Littlefs}},
+    [begin
+         Window = window(Medium, #{flag => Flag, failing => true}),
+         ?assertEqual({error, eintegrity}, erx_storage_data:mount(Window, read_write)),
+         ?assertEqual([], journal(Window))
+     end || Flag <- [false, true]].
+
+%% The first mount of a fresh partition, its flag set and its block 0 the
+%% stamp the packer wrote, formats it, mounts it and only then clears the
+%% flag, and the layout's every directory is there; a second mount of what
+%% the first left neither formats nor makes a directory: each has the qid
+%% path the first mount made it with.
+a_fresh_partition_is_formatted_mounted_and_laid_out_once_test() ->
+    Stamp = binary:copy(?ERX_MEDIUM_PARTITION_STAMP_BYTES, ?BLOCK div ?ERX_MEDIUM_PARTITION_STAMP_SIZE),
+    First = window({partition(), #{0 => Stamp, 1 => Stamp}}, #{flag => true, failing => false}),
+    {ok, Volume} = erx_storage_data:mount(First, read_write),
+    Made = layout_qids(Volume),
+    ok = erx_f2fs_volume:unmount(Volume),
+    %% Before the clear, the format's last write, the superblock's first copy
+    %% in block 0, its flush, and then the mount's checkpoint.
+    {Cleared, [clear | _]} = lists:splitwith(fun(Entry) -> Entry =/= clear end, journal(First)),
+    {MountedLastFirst, [{write, 0, Super} | _]} =
+        lists:splitwith(fun(Entry) -> not is_tuple(Entry) orelse element(2, Entry) =/= 0 end,
+                        lists:reverse(Cleared)),
+    ?assertMatch(<<_:1024/binary, ?ERX_F2FS_MAGIC:32/little, _/binary>>, Super),
+    [flush | Mounted] = lists:reverse(MountedLastFirst),
+    ?assertMatch([{write, _, _} | _], Mounted),
+    Second = window(medium(First), #{flag => true, failing => false}),
+    {ok, Again} = erx_storage_data:mount(Second, read_write),
+    ?assertEqual(Made, layout_qids(Again)),
+    ?assertEqual([], [Entry || {write, Block, _} = Entry <- journal(Second), Block < 2] ++
+                     [clear || clear <- journal(Second)]),
+    ok = erx_f2fs_volume:unmount(Again).
+
+%% The data volume mounts read-only on a trial boot, whose mount writes
+%% nothing (docs/design-f2fs.md, F2-R5), and read-write on any other.
+a_trial_boot_mounts_read_only_test() ->
+    ?assertEqual([read_only, read_write, read_write, read_write],
+                 [erx_storage_data:mode(Records)
+                  || Records <- [[["build", "7"], ["boot", "trial", "b"]], [["boot", "normal", "a"]],
+                                 [["boot", "unknown", "none"]], []]]).
+
+%% The qid path of each directory the layout makes, by its path.
+layout_qids(Volume) ->
+    {ok, Fs} = erx_f2fs:init({Volume, <<"/">>, #{}}),
+    {ok, _, Top, _} = erx_f2fs:root(Fs),
+    maps:from_list([{Path, walked(Fs, Top, binary:split(Path, <<"/">>, [global, trim_all]))}
+                    || Path <- [<<"/packages">>, <<"/packages/installed">>, <<"/bt">>, <<"/ssh">>]]).
+
+walked(_Fs, _Dir, []) -> error(empty_path);
+walked(Fs, Dir, [Name]) ->
+    {ok, _, {?ERX_P9_QTDIR, _, Path}} = erx_f2fs:walk(Dir, Name, Fs),
+    Path;
+walked(Fs, Dir, [Name | Rest]) ->
+    {ok, Next, {?ERX_P9_QTDIR, _, _}} = erx_f2fs:walk(Dir, Name, Fs),
+    walked(Fs, Next, Rest).
+
+%%% A window of the partition process, over a medium in memory
+
+%% The data partition's least length in blocks.
+partition() -> ?ERX_MEDIUM_DATA_SECTORS_MIN * ?SECTOR div ?BLOCK.
+
+%% A window over Medium, {Partition, Blocks}, zeros where Blocks has none, as
+%% erx_blk_window answers its client: a data window whose info names it fresh
+%% while its flag is set and its block 0 is the stamp, read anew at each info,
+%% as the partition process decides, and whose clear_fresh clears the flag.
+%% Once failing it answers every write, flush and clear eio. It journals, in
+%% order, every write asked for, by its first block, and every flush and clear
+%% it answered ok.
+window(Medium, #{flag := Flag, failing := Failing}) ->
+    spawn_link(fun() -> window_loop(Medium, Flag, Failing, []) end).
+
+window_loop({Partition, Blocks} = Medium, Flag, Failing, Journal) ->
+    Stamp = binary:copy(?ERX_MEDIUM_PARTITION_STAMP_BYTES, ?BLOCK div ?ERX_MEDIUM_PARTITION_STAMP_SIZE),
+    receive
+        {'$gen_call', From, info} ->
+            Fresh = Flag andalso maps:get(0, Blocks, none) =:= Stamp,
+            gen_server:reply(From, {ok, #{role => data, sectors => Partition * ?BLOCK div ?SECTOR,
+                                          max_sectors => 64, fresh => Fresh}}),
+            window_loop(Medium, Flag, Failing, Journal);
+        {'$gen_call', From, {read, Sector, Count}} ->
+            First = Sector * ?SECTOR div ?BLOCK,
+            gen_server:reply(From, {ok, << <<(maps:get(A, Blocks, <<0:(?BLOCK * 8)>>))/binary>>
+                                           || A <- lists:seq(First, First + Count * ?SECTOR div ?BLOCK - 1) >>}),
+            window_loop(Medium, Flag, Failing, Journal);
+        {'$gen_call', From, {write, Sector, Bytes}} when Failing ->
+            gen_server:reply(From, {error, eio}),
+            window_loop(Medium, Flag, Failing, [{write, Sector * ?SECTOR div ?BLOCK, Bytes} | Journal]);
+        {'$gen_call', From, {write, Sector, Bytes}} ->
+            gen_server:reply(From, ok),
+            First = Sector * ?SECTOR div ?BLOCK,
+            Written = maps:from_list([{First + I, binary:part(Bytes, I * ?BLOCK, ?BLOCK)}
+                                      || I <- lists:seq(0, byte_size(Bytes) div ?BLOCK - 1)]),
+            window_loop({Partition, maps:merge(Blocks, Written)}, Flag, Failing,
+                        [{write, First, Bytes} | Journal]);
+        {'$gen_call', From, flush} when Failing ->
+            gen_server:reply(From, {error, eio}),
+            window_loop(Medium, Flag, Failing, Journal);
+        {'$gen_call', From, flush} ->
+            gen_server:reply(From, ok),
+            window_loop(Medium, Flag, Failing, [flush | Journal]);
+        {'$gen_call', From, clear_fresh} when Failing ->
+            gen_server:reply(From, {error, eio}),
+            window_loop(Medium, Flag, Failing, Journal);
+        {'$gen_call', From, clear_fresh} when Flag ->
+            gen_server:reply(From, ok),
+            window_loop(Medium, false, Failing, [clear | Journal]);
+        {'$gen_call', From, clear_fresh} ->
+            gen_server:reply(From, {error, einval}),
+            window_loop(Medium, Flag, Failing, Journal);
+        {'$gen_call', From, journal} ->
+            gen_server:reply(From, lists:reverse(Journal)),
+            window_loop(Medium, Flag, Failing, Journal);
+        {'$gen_call', From, medium} ->
+            gen_server:reply(From, Medium),
+            window_loop(Medium, Flag, Failing, Journal)
+    end.
+
+journal(Window) -> gen_server:call(Window, journal).
+
+medium(Window) -> gen_server:call(Window, medium).
 
 %%% The cases
 

@@ -183,6 +183,8 @@ init({Window, Allowance, Mode, Period}) ->
     case erx_blk_window:info(Window) of
         {ok, #{sectors := Sectors, max_sectors := MaxSectors, role := Role}}
           when is_integer(MaxSectors), MaxSectors >= ?SECTORS_PER_BLOCK ->
+            %% The window's end ends the volume (handle_info/2).
+            _ = monitor(process, Window),
             Effects = #{window => Window, max_blocks => MaxSectors div ?SECTORS_PER_BLOCK,
                         cache => #{blocks => #{}, order => queue:new(), limit => ?CACHE_BLOCKS},
                         monitors => #{}, stuck => [], period => Period},
@@ -425,7 +427,9 @@ handle_cast({Release, Grant, Node}, #{core := Core} = State)
 handle_cast(_Request, State) ->
     {noreply, State}.
 
-%% A grant's end releases its holds, a read-write volume's tick
+%% The window's end ends the volume with eio, as a failed write does, so
+%% no request is answered over a medium it can no longer reach, an fsync
+%% with nothing to commit included. A grant's end releases its holds, a read-write volume's tick
 %% checkpoints what the epoch holds, and a cleaning step asked for runs
 %% while the cleaner is still due; the window's late answers and stray
 %% messages, a tick's among them, are dropped.
@@ -441,6 +445,9 @@ handle_info(clean, #{core := _} = State) ->
         {ended, State1} -> {stop, eio, State1};
         {_Cleaned, State1} -> {noreply, State1}
     end;
+handle_info({'DOWN', _Monitor, process, Window, Why}, #{window := Window} = State) ->
+    logger:error("f2fs: the window ended (~0p); the volume ends", [Why]),
+    {stop, eio, State};
 handle_info({'DOWN', Monitor, process, Grant, _Why}, #{core := Core, monitors := Monitors} = State)
   when map_get(Grant, Monitors) =:= Monitor ->
     after_release(State#{core := erx_f2fs_core:release_grant(Core, Grant),
