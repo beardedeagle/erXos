@@ -2,7 +2,7 @@
 %% SPDX-License-Identifier: BSD-2-Clause
 
 %% EUnit cases for erx_serves, the reader of a domain's declaration of the services it
-%% serves, and for its consumer, the storage domain's littlefs, which starts the mint of
+%% serves, and for its consumer, the storage domain's data child, which starts the mint of
 %% a tree only where the declaration names it (docs/design-system.md, "The declaration").
 %% test/host/erx_serves_test.rb compiles and runs them.
 -module(erx_serves_tests).
@@ -38,10 +38,10 @@ malformed_words_fail_the_start_test() ->
                           ?assertError({bad_serves, {interface, Word}}, erx_serves:parse(one(["data", Word])))
                   end, ["files", "", "5x", "0x5"]).
 
-%% The storage domain's littlefs starts the mint of each of its trees its declaration
+%% The storage domain's data child starts the mint of each of its trees its declaration
 %% names a files service, and no other: a row lacking home gets no home mint, and a tree
 %% named under another interface gets none.
-littlefs_mints_only_the_declared_trees_test() ->
+the_data_child_mints_only_the_declared_trees_test() ->
     Files = ?ERX_SERVICE_FILES,
     ?assertEqual([data, packages, home],
                  erx_storage_data:minted([{<<"data">>, Files}, {<<"home">>, Files}, {<<"packages">>, Files},
@@ -51,8 +51,8 @@ littlefs_mints_only_the_declared_trees_test() ->
     ?assertEqual([], erx_storage_data:minted([])).
 
 %% A storage row that declares data and packages but not home: the ready report of the
-%% mints littlefs starts for that declaration is accepted whole, where one that also
-%% names a home mint, as littlefs started before it read the declaration, is refused
+%% mints the data child starts for that declaration is accepted whole, where one that also
+%% names a home mint, as a child that started it before reading the declaration would, is refused
 %% whole as oversized, its data and packages mints with it.
 a_storage_row_lacking_home_keeps_its_other_providers_test() ->
     Declaration = [{<<"data">>, ?ERX_SERVICE_FILES}, {<<"packages">>, ?ERX_SERVICE_FILES}],

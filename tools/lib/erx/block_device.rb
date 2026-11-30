@@ -125,8 +125,8 @@ module Erx
   #                                 computes itself
   #   blk: data unsynced R          what is left of the unsynced file: "absent", or "N
   #                                 bytes prefix" when its N bytes begin data_content(1),
-  #                                 or "N bytes other" when they do not; littlefs keeps
-  #                                 no part of an unsynced write, so "absent" and "N
+  #                                 or "N bytes other" when they do not; F2FS may have
+  #                                 checkpointed part of an unsynced write or none, so "absent" and "N
   #                                 bytes prefix" pass and the run's notes say which it
   #                                 saw, and "other", bytes nobody wrote, fails
   #   blk: done
@@ -168,8 +168,8 @@ module Erx
     MEDIUM_NAME = 'medium.img'
     WRITE_ARGUMENTS = ['-pa', GUEST_PATH, '-run', GUEST_MODULE, 'data_write'].freeze
     READ_ARGUMENTS = ['-pa', GUEST_PATH, '-run', GUEST_MODULE, 'data_read'].freeze
-    # The length of each power-cut file: far past littlefs's inline limit, an eighth of a
-    # block, so the synced file's data lives in blocks of its own.
+    # The length of each power-cut file: more than two 4 KiB blocks, so the synced file's
+    # data lives in blocks of its own, past any inline data.
     DATA_BYTES = 10_000
     # The second boot's report on the unsynced file: any outcome but bytes nobody wrote
     # passes (header).

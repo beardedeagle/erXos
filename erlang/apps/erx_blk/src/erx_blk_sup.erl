@@ -13,7 +13,7 @@
 %% starts no device process: erx_blk:start_link/0 returns ignore, and the partition
 %% process serves no window.
 %%
-%% It restarts nothing (docs/design-stopgap.md, "littlefs in the storage domain"): every
+%% It restarts nothing (docs/design-storage.md, "Read-write storage"): every
 %% child that runs a process is permanent, under a restart intensity of 0. So the end of
 %% the device or the partition process, by a crash or by the shutdown with which
 %% erx_blk_virtio ends on a broken queue, ends this supervisor. erx_storage_sup restarts

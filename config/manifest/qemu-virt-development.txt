@@ -10,14 +10,14 @@
 # admits them, and the system principal's session template, from which the console starts root's
 # session at boot (docs/design-system.md, "Boot"). The storage domain is an
 # interpreter service domain that holds the block unit and its data, release and
-# read-only system windows and runs the block driver and littlefs at /data
-# (docs/design-stopgap.md, "littlefs in the storage domain"; design-fiasco.md, "The booted slot"); the
+# read-only system windows and runs the block driver and erXos's F2FS at /data
+# (docs/design-storage.md, "Read-write storage"; design-fiasco.md, "The booted slot"); the
 # slot writer's six windows, both slots' boot and system partitions and the two records,
 # stay the system domain's (property 8). It serves storage_ctl, its driver-control facet,
 # to the system domain alone (property 8; docs/design-system.md, "The holder's
 # driver-control facet"), and data, an erx_fs grant of /data's tree, to the system
-# domain and to root's session (property 16; docs/design-stopgap.md, "littlefs in the
-# storage domain"). The network domain is an interpreter service domain that holds the net
+# domain and to root's session (property 16; docs/design-storage.md, "Read-write
+# storage"). The network domain is an interpreter service domain that holds the net
 # unit and runs the network stack (docs/design-network-stack.md, "Who holds the network
 # device"). It serves net, a grant of the stack, to the system principal's sessions, since the
 # system domain may hold none (docs/design-system.md, property 15), and network_ctl,

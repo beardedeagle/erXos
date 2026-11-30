@@ -82,9 +82,8 @@ module Erx
                 'fiasco/libfdt' => FiascoParts.status('libfdt'), 'musl' => DependencyStatus::PERMANENT,
                 **ReleaseFiles::IMPORTS }.freeze
 
-    # The emulator's archive, which holds littlefs's objects beside ERTS's own
-    # (otp/erts/emulator/Makefile.in's OS_OBJS), so its attribution carries
-    # littlefs's BSD-3-Clause notice as well as OTP's.
+    # The emulator's archive, which in the BeamAsm flavour holds asmjit's objects
+    # beside ERTS's own, so its attribution there carries asmjit's notice too.
     EMULATOR_ARCHIVE = 'libbeam.a'
     # Every other OTP archive's attribution: OTP's own license and status.
     OTP_ATTRIBUTION = { license: 'Apache-2.0', notices: ['otp/LICENSE.txt'].freeze, status: DependencyStatus::PERMANENT }.freeze
@@ -2368,14 +2367,13 @@ module Erx
       end
     end
 
-    # libbeam.a's license, notices and status. It holds littlefs's objects, and in the
-    # BeamAsm flavour asmjit's too; attributed as a whole, it takes littlefs's stopgap status.
+    # libbeam.a's license, notices and status: OTP's, and in the BeamAsm flavour
+    # asmjit's too.
     def emulator_attribution(flavour)
-      notices = ['otp/LICENSE.txt', 'littlefs/LICENSE.md']
-      return { license: 'Apache-2.0 AND BSD-3-Clause', notices: notices, status: DependencyStatus::STOPGAP } unless flavour == 'jit'
+      return OTP_ATTRIBUTION unless flavour == 'jit'
 
-      { license: 'Apache-2.0 AND BSD-3-Clause AND Zlib', notices: [*notices, 'otp/erts/emulator/asmjit/LICENSE.md'],
-        status: DependencyStatus::STOPGAP }
+      { license: 'Apache-2.0 AND Zlib', notices: [*OTP_ATTRIBUTION.fetch(:notices), 'otp/erts/emulator/asmjit/LICENSE.md'].freeze,
+        status: DependencyStatus::PERMANENT }
     end
 
     def external_archive(archive)

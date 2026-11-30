@@ -160,8 +160,8 @@ module Erx
     #   (root's display_root), and its programs' window buffers come from erx_win's
     #   allocator, erx_pixels, which runs in every release that holds one
     #   (docs/design-display.md, "The pixel area"; property 18);
-    # * storage: the block driver, littlefs's volume (docs/design-stopgap.md, "littlefs
-    #   in the storage domain") and F2FS's codec (docs/design-f2fs.md), so no system
+    # * storage: the block driver and F2FS's volume and codec (docs/design-storage.md,
+    #   "Read-write storage"; docs/design-f2fs.md), so no system
     #   domain loads the driver of a device the manifest gives the storage domain,
     #   and none reads its windows or parses a volume;
     # * network: the network stack, started permanent, so the stack's end ends the network

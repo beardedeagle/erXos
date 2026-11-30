@@ -205,7 +205,7 @@ module Erx
       FileUtils.rm_rf(File.dirname(ebin))
       FileUtils.mkdir_p(ebin)
       # -pa ebin: a module of the application may name another's behaviour, compiled first,
-      # of its own or of an application APPLICATIONS lists before it (erx_storage's erx_lfs
+      # of its own or of an application APPLICATIONS lists before it (erx_f2fs's erx_f2fs
       # implements erx_files' erx_fs).
       earlier = APPLICATIONS.take_while { |other| other != application }
                             .flat_map { |other| ['-pa', File.join(otp, 'lib', other, 'ebin')] }

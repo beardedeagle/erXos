@@ -11,27 +11,14 @@ require_relative 'generated'
 require_relative 'medium_image'
 require_relative 'oracle'
 require_relative 'output_directory'
-require_relative 'pack_tools'
 require_relative 'runtime'
 
 module Erx
-  # The data partition's littlefs volume as installation writes it (docs/design-f2fs.md,
-  # "What the switch deletes"): the only place a volume is made. The guest never formats, so a medium
-  # whose data partition holds no volume fails its mount, and the storage domain with it.
-  #
-  # The host program lfs-format (tools/host/lfs_format.c, built by PackTools from the
-  # in-tree littlefs the guest's NIF builds, with the guest's geometry) formats a volume
-  # of the partition's length and writes its leading blocks; the rest of a fresh volume
-  # is the zeros every medium writer leaves. A medium writer places those blocks at the
-  # partition's start with `pieces`.
-  #
-  # erXos's F2FS, which replaces littlefs at the switch (docs/design-f2fs.md, "Formatting
-  # a volume" and "Replacing littlefs"), is formatted by `f2fs`: erx_f2fs_format's plan,
-  # the Erlang the guest runs, run on the host's stock OTP.
+  # An F2FS volume made on the host for the tests (docs/design-f2fs.md, "Formatting a
+  # volume"): `f2fs` runs erx_f2fs_format's plan, the Erlang the guest runs, on the
+  # host's stock OTP. The guest formats its own data partition on its first boot
+  # (docs/design-storage.md, "The first boot").
   module DataVolume
-    NAME = 'data.lfs'
-    TOOL_DIRECTORY = 'lfs-format-tool'
-
     F2FS_PLAN = 'data.f2fs-plan'
     F2FS_TOOL_DIRECTORY = 'f2fs-format-tool'
     F2FS_BLOCK = 4096
@@ -79,24 +66,6 @@ module Erx
     end
 
     module_function
-
-    # Formats the volume of a data partition of data_sectors sectors as NAME in
-    # directory, which the caller owns under owner_root, building lfs-format from root's
-    # sources beside it; returns the volume's leading blocks as a MediumImage::FilePiece.
-    # An existing NAME is refused.
-    def format(root:, runner:, directory:, data_sectors:, owner_root: root, compiler: ENV.fetch('ERX_CLANG', 'clang'))
-      raise Error, 'the data partition length is not a positive sector count' unless data_sectors.is_a?(Integer) && data_sectors.positive?
-
-      tool = PackTools.build(root: root, owner_root: owner_root, directory: File.join(directory, TOOL_DIRECTORY), runner: runner,
-                             compiler: compiler, tools: ['formatter']).fetch('formatter')
-      path = File.join(directory, NAME)
-      tool.run([data_sectors.to_s, path], runner: runner, name: 'lfs-format', deadline: 60)
-      MediumImage::FilePiece.new(path: path, length: File.size(path))
-    end
-
-    # The medium's pieces that hold volume, which format returned: its blocks from the
-    # data partition's first sector.
-    def pieces(volume) = { MediumImage.constant('data_start') => volume }
 
     # Formats an F2FS volume on the partition of sectors sectors from sector start of
     # the medium (abi/medium.txt): compiles erx_f2fs and the layouts it reads with the

@@ -164,12 +164,6 @@ cfmakeraw fcntl ioctl pipe poll sigaction tcgetattr tcsetattr
 [only_erx_device]
 aligned_alloc
 
-# erx_littlefs_nif.c alone, the block callbacks of /data's littlefs volume: each waits
-# for the volume's owner to answer until a deadline on the clock musl's timed waits
-# read, and a directory entry's name is measured within its buffer.
-[only_erx_littlefs_nif]
-clock_gettime pthread_cond_timedwait strnlen
-
 # Stock callers not yet traced: each caller goes with its layer, or the name joins
 # the design's list with a reason.
 [stock_unsorted]

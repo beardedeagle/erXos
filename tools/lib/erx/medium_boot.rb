@@ -447,7 +447,7 @@ module Erx
     # with `pwd`; `ls -1 /`, which lists the mount points proc and tmp among the
     # release's names (docs/design-files.md, Listings across mounts); `uname -a`, whose
     # host is the manifest's and whose version the build facts give (the source revision, its date, the configuration and the kernel), then
-    # `uname -i` and `uname -K` alone; `dmesg | grep`, which finds the boot's littlefs line in
+    # `uname -i` and `uname -K` alone; `dmesg | grep`, which finds the boot's data partition line in
     # /proc/kernel/log after the console has written it; and exit, after which the Erlang shell answers again. Lines between
     # the matched ones, such as the other applications, are passed over. A line typed at
     # the `%` prompt is matched as typed_line/1 says; the continued line, whose prompt is

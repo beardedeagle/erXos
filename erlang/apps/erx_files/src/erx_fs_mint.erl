@@ -5,7 +5,7 @@
 -moduledoc """
 The mint of one files service of a configured domain (docs/design-system.md, "Facets a
 configured domain serves"): in the storage domain, of a tree of the data volume
-(docs/design-stopgap.md, "littlefs in the storage domain"; erx_storage_data, "The layout"), `data`, the
+(docs/design-storage.md, "Read-write storage"; erx_storage_data, "The layout"), `data`, the
 storage domain's `/data` for the system domain and root's session, or `packages`, the
 installed app packages (docs/design-packaging.md, "Where a package lies"), or of the
 `system` tree, the booted slot's system partition (docs/design-storage.md, "The `system`

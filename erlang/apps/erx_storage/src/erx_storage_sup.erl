@@ -3,7 +3,7 @@
 
 -module(erx_storage_sup).
 -moduledoc """
-The storage domain's supervisor (docs/design-stopgap.md, "littlefs in the storage domain").
+The storage domain's supervisor (docs/design-storage.md, "Read-write storage").
 Its children, all permanent under a restart intensity of 0, so the end of
 any ends this supervisor and erx_storage, a permanent application, and so
 the node and the storage domain:
@@ -15,7 +15,7 @@ the node and the storage domain:
 * the mint of storage_ctl, the driver-control facet through which the system
   domain stops, starts or restarts the block driver under that supervisor
   (erx_driver_ctl). The domain service holds the mint until the domain ends;
-* `/data`, littlefs on the block driver's data window (erx_storage_data). The
+* `/data`, erXos's F2FS on the block driver's data window (erx_storage_data). The
   domain service's restart mounts `/data` afresh;
 * the `system` tree, the booted slot's system partition, served as
   `system_service` by its mint, which mounts it once on the block service's

@@ -10,7 +10,7 @@ reference model, erx_f2fs_model.
 
 A backend is a module with this module's callbacks: erx_f2fs_backend_model
 runs the model itself and erx_f2fs_backend_volume erXos's F2FS over the
-test window; each further backend (littlefs, OTP's file module over a
+test window; each further backend (OTP's file module over a
 mounted directory) is one more such module. The client, a process of its
 own, holds the backend and runs the workload, and reports every request
 and reply to the run's recorder, a second process, with the version the
@@ -139,7 +139,7 @@ check(Trace) -> check(Trace, fun(Listing) -> Listing end).
 -doc """
 Trace judged against the model with every listing, the model's and the
 backend's, seen through View, which leaves out what a backend does not
-keep (erx_f2fs_backend_littlefs:view/1).
+keep.
 """.
 -spec check(trace(), fun((erx_f2fs_listing:listing()) -> erx_f2fs_listing:listing())) -> ok | {failed, failure()}.
 check(#{started := Started, events := Events, final := Final}, View) ->

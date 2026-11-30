@@ -113,11 +113,10 @@ limit p9_dt_sock u8 12
 # RAMFS_MAGIC (the made trees with no type of their own: the start service's
 # tree, /svc/machine and a display's window tree), TMPFS_MAGIC (/tmp), PROC_SUPER_MAGIC
 # and DEVFS_SUPER_MAGIC, EROFS_SUPER_MAGIC_V1 (the `system` tree), and for
-# littlefs "lefs", the last four bytes of its superblock magic "littlefs",
-# read as a little-endian word, for F2FS its superblock's magic, and for
+# F2FS its superblock's magic, and for
 # the media tree, one tree over every
 # drive's volumes, whatever their formats (docs/design-drives.md, "Mounting it"),
-# "medi", the first four bytes of its name read the same way. Each member's
+# "medi", the first four bytes of its name read as a little-endian word. Each member's
 # name is the name the shell's `mount` prints for its type
 # (erx_cmd_mount:type_name/1): FreeBSD's where FreeBSD has the file system,
 # the project's own otherwise, and for those made trees ramfs, after
@@ -127,7 +126,6 @@ enum p9_magic u32
   value tmpfs 0x01021994
   value procfs 0x9fa0
   value devfs 0x1373
-  value littlefs 0x7366656c
   value erofs 0xe0f5e1e2
   value media 0x6964656d
   value f2fs 0xf2f52010

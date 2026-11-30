@@ -425,7 +425,7 @@ class BootPartitionTest < Minitest::Test
     Dir.mktmpdir do |scratch|
       tree = File.realpath(scratch)
       assert_nil Erx::BuildPath.find_in("fiasco#{tree}/kernel.h\0#{tree}-old/x\0#{tree}", root: tree)
-      assert_equal tree, Erx::BuildPath.find_in("x\0#{tree}/littlefs/lfs.c\0", root: tree)
+      assert_equal tree, Erx::BuildPath.find_in("x\0#{tree}/ctaes/ctaes.c\0", root: tree)
     end
   end
 

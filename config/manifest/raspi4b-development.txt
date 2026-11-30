@@ -22,7 +22,7 @@
 # no driver opens it (docs/design-shared-devices.md, "The unit rule"). erx_blk drives
 # EMMC2's sdhci record with its SD device process (erx_blk_sd), which logs that the SD card
 # is not driven when no card answers. The domain holds the card's data window and serves
-# /data, littlefs on that partition, as the data facet. A boot with no card on EMMC2 has no
+# /data, erXos's F2FS on that partition, as the data facet. A boot with no card on EMMC2 has no
 # volume, so the storage domain provides no mint for data, the grants stay idle and /data
 # answers eio.
 #

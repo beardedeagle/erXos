@@ -6,8 +6,8 @@
 The fs benchmark's guest (docs/design-f2fs.md, "Performance"): the data file system
 as a program of the system domain sees it, through `file`, in a scratch directory
 of its own. It runs in the Erlang shell of the system domain, which reaches /data,
-and the cells name no file system: the same cells measure littlefs and F2FS,
-whichever the image mounts. Each cell is one operation, timed a sample at a time on
+and the cells name no file system: they measure whichever file system
+the image mounts. Each cell is one operation, timed a sample at a time on
 the boot's clock after Warmup untimed samples:
 
   seq-write     create a file, write Bytes of it in Chunk-byte writes, sync it and

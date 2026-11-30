@@ -200,8 +200,8 @@ mint_grants_only_the_system_domain_test() ->
 
 %% A block driver that fails, by a crash or by the shutdown with which erx_blk_virtio ends on a
 %% broken queue, is not restarted in place: erx_blk_sup ends, and with it
-%% the storage domain, whose restart gives the device again (docs/design-stopgap.md,
-%% "littlefs in the storage domain"). So does a partition process that fails.
+%% the storage domain, whose restart gives the device again (docs/design-storage.md,
+%% "Read-write storage"). So does a partition process that fails.
 a_block_driver_failure_ends_its_supervisor_test_() ->
     Ends = [{erx_blk, kill}, {erx_blk, {shutdown, broken_queue}}, {erx_blk, crashed},
             {erx_blk_service, kill}],

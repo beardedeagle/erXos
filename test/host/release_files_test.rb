@@ -126,7 +126,7 @@ class ReleaseFilesTest < Minitest::Test
   # The system release neither ships nor names an application that runs only in other
   # domains. asn1 and crypto, whose NIFs the system image lacks, and public_key, ssh, ssl
   # and inets, which call them, ship only in the domain releases that ask for them. The block
-  # driver, littlefs and F2FS run in the storage domain alone, the network stack in the
+  # driver and F2FS run in the storage domain alone, the network stack in the
   # network domain alone, the web line in a session alone, the display's applications in
   # the display domain alone and the client side of the window system in display clients
   # alone, the Bluetooth stack in the Bluetooth domain alone, and ntpd and bleuart each

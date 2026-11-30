@@ -49,15 +49,15 @@ data_grant_line_test() ->
                       {magic, ?ERX_P9_MAGIC_F2FS})).
 
 read_only_and_runnable_grants_are_read_only_test() ->
-    [?assertEqual(<<"<0.88.0>:/bin on /usr/local/bin (littlefs, read-only)\n">>,
+    [?assertEqual(<<"<0.88.0>:/bin on /usr/local/bin (f2fs, read-only)\n">>,
                   line(entry({grant, server(), <<"bin">>}, [<<"usr">>, <<"local">>, <<"bin">>], [], Rights),
-                       {magic, ?ERX_P9_MAGIC_LITTLEFS}))
+                       {magic, ?ERX_P9_MAGIC_F2FS}))
      || Rights <- [ro, rx]].
 
 bind_root_follows_the_source_test() ->
-    ?assertEqual(<<"<0.88.0>:/data/a/b on /x (littlefs)\n">>,
+    ?assertEqual(<<"<0.88.0>:/data/a/b on /x (f2fs)\n">>,
                  line(entry({grant, server(), <<"data">>}, [<<"x">>], [<<"a">>, <<"b">>], rw),
-                      {magic, ?ERX_P9_MAGIC_LITTLEFS})),
+                      {magic, ?ERX_P9_MAGIC_F2FS})),
     ?assertEqual(<<"release:/lib on /l (release, local, read-only)\n">>,
                  line(entry(release, [<<"l">>], [<<"lib">>], ro), release)).
 
@@ -67,9 +67,9 @@ ended_grant_has_no_type_test() ->
 %%% Types
 
 each_magic_has_its_name_test() ->
-    ?assertEqual([<<"littlefs">>, <<"tmpfs">>, <<"procfs">>, <<"devfs">>, <<"ramfs">>],
+    ?assertEqual([<<"f2fs">>, <<"tmpfs">>, <<"procfs">>, <<"devfs">>, <<"ramfs">>],
                  [erx_cmd_mount:type_name({magic, Magic})
-                  || Magic <- [?ERX_P9_MAGIC_LITTLEFS, ?ERX_P9_MAGIC_TMPFS, ?ERX_P9_MAGIC_PROCFS,
+                  || Magic <- [?ERX_P9_MAGIC_F2FS, ?ERX_P9_MAGIC_TMPFS, ?ERX_P9_MAGIC_PROCFS,
                                ?ERX_P9_MAGIC_DEVFS, ?ERX_P9_MAGIC_RAMFS]]).
 
 %% A number no member names prints as the server sent it, at most ten characters.
@@ -78,16 +78,10 @@ unknown_magic_prints_in_hex_test() ->
     ?assertEqual(<<"0xffffffff">>, erx_cmd_mount:type_name({magic, 16#ffffffff})),
     ?assertEqual(<<"-">>, erx_cmd_mount:type_name(unknown)).
 
-%% The type each server answers statfs with is the one `mount` names for it. erx_lfs
-%% answers its type even when its volume's process has ended.
+%% The type a server answers statfs with is the one `mount` names for it.
 servers_answer_their_type_test() ->
     {ok, #{type := Proc}} = erx_procfs:statfs(undefined),
-    Dead = spawn(fun() -> ok end),
-    Monitor = monitor(process, Dead),
-    receive {'DOWN', Monitor, process, Dead, _} -> ok end,
-    {ok, #{type := Littlefs}} = erx_lfs:statfs({Dead, make_ref(), data}),
-    ?assertEqual([<<"procfs">>, <<"littlefs">>],
-                 [erx_cmd_mount:type_name({magic, Type}) || Type <- [Proc, Littlefs]]).
+    ?assertEqual(<<"procfs">>, erx_cmd_mount:type_name({magic, Proc})).
 
 %%% Escaping
 

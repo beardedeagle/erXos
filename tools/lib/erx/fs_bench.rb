@@ -24,7 +24,7 @@ module Erx
   # the harness types at the system's Erlang shell, which reaches /data, the two guests
   # (erx_bench_hist, erx_fs_bench) and their run line, and reads the lines the guest
   # prints. The file system is whichever the image mounts, so the same run measures
-  # littlefs and, on the F2FS image, F2FS; the report records the file system its caller names
+  # whichever /data has; the report records the file system its caller names
   # beside the run, and no baseline: the run is not compared with another.
   #
   # Everything the guest prints is untrusted: the BENCH and CLOCK lines go through

@@ -23,7 +23,7 @@ file under /dev answers either unit case `enxio` (erx_devfs_core:answer/1).
 
 A stopped driver serves nothing until it starts again, and a request it was serving
 fails, as at its crash; what a client of the driver does with that failure is the
-client's (littlefs over the block driver: docs/design-system.md, "The holder's
+client's (F2FS over the block driver: docs/design-system.md, "The holder's
 driver-control facet").
 
 The holder's side is start_mint/2, a child of the holder's supervisor: it names

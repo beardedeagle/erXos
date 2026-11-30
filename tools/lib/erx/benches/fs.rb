@@ -7,7 +7,7 @@ require_relative '../bench_suite'
 # The data file system as a program of the system domain sees it (docs/design-f2fs.md,
 # "Performance"): throughput, the commit latency of one fsync, short appends, small-file
 # creation and lookups and listings of a large directory, through `file` in a
-# scratch directory of /data, so the same cells measure littlefs and F2FS. bench/erx_fs_bench.erl
+# scratch directory of /data, so the cells measure whichever file system /data has. bench/erx_fs_bench.erl
 # is the guest and Erx::FsBench the harness. A sample is one such operation, and every
 # cell is judged on the operation's own answers.
 operation = Erx::BenchSuite::Operation

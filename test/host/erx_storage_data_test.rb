@@ -8,8 +8,7 @@ require_relative '../fixtures/erlang_build'
 
 # The data partition's layout, erx_storage_data (docs/design-f2fs.md, "The switch"), over
 # erXos's F2FS on a RAM window: its EUnit cases on stock's emulator (ERX_ERL and ERX_ERLC),
-# then each seeded fault, running only the case that guards it, which must fail. The same
-# cases run over littlefs in test/host/erx_littlefs_test.rb.
+# then each seeded fault, running only the case that guards it, which must fail.
 class ErxStorageDataTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   LAYOUT = 'erlang/apps/erx_storage/src/erx_storage_data.erl'

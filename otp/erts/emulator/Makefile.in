@@ -1,4 +1,4 @@
-# Modified by erXos: builds erXos sources, littlefs (from $(ERX_TREE)/littlefs), ctaes (from $(ERX_TREE)/ctaes) and libmemdraw (from $(ERX_TREE)/display) into the emulator, with the headers erXos generates (in $(ERX_GEN)) ahead of the tree's, and preloads erx_file_remote, erx_9p_grammar, erx_path, erx_facets, erx_verity, erx_verity_tree, erx_erofs, erx_erofs_file, the generated erx_prog and erx_prog_grammar, and erx_program, embedding the beams erts/preloaded/src's make compiles into erts/ebin rather than prebuilt ones. Builds sys/erxos/erx_alias.c (edit 17), and the erx_program driver beside erx_lane's. Generates driver_tab_crypto.c, the static NIF table of the interpreter and BeamAsm images, with the static NIF archives erXos's build names in ERX_CRYPTO_NIF_LIBS, and leaves driver_tab.o out of libbeam.a, so each image links its table by name.
+# Modified by erXos: builds erXos sources, ctaes (from $(ERX_TREE)/ctaes) and libmemdraw (from $(ERX_TREE)/display) into the emulator, with the headers erXos generates (in $(ERX_GEN)) ahead of the tree's, and preloads erx_file_remote, erx_9p_grammar, erx_path, erx_facets, erx_verity, erx_verity_tree, erx_erofs, erx_erofs_file, the generated erx_prog and erx_prog_grammar, and erx_program, embedding the beams erts/preloaded/src's make compiles into erts/ebin rather than prebuilt ones. Builds sys/erxos/erx_alias.c (edit 17), and the erx_program driver beside erx_lane's. Generates driver_tab_crypto.c, the static NIF table of the interpreter and BeamAsm images, with the static NIF archives erXos's build names in ERX_CRYPTO_NIF_LIBS, and leaves driver_tab.o out of libbeam.a, so each image links its table by name.
 #
 # %CopyrightBegin%
 #
@@ -1030,16 +1030,6 @@ $(OBJDIR)/erx_pipe_nif.o: CFLAGS += -DSTATIC_ERLANG_NIF_LIBNAME=erx_pipe
 # The clock NIF's module is erx_clock_nif, since erx_clock is the clock service.
 $(OBJDIR)/erx_clock_nif.o: CFLAGS += -DSTATIC_ERLANG_NIF_LIBNAME=erx_clock
 
-# littlefs, the stopgap read-write file system of /data (docs/design-stopgap.md,
-# "littlefs in the storage domain"), built from its import in littlefs/.
-LFS_DIR = $(ERX_TREE)/littlefs
-LFS_CFLAGS = -I$(LFS_DIR) -DLFS_NO_DEBUG -DLFS_NO_WARN -DLFS_NO_ERROR
-
-$(OBJDIR)/lfs.o $(OBJDIR)/lfs_util.o: $(OBJDIR)/%.o: $(LFS_DIR)/%.c
-	$(V_CC) $(CFLAGS) $(LFS_CFLAGS) -c $< -o $@
-
-$(OBJDIR)/erx_littlefs_nif.o: CFLAGS += $(LFS_CFLAGS)
-
 # erx_memdraw, the display's pixel primitives (docs/design-display.md, "The pixel
 # primitives"): 9front's libmemdraw as erXos imported it in display/libmemdraw, its
 # loader cload.c left out (tests alone link it), and erXos's clipping and NIF in
@@ -1321,7 +1311,6 @@ NIF_OBJS = \
 	$(OBJDIR)/erx_log_nif.o \
 	$(OBJDIR)/erx_object_info_nif.o \
 	$(OBJDIR)/erx_clock_nif.o \
-	$(OBJDIR)/erx_littlefs_nif.o \
 	$(OBJDIR)/erx_memdraw_nif.o \
 	$(OBJDIR)/erx_domain_lib_nif.o \
 	$(OBJDIR)/erl_tracer_nif.o \
@@ -1376,8 +1365,6 @@ OS_OBJS = \
 	$(OBJDIR)/sys_env.o \
 	$(OBJDIR)/driver_tab.o \
 	$(OBJDIR)/erx_prim_file.o \
-	$(OBJDIR)/lfs.o \
-	$(OBJDIR)/lfs_util.o \
 	$(MEMDRAW_OBJS) \
 	$(OBJDIR)/sys_float.o \
 	$(OBJDIR)/sys_time.o
@@ -1621,7 +1608,7 @@ $(TTF_DIR)/nif.depend.mk: $(TTF_DIR)/GENERATED $(PRELOAD_SRC)
 	$(gen_verbose)
 	$(V_at)$(DEP_CC) $(DEP_FLAGS) $(NIF_COMMON_SRC) > $@.tmp
 	$(V_at)$(DEP_CC) $(DEP_FLAGS) -DLIBSCTP=$(LIBSCTP) -I../etc/$(STOCK_OSTYPE) $(NIF_OSTYPE_SRC) >> $@.tmp
-	$(V_at)$(DEP_CC) $(DEP_FLAGS) -I$(ERX_GEN) -I$(ERX_GEN)/include -I$(ERX_TREE) -I$(ERX_TREE)/include $(LFS_CFLAGS) $(wildcard nifs/erxos/*.c) >> $@.tmp
+	$(V_at)$(DEP_CC) $(DEP_FLAGS) -I$(ERX_GEN) -I$(ERX_GEN)/include -I$(ERX_TREE) -I$(ERX_TREE)/include $(wildcard nifs/erxos/*.c) >> $@.tmp
 	$(V_at)$(DEP_CC) $(DEP_FLAGS) -I$(ERX_TREE)/include $(ERX_TREE)/kernel/crypto/sha2/sha256c.c >> $@.tmp
 	$(V_at)$(DEP_CC) $(DEP_FLAGS) $(MONOCYPHER_OBJS:$(OBJDIR)/%.o=$(ERX_TREE)/monocypher/%.c) >> $@.tmp
 	$(V_at)$(DEP_CC) $(DEP_FLAGS) $(INCLUDES) $(ERX_NET_C_OBJS:$(OBJDIR)/%.o=$(ERX_TREE)/erlang/apps/erx_net/c_src/%.c) >> $@.tmp

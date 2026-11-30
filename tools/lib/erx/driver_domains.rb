@@ -34,8 +34,8 @@ module Erx
   #
   # The block driver's kill boots the same image on a fresh medium and starts the module's
   # `blk_kill` entry, which kills the driver while a transfer runs through /data. A failure
-  # of the driver ends the domain as littlefs's does (docs/design-stopgap.md), and the
-  # restart's driver resets the device before littlefs mounts the volume again. Its lines:
+  # of the driver ends the domain as the volume process's does (docs/design-storage.md), and the
+  # restart's driver resets the device before F2FS mounts the volume again. Its lines:
   #
   #   blk: lfs wrote kept files     at the storage domain's node, a few files written and
   #                                 closed under /data
@@ -331,7 +331,7 @@ module Erx
         @block = BlockDevice::Run.new(root: root, runner: runner, compiler: compiler, linker: linker, platform: platform)
       end
 
-      # Runs the littlefs restart, the block driver's kill, the corrupt volume and the
+      # Runs the volume restart, the block driver's kill, the corrupt volume and the
       # network cells under each accelerator at one CPU. Returns
       # { "<accelerator>-1cpu" => 'passed' }; any disagreement raises.
       def call(accels:, jobs: 4, build: true)

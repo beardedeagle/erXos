@@ -2,12 +2,12 @@
 %% SPDX-License-Identifier: BSD-2-Clause
 
 %% The guest side of the block device suite (tools/lib/erx/block_device.rb, whose header
-%% defines the lines printed here) and of the driver domains suite's littlefs restart
+%% defines the lines printed here) and of the driver domains suite's volume restart
 %% (tools/lib/erx/driver_domains.rb, whose header defines lfs_restart/0's lines). It is
 %% test code: the suite's harness compiles it, adds it to a test image's system release
 %% under /test/blk and starts it with the kernel
 %% command line's `-run erx_blk_check main` in the system domain. The block driver and /data
-%% run in the storage domain (docs/design-stopgap.md, "littlefs in the storage domain"), so each
+%% run in the storage domain (docs/design-storage.md, "Read-write storage"), so each
 %% entry waits for that domain's node to run erx_storage, loads this module's object code there
 %% and runs the step at that node with erpc; the step's lines come back as its answer and
 %% the system domain prints them. No production image holds it.
@@ -31,7 +31,7 @@
 %% know the layout: the harness checks the sectors it names against it.
 %%
 %% data_write/0 and data_read/0 are the power cut's two boots on one fresh medium, through
-%% the file module and /data's littlefs volume. data_write opens /data/unsynced and writes
+%% the file module and /data's F2FS volume. data_write opens /data/unsynced and writes
 %% it, then writes /data/synced and syncs it; it neither syncs nor closes either file, and
 %% a process that never ends holds both, so no close reaches the volume before the harness
 %% kills QEMU on "blk: done". data_read reads both files back and reports the synced one's

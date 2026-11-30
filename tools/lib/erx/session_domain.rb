@@ -25,14 +25,14 @@ module Erx
   # image itself, whose development manifest carries the system principal's session
   # template, and types at the UART as a person would. Each boot has a fresh copy of the
   # image's release medium as its disk, so the storage domain serves /data from the
-  # medium's new littlefs volume.
+  # medium's new F2FS volume.
   #
   # Its one cell, root_session, at each CPU count. The system domain's command shell
   # prints its banner at boot; the console logs root in, and root's session, root_1,
   # takes the line once its tty names itself, so the next banner is the session's own
   # command shell's. There `ls /data` lists the storage domain's tree at the first prompt, since
   # the console takes the line only with the session's namespace in place (docs/design-system.md,
-  # "A session takes the console"), `mount` shows /data as the storage domain's littlefs
+  # "A session takes the console"), `mount` shows /data as the storage domain's f2fs
   # grant, `echo hi` answers, `echo $home; pwd` prints /root twice, root's home, where the
   # login starts the shell, `ls /tmp` lists a file the shell wrote, and
   # `ps` lists none of the system domain's processes, and `dmesg` writes the kernel log, which

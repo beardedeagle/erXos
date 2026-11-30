@@ -6,8 +6,7 @@
 %% mount step makes. Every case takes a backend, a fun that starts a fresh read-write
 %% volume and answers {Module, Volume, Stop}: the erx_fs callback module, the volume
 %% the grant arguments name and a fun that ends it. Its EUnit cases run over erXos's
-%% F2FS on a RAM window (test/host/erx_storage_data_test.rb); the littlefs runner runs
-%% the same cases over erx_lfs and the host NIF (test/fixtures/erx_littlefs_tests.erl).
+%% F2FS on a RAM window (test/host/erx_storage_data_test.rb).
 %% The mount step's cases, F2FS's alone, run over a window of the partition process
 %% that this module stands in, which names its partition fresh and clears the flag.
 %% Nodes are opaque here: a node of one grant is compared with another's by its qid

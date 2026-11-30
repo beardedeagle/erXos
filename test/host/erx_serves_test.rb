@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
 # Runs test/erlang/erx_serves_tests.erl: erx_serves, the reader of a domain's declaration
-# of the services it serves, and the storage domain's littlefs, which starts a tree's
+# of the services it serves, and the storage domain's data child, which starts a tree's
 # mint only where the declaration names it (docs/design-system.md, "The declaration"),
 # against the domain service's mint core. Each fault of FAULTS replaces one passage of
 # one source, and the case it names must fail.

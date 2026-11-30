@@ -334,12 +334,11 @@ class ProductionImageTest < Minitest::Test
     refute_match(/packages/, error.message)
   end
 
-  # libbeam.a holds littlefs's objects (lfs.o and lfs_util.o, in the emulator's OS_OBJS), so
-  # its attribution names littlefs's license beside OTP's and, attributed whole, takes
-  # littlefs's status, stopgap, in both flavours; compiler-rt's builtins carry LLVM's
+  # libbeam.a carries OTP's license and status, and in the BeamAsm flavour asmjit's notice
+  # too; compiler-rt's builtins carry LLVM's
   # license, L4Re's user libraries carry the MIT text and Fiasco's status, release, and
   # nothing linked is GPL; every notice named is a tree file.
-  def test_emulator_archive_carries_the_littlefs_notice
+  def test_linked_archives_carry_their_notices
     fiasco = Struct.new(:boot_core_archive) do
       def user_library(name) = "/fiasco/#{name}"
       def user_library_notices(name) = Erx::Fiasco.new(root: ROOT).user_library_notices(name)
@@ -356,10 +355,12 @@ class ProductionImageTest < Minitest::Test
     crypto = image.send(:crypto_archives, erts, erts).to_h { |archive| [File.basename(archive.path), archive] }
     assert_equal ['Apache-2.0', ['openssl/LICENSE.txt']], crypto.fetch('libcrypto.a').then { |a| [a.license, a.notices] }
     assert_equal ['Apache-2.0', ['otp/LICENSE.txt']], crypto.fetch('crypto.a').then { |a| [a.license, a.notices] }
-    assert_equal 'Apache-2.0 AND BSD-3-Clause', archives.fetch('libbeam.a').license
-    assert_equal %w[otp/LICENSE.txt littlefs/LICENSE.md], archives.fetch('libbeam.a').notices
-    assert_equal %w[stopgap permanent], [archives.fetch('libbeam.a').status, archives.fetch('erl_main.o').status]
-    assert_equal 'stopgap', image.send(:otp_archives, ['/otp/libbeam.a'], flavour: 'jit').first.status
+    assert_equal 'Apache-2.0', archives.fetch('libbeam.a').license
+    assert_equal %w[otp/LICENSE.txt], archives.fetch('libbeam.a').notices
+    assert_equal %w[permanent permanent], [archives.fetch('libbeam.a').status, archives.fetch('erl_main.o').status]
+    jit = image.send(:otp_archives, ['/otp/libbeam.a'], flavour: 'jit').first
+    assert_equal ['Apache-2.0 AND Zlib', %w[otp/LICENSE.txt otp/erts/emulator/asmjit/LICENSE.md], 'permanent'],
+                 [jit.license, jit.notices, jit.status]
     assert_equal %w[otp/LICENSE.txt], archives.fetch('erl_main.o').notices
     assert_equal %w[otp/LICENSE.txt], archives.fetch('driver_tab.o').notices
     assert_equal %w[otp/LICENSE.txt], crypto.fetch('driver_tab_crypto.o').notices
@@ -369,8 +370,6 @@ class ProductionImageTest < Minitest::Test
     Erx::Fiasco::USER_LIBRARIES.each_key { |name| assert_includes archives.fetch(name).notices, 'otp/LICENSES/MIT.txt', name }
     Erx::Fiasco::USER_LIBRARIES.each_key { |name| assert_equal 'release', archives.fetch(name).status, name }
     refute archives.values.any? { |archive| archive.license.include?('GPL') }, 'no archive the image links is GPL'
-    makefile = File.read(File.join(ROOT, 'otp/erts/emulator/Makefile.in'))
-    assert_match %r{^LFS_DIR = \$\(ERX_TREE\)/littlefs$}, makefile
     archives.values.flat_map(&:notices).each { |notice| assert File.file?(File.join(ROOT, notice)), notice }
   end
 

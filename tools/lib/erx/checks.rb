@@ -57,7 +57,6 @@ module Erx
       kernel/crypto/blake3
       kernel/crypto/chacha20
       kernel/crypto/sha2
-      littlefs
       monocypher
       musl
       openssl

@@ -471,9 +471,8 @@ write_owner_only(Path, Bytes) ->
         Closed
     end.
 
-%% A file server that keeps no modes may refuse a change of them with enotsup
-%% (littlefs's file server accepts one and keeps nothing); its files have no
-%% modes to narrow.
+%% A file server that keeps no modes may refuse a change of them with enotsup;
+%% its files have no modes to narrow.
 kept_modes(ok) -> ok;
 kept_modes({error, enotsup}) -> ok;
 kept_modes({error, _} = Error) -> Error.

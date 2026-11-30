@@ -40,7 +40,7 @@ starts the volume (docs/design-storage.md, "The first boot").
 
 -include("generated/erx_abi.hrl").
 
-%% The tree littlefs serves, which F2FS replaces.
+%% The volume's one tree, at its root.
 -define(TREE, <<"data">>).
 -define(SECTORS_PER_BLOCK, ((1 bsl ?ERX_F2FS_LOG_BLOCK_SIZE) div ?ERX_VIRTIO_BLK_SECTOR_SIZE)).
 
