@@ -36,8 +36,8 @@ class ErxF2fsWorkloadTest < Minitest::Test
   SEEDS = [
     Seed.new(fault: "a write that spans a direct node's edge maps its second part one slot off",
              source: CORE,
-             anchor: "            case place(Block - length(Addresses)) of\n                none -> fail({file, unmapped});",
-             replacement: "            case place(Block - length(Addresses) + 1) of\n                none -> fail({file, unmapped});",
+             anchor: "            case place(Block - byte_size(Addresses) div 4) of\n                none -> fail({file, unmapped});",
+             replacement: "            case place(Block - byte_size(Addresses) div 4 + 1) of\n                none -> fail({file, unmapped});",
              caught_by: 'cells_agree_with_the_model_test_')
   ].freeze
 

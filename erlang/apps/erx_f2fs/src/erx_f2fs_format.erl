@@ -275,11 +275,11 @@ summary(Entries, Type) ->
 root(Layout, Super, Version, Time, Zero) ->
     Inode = log_block(Layout, ?WARM_NODE),
     Dentries = log_block(Layout, ?WARM_DATA),
-    #{addresses := [_ | Unused], footer := Footer} = Blank = erx_f2fs_codec:blank_inode(Super, ?ERX_F2FS_ROOT_INO),
+    #{addresses := <<_:32, Unused/binary>>, footer := Footer} = Blank = erx_f2fs_codec:blank_inode(Super, ?ERX_F2FS_ROOT_INO),
     Root = Blank#{i_mode := ?ERX_F2FS_MODE_DIR bor 8#755,
                   i_links := 2, i_size := ?BLOCK_SIZE, i_blocks := 2,
                   i_atime := Time, i_ctime := Time, i_mtime := Time, i_current_depth := 1,
-                  addresses := [Dentries | Unused],
+                  addresses := <<Dentries:32/little, Unused/binary>>,
                   footer := Footer#{cp_ver := Version, next_blkaddr := Inode + 1}},
     Dots = [#{slot => Slot, hash_code => erx_f2fs_codec:dentry_hash(Name),
               ino => ?ERX_F2FS_ROOT_INO, file_type => ?ERX_F2FS_FT_DIR, name => Name}

@@ -36,6 +36,9 @@
 -include("generated/erx_abi.hrl").
 
 -define(BLOCK, 4096).
+%% The most needs a step of these tests answers in (erx_f2fs_cached): a reap
+%% step frees up to 64 nodes, each read through its NAT entry apart.
+-define(ROUNDS, 256).
 %% erx_f2fs_volume's metadata cache share, in bytes.
 -define(CACHE_SHARE, 4194304).
 -define(SECTOR, 512).
@@ -129,10 +132,10 @@ first_mounted([Read | Rest]) ->
 %% below reads it.
 mounted(Image) ->
     erx_f2fs_cached:mounted(fun(Blocks) -> erx_f2fs_mount:mount(byte_size(Image) div ?BLOCK, ?ALLOWANCE, Blocks) end,
-                            image(Image)).
+                            image(Image), ?ROUNDS).
 
 %% Step's answer over a fresh cache of Of's kinds, each need read from Image.
-direct(Image, Of, Step) -> erx_f2fs_cached:answered(Of, Step, image(Image)).
+direct(Image, Of, Step) -> erx_f2fs_cached:answered(Of, Step, image(Image), ?ROUNDS).
 
 image(Image) -> fun(Addresses) -> #{A => binary:part(Image, A * ?BLOCK, ?BLOCK) || A <- Addresses} end.
 
@@ -486,7 +489,7 @@ an_ended_window_ends_the_volume_test() ->
 
 %% The node of inode Ino on a view, as a walk answers it.
 at({Volume, Blocks}, Ino) ->
-    {ok, Inode} = erx_f2fs_cached:answered(Volume, fun(Given) -> erx_f2fs_core:inode(Volume, Ino, Given) end, Blocks),
+    {ok, Inode} = erx_f2fs_cached:answered(Volume, fun(Given) -> erx_f2fs_core:inode(Volume, Ino, Given) end, Blocks, ?ROUNDS),
     erx_f2fs_core:file_ref(Inode).
 
 %% A handle on inode Ino of View, as an open with Flags answers it.
@@ -503,7 +506,7 @@ requested({Volume, Blocks}, Request) ->
 
 %% Each step over one cache, as the volume runs a request's steps.
 moved({then, Step}, Reader, Cache, Blocks) ->
-    moved(erx_f2fs_cached:over(Cache, fun(Given) -> Step(Reader, Given) end, Blocks), Reader, Cache, Blocks);
+    moved(erx_f2fs_cached:over(Cache, fun(Given) -> Step(Reader, Given) end, Blocks, ?ROUNDS), Reader, Cache, Blocks);
 moved({reply, Reply}, _Reader, _Cache, _Blocks) ->
     Reply;
 moved({failed, _Nid, _Failure} = Failed, _Reader, _Cache, _Blocks) ->
@@ -513,7 +516,7 @@ moved(Move, _Reader, _Cache, _Blocks) ->
 
 %% A read of a core step's value over Blocks, a medium's, the cache made
 %% from the kinds of Of, a mounted volume.
-reader(Of, Blocks) -> fun(Call) -> {ok, Value} = erx_f2fs_cached:answered(Of, Call, Blocks), Value end.
+reader(Of, Blocks) -> fun(Call) -> {ok, Value} = erx_f2fs_cached:answered(Of, Call, Blocks, ?ROUNDS), Value end.
 
 %% A directory held in nodes lists through the request's core calls, the
 %% calls that find nothing read on past: every entry once, each with its
@@ -879,7 +882,7 @@ version(Medium) ->
 %% Medium's mount, erx_f2fs_mount's answer.
 %% A refusal raises {refused, Failure}, so a caller tells it from a crash.
 mount_of({Partition, _} = Medium) ->
-    case erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given) end, blocks_of(Medium)) of
+    case erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given) end, blocks_of(Medium), ?ROUNDS) of
         {ok, Mounted} -> Mounted;
         {error, Failure} -> error({refused, Failure})
     end.
@@ -1052,7 +1055,7 @@ valid_node_summaries(Medium, From) ->
 
 %% A pure step run through its need loop over Medium's blocks, over a
 %% fresh cache of Of's kinds.
-on_medium(Medium, Of, Step) -> erx_f2fs_cached:answered(Of, Step, blocks_of(Medium)).
+on_medium(Medium, Of, Step) -> erx_f2fs_cached:answered(Of, Step, blocks_of(Medium), ?ROUNDS).
 
 %% The volume's classifier, erx_f2fs_volume:errno/1, answers every failure
 %% the mount's and a request's failure types name, one of each constructor

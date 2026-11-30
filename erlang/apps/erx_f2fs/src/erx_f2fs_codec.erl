@@ -134,7 +134,8 @@ i_namelen; the fields of erx_f2fs_inode_extra that lie within its
 i_extra_isize bytes, every other one 0, and i_extra_isize 0 without
 EXTRA_ATTR; i_nid; footer; inline_xattr, the X words of the inline xattr
 area as bytes; and one body: addresses, the 923 - E - X address words from
-word E, or inline_data, or inline_dentries, the inline content's bytes,
+word E as a part of the block, read with node_word/2 as a node's words
+are, or inline_data, or inline_dentries, the inline content's bytes,
 which inline_dentries/1 reads ([F 41], [F 48]).
 """.
 -type inode() :: #{atom() => term()}.
@@ -698,7 +699,7 @@ blank_inode(#{feature := Features}, Nid) ->
                             _ -> ?ERX_F2FS_EXTRA_ATTR
                         end,
             i_extra_isize => ExtraSize, i_name => <<>>,
-            addresses => lists:duplicate(?ERX_F2FS_ADDRS_PER_INODE - ExtraSize div ?WORD, ?ERX_F2FS_NULL_ADDR),
+            addresses => null_addresses(?ERX_F2FS_ADDRS_PER_INODE - ExtraSize div ?WORD),
             inline_xattr => <<>>, i_nid => [0, 0, 0, 0, 0],
             footer => #{nid => Nid, ino => Nid, flag => 0, cp_ver => 0, next_blkaddr => 0}}.
 
@@ -802,8 +803,10 @@ addressed(Super, #{i_inline := Inline, i_extra_isize := ExtraSize, inline_xattr 
     Cleared = (maps:without([inline_data, inline_dentries], Inode))#{i_inline := Inline band bnot Inlined},
     Words = inline_xattr_words(Super, Cleared, Cleared),
     Cleared#{inline_xattr := binary:part(Xattr, 0, ?WORD * Words),
-             addresses => lists:duplicate(?ERX_F2FS_ADDRS_PER_INODE - ExtraSize div ?WORD - Words,
-                                          ?ERX_F2FS_NULL_ADDR)}.
+             addresses => null_addresses(?ERX_F2FS_ADDRS_PER_INODE - ExtraSize div ?WORD - Words)}.
+
+%% An address array of Count NULL_ADDR slots.
+null_addresses(Count) -> binary:copy(<<?ERX_F2FS_NULL_ADDR:32/little>>, Count).
 
 %% The bytes of an inode's address array, which an inline body takes whole:
 %% the 923 words less the extra attributes' and the inline xattr area's.
@@ -813,7 +816,7 @@ inline_area(Super, Inode, ExtraSize) ->
 %% An inode's body as the Bytes bytes inode_body/4 reads it from: its
 %% address array, or its inline area, the reserved word 0 and the content
 %% with zeros after it, which must fit.
-body_bytes(#{addresses := Addresses}, _Bytes) -> words_bytes(Addresses);
+body_bytes(#{addresses := Addresses}, _Bytes) -> Addresses;
 body_bytes(#{inline_data := Content}, Bytes) -> inline_bytes(Content, Bytes);
 body_bytes(#{inline_dentries := Content}, Bytes) -> inline_bytes(Content, Bytes).
 
@@ -1116,8 +1119,11 @@ summaries(_Count, [], _Read) ->
 
 read_inode(Super, Nid, Block) ->
     require_block(Block),
-    #{inode := Inode, i_addr := Words, i_nid := Nids, footer := Footer} =
-        erx_abi_packed:decode(erx_f2fs_inode_block, Block),
+    <<Fixed:?ERX_F2FS_INODE_SIZE/binary, _/binary>> = Block,
+    Inode = erx_abi_packed:decode(erx_f2fs_inode, Fixed),
+    Nids = [Node || <<Node:32/little>> <= binary:part(Block, ?ERX_F2FS_INODE_BLOCK_OFF_I_NID,
+                                                     ?ERX_F2FS_NIDS_PER_INODE * ?WORD)],
+    Footer = read_node_footer(Block),
     require(valid_nid(Super, Nid), nid),
     check_inode_footer(Nid, Footer),
     ExtraSize = extra_size(Inode, Block),
@@ -1128,7 +1134,7 @@ read_inode(Super, Nid, Block) ->
     check_inode_fields(Super, Nid, Inode),
     check_file_type(Inode, Nids),
     #{i_name := Name, i_namelen := NameLength} = Inode,
-    Body = inode_body(Inode, Words, Block, ExtraSize div ?WORD, XattrWords),
+    Body = inode_body(Inode, Block, ExtraSize div ?WORD, XattrWords),
     Xattr = address_bytes(Block, ?ERX_F2FS_ADDRS_PER_INODE - XattrWords, XattrWords),
     Bounded = bound_hash_depth(Inode),
     maps:merge(maps:merge(Bounded, Extra),
@@ -1312,13 +1318,11 @@ check_inline_data(Type, #{i_blocks := Blocks, i_xattr_nid := Xattr,
 %% The address array is the 923 - E - X words from word E. An inline inode
 %% keeps that array's first word reserved and its content in the rest, up
 %% to the inline xattr area ([F 48]): a directory's inline dentries, or a
-%% file's first i_size bytes, which must fit. The content is a part of
-%% Block, so an inode kept in the metadata cache holds no binary of its own
-%% beside its block (docs/design-storage.md, "The metadata cache").
-inode_body(#{i_inline := Inline, i_size := Size}, Words, Block, ExtraWords,
-           XattrWords) ->
+%% file's first i_size bytes, which must fit. The array and the content are
+%% parts of Block, so an inode kept in the metadata cache holds no binary
+%% of its own beside its block (docs/design-storage.md, "The metadata cache").
+inode_body(#{i_inline := Inline, i_size := Size}, Block, ExtraWords, XattrWords) ->
     Count = ?ERX_F2FS_ADDRS_PER_INODE - ExtraWords - XattrWords,
-    Addresses = lists:sublist(Words, ExtraWords + 1, Count),
     if
         Inline band ?ERX_F2FS_INLINE_DENTRY =/= 0 ->
             #{inline_dentries => address_bytes(Block, ExtraWords + 1, Count - 1)};
@@ -1327,17 +1331,13 @@ inode_body(#{i_inline := Inline, i_size := Size}, Words, Block, ExtraWords,
             require(Size =< byte_size(Content), inline_data),
             #{inline_data => binary:part(Content, 0, Size)};
         true ->
-            #{addresses => Addresses}
+            #{addresses => address_bytes(Block, ExtraWords, Count)}
     end.
 
 %% Count of an inode block's address words from word From, as a part of
-%% the block: the array lies before the node ids and the footer.
+%% the block.
 address_bytes(Block, From, Count) ->
-    Array = ?BLOCK_SIZE - ?ERX_F2FS_NODE_FOOTER_SIZE
-        - (?ERX_F2FS_NIDS_PER_INODE + ?ERX_F2FS_ADDRS_PER_INODE) * ?WORD,
-    binary:part(Block, Array + From * ?WORD, Count * ?WORD).
-
-words_bytes(Words) -> << <<Word:32/little>> || Word <- Words >>.
+    binary:part(Block, ?ERX_F2FS_INODE_BLOCK_OFF_I_ADDR + From * ?WORD, Count * ?WORD).
 
 %%% Direct and indirect nodes
 

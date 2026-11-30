@@ -9,6 +9,8 @@
 -export([fixture_volume/0, cleared_fuchsia/0, chained_volume/0]).
 
 -define(BLOCK, 4096).
+%% The most needs a step of these tests answers in (erx_f2fs_cached).
+-define(ROUNDS, 16).
 -define(SEGMENT, 512).
 %% The fixture volume's blocks and its two packs' addresses.
 -define(PARTITION, 16384).
@@ -78,7 +80,7 @@ mount(Partition, Allowance, Blocks, Given, Rounds) ->
             Read = maps:from_list([{A, maps:get(A, Blocks, <<0:(?BLOCK * 8)>>)} || A <- Addresses]),
             mount(Partition, Allowance, Blocks, maps:merge(Given, Read), Rounds - 1);
         {ok, Unrooted} ->
-            erx_f2fs_cached:answered(Unrooted, fun(Cache) -> erx_f2fs_mount:root(Unrooted, Cache) end, Blocks);
+            erx_f2fs_cached:answered(Unrooted, fun(Cache) -> erx_f2fs_mount:root(Unrooted, Cache) end, Blocks, ?ROUNDS);
         Answer ->
             Answer
     end.
@@ -166,7 +168,7 @@ mount_image(Image, Given, Rounds) ->
             mount_image(Image, maps:merge(Given, (image_blocks(Image))(Addresses)), Rounds - 1);
         {ok, Unrooted} ->
             case erx_f2fs_cached:answered(Unrooted, fun(Cache) -> erx_f2fs_mount:root(Unrooted, Cache) end,
-                                          image_blocks(Image)) of
+                                          image_blocks(Image), ?ROUNDS) of
                 {ok, #{mode := Mode}} -> {ok, Mode};
                 Failed -> Failed
             end;

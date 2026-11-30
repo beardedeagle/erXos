@@ -25,6 +25,8 @@ blocks as last written.
 -include("generated/erx_abi.hrl").
 
 -define(BLOCK, 4096).
+%% The most needs a step of these tests answers in (erx_f2fs_cached).
+-define(ROUNDS, 64).
 -define(SEG, 512).
 -define(MIB_SECTORS, 2048).
 -define(ALLOWANCE, (64 bsl 20)).
@@ -59,7 +61,7 @@ a_victim_ends_with_the_commit_that_frees_it_test() ->
     [{Section, _} | _] = lists:reverse(lists:keysort(2, erx_f2fs_core:closed(State0))),
     World = World1#{state := erx_f2fs_core:put_victim(State0, Section)},
     {moved, #{state := Emptied, medium := Medium} = Moved} = cleaning(World),
-    ?assertEqual({ok, checkpoint}, erx_f2fs_cached:answered(Emptied, fun(B) -> erx_f2fs_clean:step(Emptied, B) end, Medium)),
+    ?assertEqual({ok, checkpoint}, erx_f2fs_cached:answered(Emptied, fun(B) -> erx_f2fs_clean:step(Emptied, B) end, Medium, ?ROUNDS)),
     #{state := Committed} = checkpointed(Moved),
     ?assert(lists:member(Section, erx_f2fs_core:free_sections(Committed))),
     ?assertEqual(none, erx_f2fs_core:victim(Committed)),
@@ -82,12 +84,12 @@ a_block_is_moved_only_while_its_summary_slot_holds_it_test() ->
     Shifted = erx_f2fs_codec:encode_summary_block([E#{ofs_in_node := I + 1} || #{ofs_in_node := I} = E <- Entries],
                                                   Type),
     Victim = erx_f2fs_core:put_victim(State, Section),
-    {ok, {moved, Moved, _Next}} = erx_f2fs_cached:answered(Victim, fun(B) -> erx_f2fs_clean:step(Victim, B) end, Medium),
+    {ok, {moved, Moved, _Next}} = erx_f2fs_cached:answered(Victim, fun(B) -> erx_f2fs_clean:step(Victim, B) end, Medium, ?ROUNDS),
     ?assertEqual(Valid, length(Moved)),
     Damaged = Medium#{Ssa + Section => Shifted},
-    {error, {clean, unowned}, Passed} = erx_f2fs_cached:answered(Victim, fun(B) -> erx_f2fs_clean:step(Victim, B) end, Damaged),
+    {error, {clean, unowned}, Passed} = erx_f2fs_cached:answered(Victim, fun(B) -> erx_f2fs_clean:step(Victim, B) end, Damaged, ?ROUNDS),
     ?assertEqual({[Section], none}, {gb_sets:to_list(erx_f2fs_core:passed(Passed)), erx_f2fs_core:victim(Passed)}),
-    ?assertMatch({ok, _}, erx_f2fs_cached:answered(Passed, fun(B) -> erx_f2fs_clean:step(Passed, B) end, Damaged)).
+    ?assertMatch({ok, _}, erx_f2fs_cached:answered(Passed, fun(B) -> erx_f2fs_clean:step(Passed, B) end, Damaged, ?ROUNDS)).
 
 %% Fills Image's volume to nine tenths of the space it offers with
 %% ?FILES files, overwrites twice that space in runs, and checks the
@@ -107,7 +109,7 @@ churned({Partition, _} = Image, S) ->
     #{medium := Medium, victims := Victims, largest := Largest, model := Model} = checkpointed(Churned),
     ?assert(Victims >= 3),
     ?assert(Largest =< ?SEG),
-    {ok, Mounted} = erx_f2fs_cached:mounted(fun(B) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, B) end, Medium),
+    {ok, Mounted} = erx_f2fs_cached:mounted(fun(B) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, B) end, Medium, ?ROUNDS),
     lists:foreach(fun(Ino) -> read_back(Mounted, Medium, Ino, FileBlocks, Model) end, Inos).
 
 %%% The driver: what the volume does with each step
@@ -163,7 +165,7 @@ created(World, Name) ->
 requested(_World, _Step, 0) ->
     error(stuck);
 requested(#{state := State, medium := Medium} = World, Step, Left) ->
-    case erx_f2fs_cached:answered(State, fun(B) -> Step(State, B) end, Medium) of
+    case erx_f2fs_cached:answered(State, fun(B) -> Step(State, B) end, Medium, ?ROUNDS) of
         {ok, {Answer, Next, Writes}} ->
             case erx_f2fs_core:room(Next, step) of
                 true -> {Answer, background(adopted(World, Next, Writes), ?BACKGROUND)};
@@ -198,7 +200,7 @@ cleaned(#{state := State} = World) ->
 %% One cleaning step: {moved, World1} when it moved blocks and the rule
 %% admits the state it leaves, else what it answered.
 cleaning(#{state := State, medium := Medium, victims := Victims, largest := Largest} = World) ->
-    case erx_f2fs_cached:answered(State, fun(B) -> erx_f2fs_clean:step(State, B) end, Medium) of
+    case erx_f2fs_cached:answered(State, fun(B) -> erx_f2fs_clean:step(State, B) end, Medium, ?ROUNDS) of
         {ok, {moved, Writes, Next}} ->
             #{nodes := Before} = erx_f2fs_core:charge(State),
             #{nodes := After} = erx_f2fs_core:charge(Next),
@@ -228,7 +230,7 @@ adopted(#{medium := Medium} = World, State, Writes) ->
     World#{medium := put_all(Writes, Medium), state := State}.
 
 checkpointed(#{state := State, medium := Medium} = World) ->
-    {ok, Plan, Committed} = erx_f2fs_cached:answered(State, fun(B) -> erx_f2fs_plan:checkpoint(State, ordinary, B) end, Medium),
+    {ok, Plan, Committed} = erx_f2fs_cached:answered(State, fun(B) -> erx_f2fs_plan:checkpoint(State, ordinary, B) end, Medium, ?ROUNDS),
     adopted(World, Committed, lists:append(Plan)).
 
 %%% Volumes
@@ -253,14 +255,14 @@ wide({Partition, Medium}, S) ->
 
 %% Image mounted read-write and its mount checkpoint taken.
 mounted({Partition, Medium}) ->
-    {ok, Mounted} = erx_f2fs_cached:mounted(fun(B) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, B) end, Medium),
-    {ok, State} = erx_f2fs_cached:answered(Mounted, fun(B) -> erx_f2fs_core:state(Mounted, B) end, Medium),
+    {ok, Mounted} = erx_f2fs_cached:mounted(fun(B) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, B) end, Medium, ?ROUNDS),
+    {ok, State} = erx_f2fs_cached:answered(Mounted, fun(B) -> erx_f2fs_core:state(Mounted, B) end, Medium, ?ROUNDS),
     checkpointed(#{medium => Medium, state => State, model => #{}, rand => none, victims => 0, largest => 0}).
 
 %% Each of file Ino's blocks, read through a fresh mount, as last written.
 read_back(Mounted, Medium, Ino, FileBlocks, Model) ->
-    {ok, Inode} = erx_f2fs_cached:answered(Mounted, fun(B) -> erx_f2fs_core:inode(Mounted, Ino, B) end, Medium),
-    {ok, Bytes} = erx_f2fs_cached:answered(Mounted, fun(B) -> erx_f2fs_core:read(Mounted, Inode, 0, FileBlocks * ?BLOCK, B) end, Medium),
+    {ok, Inode} = erx_f2fs_cached:answered(Mounted, fun(B) -> erx_f2fs_core:inode(Mounted, Ino, B) end, Medium, ?ROUNDS),
+    {ok, Bytes} = erx_f2fs_cached:answered(Mounted, fun(B) -> erx_f2fs_core:read(Mounted, Inode, 0, FileBlocks * ?BLOCK, B) end, Medium, ?ROUNDS),
     Read = [Block || <<Block:?BLOCK/binary>> <= Bytes],
     Expected = [pattern(maps:get({Ino, Block}, Model)) || Block <- lists:seq(0, FileBlocks - 1)],
     ?assertEqual(FileBlocks, length(Read)),

@@ -12,21 +12,20 @@ its root then read through such a cache.
 
 A medium is a map from address to block, a zero block for any address it
 lacks, or a function from a list of addresses to such a map. A need never
-names a block the cache holds, and a loop answers within ?ROUNDS needs.
+names a block the cache holds, and a loop answers within the bound of
+needs its test gives, its own step's worst case.
 """.
 
--export([cache/1, answered/3, over/3, mounted/2]).
+-export([cache/1, answered/4, over/4, mounted/3]).
 
 -include_lib("eunit/include/eunit.hrl").
 
 -define(BLOCK, 4096).
-%% A step reads at most a walk of 64 nodes, the NAT and summary blocks they
-%% fall in, and the data under them, a need a round at worst.
--define(ROUNDS, 256).
-%% A mount's walk reads one chain block a round, at most two segments of them.
--define(MOUNT_ROUNDS, 1088).
 %% A share no test's blocks pass, so no trim evicts what a step was given.
 -define(SHARE, (1 bsl 30)).
+%% A mount's own walk reads one chain block a round, at most two segments
+%% of them; the test bounds the step that reads its root.
+-define(MOUNT_ROUNDS, 1088).
 
 -doc "A fresh metadata cache of the kinds of the volume Of names: a mounted volume or a core state.".
 cache(Of) -> erx_blk_cache:new(#{kinds => erx_f2fs_core:kinds(superblock(Of)), share => ?SHARE}).
@@ -34,12 +33,10 @@ cache(Of) -> erx_blk_cache:new(#{kinds => erx_f2fs_core:kinds(superblock(Of)), s
 superblock(#{superblock := Super}) -> Super;
 superblock(State) -> superblock(erx_f2fs_core:view(State)).
 
--doc "Step's answer over a fresh cache of Of's kinds, each need read from Medium.".
-answered(Of, Step, Medium) -> over(cache(Of), Step, Medium).
+-doc "Step's answer over a fresh cache of Of's kinds, each need read from Medium, within Rounds needs.".
+answered(Of, Step, Medium, Rounds) -> over(cache(Of), Step, Medium, Rounds).
 
--doc "Step's answer over Cache, each need read from Medium and admitted.".
-over(Cache, Step, Medium) -> over(Cache, Step, Medium, ?ROUNDS).
-
+-doc "Step's answer over Cache, each need read from Medium and admitted, within Rounds needs.".
 over(Cache, Step, Medium, Rounds) ->
     case Step(Cache) of
         {need, Needs} when Rounds > 0 ->
@@ -56,12 +53,13 @@ over(Cache, Step, Medium, Rounds) ->
 -doc """
 Mount's answer, Mount a function of the blocks read so far as
 erx_f2fs_mount:mount/3 takes them, each need read from Medium, with its
-root read through a fresh cache: {ok, Mounted} with its root, or the
-mount's or the root's need or failure.
+root read through a fresh cache within Rounds needs: {ok, Mounted} with
+its root, or the mount's or the root's need or failure.
 """.
-mounted(Mount, Medium) ->
+mounted(Mount, Medium, Rounds) ->
     case mapped(Mount, #{}, Medium, ?MOUNT_ROUNDS) of
-        {ok, Unrooted} -> answered(Unrooted, fun(Cache) -> erx_f2fs_mount:root(Unrooted, Cache) end, Medium);
+        {ok, Unrooted} ->
+            answered(Unrooted, fun(Cache) -> erx_f2fs_mount:root(Unrooted, Cache) end, Medium, Rounds);
         Other -> Other
     end.
 

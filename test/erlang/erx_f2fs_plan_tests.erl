@@ -27,6 +27,8 @@ ordinary one does not.
 -include("generated/erx_abi.hrl").
 
 -define(BLOCK, 4096).
+%% The most needs a step of these tests answers in (erx_f2fs_cached).
+-define(ROUNDS, 16).
 -define(SECTOR, 512).
 -define(SEG, 512).
 -define(MIB_SECTORS, 2048).
@@ -59,22 +61,22 @@ written(Medium, Plan) ->
     lists:foldl(fun({Address, Block}, M) -> M#{Address => Block} end, Medium, lists:append(Plan)).
 
 mount({Partition, Medium}) ->
-    erx_f2fs_cached:mounted(fun(Blocks) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Blocks) end, Medium).
+    erx_f2fs_cached:mounted(fun(Blocks) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Blocks) end, Medium, ?ROUNDS).
 
 state(Mounted, Medium) ->
-    {ok, State} = erx_f2fs_cached:answered(Mounted, fun(Blocks) -> erx_f2fs_core:state(Mounted, Blocks) end, Medium),
+    {ok, State} = erx_f2fs_cached:answered(Mounted, fun(Blocks) -> erx_f2fs_core:state(Mounted, Blocks) end, Medium, ?ROUNDS),
     State.
 
 checkpoint(State, Medium) -> checkpoint(State, ordinary, Medium).
 
 checkpoint(State, Kind, Medium) ->
-    {ok, Plan, Committed} = erx_f2fs_cached:answered(State, fun(Blocks) -> erx_f2fs_plan:checkpoint(State, Kind, Blocks) end, Medium),
+    {ok, Plan, Committed} = erx_f2fs_cached:answered(State, fun(Blocks) -> erx_f2fs_plan:checkpoint(State, Kind, Blocks) end, Medium, ?ROUNDS),
     {Plan, Committed}.
 
 %% The root's names, as a mount of Medium lists them.
 names(Mounted, Medium) ->
     #{root := Root} = Mounted,
-    {ok, {Entries, done}} = erx_f2fs_cached:answered(Mounted, fun(Blocks) -> erx_f2fs_core:readdir(Mounted, Root, 0, Blocks) end, Medium),
+    {ok, {Entries, done}} = erx_f2fs_cached:answered(Mounted, fun(Blocks) -> erx_f2fs_core:readdir(Mounted, Root, 0, Blocks) end, Medium, ?ROUNDS),
     lists:sort([Name || #{name := Name} <- Entries]).
 
 %%% Mount and commit cycles
@@ -278,13 +280,13 @@ set_node_counts() ->
                 fun({Nid, Value}, S) ->
                         S1 = erx_f2fs_core:put_node(S, Nid, Value),
                         {ok, S2} = erx_f2fs_cached:answered(S1, fun(B) -> erx_f2fs_core:set_node(S1, Nid, Root3, ?ERX_F2FS_NEW_ADDR, B)
-                                        end, Medium),
+                                        end, Medium, ?ROUNDS),
                         S2
                 end, erx_f2fs_core:put_node(state(Mounted, Medium), Root3, {inode, Root}), Nodes),
     expect_counts(Created, Header, 3, 2 + 3),
     %% A dirty node freed is gone: no checkpoint writes it back.
     {ok, Dropped} = erx_f2fs_cached:answered(Created, fun(B) -> erx_f2fs_core:set_node(Created, 6, Root3, ?ERX_F2FS_NULL_ADDR, B) end,
-                         Medium),
+                         Medium, ?ROUNDS),
     expect_counts(Dropped, Header, 2, 2 + 2),
     {DroppedPlan, _} = checkpoint(Dropped, Medium),
     ?assertEqual(3, length([A || {A, _} <- hd(DroppedPlan), A >= main(Mounted)])),
@@ -296,7 +298,7 @@ set_node_counts() ->
     After = written(Medium, Plan),
     {ok, #{root := #{i_blocks := 5}} = Remounted} = mount({Partition, After}),
     Freed0 = erx_f2fs_core:put_node(state(Remounted, After), Root3, {inode, maps:get(root, Remounted)}),
-    {ok, Freed} = erx_f2fs_cached:answered(Freed0, fun(B) -> erx_f2fs_core:set_node(Freed0, 5, Root3, ?ERX_F2FS_NULL_ADDR, B) end, After),
+    {ok, Freed} = erx_f2fs_cached:answered(Freed0, fun(B) -> erx_f2fs_core:set_node(Freed0, 5, Root3, ?ERX_F2FS_NULL_ADDR, B) end, After, ?ROUNDS),
     expect_counts(Freed, Header, 2, 2 + 2),
     {Plan2, Committed2} = checkpoint(Freed, After),
     crash_states({Partition, After}, Remounted, Plan2),
@@ -331,11 +333,11 @@ in_log(A, Before, After) ->
 %% other four logs keep their places.
 a_dirty_dentry_block_goes_to_the_warm_data_log_test() ->
     {Partition, Medium} = Image = fresh(),
-    {ok, #{root := #{addresses := [Old | _]} = Root, checkpoint := Header} = Mounted} = mount(Image),
+    {ok, #{root := #{addresses := <<Old:32/little, _/binary>>} = Root, checkpoint := Header} = Mounted} = mount(Image),
     {ok, Dentries} = erx_f2fs_codec:dentry_block(maps:get(Old, Medium)),
     State0 = erx_f2fs_core:put_node(state(Mounted, Medium), ?ERX_F2FS_ROOT_INO, {inode, Root}),
     {ok, Cleared} = erx_f2fs_cached:answered(State0, fun(B) -> erx_f2fs_core:set_slot(State0, ?ERX_F2FS_ROOT_INO, 0,
-                                                         ?ERX_F2FS_NULL_ADDR, B) end, Medium),
+                                                         ?ERX_F2FS_NULL_ADDR, B) end, Medium, ?ROUNDS),
     #{superblock := #{segs_per_sec := S}} = Mounted,
     ?assertNot(lists:member((Old - main(Mounted)) div ?SEG div S, erx_f2fs_core:free_sections(Cleared))),
     State = erx_f2fs_core:put_dentries(State0, {?ERX_F2FS_ROOT_INO, 0}, Dentries),
@@ -348,7 +350,7 @@ a_dirty_dentry_block_goes_to_the_warm_data_log_test() ->
     ?assertEqual([lists:nth(T + 1, erx_f2fs_core:logs(State)) || T <- Untouched],
                  [lists:nth(T + 1, erx_f2fs_core:logs(Committed)) || T <- Untouched]),
     After = written(Medium, Plan),
-    {ok, #{root := #{addresses := [Dentry | _], i_blocks := 2},
+    {ok, #{root := #{addresses := <<Dentry:32/little, _/binary>>, i_blocks := 2},
            checkpoint := #{valid_block_count := Valid}} = Remounted} = mount({Partition, After}),
     ?assertEqual(maps:get(valid_block_count, Header), Valid),
     ?assertEqual([<<".">>, <<"..">>], names(Remounted, After)).
@@ -374,17 +376,17 @@ set_slot_clears_only_what_the_summary_confirms_test_() ->
 %% Source names where the dentry block's summary lies: in the pack when its
 %% segment is a committed log's, else in the segment's SSA block.
 confirmed_clears({_Partition, Medium} = Image, Source) ->
-    {ok, #{root := #{addresses := [Old, _ | Rest], i_blocks := IBlocks} = Root, logs := Logs} = Mounted} =
+    {ok, #{root := #{addresses := <<Old:32/little, _:32, Rest/binary>>, i_blocks := IBlocks} = Root, logs := Logs} = Mounted} =
         mount(Image),
     ?assertEqual(Source =:= pack, lists:keymember((Old - main(Mounted)) div ?SEG, 2, Logs)),
     Root3 = ?ERX_F2FS_ROOT_INO,
     State0 = erx_f2fs_core:put_node(state(Mounted, Medium), Root3,
-                                    {inode, Root#{addresses := [Old, Old | Rest]}}),
+                                    {inode, Root#{addresses := <<Old:32/little, Old:32/little, Rest/binary>>}}),
     {ok, Kept} = erx_f2fs_cached:answered(State0, fun(B) -> erx_f2fs_core:set_slot(State0, Root3, 1, ?ERX_F2FS_NULL_ADDR, B) end,
-                      Medium),
+                      Medium, ?ROUNDS),
     ?assertEqual({1, 0, IBlocks - 1}, slot_effect(Kept, State0, Old)),
     {ok, Freed} = erx_f2fs_cached:answered(Kept, fun(B) -> erx_f2fs_core:set_slot(Kept, Root3, 0, ?ERX_F2FS_NULL_ADDR, B) end,
-                       Medium),
+                       Medium, ?ROUNDS),
     ?assertEqual({0, -1, IBlocks - 2}, slot_effect(Freed, State0, Old)),
     %% statfs reads the state's counts, not the last checkpoint's.
     ?assertEqual({free(State0), free(State0) + 1}, {free(Kept), free(Freed)}).
@@ -472,7 +474,7 @@ a_write_stays_within_the_space_the_volume_offers_test_() ->
                              {ok, Addresses, Claimed} = erx_f2fs_core:allocate(State, ?WARM_DATA, length(Slots)),
                              erx_f2fs_cached:answered(Claimed, fun(B) -> erx_f2fs_core:write(Claimed, ?ERX_F2FS_ROOT_INO,
                                                                 lists:zip(Slots, Addresses), 0, 0, B) end,
-                                  Medium)
+                                  Medium, ?ROUNDS)
                      end,
              {ok, {_, Full}} = Write(State0, [1, 2]),
              ?assertEqual({error, {space, full}}, Write(Full, [3])),
@@ -552,11 +554,11 @@ cut_need(Delta, Expected) ->
             end,
     Before = dirtied(State, Nodes, Root),
     Need = erx_f2fs_plan:need(Before),
-    {ok, [Tables, _Last], Committed} = erx_f2fs_cached:answered(Before, fun(B) -> erx_f2fs_plan:checkpoint(Before, ordinary, B) end, Medium),
+    {ok, [Tables, _Last], Committed} = erx_f2fs_cached:answered(Before, fun(B) -> erx_f2fs_plan:checkpoint(Before, ordinary, B) end, Medium, ?ROUNDS),
     Cut = written(Medium, [Tables]),
     %% The walk reads one chain block a round.
     {ok, #{checkpoint := #{checkpoint_ver := Version}} = CutMounted} =
-        erx_f2fs_cached:mounted(fun(B) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, B) end, Cut),
+        erx_f2fs_cached:mounted(fun(B) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, B) end, Cut, ?ROUNDS),
     Free = fun(S) -> length(erx_f2fs_core:free_sections(S)) end,
     Taken = max(Free(Before) - Free(Committed), Free(Before) - Free(state(CutMounted, Cut))),
     ?assertEqual({Nodes, Expected, Expected}, {Nodes, Need, Taken}).

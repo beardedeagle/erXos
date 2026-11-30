@@ -428,10 +428,10 @@ block_kind(#{superblock := #{main_blkaddr := Main} = Super, sit := Sit}, Address
 
 %% File block Block's slot.
 find_slot(Volume, #{addresses := Addresses, footer := #{ino := Ino}}, Block, _Blocks)
-  when Block < length(Addresses) ->
-    checked_slot(Volume, {Ino, Block, lists:nth(Block + 1, Addresses)});
+  when Block < byte_size(Addresses) div 4 ->
+    checked_slot(Volume, {Ino, Block, erx_f2fs_codec:node_word(Addresses, Block)});
 find_slot(Volume, #{addresses := Addresses, i_nid := Nids, footer := #{ino := Ino}}, Block, Blocks) ->
-    case place(Block - length(Addresses)) of
+    case place(Block - byte_size(Addresses) div 4) of
         {Tree, Path} -> checked_slot(Volume, descend(Volume, Ino, lists:nth(Tree + 1, Nids), Path, Blocks));
         none -> none
     end;
@@ -499,9 +499,14 @@ descend(Volume, Ino, Nid, [{Offset, Index} | Path], Blocks) ->
 node(Structure, Volume, Ino, Nid, Offset, Blocks) ->
     ok(erx_f2fs_codec:node_as(node_form(Volume, Nid, Ino, Blocks), Structure, Nid, Ino, Offset)).
 
-%% A node's words from word From on, as a list.
+%% A node's words, or an inode's address array, from word From on, as a list.
 words(Words, From) ->
     [Word || <<Word:32/little>> <= binary:part(Words, From * 4, byte_size(Words) - From * 4)].
+
+%% Words with word Index replaced by Word.
+replace_word(Words, Index, Word) ->
+    <<Before:Index/binary-unit:32, _:32, After/binary>> = Words,
+    <<Before/binary, Word:32/little, After/binary>>.
 
 %%% Bytes
 
@@ -636,11 +641,11 @@ dentry_blocks(Volume, Dir, Block, End, Steps, Blocks, Found) ->
 %% indirect node ([F 4], [F 53]); each of the inode's five node ids is a run
 %% of its own. Count is at least 1.
 extent(Volume, #{addresses := Addresses, footer := #{ino := Ino}}, Block, _Blocks)
-  when Block < length(Addresses) ->
-    slots_extent(Volume, Ino, Block, lists:nthtail(Block, Addresses));
+  when Block < byte_size(Addresses) div 4 ->
+    slots_extent(Volume, Ino, Block, words(Addresses, Block));
 extent(Volume, #{addresses := Addresses, i_nid := Nids, footer := #{ino := Ino}}, Block, Blocks) ->
     %% dir_end/1 keeps Block within the blocks a file addresses.
-    {Tree, Path} = place(Block - length(Addresses)),
+    {Tree, Path} = place(Block - byte_size(Addresses) div 4),
     extent_under(Volume, Ino, lists:nth(Tree + 1, Nids), Path, Blocks);
 extent(_Volume, _Inode, _Block, _Blocks) ->
     fail({file, inline}).
@@ -1027,8 +1032,8 @@ The address slot Index of a node's value holds, an inode's address array
 or a direct node's, the slots set_slot/5 sets; none for any other slot.
 """.
 -spec value_slot(node_value(), non_neg_integer()) -> non_neg_integer() | none.
-value_slot({inode, #{addresses := Addresses}}, Index) when Index < length(Addresses) ->
-    lists:nth(Index + 1, Addresses);
+value_slot({inode, #{addresses := Addresses}}, Index) when Index < byte_size(Addresses) div 4 ->
+    erx_f2fs_codec:node_word(Addresses, Index);
 value_slot({direct, Addresses, _Footer}, Index) when Index < length(Addresses) ->
     lists:nth(Index + 1, Addresses);
 value_slot(_Value, _Index) ->
@@ -1220,8 +1225,8 @@ set_slot(#state{nodes = Nodes} = State, Owner, Index, Address, Blocks) ->
     run(fun() ->
                 {Ino, Old, Node} = case maps:get(Owner, Nodes) of
                                        {inode, #{addresses := As} = I} ->
-                                           {Owner, lists:nth(Index + 1, As),
-                                            {inode, I#{addresses := replace(As, Index, Address)}}};
+                                           {Owner, erx_f2fs_codec:node_word(As, Index),
+                                            {inode, I#{addresses := replace_word(As, Index, Address)}}};
                                        {direct, As, #{ino := I} = Footer} ->
                                            {I, lists:nth(Index + 1, As),
                                             {direct, replace(As, Index, Address), Footer}}
@@ -1828,7 +1833,7 @@ buckets_at(Level, DirLevel) -> 1 bsl min(Level + DirLevel, ?ERX_F2FS_DIR_BUCKETS
 bucket_blocks(Level) when Level < ?ERX_F2FS_DIR_WIDE_LEVEL -> ?ERX_F2FS_DIR_BUCKET_BLOCKS;
 bucket_blocks(_Level) -> ?ERX_F2FS_DIR_WIDE_BUCKET_BLOCKS.
 
-file_blocks_max(#{addresses := Addresses}) -> addressed_blocks(length(Addresses)).
+file_blocks_max(#{addresses := Addresses}) -> addressed_blocks(byte_size(Addresses) div 4).
 
 %% The first slot of a run of Run clear bits of Bitmap.
 free_run(Bitmap, Run) -> free_run(Bitmap, Run, 0, 0).
@@ -1896,11 +1901,11 @@ edit_area(State0, Dir, Block, Edit, Blocks) ->
 %% created when its parent names none ([F 53]).
 held_slot(State, Ino, Block, Blocks) ->
     #{addresses := Addresses, i_nid := Nids} = inode_of(State, Ino),
-    case Block < length(Addresses) of
+    case Block < byte_size(Addresses) div 4 of
         true ->
-            {State, Ino, Block, lists:nth(Block + 1, Addresses)};
+            {State, Ino, Block, erx_f2fs_codec:node_word(Addresses, Block)};
         false ->
-            case place(Block - length(Addresses)) of
+            case place(Block - byte_size(Addresses) div 4) of
                 none -> fail({file, unmapped});
                 {Tree, Path} -> held_under(State, Ino, {inode, Tree}, lists:nth(Tree + 1, Nids), Path, Blocks)
             end
@@ -2079,10 +2084,11 @@ xattr_node(View, Xattr, Ino, Blocks) ->
 pruned(State0, Ino, From, Blocks) ->
     case inode_of(State0, Ino) of
         #{addresses := Addresses, i_nid := Nids} ->
-            Past = lists:nthtail(min(From, length(Addresses)), lists:enumerate(0, Addresses)),
-            State1 = cleared(State0, Ino, Past, Blocks),
+            Count = byte_size(Addresses) div 4,
+            Kept = min(From, Count),
+            State1 = cleared(State0, Ino, lists:enumerate(Kept, words(Addresses, Kept)), Blocks),
             Trees = lists:zip3(lists:seq(0, length(Nids) - 1), Nids, ?TREE_DEPTHS),
-            pruned_trees(State1, Ino, From, Trees, length(Addresses), 1, ?FREE_NODES, Blocks);
+            pruned_trees(State1, Ino, From, Trees, Count, 1, ?FREE_NODES, Blocks);
         #{} ->
             {done, State0}
     end.
@@ -2197,7 +2203,7 @@ words less the extra attributes' and the inline xattr area's, which
 clearing INLINE_DATA leaves where they are ([F 48]).
 """.
 -spec max_size(erx_f2fs_codec:inode()) -> non_neg_integer().
-max_size(#{addresses := Addresses}) -> addressed_blocks(length(Addresses)) * ?BLOCK_SIZE;
+max_size(#{addresses := Addresses}) -> addressed_blocks(byte_size(Addresses) div 4) * ?BLOCK_SIZE;
 max_size(#{inline_data := _, i_extra_isize := ExtraSize, inline_xattr := Xattr}) ->
     addressed_blocks(?ERX_F2FS_ADDRS_PER_INODE - (ExtraSize + byte_size(Xattr)) div 4) * ?BLOCK_SIZE;
 max_size(#{}) -> 0.

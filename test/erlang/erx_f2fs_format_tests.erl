@@ -19,6 +19,8 @@ Linux's fsck.f2fs and mount accept the volume is the oracle guest's check.
 -include("generated/erx_abi.hrl").
 
 -define(BLOCK, 4096).
+%% The most needs a step of these tests answers in (erx_f2fs_cached).
+-define(ROUNDS, 16).
 -define(SEGMENT_SECTORS, 4096).
 -define(MIB_SECTORS, 2048).
 -define(ALLOWANCE, (64 bsl 20)).
@@ -39,7 +41,7 @@ written(Plan) ->
 %% left unwritten holds an earlier volume's bytes, so the mount, readdir and
 %% lookup may ask only for written blocks, each once.
 mount(Partition, Blocks) ->
-    erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given) end, written_only(Blocks)).
+    erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given) end, written_only(Blocks), ?ROUNDS).
 
 %% The medium of the written blocks, which a need may name only them of.
 written_only(Blocks) ->
@@ -60,10 +62,10 @@ a_fresh_volume_mounts_read_write_with_an_empty_root_test() ->
     ?assertMatch({ok, {[#{name := <<".">>, ino := 3, position := 0},
                         #{name := <<"..">>, ino := 3, position := 1}], done}},
                  erx_f2fs_cached:answered(Volume, fun(Given) -> erx_f2fs_core:readdir(Volume, Root, 0, Given) end,
-                                          written_only(Blocks))),
+                                          written_only(Blocks), ?ROUNDS)),
     ?assertEqual({ok, none},
                  erx_f2fs_cached:answered(Volume, fun(Given) -> erx_f2fs_core:lookup(Volume, Root, <<"absent">>, Given) end,
-                                          written_only(Blocks))).
+                                          written_only(Blocks), ?ROUNDS)).
 
 %% The data partition's segment 0 is 2 MiB in, at 592 MiB.
 the_data_partitions_segment0_is_at_592_mib_test() ->

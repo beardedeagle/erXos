@@ -15,6 +15,8 @@
 -include("generated/erx_abi.hrl").
 
 -define(BLOCK, 4096).
+%% The most needs a step of these tests answers in (erx_f2fs_cached).
+-define(ROUNDS, 16).
 -define(SEGMENT, 512).
 -define(PARTITION, 16384).
 -define(MAIN, 4096).
@@ -53,7 +55,7 @@ volume(Nodes, Valid) ->
 mounted() ->
     Blocks = erx_f2fs_mount_tests:fixture_volume(),
     {ok, Volume} = erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(?PARTITION, 1 bsl 30, Given) end,
-                             Blocks),
+                             Blocks, ?ROUNDS),
     Volume.
 
 valid(Sit, Addresses) ->
@@ -227,7 +229,7 @@ need_loop(Of, Step, Blocks) ->
     erx_f2fs_cached:answered(Of, Step, fun(Addresses) ->
                                                ?assertEqual([], [A || A <- Addresses, A >= ?PARTITION]),
                                                maps:from_list([{A, maps:get(A, Blocks, <<0:(?BLOCK * 8)>>)} || A <- Addresses])
-                                       end).
+                                       end, ?ROUNDS).
 
 inode({Volume, Blocks}) ->
     {ok, Inode} = need_loop(Volume, fun(Given) -> erx_f2fs_core:inode(Volume, ?INO, Given) end, Blocks),
@@ -309,6 +311,18 @@ a_slot_reads_only_the_nodes_on_its_path_test() ->
     ?assertEqual({need, [{?NODES + 5, node}]}, erx_f2fs_core:slot(Volume, Inode, ?B_DOUBLE, Cache)),
     [erx_blk_cache:admit(Cache, {A, node}, maps:get(A, Blocks)) || A <- [?NODES + 5, ?NODES + 6]],
     ?assertEqual({need, [{?NODES + 7, node}]}, erx_f2fs_core:slot(Volume, Inode, ?B_DOUBLE + ?PER, Cache)).
+
+%% A cached inode's address array is a part of its block, not a list of its
+%% 920 words (docs/design-storage.md, "The metadata cache"): the inode
+%% admitted, block and form, adds at most two blocks to the cache's charge,
+%% where the list alone would add about 15 KB, copied out on every hit.
+a_cached_inode_charges_its_block_and_little_more_test() ->
+    {Volume, Blocks} = file(),
+    Cache = erx_f2fs_cached:cache(Volume),
+    Empty = erx_blk_cache:charge(Cache),
+    erx_blk_cache:admit(Cache, {?NODES + 1, node}, maps:get(?NODES + 1, Blocks)),
+    ?assert(erx_blk_cache:charge(Cache) - Empty =< 2 * ?BLOCK),
+    ?assertMatch({ok, {inode, #{addresses := <<_:(4 * ?SLOTS)/binary>>}}}, erx_blk_cache:form(Cache, ?NODES + 1, node)).
 
 %% Inline data reads from the inode; a symlink's target inline or in its
 %% first block.
@@ -471,7 +485,7 @@ corpus_image(Pin) ->
 check_image(Image) ->
     Partition = byte_size(Image) div ?BLOCK,
     Read = fun(Addresses) -> maps:from_list([{A, binary:part(Image, A * ?BLOCK, ?BLOCK)} || A <- Addresses]) end,
-    case erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, 1 bsl 30, Given) end, Read) of
+    case erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, 1 bsl 30, Given) end, Read, ?ROUNDS) of
         {ok, Volume} ->
             lists:foldl(fun(Nid, Sum) -> maps:merge_with(fun(_, A, B) -> A + B end, Sum,
                                                          check_inode(Volume, Nid, Read, Partition)) end,
@@ -540,7 +554,7 @@ image_loop(Of, Step, Read, Partition) ->
     erx_f2fs_cached:answered(Of, Step, fun(Addresses) ->
                                                ?assertEqual([], [A || A <- Addresses, A >= Partition]),
                                                Read(Addresses)
-                                       end).
+                                       end, ?ROUNDS).
 
 %%% Directories
 
@@ -666,7 +680,7 @@ readdir_resumes_at_its_position_test() ->
 a_readdir_over_holes_is_one_step_a_run_test() ->
     {Volume, _Blocks} = Dir = directory([]),
     #{addresses := Addresses} = Empty = inode(Dir),
-    Huge = Empty#{i_size := 1 bsl 60, addresses := [0 || _ <- Addresses], i_nid := [0, 0, 0, 0, 0]},
+    Huge = Empty#{i_size := 1 bsl 60, addresses := <<0:(bit_size(Addresses))>>, i_nid := [0, 0, 0, 0, 0]},
     ?assertEqual({ok, {[], done}}, erx_f2fs_core:readdir(Volume, Huge, 0, erx_f2fs_cached:cache(Volume))),
     ?assertEqual({ok, {[], done}}, erx_f2fs_core:readdir(Volume, Huge, position(5000000, 3), erx_f2fs_cached:cache(Volume))).
 
@@ -804,7 +818,7 @@ corpus_directories_list_and_look_up_as_linux_wrote_test_() ->
 check_tree(Image) ->
     Partition = byte_size(Image) div ?BLOCK,
     Read = fun(Addresses) -> maps:from_list([{A, binary:part(Image, A * ?BLOCK, ?BLOCK)} || A <- Addresses]) end,
-    case erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, 1 bsl 30, Given) end, Read) of
+    case erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, 1 bsl 30, Given) end, Read, ?ROUNDS) of
         {ok, #{superblock := #{root_ino := Root}} = Volume} ->
             Loop = fun(Step) -> image_loop(Volume, Step, Read, Partition) end,
             check_directories(Volume, Loop, [Root], #{}, #{});

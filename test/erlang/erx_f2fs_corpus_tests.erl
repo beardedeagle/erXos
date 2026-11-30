@@ -297,7 +297,7 @@ dentry_blocks(Super, Image, {ok, #{i_mode := Mode, addresses := Addresses}}, Acc
                         round_trip(dentry_block, Block, erx_f2fs_codec:dentry_block(Block),
                                    fun erx_f2fs_codec:encode_dentry_block/1,
                                    fun erx_f2fs_codec:dentry_block/1, In)
-                end, Acc, [Address || Address <- Addresses, in_main(Super, Image, Address)]);
+                end, Acc, [Address || <<Address:32/little>> <= Addresses, in_main(Super, Image, Address)]);
 dentry_blocks(_Super, _Image, _Read, Acc) ->
     Acc.
 

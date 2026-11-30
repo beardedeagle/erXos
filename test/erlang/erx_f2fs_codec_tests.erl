@@ -639,8 +639,8 @@ a_valid_inode_reads_as_its_fields_test() ->
     ?assertEqual(lists:sort(maps:keys(Fixed) ++ Extra ++ [addresses, footer, i_nid, inline_xattr]),
                  lists:sort(maps:keys(Inode))),
     #{addresses := Addresses} = Inode,
-    ?assertEqual(?ERX_F2FS_ADDRS_PER_INODE - 3, length(Addresses)),
-    ?assertEqual([5000, 5001, 0], lists:sublist(Addresses, 3)).
+    ?assertEqual(4 * (?ERX_F2FS_ADDRS_PER_INODE - 3), byte_size(Addresses)),
+    ?assertMatch(<<5000:32/little, 5001:32/little, 0:32, _/binary>>, Addresses).
 
 a_changed_byte_under_the_inode_checksum_fails_it_test_() ->
     Super = superblock_fields(),
@@ -878,7 +878,7 @@ a_flexible_inline_xattr_size_moves_the_inline_area_test() ->
     {ok, #{inline_data := Bytes, inline_xattr := <<_:40/binary>>}} =
         erx_f2fs_codec:inode(Super, 4, inode_block(Super, Data)),
     ?assertMatch(<<"abcd", 0:(4 * (923 - 1 - 10 - 2) * 8)>>, Bytes),
-    ?assertMatch({ok, #{addresses := Addresses}} when length(Addresses) =:= 923 - 1 - 10,
+    ?assertMatch({ok, #{addresses := Addresses}} when byte_size(Addresses) =:= 4 * (923 - 1 - 10),
                  erx_f2fs_codec:inode(Super, 4, inode_block(Super, Fields))).
 
 %%% Dentries
@@ -1206,7 +1206,7 @@ random_inode() ->
                     i_namelen := byte_size(Name), i_name := Name,
                     i_ext := #{fofs => uniform(32), blk => uniform(32), len => 0}},
     {Super, maps:merge(maps:merge(Fields, Attributes),
-                       #{addresses => [uniform(32) || _ <- lists:seq(1, 923 - Size div 4 - XattrWords)],
+                       #{addresses => << <<(uniform(32)):32/little>> || _ <- lists:seq(1, 923 - Size div 4 - XattrWords) >>,
                          inline_xattr => random_bytes(4 * XattrWords),
                          i_nid => [uniform(32) || _ <- lists:seq(1, 5)],
                          footer => #{nid => 4, ino => 4, flag => uniform(3),
