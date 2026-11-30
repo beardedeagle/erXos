@@ -187,7 +187,7 @@ call(Volume, Request) ->
 
 -doc false.
 -spec init({pid(), non_neg_integer(), read_only | read_write, pos_integer()}) ->
-          {ok, map()} | {error, term()}.
+          {ok, map()} | {error, {refused, atom()} | atom()}.
 init({Window, Allowance, Mode, Period}) ->
     case erx_blk_window:info(Window) of
         {ok, #{sectors := Sectors, max_sectors := MaxSectors, role := Role}}
@@ -215,7 +215,7 @@ init({Window, Allowance, Mode, Period}) ->
                     %% The mount reader's verdict, the one shape a start
                     %% answers for it (start_link/2).
                     {error, {refused, refused(Refused)}};
-                {Unread, _Blocks, _Read} ->
+                {{unread, _Runs} = Unread, _Blocks, _Read} ->
                     {error, refused(Unread)}
             end;
         {ok, #{}} ->

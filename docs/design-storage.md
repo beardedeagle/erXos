@@ -2190,7 +2190,10 @@ lists and writing the mount checkpoint, and that work runs over state
 erXos's own writer has changed: a check of it named for the medium, such
 as an orphan that keeps a link (`eintegrity`), may be a writer bug over a
 healthy volume, so it fails the mount as without the option, and a
-corrupt medium that only such later work meets is not formatted either. A
+corrupt medium that only such later work meets is not formatted either.
+What the option may erase is therefore what the reader checks: a check
+moved into `mount/3`, or into the codec and core functions it calls,
+widens it, and a review of such a change asks whether it should. A
 block read that fails (`eio`), tables past the mount's allowance
 (`enomem`), decided from the superblock's counts before the SIT is read,
 a mount checkpoint that finds no room (`enospc`), a rule of erXos's own

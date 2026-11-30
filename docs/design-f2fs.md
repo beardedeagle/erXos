@@ -2111,7 +2111,7 @@ clean room's facts too.
 
   No state a cut leaves formats a volume a client has written: a format
   starts only on a fresh partition or under the recovery option over a
-  volume whose mount failed, and a client writes only after the last
+  volume the mount reader refused, and a client writes only after the last
   write has removed the stamp. Stale
   blocks of an earlier volume elsewhere on the medium are reached by
   nothing: the second NAT and SIT copies are unselected, both packs are
@@ -2332,6 +2332,7 @@ card is among them.
 | a block read fails | the window's answer | everything | none | `eio` for the operation; a log line |
 | a structure fails its checks while serving | the codec | the volume; the operation changed nothing | none; `FSCK` is set in later checkpoints | `eio` for the operation; a log line naming the block |
 | the mount's checks or replay fail | `erx_f2fs_mount` | the medium as it was; nothing written | none on erXos; the partition is repaired with `fsck.f2fs`, or mounted once by Linux, elsewhere | `eintegrity`; the storage domain is started again at its paced rate, and the volume formatted only under `erx.data=format` |
+| an orphan's freeing or the mount checkpoint fails a check after the reader accepted the medium | `erx_f2fs_core` and `erx_f2fs_plan`, in the volume's start | the medium as the last checkpoint between the reap steps left it | none on erXos; the partition is mounted read-only to copy its files, or repaired elsewhere | `eintegrity`; the storage domain is started again at its paced rate, and the volume is never formatted, `erx.data=format` or not, since the check ran over state erXos's own writer had changed |
 | the SIT, the footprint or replay passes the mount's allowance | the mount's admission | the medium as it was; nothing written | none on erXos; the chain is replayed by Linux elsewhere, or the grant is resized | `enomem` and a log line naming the allowance; the storage domain is started again at its paced rate, and the volume never formatted, `erx.data=format` included |
 | another writer's volume leaves its mount checkpoint no room, or has a main area of 16 sections or fewer | the mount's room check; the space a volume offers | the medium as it was | none | a read-only mount and a log line naming the shortfall |
 | a chain longer than erXos's own writer leaves, which only Linux writes | the walk's bound | the medium as it was; nothing written | none on erXos; one mount in Linux replays the chain and writes a checkpoint | `eintegrity` and a log line saying so and naming that remedy; the storage domain is started again at its paced rate, and the volume formatted only under `erx.data=format` |

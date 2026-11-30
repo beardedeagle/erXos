@@ -203,14 +203,14 @@ an_orphan_whose_freeing_fails_a_read_is_not_formatted_under_the_option_test() ->
 %% named for the medium that fails after it, over state erXos's own writer
 %% changed, answers its eintegrity as without the option, with no write and
 %% no warning. Here an orphan the writer left with a link fails its freeing's
-%% {orphan, links}, and a mount checkpoint's plan fails {sit, valid_blocks},
+%% {orphan, links}, and a mount checkpoint's plan fails {nat, owner},
 %% answered through the volume's test hook.
 an_orphan_whose_freeing_fails_a_check_is_not_formatted_under_the_option_test() ->
     unformatted(eintegrity, linked_orphan(), #{failing => false}).
 
 a_check_the_mount_checkpoint_fails_is_not_formatted_under_the_option_test() ->
     Medium = unmounted(),
-    persistent_term:put({erx_f2fs_volume, plan}, fun(_Core, _Kind, _Blocks) -> {error, {sit, valid_blocks}} end),
+    persistent_term:put({erx_f2fs_volume, plan}, fun(_Core, _Kind, _Blocks) -> {error, {nat, owner}} end),
     try unformatted(eintegrity, Medium, #{failing => false})
     after persistent_term:erase({erx_f2fs_volume, plan})
     end.
@@ -249,23 +249,12 @@ unmounted() ->
     medium(Window).
 
 %% The medium a volume leaves that ended after an ordinary checkpoint listing
-%% an orphan, a file unlinked while it is open.
+%% an orphan, a file unlinked while it is open, the volume's state first
+%% rewritten by Patch(Core, Ino), Ino the orphan's.
 orphaned() ->
-    Window = window(unmounted(), #{flag => false, failing => false}),
-    {ok, Volume} = erx_storage_data:mount(Window, read_write, none),
-    {ok, Fs} = erx_f2fs:init({Volume, <<"/">>, #{}}),
-    {ok, _, Root, _} = erx_f2fs:root(Fs),
-    {ok, _Node, _Qid, _Handle} = erx_f2fs:make(Root, <<"orphan">>, ?RDWR, Fs),
-    ok = erx_f2fs:unlink(Root, <<"orphan">>, file, Fs),
-    ok = erx_f2fs_volume:checkpoint(Volume, #{freeze => false}),
-    unlink(Volume),
-    exit(Volume, kill),
-    medium(Window).
+    orphaned(fun(Core, _Ino) -> Core end).
 
-%% The medium of orphaned/0 with its orphan's inode given a link again by the
-%% writer's own state, as a writer's bug would leave it: the checkpoint lists
-%% an orphan whose freeing fails its check, {orphan, links}.
-linked_orphan() ->
+orphaned(Patch) ->
     Window = window(unmounted(), #{flag => false, failing => false}),
     {ok, Volume} = erx_storage_data:mount(Window, read_write, none),
     {ok, Fs} = erx_f2fs:init({Volume, <<"/">>, #{}}),
@@ -273,14 +262,20 @@ linked_orphan() ->
     {ok, Node, _Qid, _Handle} = erx_f2fs:make(Root, <<"orphan">>, ?RDWR, Fs),
     ok = erx_f2fs:unlink(Root, <<"orphan">>, file, Fs),
     Ino = erx_f2fs_core:ref_nid(Node),
-    sys:replace_state(Volume, fun(#{core := Core} = State) ->
-                                      {ok, Inode} = erx_f2fs_core:inode(erx_f2fs_core:view(Core), Ino, #{}),
-                                      State#{core := erx_f2fs_core:put_node(Core, Ino, {inode, Inode#{i_links := 1}})}
-                              end),
+    sys:replace_state(Volume, fun(#{core := Core} = State) -> State#{core := Patch(Core, Ino)} end),
     ok = erx_f2fs_volume:checkpoint(Volume, #{freeze => false}),
     unlink(Volume),
     exit(Volume, kill),
     medium(Window).
+
+%% The medium of orphaned/1 with its orphan's inode given a link again by the
+%% writer's own state, as a writer's bug would leave it: the checkpoint lists
+%% an orphan whose freeing fails its check, {orphan, links}.
+linked_orphan() ->
+    orphaned(fun(Core, Ino) ->
+                     {ok, Inode} = erx_f2fs_core:inode(erx_f2fs_core:view(Core), Ino, #{}),
+                     erx_f2fs_core:put_node(Core, Ino, {inode, Inode#{i_links := 1}})
+             end).
 
 %% The qid path of each directory the layout makes, by its path.
 layout_qids(Volume) ->

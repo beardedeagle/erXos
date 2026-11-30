@@ -47,11 +47,12 @@ than the volume on it (`eio`), as a partition table that was edited can
 leave it, fails as without the option, and the domain keeps trying at its
 paced rate. Nor is one that this first reading accepts and whose mount
 then fails a check while it finishes, freeing the files that were
-deleted while still open and writing its first checkpoint: that work
-runs over what erXos itself wrote, so its failure may be erXos's bug over
-files that are still there, and the mount fails with `eintegrity` as
-without the option. Copy what you can off the card, then write the card
-again from the image
+deleted while still open and writing the checkpoint this mount takes:
+that work runs over what the storage domain has already changed in its
+memory, so its failure may be erXos's bug over files that are still
+there, and the mount fails with `eintegrity` as without the option. Copy
+the files off the card on another machine that mounts F2FS, such as
+Linux, then write the card again from the image
 ([Write the card](raspberry-pi-4.md#write-the-card)). The vault is never
 formatted, and the option changes nothing else on the medium.
 
