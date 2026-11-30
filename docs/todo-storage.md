@@ -1073,15 +1073,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   standing hold on the root, so the hold table is each grant's capability table
   ([design-f2fs.md](design-f2fs.md#the-interface)).
 * [Medium] storage, F2FS namespace operations' open review findings (erx_f2fs_core, erx_f2fs_request):
-  the free nid scan's progress is kept only when the request that needed it is adopted:
-  erx_f2fs_volume:pooled/3 answers the step's answer alone, so a refused request, an `enospc`
-  at the NAT's end and each room-rule retry of `attempted` drop the scanned cursor and pool and
-  the next allocation scans the same NAT blocks again (fix: erx_f2fs_core:pooled/3 answers the
-  scanned core with every answer, which erx_f2fs_volume's tried/2 and applied/2 keep); the `nid_cursor` could be a NAT block index,
+  the `nid_cursor` could be a NAT block index,
   which removes scan/2's dead rounding; a crafted inode with no links,
   or a directory with fewer than two, has its count driven below them, as a truncate drives a crafted
   i_blocks smaller than its slots below zero, which a read of the dirty inode no longer refuses; a new inode takes its
-  parent's uid and gid, which the design does not state. A change that leaves a Linux inline file or
+  parent's uid and gid, which the design does not state. No volume test covers the write path's kept scan: a refused
+  write that needed a new node, keeping the pool and leaving the warm data log's next address as it
+  was, and the room rule's retry after cleaning. A change that leaves a Linux inline file or
   directory inline (rename, mode, link, unlink to an orphan) is checked only by the codec's and the
   fuzz target's write-back round trips. The conversions of inline files and directories are tested
   over inodes the volume tests plant on an erXos volume, not over a Linux-written image: an inline

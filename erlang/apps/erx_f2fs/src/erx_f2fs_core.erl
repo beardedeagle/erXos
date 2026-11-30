@@ -2033,19 +2033,24 @@ scan(#state{pool = Pool, nid_cursor = Cursor, pending = Pending,
         end).
 
 -doc """
-Step's answer on State, Step a step that makes nodes (write/6, change/4)
-and Run the need loop that runs a step, a function of the blocks given
-it, to its answer (docs/design-f2fs.md, "The volume state"). A step that
-answers nids has scan steps fill the pool until it holds one more nid
-than it held when the step began, the least the step can need, and runs
-again on the scanned state; a scan's refusal, enospc at the NAT's end,
-or any answer of Run other than the scan's ok answers. Each run of the
-step takes one more nid than the one before, and a step makes a bounded
-number of nodes, so it runs a bounded number of times.
+{Answer, Scanned}: Step's answer on State, Step a step that makes nodes
+(write/6, change/4) and Run the need loop that runs a step, a function
+of the blocks given it, to its answer, and Scanned, State with every
+scan that ran for the step (docs/design-f2fs.md, "The volume state"). A
+step that answers nids has scan steps fill the pool until it holds one
+more nid than it held when the step began, the least the step can need,
+and runs again on the scanned state; a scan's refusal, enospc at the
+NAT's end, or any answer of Run other than the scan's ok answers. Each
+run of the step takes one more nid than the one before, and a step makes
+a bounded number of nodes, so it runs a bounded number of times.
+Scanned differs from State in the pool and its cursor alone, so a caller
+that does not adopt the step's answer, a refusal, a failure or a step
+the room rule turns away, keeps Scanned and never scans the same NAT
+blocks again.
 """.
 -spec pooled(fun((state(), blocks()) -> stepped(Value)), state(),
              fun((fun((blocks()) -> stepped(Value) | result(state()))) -> Answer)) ->
-          Answer when Value :: term(), Answer :: term().
+          {Answer, state()} when Value :: term(), Answer :: term().
 pooled(Step, State, Run) ->
     case Run(fun(Given) -> Step(State, Given) end) of
         nids ->
@@ -2054,11 +2059,12 @@ pooled(Step, State, Run) ->
                 Failed -> Failed
             end;
         Answer ->
-            Answer
+            {Answer, State}
     end.
 
-%% State with scan steps run until its pool holds Count nids, or the first
-%% answer of Run that is not the scan's ok.
+%% {ok, Scanned}, State with scan steps run until its pool holds Count
+%% nids, or the first answer of Run that is not the scan's ok, with the
+%% state the scans before it left.
 scanned(State, Count, Run) ->
     case free_nids(State) >= Count of
         true ->
@@ -2066,7 +2072,7 @@ scanned(State, Count, Run) ->
         false ->
             case Run(fun(Given) -> scan(State, Given) end) of
                 {ok, Scanned} -> scanned(Scanned, Count, Run);
-                Failed -> Failed
+                Failed -> {Failed, State}
             end
     end.
 

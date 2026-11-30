@@ -51,9 +51,10 @@ over(Cache, Step, Medium, Rounds) ->
     end.
 
 -doc """
-Step's answer on State, Step a function of a core state and the cache,
-run by erx_f2fs_core:pooled/3, the volume's loop for a step that makes
-nodes, its runs over one fresh cache.
+{Answer, Scanned}, Step's answer on State, Step a function of a core
+state and the cache, and State with the scans that ran for it, run by
+erx_f2fs_core:pooled/3, the volume's loop for a step that makes nodes,
+its runs over one fresh cache.
 """.
 pooled(State, Step, Medium, Rounds) -> pooled(cache(State), State, Step, Medium, Rounds).
 

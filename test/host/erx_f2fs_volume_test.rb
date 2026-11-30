@@ -33,8 +33,8 @@ class ErxF2fsVolumeTest < Minitest::Test
 
   SEEDS = [
     Seed.new(fault: 'a write adopted without drawing its file a version', source: VOLUME,
-             anchor: '{ok, {Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), Files, Reply, State};',
-             replacement: '{ok, {_Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), [], Reply, State};',
+             anchor: '{ok, {Addresses, {Files, Written}}} -> {ok, Written, lists:zip(Addresses, Bytes), Files, Reply, Kept};',
+             replacement: '{ok, {Addresses, {_Files, Written}}} -> {ok, Written, lists:zip(Addresses, Bytes), [], Reply, Kept};',
              caught_by: 'a_files_version_follows_its_data_and_size_test'),
     Seed.new(fault: 'the cache never evicting', source: VOLUME,
              anchor: "    Answer = cached(Step, Cache, Effects),\n    erx_blk_cache:trim(Cache),\n",

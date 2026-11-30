@@ -165,14 +165,15 @@ created(World, Name) ->
 requested(_World, _Step, 0) ->
     error(stuck);
 requested(#{state := State, medium := Medium} = World, Step, Left) ->
-    case erx_f2fs_cached:pooled(State, Step, Medium, ?ROUNDS) of
+    {Stepped, Scanned} = erx_f2fs_cached:pooled(State, Step, Medium, ?ROUNDS),
+    case Stepped of
         {ok, {Answer, Next, Writes}} ->
             case erx_f2fs_core:room(Next, step) of
                 true -> {Answer, background(adopted(World, Next, Writes), ?BACKGROUND)};
-                false -> requested(cleaned(World), Step, Left - 1)
+                false -> requested(cleaned(World#{state := Scanned}), Step, Left - 1)
             end;
         no_room ->
-            requested(cleaned(World), Step, Left - 1);
+            requested(cleaned(World#{state := Scanned}), Step, Left - 1);
         {error, {space, full}} = Full ->
             error(Full)
     end.

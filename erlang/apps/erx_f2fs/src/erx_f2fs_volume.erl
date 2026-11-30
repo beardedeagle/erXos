@@ -840,33 +840,46 @@ cleaned(#{core := Core} = State) ->
     end.
 
 %% The core's state after the write, and the blocks to write, {Address,
-%% Bytes} each; no_room when no free section takes the blocks.
+%% Bytes} each; no_room when no free section takes the blocks. The write's
+%% blocks are claimed in the warm data log inside the step, so the state
+%% every answer leaves is the core with the scans that ran for the step
+%% (pooled/3), never a claim a refused step made.
 tried({write, Ino, Placed, Size, Reply}, #{core := Core} = State) ->
     {Blocks, Bytes} = lists:unzip(Placed),
-    case erx_f2fs_core:allocate(Core, ?WARM_DATA, length(Placed)) of
-        {ok, Addresses, Claimed} ->
-            Time = erlang:system_time(nanosecond),
-            Set = fun(Pooled, Given) ->
-                          erx_f2fs_core:write(Pooled, Ino, lists:zip(Blocks, Addresses), Size, Time, Given)
-                  end,
-            case pooled(Set, Claimed, State) of
-                {ok, {Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), Files, Reply, State};
-                {unread, _Runs} -> {{error, eio}, State};
-                {error, Failure} -> {{error, failed("setting a write's slots", Failure)}, State}
-            end;
-        {error, enospc} ->
-            {no_room, State}
+    Time = erlang:system_time(nanosecond),
+    Set = fun(Pooled, Given) ->
+                  case erx_f2fs_core:allocate(Pooled, ?WARM_DATA, length(Placed)) of
+                      {ok, Addresses, Claimed} ->
+                          case erx_f2fs_core:write(Claimed, Ino, lists:zip(Blocks, Addresses), Size, Time, Given) of
+                              {ok, Slotted} -> {ok, {Addresses, Slotted}};
+                              Other -> Other
+                          end;
+                      {error, enospc} ->
+                          no_room
+                  end
+          end,
+    {Answer, Scanned} = pooled(Set, Core, State),
+    Kept = State#{core := Scanned},
+    case Answer of
+        {ok, {Addresses, {Files, Written}}} -> {ok, Written, lists:zip(Addresses, Bytes), Files, Reply, Kept};
+        no_room -> {no_room, Kept};
+        {unread, _Runs} -> {{error, eio}, Kept};
+        {error, Failure} -> {{error, failed("setting a write's slots", Failure)}, Kept}
     end.
 
 %% A change made on the core's state: the state it leaves, the files it
 %% changed and its answer, with no block to write; a failure answers its
-%% errno (errno/1) and a failed read eio.
+%% errno (errno/1) and a failed read eio. Every answer leaves the core
+%% with the scans that ran for the change (pooled/3).
 applied(Change, #{core := Core} = State) ->
     Time = erlang:system_time(nanosecond),
-    case pooled(fun(Pooled, Given) -> erx_f2fs_core:change(Pooled, Change, Time, Given) end, Core, State) of
-        {ok, {Made, Files, Changed}} -> {ok, Changed, [], Files, Made, State};
-        {unread, _Runs} -> {{error, eio}, State};
-        {error, Failure} -> {{error, failed("a change", Failure)}, State}
+    {Answer, Scanned} = pooled(fun(Pooled, Given) -> erx_f2fs_core:change(Pooled, Change, Time, Given) end,
+                               Core, State),
+    Kept = State#{core := Scanned},
+    case Answer of
+        {ok, {Made, Files, Changed}} -> {ok, Changed, [], Files, Made, Kept};
+        {unread, _Runs} -> {{error, eio}, Kept};
+        {error, Failure} -> {{error, failed("a change", Failure)}, Kept}
     end.
 
 %% A step's state adopted: a version drawn for Files, the files it changed,
@@ -992,7 +1005,8 @@ stepped(Step, #{cache := Cache} = Effects) ->
     Answer.
 
 %% Step of Core run as stepped/2 runs it, through erx_f2fs_core:pooled/3,
-%% whose scan steps fill the free nid pool when the step runs short.
+%% whose scan steps fill the free nid pool when the step runs short: its
+%% answer and Core with those scans.
 pooled(Step, Core, Effects) ->
     erx_f2fs_core:pooled(Step, Core, fun(Run) -> stepped(Run, Effects) end).
 

@@ -687,7 +687,7 @@ a_dirty_node_is_read_as_its_value_test() ->
     {ok, Mounted} = mount(Fresh),
     State = state(Mounted, Medium),
     Cache = erx_f2fs_cached:cache(Mounted),
-    {ok, {{made, Ino, _}, _, Made}} =
+    {{ok, {{made, Ino, _}, _, Made}}, _} =
         erx_f2fs_cached:pooled(Cache, State, fun(S, B) -> erx_f2fs_core:change(S, create(), 0, B) end, Medium, ?ROUNDS),
     {ok, #{addresses := Array}} = erx_f2fs_cached:over(Cache, fun(B) -> erx_f2fs_core:inode(erx_f2fs_core:view(Made), Ino, B) end,
                                                         Medium, ?ROUNDS),
@@ -718,7 +718,7 @@ created(Cache, State, Files, Medium) ->
     lists:foldl(fun(N, S) ->
                         Name = integer_to_binary(N),
                         Create = fun(S1, B) -> erx_f2fs_core:change(S1, {create, ?ERX_F2FS_ROOT_INO, Name, regular, 8#644}, 0, B) end,
-                        {ok, {{made, _, _}, _, Made}} = erx_f2fs_cached:pooled(Cache, S, Create, Medium, ?ROUNDS),
+                        {{ok, {{made, _, _}, _, Made}}, _} = erx_f2fs_cached:pooled(Cache, S, Create, Medium, ?ROUNDS),
                         Made
                 end, State, lists:seq(1, Files)).
 
@@ -726,7 +726,7 @@ created(Cache, State, Files, Medium) ->
 written_block(Cache, State, Ino, Block, Medium) ->
     {ok, [Address], Claimed} = erx_f2fs_core:allocate(State, ?WARM_DATA, 1),
     Write = fun(S, B) -> erx_f2fs_core:write(S, Ino, [{Block, Address}], (Block + 1) * ?BLOCK, 0, B) end,
-    {ok, {_, Written}} = erx_f2fs_cached:pooled(Cache, Claimed, Write, Medium, ?ROUNDS),
+    {{ok, {_, Written}}, _} = erx_f2fs_cached:pooled(Cache, Claimed, Write, Medium, ?ROUNDS),
     Written.
 
 %% How many times each of MFAs is called while Fun runs, by any process.
@@ -747,7 +747,8 @@ calls(MFAs, Fun) ->
 %% scan runs between the write's runs, a run of 32 NAT blocks at a time,
 %% each NAT block is read once and the write answers on its fourth run;
 %% with only the first two, the scan answers enospc at the NAT's end
-%% (docs/design-f2fs.md, "Performance"). A step short of nids that asked
+%% (docs/design-f2fs.md, "Performance"), its state keeping the two nids
+%% the scan found. A step short of nids that asked
 %% for one where it needs one more than the pool held would run again on
 %% every scan and pass the bound on its runs.
 nat_scan_fills_the_pool_between_runs_test_() ->
@@ -756,14 +757,15 @@ nat_scan_fills_the_pool_between_runs_test_() ->
              {Partition, Medium0} = Fresh = fresh(),
              {ok, Mounted0} = mount(Fresh),
              Create = fun(S, B) -> erx_f2fs_core:change(S, create(), 0, B) end,
-             {ok, {{made, Ino, _}, _, Made}} = erx_f2fs_cached:pooled(state(Mounted0, Medium0), Create, Medium0, ?ROUNDS),
+             {{ok, {{made, Ino, _}, _, Made}}, _} = erx_f2fs_cached:pooled(state(Mounted0, Medium0), Create, Medium0, ?ROUNDS),
              {Plan, _} = checkpoint(Made, Medium0),
              Medium1 = written(Medium0, Plan),
              Per = ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK,
              Free = [Index * Per + 10 || Index <- [0, 40, 80]],
-             ?assertMatch({ok, {_, _}}, scanned_write(Partition, nat_free(Partition, Medium1, Free), Ino)),
-             ?assertEqual({error, {refused, enospc}},
-                          scanned_write(Partition, nat_free(Partition, Medium1, lists:droplast(Free)), Ino))
+             ?assertMatch({{ok, {_, _}}, _}, scanned_write(Partition, nat_free(Partition, Medium1, Free), Ino)),
+             {Refused, Scanned} = scanned_write(Partition, nat_free(Partition, Medium1, lists:droplast(Free)), Ino),
+             ?assertEqual({error, {refused, enospc}}, Refused),
+             ?assertEqual(2, erx_f2fs_core:free_nids(Scanned))
      end}.
 
 %% A step that empties the free nid pool answers nids alone: how many the
@@ -791,8 +793,8 @@ nat_scan_of_the_last_block_test_() ->
              {ok, #{superblock := Super}} = mount(Fresh),
              Last = erx_f2fs_codec:nat_capacity(Super) - 1,
              ?assert(erx_f2fs_codec:valid_nid(Super, Last)),
-             ?assertMatch({ok, {{made, Last, _}, _, _}}, scanned_create(Partition, nat_free(Partition, Medium, [Last]))),
-             ?assertEqual({error, {refused, enospc}}, scanned_create(Partition, nat_free(Partition, Medium, [])))
+             ?assertMatch({{ok, {{made, Last, _}, _, _}}, _}, scanned_create(Partition, nat_free(Partition, Medium, [Last]))),
+             ?assertMatch({{error, {refused, enospc}}, _}, scanned_create(Partition, nat_free(Partition, Medium, [])))
      end}.
 
 create() -> {create, ?ERX_F2FS_ROOT_INO, <<"f">>, regular, 8#644}.

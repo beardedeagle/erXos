@@ -2249,6 +2249,24 @@ counts_return_after_removal_test() ->
     ?assertEqual(2, Links(Root)),
     stop(Volume).
 
+%% A request the volume refuses after the free nid scan ran for it keeps
+%% what the scan found: a symlink whose target leaves no zero byte in its
+%% inode answers enametoolong once the scan has filled the pool, and the
+%% pool keeps the nids, so the next make takes one without scanning the
+%% NAT again (docs/design-f2fs.md, "The volume state").
+a_refused_request_keeps_the_free_nid_scan_test() ->
+    {Volume, _Device} = start_on(fresh(), read_write),
+    Root = root_of(Volume),
+    Free = fun() -> erx_f2fs_core:free_nids(maps:get(core, sys:get_state(Volume))) end,
+    ?assertEqual(0, Free()),
+    ?assertEqual({error, enametoolong},
+                 erx_f2fs:make(Root, <<"l">>, {symlink, binary:copy(<<"p">>, 3676)}, Volume)),
+    Scanned = Free(),
+    ?assert(Scanned > 0),
+    _ = file(Volume, Root, <<"f">>),
+    ?assertEqual(Scanned - 1, Free()),
+    stop(Volume).
+
 %% A nid whose inode was freed is not handed out again in the epoch that
 %% freed it, and a handle that named the freed inode answers estale.
 a_freed_nid_is_not_handed_out_again_test() ->
