@@ -230,7 +230,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   erofs only after the walk.
 * [Medium] `erx_file_remote:file_info/2` (`otp/erts/preloaded/src/erx_file_remote.erl`):
   `major_device`, which a program's `st_dev` carries, is `erlang:phash2({Pid, Tree})`
-  of the grant's pid, where design-files.md ("Erlang clients") asks for a number the
+  of the grant's pid, where design-files.md ("Erlang clients: `prim_file` and `erx_file_remote`") asks for a number the
   namespace gives each mounted tree, keyed by the server's domain and the tree. A hash
   can give two trees one number, and the grant's pid gives two grants of one tree two,
   so `cp` (`erx_cmd_cp`'s identity check) and a program's nftw can mistake one tree for
@@ -246,8 +246,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   copies between two distinct files. The hash also shows a program a function of
   a grant's pid, which F9 says a program never sees. EROFS trees (`erx_erofs`) all answer
   `major_device = 0` and need the same number.
-* [Medium] Design text on a program's fids (docs/design-files.md "Opening a
-  program's file" and the component and residual tables, design-programs.md's open
+* [Medium] Design text on a program's fids (docs/design-files.md "Native clients:
+  `liberx`'s file client" and the component and residual tables, design-programs.md's open
   sequence, design-live.md's inspection path "the fids its handler holds",
   design-find-act.md, design-packaging.md): each still says the handler walks, clunks
   or holds a program's fids, where the rule of "Fid owners" makes the open-file
