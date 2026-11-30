@@ -78,8 +78,19 @@ same image with `force_turbo=1` added to `config.txt` took a median of
 1500 MHz over 600 MHz is 2.5; the step falls at 60 s, the firmware's
 `initial_turbo` default. So the board runs at the top of its clock for
 its first minute and at the bottom from then on, because nothing on a
-normal card asks the firmware for a clock. No reading of the clock
-itself was taken. The logs are listed under [References](#references).
+normal card asks the firmware for a clock. Those probes took no reading
+of the clock itself; the logs are listed under
+[References](#references).
+
+Probe F1 ([Verification](#verification)) read it. The firmware reports
+600 MHz as the ARM clock's set rate from boot, runs the clock at
+1500 MHz until about a minute after the boot image loads, and then
+applies the 600. A set to 1500 MHz made before that point holds through
+it, and one made after it holds too: the probe measured 1500 MHz past
+60 s and past 150 s of uptime under three busy cores, and to six
+minutes. The firmware never dropped a rate it acknowledged, so a set at
+boot keeps the level, and no check of the measured rate is needed for
+it.
 
 ### What the Raspberry Pi's firmware offers
 
@@ -134,8 +145,22 @@ request for the tag is 8 bytes, the id and the rate, with no third word
 buffer whose end tag, a word of 0, follows the rate
 (`bcm2835_firmware.c:126-135`). The wiki and FreeBSD therefore disagree
 on the request's length, and no source read says what the firmware does
-with a set whose third word is 1 while the voltage is at its idle value.
-Probe F1 records both ([Verification](#verification)).
+with a set whose third word is 1.
+
+**What probe F1 found** ([Verification](#verification)). The firmware
+answers FreeBSD's 8-byte request as it answers the wiki's 12-byte
+request with a third word of 0: the rate set, and the measured rate
+follows within the same second. A set whose third word is 1 leaves a
+floor at the rate it answered for the rest of the boot: every later set
+below it, in either form and with either word, answers the floor. The
+core voltage (`0x00030003`, id 1) reads 837500 microvolts at every rate
+and with either word, so the probe cannot show whether a set moves the
+ARM cores' supply; that the firmware raises it with the rate remains the
+interface's statement, not a measurement. A rate between the levels is
+set exactly (1000 MHz, measured 1000.27), one above the top answers the
+top (2000 MHz answers 1500), the CORE clock reads 500 MHz throughout,
+and the ARM clock's lowest and highest rates read 600 and 1500 MHz,
+unchanged by any set.
 
 ### What other systems do
 
@@ -454,14 +479,13 @@ belongs to the GPU driver's design. A row carries up to three words, so
 `vc_row_words` is 3.
 
 The third word is 0 in every row, a fact of the tag written once in its
-declaration. With 0 the firmware raises the voltage with the rate, as its
-interface describes for a client that sets the ARM clock above its
-default; with 1 it would raise the rate alone. In FreeBSD's 8-byte
-request the word after the rate is the buffer's end tag, 0, which is
-where a firmware that reads a third word would find it. Both statements
-are inferences until probe F1 records the core voltage before and after
-a set, and a finding against them comes back to this design before a
-row is sent.
+declaration. A set with 1 leaves a floor at its rate for the rest of the
+boot ([What probe F1 found](#what-the-raspberry-pis-firmware-offers)), so
+a later set to a lower level would answer the floor; no row sends 1.
+With 0 the firmware raises the voltage with the rate, as its interface
+describes for a client that sets the ARM clock above its default; the
+probe's core-voltage reading does not move with the rate, so that rests
+on the interface's statement.
 
 **The rows.** The generator derives one machine row per level of each
 firmware clock, named after the clock and the level, `arm_600` and
@@ -1681,10 +1705,11 @@ run of the `raspi4b` suite's shell cell that records
 `[unsupported]` if it ignores it. Seeded fault: the record's clock
 removed, under which the path does not exist.
 
-**Probe F1, on the board**, before the first row is sent, with Raspberry
-Pi OS's `vcmailbox` as probe S1 uses it. Raspberry Pi OS runs a
-frequency driver of its own, so the probe records answers and the rates
-measured straight after them, and not what holds over time:
+**Probe F1, on the board**, before the first row is sent, from a lab
+build of erXos whose system domain sends the tags in place of Raspberry
+Pi OS's `vcmailbox`, so no other frequency driver runs and the probe
+records what holds over time as well as the answers and the rates
+measured straight after them:
 
 * the answer to a set of the ARM clock at 600 MHz and at 1500 MHz, with
   the third word 0 and 1, and in FreeBSD's 8-byte form;
@@ -1694,11 +1719,15 @@ measured straight after them, and not what holds over time:
   (`0x00030047`, ids 3 and 4) and the core voltage (`0x00030003`, id 1);
 * the ARM clock's lowest and highest rates (`0x00030007`, `0x00030004`),
   with and without `force_turbo=1` in `config.txt`, and the answer to a
-  set of 600 MHz with it.
+  set of 600 MHz with it;
+* the measured ARM rate over six minutes with no set, with a set at boot
+  and with one after the firmware's own change at a minute, idle and
+  under three busy cores.
 
-The record fixes the third word, confirms that the core clock does not
-move, shows that a rate above the top is clamped, and says what a bench
-set's firmware answers; this design is edited to match.
+What it found is stated where it bears: in
+[What the Raspberry Pi's firmware offers](#what-the-raspberry-pis-firmware-offers),
+in [The slowdown this design removes](#the-slowdown-this-design-removes)
+and at the third word of the rows.
 
 **The board pass**, steps added to the boot of the
 [Raspberry Pi 4 guide](guide/raspberry-pi-4.md#first-boot) on a normal
@@ -1706,16 +1735,16 @@ card, once per change to the frequency service, its rows or the mailbox
 core:
 
 1. In the first minute of uptime, time the hash of
-   [The slowdown this design removes](#the-slowdown-this-design-removes).
-   Then run a CPU-bound loop on three of the four cores for 120 s, and
-   time the hash again while it runs, past 150 s of uptime. The two
-   times agree within 5 percent, and `/proc/cpufreq/arm/status` shows
-   `applied` at 1500. This step is also the probe of what holds: a
-   second time 2.5 times the first means the firmware drops a rate it
-   acknowledged, and the check, with the measured-rate reading, must
-   then be part of the first package. Seeded fault: a card whose record
-   has no clock, which is the image the probes above were taken on; its
-   second time is 2.5 times its first.
+   [The slowdown this design removes](#the-slowdown-this-design-removes)
+   in a session, since the system domain has no `crypto`. Then run a
+   CPU-bound loop on three of the four cores for 120 s, and time the
+   hash again while it runs, past 150 s of uptime. The two times agree
+   within 5 percent, and `/proc/cpufreq/arm/status` shows `applied` at
+   1500. Probe F1 found that the firmware keeps a rate it acknowledged,
+   so the first package sets the clock at boot and checks no measured
+   rate; a second time 2.5 times the first fails this step. Seeded
+   fault: a card whose record has no clock, which is the image the
+   probes above were taken on; its second time is 2.5 times its first.
 2. Once the readings exist: `delivered` is within 2 percent of `low` at
    idle and under the loop, and stays so for ten minutes.
 3. Once the tree exists: `service cpufreq limit arm 600`, and the hash
