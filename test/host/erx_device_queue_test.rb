@@ -31,6 +31,27 @@ class ErxDeviceQueueTest < Minitest::Test
     assert_match(/^erx_device_dma done$/, output)
   end
 
+  # FIFO runs over the hosted window (docs/design-storage.md, "Verification and testing"): each
+  # run makes exactly its count of accesses at the data port, in order, and a refused run none.
+  def test_fifo_runs_over_the_hosted_window
+    assert_match(/^erx_device_fifo done$/, fifo_output)
+  end
+
+  # Its seeded faults: the run's loop one access short, which the access count fails; and a
+  # write run's bound one past 512, which lets a run of 513 reach the port.
+  FIFO_SHORT = ['for (uint64_t access = 0; access < accesses; access++) {',
+                'for (uint64_t access = 0; access + 1 < accesses; access++) {'].freeze
+  FIFO_BOUND = ['!erx_device_fifo_allowed(reg, length / width, ERX_DEVICE_FIFO_ACCESSES_MAX, true)',
+                '!erx_device_fifo_allowed(reg, length / width, ERX_DEVICE_FIFO_ACCESSES_MAX + 1, true)'].freeze
+
+  def test_a_fifo_run_one_access_short_fails_the_harness
+    assert_match(/FAILED .*accesses == count/, fifo_output(FIFO_SHORT))
+  end
+
+  def test_a_fifo_bound_past_512_fails_the_harness
+    assert_match(/FAILED .*erx_device_write_fifo\(device, data, plain, bytes, sizeof\(bytes\)\)/, fifo_output(FIFO_BOUND))
+  end
+
   # The TRB ring form on an xHCI controller the harness plays: the record its first negotiation
   # makes, the reset and start one step a call, the install's registers from the table's fields.
   def test_the_trb_ring_on_an_xhci_controller
@@ -222,6 +243,28 @@ end
     end
   end
 
+  FIFO_HARNESS = File.join(ROOT, 'test/fixtures/erx_device_fifo_harness.c')
+
+  # The FIFO harness's output over erx_device.c built for the hosted stand-in, with `seed`
+  # applied when one is given, which must fail it.
+  def fifo_output(seed = nil)
+    Dir.mktmpdir('erx-device-fifo-') do |directory|
+      source = File.join(NIFS, 'erx_device.c')
+      if seed
+        text = File.read(source)
+        assert_includes text, seed.first
+        source = File.join(directory, 'erx_device.c')
+        File.write(source, text.sub(*seed))
+      end
+      # The hosted stand-in links the GENET model, as the hosted runtime does.
+      output, status = harness_output(FIFO_HARNESS, *device_sources(source), File.join(NIFS, "erx_device_genet_model.c"),
+                                      includes: [File.join(ROOT, 'test/fixtures/device_model')],
+                                      flags: ['-DERX_DEVICE_STAND_IN'])
+      assert_equal seed.nil?, status.success?, output
+      output
+    end
+  end
+
   XHCI_HARNESS = File.join(ROOT, 'test/fixtures/erx_device_xhci_harness.c')
 
   # The xHCI harness's output over erx_device.c, run with `args`, with `seed` applied, which must fail it.
@@ -266,10 +309,10 @@ end
   # The harness built from `sources` and run, with its output and exit status. Directories in
   # includes come first, so the DMA harness's device model replaces the generated register
   # accesses. A build failure fails the test.
-  def harness_output(*sources, includes: [], args: [])
+  def harness_output(*sources, includes: [], args: [], flags: [])
     Dir.mktmpdir('erx-device-queue-') do |directory|
       binary = File.join(directory, 'harness')
-      output, status = Open3.capture2e(COMPILER, *FLAGS, *includes.flat_map { |dir| ['-I', dir] },
+      output, status = Open3.capture2e(COMPILER, *FLAGS, *flags, *includes.flat_map { |dir| ['-I', dir] },
                                        *Erx::Generated.include_flags(root: ROOT), '-I', ROOT,
                                        '-I', File.join(ROOT, 'include'), '-I', NIFS,
                                        *sources, '-o', binary, stdin_data: '')

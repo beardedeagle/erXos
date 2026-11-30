@@ -735,6 +735,88 @@ erx_device_write(const erx_device_t *device, const erx_device_register_t *reg, e
 	return (true);
 }
 
+/* The word of `bytes` bytes at `at`, its first byte the word's low byte. */
+static uint64_t
+little(const uint8_t *at, uint32_t bytes)
+{
+	uint64_t word = 0;
+
+	for (uint32_t byte = 0; byte < bytes; byte++)
+		word |= (uint64_t)at[byte] << (8u * byte);
+	return (word);
+}
+
+static void
+put_little(uint8_t *at, uint32_t bytes, uint64_t word)
+{
+	for (uint32_t byte = 0; byte < bytes; byte++)
+		at[byte] = (uint8_t)(word >> (8u * byte));
+}
+
+/*
+ * A FIFO run's loads and stores, the one place a run touches its register: `accesses` accesses
+ * at `offset`, each word moved between the register and `into` (a read) or `from` (a write),
+ * little-endian at the register's width, interpreted as nothing. A write run waits once,
+ * after its last store, and the hosted stand-in's device acts on each store as on any other.
+ */
+static void
+erx_device_fifo(const erx_device_t *device, const erx_device_register_t *reg, uint64_t offset, uint64_t accesses,
+    uint8_t *into, const uint8_t *from)
+{
+	const uint32_t bytes = reg->width / 8u;
+
+	for (uint64_t access = 0; access < accesses; access++) {
+		if (into != NULL) {
+			put_little(&into[access * bytes], bytes, load(device, reg, offset));
+			continue;
+		}
+		const uint64_t word = little(&from[access * bytes], bytes);
+
+		store_width(device, reg, offset, word);
+#ifdef ERX_DEVICE_STAND_IN
+		if (device->form == ERX_DEVICE_FORM_STAND_IN)
+			stand_in_stored(device, reg, offset, word);
+#endif
+	}
+	if (from != NULL)
+		erx_dma_store_wait();
+}
+
+bool
+erx_device_read_fifo(const erx_device_t *device, const erx_device_register_t *reg, erx_device_element_t element,
+    uint64_t accesses, size_t appended_to, erx_device_fifo_room_t *room, void *context)
+{
+	uint64_t offset;
+	uint8_t *into;
+
+	if (!element_at(device, reg, element, &offset) ||
+	    !erx_device_fifo_allowed(reg, accesses, ERX_DEVICE_FIFO_ACCESSES_MAX, false) ||
+	    appended_to > ERX_DEVICE_FIFO_ACC_MAX)
+		return (false);
+	into = room(context, (size_t)accesses * (reg->width / 8u));
+	if (into == NULL)
+		return (false);
+	erx_device_fifo(device, reg, offset, accesses, into, NULL);
+	return (true);
+}
+
+bool
+erx_device_write_fifo(const erx_device_t *device, const erx_device_register_t *reg, erx_device_element_t element,
+    const uint8_t *bytes, size_t length)
+{
+	const uint32_t width = reg->width / 8u;
+	uint64_t offset;
+
+	if (!element_at(device, reg, element, &offset) || length % width != 0 ||
+	    !erx_device_fifo_allowed(reg, length / width, ERX_DEVICE_FIFO_ACCESSES_MAX, true))
+		return (false);
+	for (size_t at = 0; at < length; at += width)
+		if (!erx_device_write_allowed(reg, little(&bytes[at], width)))
+			return (false);
+	erx_device_fifo(device, reg, offset, length / width, NULL, bytes);
+	return (true);
+}
+
 uint32_t
 erx_device_elements(const erx_device_t *device, const erx_device_register_t *reg)
 {

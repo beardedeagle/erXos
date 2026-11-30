@@ -158,6 +158,27 @@ bool	erx_device_write_field(const erx_device_t *device, const erx_device_registe
 	    const erx_device_field_t *field, uint64_t value);
 
 /*
+ * FIFO runs (docs/design-runtime.md, "FIFO runs"): `accesses` accesses in a row of one data
+ * port, each one access of the register's declared width, its bytes little-endian at that
+ * width and in access order. A run is checked whole before its first access, and is false,
+ * having touched nothing, for anything a single access of the register would refuse, for a
+ * count outside 1 to ERX_DEVICE_FIFO_ACCESSES_MAX, and for a read appended to more than
+ * ERX_DEVICE_FIFO_ACC_MAX bytes; a write run's register holds no field the NIF owns, and each
+ * of its words sets writable bits only. A read asks `room` for the run's bytes after its checks
+ * and before its first access, and is false, having touched nothing, when room gives none.
+ */
+#define ERX_DEVICE_FIFO_ACCESSES_MAX	512u
+#define ERX_DEVICE_FIFO_ACC_MAX		(64u * 1024u)
+
+/* Where a read run's `bytes` go, or NULL for no room. */
+typedef uint8_t	*erx_device_fifo_room_t(void *context, size_t bytes);
+
+bool	erx_device_read_fifo(const erx_device_t *device, const erx_device_register_t *reg, erx_device_element_t element,
+	    uint64_t accesses, size_t appended_to, erx_device_fifo_room_t *room, void *context);
+bool	erx_device_write_fifo(const erx_device_t *device, const erx_device_register_t *reg, erx_device_element_t element,
+	    const uint8_t *bytes, size_t length);
+
+/*
  * The configuration accesses (docs/design-generation.md, "Register inputs"): `width` bytes,
  * 1, 2 or 4, at `offset` of one block of a configuration space of the device's peripheral, as
  * erx_device_space_offset allows, so never past the block or the window. Each is false, having

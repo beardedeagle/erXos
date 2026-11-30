@@ -381,6 +381,20 @@ erx_device_owned_kept(const erx_device_register_t *reg, uint64_t word, uint64_t 
 }
 
 /*
+ * Whether a FIFO run of `accesses` accesses of the register may be made (docs/design-runtime.md,
+ * "FIFO runs"): 1 to `most` of them, of a register a single read allows, or for a write one
+ * of which the NIF owns no field, so no word of the run needs the owned-field check a single
+ * write makes. Each word of a write must still set writable bits only.
+ */
+static inline bool
+erx_device_fifo_allowed(const erx_device_register_t *reg, uint64_t accesses, uint64_t most, bool write)
+{
+	if (accesses == 0 || accesses > most)
+		return (false);
+	return (write ? erx_device_write_allowed(reg, 0) && reg->owned == 0 : erx_device_read_allowed(reg));
+}
+
+/*
  * Whether `word` may be issued to an SD host controller's command register, `cmdtm`, whose
  * transfer-mode field `dma` is the DMA enable: a word of the register's width that sets
  * only bits its fields hold and leaves DMA off. The register is owned, so its own
