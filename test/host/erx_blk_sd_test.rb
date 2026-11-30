@@ -85,6 +85,13 @@ class ErxBlkSdTest < Minitest::Test
     Fault.new(name: "feed past the plan's blocks", source: WRITE,
               from: "when is_integer(Index), Index >= 0, Index < Count ->",
               to: "when is_integer(Index), Index >= 0, Index =< Count ->", cases: "erx_blk_sd_issue_tests"),
+    # The counting test's seed: a block fed one write/3 a word again, 128 calls a block
+    # where the FIFO run makes one.
+    Fault.new(name: 'a block fed a word a call', source: WRITE,
+              from: '    erx_device:write_fifo(Dev, data, binary:part(Feed, Index * Size, Size));',
+              to: '    lists:foreach(fun(Word) -> erx_device:write(Dev, data, Word) end, ' \
+                  '[W || <<W:32/little>> <= binary:part(Feed, Index * Size, Size)]);',
+              cases: 'erx_blk_sd_issue_tests'),
     Fault.new(name: "inhibit not awaited", source: WRITE,
               from: "erx_blk_sd_host:inhibited(erx_device:read(Dev, present), Dat) of",
               to: "erx_blk_sd_host:inhibited(erx_device:read(Dev, present), Dat) andalso false of",

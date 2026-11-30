@@ -77,12 +77,12 @@ dropped when no request is in flight.
               plan :: erx_blk_write:sd_plan(), accepted :: integer()}).
 
 %% dev, irq, card, base and clock are fixed once init/1 returns; regs carries the last
-%% spaced write's time; current is the request in flight with its transfer, the blocks
-%% read so far and its timer.
+%% spaced write's time; current is the request in flight with its transfer, the bytes
+%% read so far, one binary each block's FIFO run appends to, and its timer.
 -record(state, {dev :: erx_device:device(), regs :: erx_blk_sd_regs:regs(), irq :: erx_irq_line:handle(),
                 base = 0 :: non_neg_integer(), clock = 0 :: non_neg_integer(),
                 card :: undefined | erx_blk_sd_card:card(),
-                current = none :: none | {#job{}, erx_blk_sd_host:transfer(), [binary()], reference() | none},
+                current = none :: none | {#job{}, erx_blk_sd_host:transfer(), binary(), reference() | none},
                 waiting = queue:new() :: queue:queue(#job{})}).
 
 -doc "The device process of the SD block record Spec, registered as erx_blk.".
@@ -278,7 +278,7 @@ act(S, Command, Actions, Got) ->
 act_one(#state{dev = Dev}, {_Plan, #{response := Response}}, read_response, Got) ->
     {ok, Got#{response => response(Dev, Response)}};
 act_one(#state{dev = Dev}, {_Plan, #{data := {read, Size, 1}}}, read_block, Got) ->
-    {ok, Got#{bytes => read_words(Dev, Size div 4)}};
+    {ok, Got#{bytes => erx_device:read_fifo(Dev, data, Size div 4, <<>>)}};
 act_one(#state{regs = Regs}, {Plan, _Shape}, write_block, Got) ->
     case erx_blk_write:sd_feed(Regs, Plan, 0) of
         ok -> {ok, Got};
@@ -293,10 +293,6 @@ answer(_Command, #{response := Response}) -> {response, Response}.
 response(_Dev, none) -> none;
 response(Dev, r2) -> [erx_device:read(Dev, {resp, N}) || N <- [0, 1, 2, 3]];
 response(Dev, _R48) -> erx_device:read(Dev, {resp, 0}).
-
-%% Words from `data`, the first byte in the low byte of the first word.
-read_words(Dev, Words) ->
-    << <<(erx_device:read(Dev, data)):32/little>> || _ <- lists:seq(1, Words) >>.
 
 %%% The interrupt
 
@@ -372,7 +368,7 @@ next(State = #state{current = none, waiting = Waiting, card = #{sectors := Secto
             {noreply, State};
         {{value, Job}, Rest} ->
             T = erx_blk_sd_host:new(request(Job, Sectors)),
-            transfer(State#state{current = {Job, T, [], none}, waiting = Rest}, {start, now_ms()})
+            transfer(State#state{current = {Job, T, <<>>, none}, waiting = Rest}, {start, now_ms()})
     end;
 next(State) ->
     {noreply, State}.
@@ -405,8 +401,10 @@ perform([Action | Rest], State = #state{current = {Job, T, Read, Timer}, regs = 
             {ok, Status} = erx_blk_write:sd_status_plan(Card),
             issued(Rest, State, erx_blk_write:sd_issue(Regs, Status));
         read_block ->
-            Block = read_words(State#state.dev, ?BLOCK_WORDS),
-            perform(Rest, State#state{current = {Job, T, [Block | Read], Timer}});
+            %% One FIFO run of the block's words, the first byte in the low byte of the
+            %% first word, appended to the binary that is the request's answer.
+            Appended = erx_device:read_fifo(State#state.dev, data, ?BLOCK_WORDS, Read),
+            perform(Rest, State#state{current = {Job, T, Appended, Timer}});
         {write_block, Index} ->
             case erx_blk_write:sd_feed(Regs, Job#job.plan, Index) of
                 ok -> perform(Rest, State);
@@ -423,7 +421,7 @@ perform([Action | Rest], State = #state{current = {Job, T, Read, Timer}, regs = 
 issued(Rest, State, {ok, Regs}) -> perform(Rest, State#state{regs = Regs});
 issued(_Rest, State, {error, {device, Detail}}) -> fail(Detail, State).
 
-reply(#job{op = read}, ok, Read) -> {ok, iolist_to_binary(lists:reverse(Read))};
+reply(#job{op = read}, ok, Read) -> {ok, Read};
 reply(_Job, ok, _Read) -> ok;
 reply(_Job, {error, _} = Refused, _Read) -> Refused.
 

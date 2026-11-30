@@ -179,6 +179,14 @@ bool	erx_device_write_fifo(const erx_device_t *device, const erx_device_register
 	    const uint8_t *bytes, size_t length);
 
 /*
+ * The device lock the NIF's queue calls hold, defined by erx_device_nif.c: every driver write
+ * BIF takes it around its one call of the accesses above, so no driver write lands inside one of
+ * the NIF's sequences (docs/design-device-dma.md, "Register ownership").
+ */
+void	erx_device_lock(void);
+void	erx_device_unlock(void);
+
+/*
  * The configuration accesses (docs/design-generation.md, "Register inputs"): `width` bytes,
  * 1, 2 or 4, at `offset` of one block of a configuration space of the device's peripheral, as
  * erx_device_space_offset allows, so never past the block or the window. Each is false, having

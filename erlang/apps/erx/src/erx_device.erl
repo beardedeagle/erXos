@@ -55,7 +55,7 @@
 -module(erx_device).
 
 -export([open/1, elements/2, config_read/4, config_write/5]).
--export([read/2, write/3, read_field/3, write_field/4, field/4, command/2]).
+-export([read/2, write/3, read_field/3, write_field/4, field/4, read_fifo/4, write_fifo/3, command/2]).
 -export([irq_bind/2, irq_bind_owner/2, irq_holder/2, irq_ack/2]).
 -export([queue_create/4, negotiate/2, stop_register_ring/1, post/3, post/4, post_frame/4, post_frame/5,
          complete/2, queue_state/2, region/3, framebuffer/0]).
@@ -172,6 +172,22 @@ read(_Dev, _Register) ->
 
 -spec write(device(), register_name(), non_neg_integer()) -> ok.
 write(_Dev, _Register, _Value) ->
+    erlang:nif_error(undef).
+
+%% A FIFO run (docs/design-runtime.md, "FIFO runs"): Count reads of the data port Register,
+%% each one access of its declared width, appended to Acc little-endian at that width, so
+%% the first byte the port gives is the low byte of the first word. Count is 1 to 512 and
+%% Acc at most 64 KiB; anything else, or a register a read/2 refuses, is badarg before any
+%% access. Passing the request's binary back each time appends in place.
+-spec read_fifo(device(), register_name(), 1..512, binary()) -> binary().
+read_fifo(_Dev, _Register, _Count, _Acc) ->
+    erlang:nif_error(undef).
+
+%% One write of the data port Register per width of Binary, in order, each that many bytes
+%% read little-endian: 1 to 512 whole accesses, of a writable register of which the NIF owns
+%% no field, every word setting writable bits only; anything else is badarg before any access.
+-spec write_fifo(device(), register_name(), binary()) -> ok.
+write_fifo(_Dev, _Register, _Binary) ->
     erlang:nif_error(undef).
 
 -spec read_field(device(), register_name(), atom()) -> non_neg_integer().

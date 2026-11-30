@@ -430,15 +430,14 @@ sd_wait_inhibit(Dev, Dat, Until) ->
     end.
 
 %% Block Index of a write plan's data into `data` at a buffer write ready:
-%% 128 words, the first byte in the low byte of the first word (facts record,
-%% "PIO data transfer"). The data port is exempt from the spacing. A block
-%% the plan does not hold is refused before any write.
+%% 128 words in one FIFO run, the first byte in the low byte of the first word
+%% (facts record, "PIO data transfer"), a sub-binary of the plan's bytes. The
+%% data port is exempt from the spacing. A block the plan does not hold is
+%% refused before any write.
 -spec sd_feed(erx_blk_sd_regs:regs(), sd_plan(), term()) -> ok | {error, {feed, term()}}.
 sd_feed(Regs, #sd_plan{data = {write, Size, Count}, feed = Feed}, Index)
   when is_integer(Index), Index >= 0, Index < Count ->
     Dev = erx_blk_sd_regs:device(Regs),
-    Block = binary:part(Feed, Index * Size, Size),
-    lists:foreach(fun(Word) -> erx_device:write(Dev, data, Word) end,
-                  [Word || <<Word:32/little>> <= Block]);
+    erx_device:write_fifo(Dev, data, binary:part(Feed, Index * Size, Size));
 sd_feed(_Regs, _Plan, Index) ->
     {error, {feed, Index}}.

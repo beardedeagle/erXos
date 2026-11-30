@@ -19,7 +19,7 @@
 
 -module(erx_device).
 
--export([open/1, read/2, write/3, read_field/3, write_field/4, field/4, command/2]).
+-export([open/1, read/2, write/3, read_field/3, write_field/4, field/4, read_fifo/4, write_fifo/3, command/2]).
 -export([elements/2, negotiate/2, queue_create/4, post/4, complete/2, queue_state/2]).
 -export([script/1, calls/0, play/2]).
 
@@ -30,7 +30,9 @@ script(Reads) ->
     ok.
 
 %% The calls made since script/1, oldest first: {Us, {read, R}}, {Us, {write, R, V}},
-%% {Us, {write_field, R, F, V}} and {Us, {command, Word}}.
+%% {Us, {write_field, R, F, V}}, {Us, {read_fifo, R, Count, Acc}}, {Us, {write_fifo, R, Binary}}
+%% and {Us, {command, Word}}. A read_fifo/4 answers Acc with Count of R's scripted words
+%% appended, each 32 bits little-endian, as the data port gives them.
 calls() ->
     lists:reverse(get(erx_device_calls)).
 
@@ -77,6 +79,17 @@ write_field(_Dev, Register, Field, Value) ->
 %% Only on a played device: the player decodes the word, from the register's generated header.
 field({stand_in, Player}, Register, Field, Word) ->
     play(Player, {field, Register, Field, Word}).
+
+read_fifo({stand_in, Player}, Register, Count, Acc) ->
+    play(Player, {read_fifo, Register, Count, Acc});
+read_fifo(_Dev, Register, Count, Acc) ->
+    record({read_fifo, Register, Count, Acc}),
+    <<Acc/binary, << <<(answer(Register)):32/little>> || _ <- lists:seq(1, Count) >>/binary>>.
+
+write_fifo({stand_in, Player}, Register, Binary) ->
+    play(Player, {write_fifo, Register, Binary});
+write_fifo(_Dev, Register, Binary) ->
+    record({write_fifo, Register, Binary}).
 
 command(_Dev, Word) ->
     record({command, Word}).

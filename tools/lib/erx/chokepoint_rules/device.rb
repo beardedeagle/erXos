@@ -190,14 +190,15 @@ module Erx
           rule: "only erx_device's BIFs and NIFs, and its tests through the C interface, call its register and configuration accesses",
           design: DEVICE_DESIGN,
           scope: DEVICE_SCOPE,
-          pattern: /\berx_device_(?:config_)?(?:read|write)(?:_field)?\b/,
+          pattern: /\berx_device_(?:config_)?(?:read|write)(?:_field|_fifo)?\b/,
           sites: [Chokepoints::Site.new(glob: "#{DEVICE_NIFS}/erx_device.c"),
                   Chokepoints::Site.new(glob: "#{DEVICE_NIFS}/erx_device.h"),
                   Chokepoints::Site.new(glob: "#{DEVICE_NIFS}/erx_device_bif.c"),
                   Chokepoints::Site.new(glob: "#{DEVICE_NIFS}/erx_device_nif.c"),
                   Chokepoints::Site.new(glob: 'test/guest/native_irq/guest.c'),
                   Chokepoints::Site.new(glob: 'test/fixtures/erx_device_harness.c'),
-                  Chokepoints::Site.new(glob: 'test/fixtures/erx_device_dma_harness.c')],
+                  Chokepoints::Site.new(glob: 'test/fixtures/erx_device_dma_harness.c'),
+                  Chokepoints::Site.new(glob: 'test/fixtures/erx_device_fifo_harness.c')],
           seed: { 'otp/erts/emulator/sys/erxos/seeded.c' => "void f(void) { erx_device_read(0, 0, e, 0); }\n" }
         ),
         # write/3 and write_field/4 refuse a register the SVD source marks ownedByNif, and only

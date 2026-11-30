@@ -55,6 +55,18 @@ static ErlNifMutex *device_lock;
 static ErlNifResourceType *binding_type;
 static binding_t *bindings[ERX_DEVICE_LINE_ENTRIES_MAX];
 
+void
+erx_device_lock(void)
+{
+	enif_mutex_lock(device_lock);
+}
+
+void
+erx_device_unlock(void)
+{
+	enif_mutex_unlock(device_lock);
+}
+
 /* A status as the reason a call answers with: its name, or {status, N} for one the NIF does not name. */
 static ERL_NIF_TERM
 status_term(ErlNifEnv *env, int status)

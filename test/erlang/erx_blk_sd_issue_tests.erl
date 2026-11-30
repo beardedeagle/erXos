@@ -77,9 +77,7 @@ feed_test() ->
     {ok, Plan} = ?W:sd_write_plan(0, Data, ?CARD),
     erx_device:script(#{}),
     ok = ?W:sd_feed(erx_blk_sd_regs:new(dev), Plan, 1),
-    Words = [W || {write, data, W} <- ops(erx_device:calls())],
-    ?assertEqual(128, length(Words)),
-    ?assertEqual(binary:part(Data, 512, 512), << <<W:32/little>> || W <- Words >>),
+    ?assertEqual([binary:part(Data, 512, 512)], runs(erx_device:calls())),
     erx_device:script(#{}),
     {ok, Read} = ?W:sd_read_plan(0, 2, ?CARD),
     ?assertEqual({error, {feed, 2}}, ?W:sd_feed(erx_blk_sd_regs:new(dev), Plan, 2)),
@@ -94,7 +92,22 @@ step_feed_test() ->
     ?assertEqual(#{response => r1, data => {write, 512, 1}}, ?W:sd_shape(Plan)),
     erx_device:script(#{}),
     ok = ?W:sd_feed(erx_blk_sd_regs:new(dev), Plan, 0),
-    ?assertEqual(Block, << <<W:32/little>> || {write, data, W} <- ops(erx_device:calls()) >>).
+    ?assertEqual([Block], runs(erx_device:calls())).
+
+%% The counting test of a 4 KiB write (docs/design-storage.md, "Verification and testing"):
+%% its 8 blocks are 8 FIFO runs of 128 accesses of `data` each, and no single access of it.
+four_kib_write_test() ->
+    Data = << <<(I rem 253):8>> || I <- lists:seq(0, 4095) >>,
+    {ok, Plan} = ?W:sd_write_plan(0, Data, ?CARD),
+    {{ok, Regs}, _Calls} = issue(Plan, #{}),
+    ?assertEqual(Data, fed(Plan, Regs)).
+
+%% The blocks fed to `data`, one FIFO run each, of 128 accesses; a single write of `data` fails.
+runs(Calls) ->
+    ?assertEqual([], [Op || {write, data, _} = Op <- ops(Calls)]),
+    Runs = [Run || {write_fifo, data, Run} <- ops(Calls)],
+    ?assertEqual([], [Run || Run <- Runs, byte_size(Run) =/= 128 * 4]),
+    Runs.
 
 %% The largest write the SD transport takes, SD_MAX_SECTORS (docs/design-storage.md,
 %% "Data model"), is one command sequence: one CMD25 with that block count and Auto
@@ -126,4 +139,6 @@ fed(Plan, Regs) ->
                              Next
                      end, T2, lists:seq(0, Count - 1)),
     {_Done, [{issue, status}]} = erx_blk_sd_host:step(T3, {transfer_complete, 16#900}),
-    << <<W:32/little>> || {write, data, W} <- ops(erx_device:calls()) >>.
+    Runs = runs(erx_device:calls()),
+    ?assertEqual(Count, length(Runs)),
+    iolist_to_binary(Runs).

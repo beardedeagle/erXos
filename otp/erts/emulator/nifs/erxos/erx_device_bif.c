@@ -16,6 +16,7 @@
 #include "global.h"
 #include "bif.h"
 #include "big.h"
+#include "erl_bits.h"
 #include "erl_process.h"
 #include "error.h"
 
@@ -102,9 +103,14 @@ erx_device_write_3(BIF_ALIST_3)
 {
 	named_register_t named;
 	uint64_t value;
+	bool written;
 
-	if (!decode_register(BIF_ARG_1, BIF_ARG_2, &named) || !decode_value(BIF_ARG_3, &value) ||
-	    !erx_device_write(named.device, named.reg, named.element, value))
+	if (!decode_register(BIF_ARG_1, BIF_ARG_2, &named) || !decode_value(BIF_ARG_3, &value))
+		BIF_ERROR(BIF_P, BADARG);
+	erx_device_lock();
+	written = erx_device_write(named.device, named.reg, named.element, value);
+	erx_device_unlock();
+	if (!written)
 		BIF_ERROR(BIF_P, BADARG);
 	BIF_RET(am_ok);
 }
@@ -130,11 +136,17 @@ erx_device_write_field_4(BIF_ALIST_4)
 	named_register_t named;
 	const erx_device_field_t *field;
 	uint64_t value;
+	bool written;
 
 	if (!decode_register(BIF_ARG_1, BIF_ARG_2, &named) || !decode_value(BIF_ARG_4, &value))
 		BIF_ERROR(BIF_P, BADARG);
 	field = decode_field(&named, BIF_ARG_3);
-	if (field == NULL || !erx_device_write_field(named.device, named.reg, named.element, field, value))
+	if (field == NULL)
+		BIF_ERROR(BIF_P, BADARG);
+	erx_device_lock();
+	written = erx_device_write_field(named.device, named.reg, named.element, field, value);
+	erx_device_unlock();
+	if (!written)
 		BIF_ERROR(BIF_P, BADARG);
 	BIF_RET(am_ok);
 }
@@ -153,6 +165,101 @@ erx_device_field_4(BIF_ALIST_4)
 	if (field == NULL || !erx_device_field_of(named.reg, named.element, field, word, &value))
 		BIF_ERROR(BIF_P, BADARG);
 	BIF_RET(make_value(BIF_P, value));
+}
+
+/* True when term is a binary of whole bytes, whose size *bytes then is; nothing is copied. */
+static bool
+whole_bytes(Eterm term, Uint *bytes)
+{
+	const byte *base;
+	Uint offset, bits;
+
+	if (!is_bitstring(term))
+		return (false);
+	ERTS_GET_BITSTRING(term, base, offset, bits);
+	(void)base;
+	(void)offset;
+	*bytes = BYTE_SIZE(bits);
+	return (TAIL_BITS(bits) == 0);
+}
+
+/*
+ * A read run's room: Acc appended to by ERTS's own binary append, the path <<Acc/binary, ...>>
+ * takes (erl_bits.c), which extends a writable binary in place, reallocating it as it grows,
+ * and copies one that is not. Acc is placed in X register 0, the one live register over the
+ * append's collection; the BIF's other arguments are decoded by then. `failed` is set when
+ * the append answers no binary, which means the process is exiting or freason is set.
+ */
+typedef struct append {
+	Process	*process;
+	Eterm	acc;
+	Eterm	result;
+	bool	failed;
+} append_t;
+
+static uint8_t *
+append_room(void *context, size_t bytes)
+{
+	append_t *const append = context;
+	Eterm *const reg = erts_proc_sched_data(append->process)->registers->x_reg_array.d;
+	const ErlBitsState *const state = ERL_BITS_EBS_FROM_REG(reg);
+
+	reg[0] = append->acc;
+	append->result = erts_bs_append_checked(append->process, reg, 0, (Uint)bytes * 8u, 0, 8);
+	append->failed = is_non_value(append->result);
+	return (append->failed ? NULL : &state->erts_current_bin[BYTE_OFFSET(state->erts_bin_offset)]);
+}
+
+/*
+ * read_fifo(Dev, Reg, Count, Acc): Count reads of the data port Reg appended to Acc, the whole
+ * run checked before the append and the append made before the first access, so a refused
+ * run or a failed append consumes no word of the port. Charged a reduction an access.
+ */
+BIF_RETTYPE
+erx_device_read_fifo_4(BIF_ALIST_4)
+{
+	append_t append = { .process = BIF_P, .acc = BIF_ARG_4, .result = THE_NON_VALUE, .failed = false };
+	named_register_t named;
+	Uint appended_to;
+
+	if (!decode_register(BIF_ARG_1, BIF_ARG_2, &named) || !is_small(BIF_ARG_3) || signed_val(BIF_ARG_3) < 0 ||
+	    !whole_bytes(BIF_ARG_4, &appended_to))
+		BIF_ERROR(BIF_P, BADARG);
+	if (!erx_device_read_fifo(named.device, named.reg, named.element, (uint64_t)signed_val(BIF_ARG_3), appended_to,
+	    append_room, &append)) {
+		if (append.failed)
+			return (THE_NON_VALUE);
+		BIF_ERROR(BIF_P, BADARG);
+	}
+	BUMP_REDS(BIF_P, signed_val(BIF_ARG_3));
+	BIF_RET(append.result);
+}
+
+/*
+ * write_fifo(Dev, Reg, Binary): one write of the data port Reg per width of Binary, under the
+ * device lock once for the run, as write/3 takes it for its one access. A binary longer than
+ * the most a run moves is refused before any copy of an unaligned one.
+ */
+BIF_RETTYPE
+erx_device_write_fifo_3(BIF_ALIST_3)
+{
+	named_register_t named;
+	const byte *bytes, *copy = NULL;
+	Uint length;
+	bool written;
+
+	if (!decode_register(BIF_ARG_1, BIF_ARG_2, &named) || !whole_bytes(BIF_ARG_3, &length) ||
+	    length > ERX_DEVICE_FIFO_ACCESSES_MAX * sizeof(uint64_t))
+		BIF_ERROR(BIF_P, BADARG);
+	bytes = erts_get_aligned_binary_bytes(BIF_ARG_3, &length, &copy);
+	erx_device_lock();
+	written = erx_device_write_fifo(named.device, named.reg, named.element, bytes, length);
+	erx_device_unlock();
+	erts_free_aligned_binary_bytes(copy);
+	if (!written)
+		BIF_ERROR(BIF_P, BADARG);
+	BUMP_REDS(BIF_P, length / (named.reg->width / 8u));
+	BIF_RET(am_ok);
 }
 
 /* command(Dev, Word): one SD command, the only write of the controller's command register. */
