@@ -45,6 +45,8 @@ module ErxF2fsFuzz
   # every case, and a seeded fault's ends at its first failure.
   DEADLINE_SECONDS = '280'
 
+  # failure names what the target reports for the fault, or a list of what it may report when
+  # which case meets the fault first is the seed's draw.
   Seed = Data.define(:fault, :target, :anchor, :replacement, :failure) do
     def initialize(target: :codec, **fields) = super
   end
@@ -77,9 +79,11 @@ module ErxF2fsFuzz
     Seed.new(fault: "a slot's data address allowed in a node log's segment", target: :core,
              anchor: '                block_kind(Volume, Address) =:= data,',
              replacement: '                block_kind(Volume, Address) =/= none,', failure: 'kind'),
+    # Every slot reaches the owner check through checked_slot, so an address outside the main area
+    # that the dropped check lets through fails a slot case as kind and crashes a read or symlink case.
     Seed.new(fault: "a slot's data address check dropped", target: :core,
              anchor: '    require(Address =:= ?ERX_F2FS_NULL_ADDR orelse Address =:= ?ERX_F2FS_NEW_ADDR orelse',
-             replacement: '    require(true orelse', failure: %w[kind crash]),
+             replacement: '    require(true orelse', failure: ['kind', 'crash: {walk,']),
     Seed.new(fault: "a dentry area's slot count running past its block",
              anchor: '    8 * Bytes div (8 * (?ERX_F2FS_DIR_ENTRY_SIZE + ?ERX_F2FS_NAME_SLOT_SIZE) + 1).',
              replacement: '    8 * Bytes div (8 * (?ERX_F2FS_DIR_ENTRY_SIZE + ?ERX_F2FS_NAME_SLOT_SIZE) + 1) + 1.',
