@@ -453,7 +453,9 @@ logs each request; Ctrl-C stops it. It keeps serving every later stage.
   0xA`. `{fault,7}` is an asynchronous error; its pc is only presumed.
 * **`erx_starter: start.conf cannot be read: eio`.** While the storage
   domain serves no volume, `/data` answers `eio`; this is a symptom of the
-  card check's step 1 failing, not a fault of its own.
+  card check's step 1 failing, not a fault of its own. When the data
+  partition itself is corrupt, [Recovering `/data`](recovery.md) says what
+  to do.
 
 To report a failure, send the whole console log from power-on, the
 failing command and what it printed, and `dmesg` typed right after it.

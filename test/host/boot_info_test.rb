@@ -30,6 +30,7 @@ class BootInfoTest < Minitest::Test
     'a strings limit one too wide' => [INFO, 'need > ERX_BOOT_STRINGS_MAX - *total', 'need > ERX_BOOT_STRINGS_MAX + 1 - *total', 'strings limit'],
     'erx.trace overridden by the image form' => [ARGS, 'return (args->have_trace ? args->trace : development);', 'return ((void)args, development);',
                                                 'erx.trace=0 leaves'],
+    'erx.data=format ignored' => [ARGS, 'out->data_format = true;', '(void)0;', 'erx.data=format does not ask'],
     'a word past the limit accepted' => [ARGS, 'length + 1 > ERX_BOOT_STRINGS_MAX - out->arg_bytes', 'false', 'erx.arg limit'],
     'the system node laid over the node' => [INFO, '(uint32_t)(fixed + inputs->node_len) : 0', '(uint32_t)fixed : 0', 'system node'],
     'the node let through as its own peer' => [INFO, 'return (peer_len != node_len || memcmp(peer, node, node_len) != 0);', 'return ((void)node, (void)node_len, (void)peer, true);', 'own peer'],

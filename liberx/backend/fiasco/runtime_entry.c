@@ -168,7 +168,8 @@ erx_fiasco_program_start(const erx_boot_handoff_view_t *handoff, const erx_manif
 			return (reason);
 	}
 	inputs.domain_id = ERX_SYSTEM_DOMAIN_ID;
-	inputs.flags = ERX_BOOT_ROOT | (boot_args->det ? ERX_BOOT_DET : 0);
+	inputs.flags = ERX_BOOT_ROOT | (boot_args->det ? ERX_BOOT_DET : 0) |
+	    (boot_args->data_format ? ERX_BOOT_DATA_FORMAT : 0);
 	inputs.pack_flags = handoff->flags;
 	inputs.capacity_mcpu = MCPU_PER_CPU * (uint32_t)__builtin_popcountll(cpuset);
 	inputs.space = (erx_cap_t){ .raw = ERX_CAP_SELF };

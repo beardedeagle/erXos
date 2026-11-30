@@ -1144,9 +1144,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   partition, a failed mount's warning line, `format/2` and a mount. The step reads the boot words for a trial
   (`erx_storage_data:mode/1`) beside `erx_blk_table:boot_slot/1`, which parses the same `boot VALUE SLOT`
   list; fold both into one parser in `erx_blk_table`. (6) `erx.data=format`:
-  the kernel's and the Fiasco root's command-line key and `ERX_BOOT_DATA_FORMAT` in `abi/erx_abi.txt`, passed to
-  every domain as `ERX_BOOT_DEVSYNC` is; the guide's recovery section, which says to remove the option once
-  `/data` mounts. (7) Delete `Erx::DataVolume`'s littlefs format, `tools/host/lfs_format.c` and its `PackTools`
+  the mount step of (5) reads `ERX_BOOT_DATA_FORMAT` with `erx_dist:data_format/0`, which the Fiasco root sets
+  and every domain inherits. (7) Delete `Erx::DataVolume`'s littlefs format, `tools/host/lfs_format.c` and its `PackTools`
   recipe, and keep its `f2fs` plan runner, through which host tests format on the host's stock OTP
   (`test/host/erx_f2fs_format_test.rb`); no medium writer places a volume, so the data partition's stamp is no
   longer under one (`Erx::MediumImage`, the site's disk in `tools/lib/erx/site.rb`); `site/README.md` follows. (8) Check that no start deadline of the storage domain ends it during a first boot's

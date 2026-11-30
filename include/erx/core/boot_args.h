@@ -19,7 +19,8 @@ extern "C" {
 /*
  * The kernel command line (docs/design-fiasco.md, "The command line"), split on spaces.
  * A word that does not start with erx. is a boot loader's, and ignored. Words of erx. are
- * erx.watchdog=P,D,B, erx.det=1, erx.group_report=1, erx.hostlink=1, erx.trace=0 or 1 and erx.arg=WORD;
+ * erx.watchdog=P,D,B, erx.det=1, erx.group_report=1, erx.hostlink=1, erx.trace=0 or 1, erx.data=format and
+ * erx.arg=WORD;
  * anything else starting with erx. is a mistake that would otherwise go unseen, so it refuses the boot like a
  * malformed one. The kernel and the root read the line with this one reader, a C17 core of both.
  */
@@ -29,6 +30,7 @@ typedef struct erx_boot_args {
 	bool			 hostlink;	/* the host link's device record (boot_manifest.c) */
 	bool			 have_trace;	/* an erx.trace word, the last one in trace */
 	bool			 trace;
+	bool			 data_format;	/* the data partition's recovery (docs/design-storage.md, "The first boot") */
 	bool			 have_watchdog;
 	erx_watchdog_config_t	 watchdog;	/* the last one, with have_watchdog */
 	uint32_t		 arg_count;	/* erx.arg words */

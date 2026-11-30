@@ -2164,7 +2164,7 @@ stamps:
 makes the kernel set `ERX_BOOT_DATA_FORMAT` in the root task's boot
 information, which the domain library passes to every domain as it
 passes `ERX_BOOT_DEVSYNC`, and only the data partition's mount step reads
-it ([design-kernel.md](design-kernel.md#configuration)). Under it, a
+it, through `erx_dist:data_format/0` ([design-kernel.md](design-kernel.md#configuration)). Under it, a
 mount of the data partition that fails formats the partition, whatever
 its flag or its bytes, after one warning line on the console that names
 the partition, the reason and the size before the first write:

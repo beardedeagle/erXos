@@ -1236,6 +1236,18 @@ erx_dist_supervised_0(BIF_ALIST_0)
 	    am_true : am_false);
 }
 
+/*
+ * Whether the boot page carries the data partition's recovery, which the root sets under
+ * erx.data=format and the domain library hands every domain; only the data partition's
+ * mount step acts on it (docs/design-storage.md, "The first boot").
+ */
+BIF_RETTYPE
+erx_dist_data_format_0(BIF_ALIST_0)
+{
+	BIF_RET((erx_runtime_boot()->flags & ERX_BOOT_DATA_FORMAT) != 0 ?
+	    am_true : am_false);
+}
+
 /* One -erx flag at argv[at], its name next and any value after it; the words it takes, or 0. */
 static int
 lane_flag(int argc, char **argv, int at)

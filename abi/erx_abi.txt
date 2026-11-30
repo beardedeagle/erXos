@@ -254,6 +254,9 @@ flags boot_flags u32
 # A domain of a specification the domain service starts again when it ends
 # (docs/design-live.md, "The code server"): its code server waits for its start load.
   bit supervised 3
+# The data partition's recovery (docs/design-storage.md, "The first boot"): the root sets it
+# under erx.data=format, every domain inherits it, and only the data partition's mount step reads it.
+  bit data_format 4
 flags vm_flags u32
   bit fixed 0
   bit noreplace 1

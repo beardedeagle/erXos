@@ -29,8 +29,8 @@
 
 -export([listen/2, accept/1, accept_connection/5, setup/5, close/1, select/1,
          address/1, unavailable/2]).
--export([boot/0, limits/0, supervised/0, names_dropped/0, export/3, exports/1, owner/1, aliases/0,
-         exports_refused/0, atoms_refused/0]).
+-export([boot/0, limits/0, supervised/0, data_format/0, names_dropped/0, export/3, exports/1,
+         owner/1, aliases/0, exports_refused/0, atoms_refused/0]).
 -export([exit_action/3]).
 
 -include_lib("kernel/include/net_address.hrl").
@@ -74,6 +74,14 @@ limits() ->
 %% A BIF of ERTS (erx_lane_drv.c).
 -spec supervised() -> boolean().
 supervised() ->
+    erlang:nif_error(undefined).
+
+%% Whether the boot page carries the data partition's recovery, erx.data=format on the
+%% kernel command line, which every domain inherits. Only the data partition's mount step
+%% acts on it: a mount that fails then formats the partition (docs/design-storage.md, "The
+%% first boot"). A BIF of ERTS (erx_lane_drv.c).
+-spec data_format() -> boolean().
+data_format() ->
     erlang:nif_error(undefined).
 
 %% The sends to another domain's registered names this runtime dropped, which never cross a

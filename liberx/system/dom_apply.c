@@ -945,7 +945,7 @@ erx_dom_lib_apply(erx_dom_lib_t *lib, const erx_dom_plan_t *plan, erx_dom_create
 	erx_status_t status;
 
 	apply = (apply_t){ .lib = lib, .plan = plan,
-	    .boot_flags = erx_dom_plan_boot_flags(&lib->view, plan, lib->det) };
+	    .boot_flags = erx_dom_plan_boot_flags(&lib->view, plan, lib->system_flags) };
 	status = apply_plan(&apply, created);
 	memset(&apply, 0, sizeof(apply));
 	return (status);

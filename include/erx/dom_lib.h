@@ -137,8 +137,8 @@ typedef struct erx_dom_lib {
 					 * the root's tree facts and the PCIe
 					 * domain's reports write */
 	uint32_t	 cap_limit;	/* each domain's handle table */
-	bool		 det;		/* the system's boot page has ERX_BOOT_DET,
-					 * so each domain's page carries it */
+	uint32_t	 system_flags;	/* the system's boot page's flags, of which
+					 * each domain's page carries the machine's */
 #ifdef ERX_DOM_TEST_HOOKS
 	uint32_t	 fail_step;	/* the step a create or a connect fails at,
 					 * with ERX_ENOMEM; UINT32_MAX for none */
@@ -499,7 +499,7 @@ const char	*erx_dom_boot_view(erx_dom_lib_t *, const erx_manifest_view_t *,
  * The effects at boot, after erx_dom_boot_view: each principal's budget,
  * carved from the root budget, and group; the fault gate; and the held
  * handles and boot-page values the system's own page gives (its group,
- * time page, pack flags and ERX_BOOT_DET), and system_space, the object id
+ * time page, pack flags and flags), and system_space, the object id
  * by which the kernel's records name the system domain's space. Names lib with
  * erx_dom_lib_system_set. NULL, or the reason a call was refused; the
  * root then ends the machine, so nothing is undone.

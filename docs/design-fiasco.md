@@ -1808,8 +1808,8 @@ whatever a file holds. erXos's kernel checks each file at its first slice.
 
 `/chosen/bootargs` reaches the root through `erx_boot_handoff_view_t`'s `bootargs` and `bootargs_len`.
 `erx_boot_args_parse(bytes, length, out)` in `kernel/core/boot_args.c`, a pure function with a
-fuzz target, splits it on spaces and reads eight kinds of word: `erx.watchdog=P,D,B`, through the
-existing `erx_watchdog_parse`; `erx.det=1`; `erx.devsync=1`; `erx.group_report=1`; `erx.hostlink=1`; `erx.hold=1`;
+fuzz target, splits it on spaces and reads nine kinds of word: `erx.watchdog=P,D,B`, through the
+existing `erx_watchdog_parse`; `erx.det=1`; `erx.devsync=1`; `erx.group_report=1`; `erx.hostlink=1`; `erx.hold=1`; `erx.data=format`, whose one value sets `ERX_BOOT_DATA_FORMAT` ([design-storage.md](design-storage.md#the-first-boot));
 `erx.trace=0` or `erx.trace=1` ([The kernel's trace rings](#the-kernels-trace-rings)); and `erx.arg=WORD`, at most as many as fit the page's
 strings. Other words are ignored, as a boot loader's may be there. A release build refuses the boot on `erx.det=1`, `erx.devsync=1` or `erx.hold=1` with a
 fixed reason, as erXos's kernel does ([design-kernel.md](design-kernel.md#configuration)). A malformed `erx.` word, and an `erx.` word of no known kind, refuses the

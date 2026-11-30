@@ -615,19 +615,21 @@ dom_spec_request(const erx_dom_view_t *view,
 }
 
 /*
- * The boot page's flags of a plan: det when the machine runs in deterministic
- * mode. No plan sets supervised: a supervised domain's code server waits
- * for its start load (docs/design-live.md, "The code server"), and nothing
- * sends start loads until erx_code's targets are built (docs/todo-domains.md,
- * "code service, start loads to supervised domains"). Leaving it clear fails
- * safe: the code server starts the domain at once on its release, and nothing
+ * The boot page's flags of a plan: the machine's flags of the system's page,
+ * det for deterministic mode and data_format for the data partition's recovery
+ * (docs/design-storage.md, "The first boot"), which every domain inherits; root
+ * and installed_only are the system page's own. No plan sets supervised: a
+ * supervised domain's code server waits for its start load
+ * (docs/design-live.md, "The code server"), and nothing sends start loads
+ * until erx_code's targets are built (docs/todo-domains.md, "code service,
+ * start loads to supervised domains"). Leaving it clear fails safe: the code server starts the domain at once on its release, and nothing
  * is sent a start load it would wait for.
  */
 uint32_t
 erx_dom_plan_boot_flags(const erx_dom_view_t *view ERX_UNUSED,
-    const erx_dom_plan_t *plan ERX_UNUSED, bool det)
+    const erx_dom_plan_t *plan ERX_UNUSED, uint32_t system_flags)
 {
-	return (det ? ERX_BOOT_DET : 0);
+	return (system_flags & (ERX_BOOT_DET | ERX_BOOT_DATA_FORMAT));
 }
 
 bool

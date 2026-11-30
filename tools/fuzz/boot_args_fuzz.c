@@ -6,9 +6,11 @@
 /*
  * erx_boot_args_parse over raw bytes. A line it accepts must walk to the words it
  * counted, each without a space or a NUL and all within the page's strings. A refusal
- * must name a word of the line that starts with erx.
+ * must name a word of the line that starts with erx. The data partition's recovery is set
+ * only by a line with the whole word erx.data=format.
  */
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -18,6 +20,21 @@
 #include "erx/core/boot_args.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+/* Whether a word of the line, between spaces or its ends, is exactly erx.data=format. */
+static bool
+has_data_format(const char *bytes, size_t length)
+{
+	static const char key[] = "erx.data=format";
+	const size_t key_len = sizeof(key) - 1;
+
+	for (size_t at = 0; at + key_len <= length; at++) {
+		if ((at == 0 || bytes[at - 1] == ' ') && memcmp(bytes + at, key, key_len) == 0 &&
+		    (at + key_len == length || bytes[at + key_len] == ' '))
+			return (true);
+	}
+	return (false);
+}
 
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t length)
@@ -41,6 +58,8 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t length)
 		total += (uint32_t)word_len + 1;
 	}
 	if (count != out.arg_count || total != out.arg_bytes || total > ERX_BOOT_STRINGS_MAX)
+		abort();
+	if (out.data_format != has_data_format(bytes, length))
 		abort();
 	return (0);
 }

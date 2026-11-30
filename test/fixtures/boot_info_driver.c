@@ -252,7 +252,8 @@ test_nodes_and_flags(void)
 		{ "a@b", 3, true }, { "", 0, false }, { "ab", 2, false }, { "@b", 2, false }, { "a@", 2, false },
 		{ "a@b@c", 5, false }, { "a\0@b", 4, false },
 	};
-	const uint32_t known = ERX_BOOT_DET | ERX_BOOT_INSTALLED_ONLY | ERX_BOOT_ROOT | ERX_BOOT_SUPERVISED;
+	const uint32_t known = ERX_BOOT_DET | ERX_BOOT_INSTALLED_ONLY | ERX_BOOT_ROOT | ERX_BOOT_SUPERVISED |
+	    ERX_BOOT_DATA_FORMAT;
 
 	for (size_t at = 0; at < COUNT(nodes); at++) {
 		erx_boot_inputs_t inputs = good_inputs();
@@ -624,6 +625,25 @@ test_command_line(void)
 	    "erx.hostlink=1 does not ask for the host link alone");
 	CHECK(erx_boot_args_parse("erx.det=1 erx.group_report=1", 28, &out) && !out.hostlink,
 	    "a line without erx.hostlink=1 asks for the host link");
+
+	/* erx.data=format: its one value sets the recovery fact, and no other word does. */
+	CHECK(erx_boot_args_parse("erx.data=format", 15, &out) && out.data_format && !out.det,
+	    "erx.data=format does not ask for the data partition's recovery alone");
+	CHECK(erx_boot_args_parse("quiet erx.det=1 erx.data=format erx.arg=-S", 42, &out) && out.data_format &&
+	    out.det && out.arg_count == 1, "erx.data=format among other words does not ask for the recovery");
+	CHECK(erx_boot_args_parse("erx.det=1 erx.arg=erx.data=format", 33, &out) && !out.data_format,
+	    "an erx.arg word that spells the key asks for the recovery");
+	CHECK(erx_boot_args_parse("data=format", 11, &out) && !out.data_format,
+	    "a boot loader's word asks for the recovery");
+	CHECK(erx_boot_args_parse("", 0, &out) && !out.data_format, "an empty line asks for the recovery");
+	check_args("erx.data=format", true, NULL, false, false, 0);
+	check_args("erx.data=", false, "erx.data", false, false, 0);
+	check_args("erx.data", false, "erx.data", false, false, 0);
+	check_args("erx.data=1", false, "erx.data", false, false, 0);
+	check_args("erx.data=formats", false, "erx.data", false, false, 0);
+	check_args("erx.data=forma", false, "erx.data", false, false, 0);
+	check_args("erx.data=FORMAT", false, "erx.data", false, false, 0);
+	check_args("erx.datas=format", false, "erx.datas", false, false, 0);
 
 	/* erx.trace: either switch, the last word winning, and the image's form without one. */
 	CHECK(erx_boot_args_parse("erx.trace=0", 11, &out) && !erx_boot_args_trace(&out, true),

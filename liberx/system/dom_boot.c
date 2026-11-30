@@ -82,7 +82,7 @@ erx_dom_boot_up(erx_dom_lib_t *lib, const erx_boot_info_t *system_page, uint64_t
 	lib->pack_flags = system_page->pack_flags;
 	lib->hwcap = system_page->hwcap;
 	lib->hwcap2 = system_page->hwcap2;
-	lib->det = (system_page->flags & ERX_BOOT_DET) != 0;
+	lib->system_flags = system_page->flags;
 	/* The apps budget is a wall, as a principal's is (docs/design-packaging.md, "An app's principal"). */
 	cap = lib->view.apps.memory / ERX_PAGE_SIZE;
 	if (lib->view.apps.max != 0 &&

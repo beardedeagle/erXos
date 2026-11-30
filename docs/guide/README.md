@@ -14,6 +14,8 @@ the ground up.
 * [Loading code into a running machine](loading-code.md): how code gets
   into a domain, and how to replace modules from your host on QEMU and on
   the Pi.
+* [Recovering `/data`](recovery.md): when the data partition does not
+  mount, and `erx.data=format`, which erases it.
 
 Building the system and running it in QEMU is in the
 [top-level README](../../README.md#getting-started).

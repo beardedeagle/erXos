@@ -12,6 +12,8 @@
 #define ARGS_GROUP_REPORT	"erx.group_report="
 #define ARGS_HOSTLINK		"erx.hostlink="
 #define ARGS_TRACE		"erx.trace="
+#define ARGS_DATA		"erx.data="
+#define ARGS_DATA_FORMAT	"erx.data=format"
 #define ARGS_ARG		"erx.arg="
 #define ARGS_LEN(prefix)	(sizeof(prefix) - 1)
 
@@ -123,6 +125,10 @@ erx_boot_args_parse(const char *bytes, size_t length, erx_boot_args_t *out)
 				return (refuse(out, word, word_len));
 			out->have_trace = true;
 			out->trace = word[head] == '1';
+		} else if (has_prefix(word, word_len, ARGS_DATA)) {
+			if (word_len != ARGS_LEN(ARGS_DATA_FORMAT) || !has_prefix(word, word_len, ARGS_DATA_FORMAT))
+				return (refuse(out, word, word_len));
+			out->data_format = true;
 		} else if (has_prefix(word, word_len, ARGS_ARG)) {
 			const size_t head = ARGS_LEN(ARGS_ARG);
 

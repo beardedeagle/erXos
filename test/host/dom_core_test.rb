@@ -252,9 +252,10 @@ class DomCoreTest < Minitest::Test
     # No plan sets the boot page's supervised flag until erx_code sends start loads
     # (docs/todo-domains.md): a supervised code server would wait for one until its
     # domain's boot timeout ended it.
-    # det is the machine's.
+    # det and data_format (1 and 16) are the machine's, which every domain inherits; root and
+    # installed_only stay the system domain's own.
     %w[request configured session partial].each do |origin|
-      assert_includes lines, "ctor boot_flags #{origin} 0 1", "#{origin}'s boot flags carry no supervised"
+      assert_includes lines, "ctor boot_flags #{origin} 0 17", "#{origin}'s boot flags carry no supervised, or not the machine's"
     end
     assert_includes lines, 'ctor bands partial=2,2 request=0,3,3 configured=0,1,1 session=0,2,3',
                     'a partial boot runs at its native_limits record\'s band, a principal\'s request at the app ' \
