@@ -418,7 +418,7 @@ request_mutations() ->
      {getattr_time_below, {frame, reply, ?BUSY, {erx_prog, 1, 12, {ok, #{ctime => ?OFF_MIN - 1}}}}, "range file_time"},
      {getattr_nsec_past, {frame, reply, ?BUSY, {erx_prog, 1, 12, {ok, #{atime_nsec => 1000000000}}}}, "range time_nsec"},
      {getattr_size_negative, {frame, reply, ?BUSY, {erx_prog, 1, 12, {ok, #{size => -1}}}}, "range file_offset"},
-     {getattr_unknown_key, {frame, reply, ?BUSY, {erx_prog, 1, 12, {ok, #{ino => 1}}}}, "key stat"},
+     {getattr_unknown_key, {frame, reply, ?BUSY, {erx_prog, 1, 12, {ok, #{blksize => 1}}}}, "key stat"},
      {write_slot_past, {frame, request, {erx_prog, 1, 0, {file, write, 0, 1, 16}}}, "range data_slot"},
      {file_unknown_op, {frame, request, {erx_prog, 1, 0, {file, mkdir, <<"d">>}}}, "no_case request"},
      {read_reply_past, {frame, reply, ?BUSY, {erx_prog, 1, 7, {ok, 65537}}}, "range io_done"},

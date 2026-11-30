@@ -106,12 +106,14 @@ off_t	erx_prog_file_seek(erx_prog_file_t *file, off_t offset, int whence);
 
 /*
  * fstat: {file, getattr, Open}.  *st holds each attribute the file's server
- * gave: st_mode, st_nlink, st_uid, st_gid, st_size and the access,
+ * gave: st_mode, st_nlink, st_uid, st_gid, st_size, st_ino, st_dev, st_rdev
+ * and the access,
  * modification and status change times, and 0 for each it did not give,
  * since struct stat marks no field unknown.  A time's tv_nsec is the
  * nanoseconds the server gave, and 0 when it gave whole seconds alone, as a
- * description's record holds them.  st_dev, st_ino, st_rdev, st_blksize and
- * st_blocks are 0: the protocol carries none of them.  0, or a negative
+ * description's record holds them.  st_ino is the qid's path, st_dev the
+ * number the namespace gives the file's tree, and st_rdev a device's number.
+ * st_blksize and st_blocks are 0: the protocol carries neither.  0, or a negative
  * errno: the handler's, -EOVERFLOW for an attribute past its field among
  * them.
  */

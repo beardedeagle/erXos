@@ -59,8 +59,9 @@
 # * A getattr's attributes are FreeBSD's struct stat fields that a file's
 #   server gives, each a key of stat only when it gave it: a mode as
 #   mode_t's 16 bits, an nlink, a uid and a gid as u32, a size as an
-#   off_t, and each time as a time_t of whole seconds with its nanoseconds
-#   apart, 0 to 999999999. The handler answers EOVERFLOW for a server's
+#   off_t, each time as a time_t of whole seconds with its nanoseconds
+#   apart, 0 to 999999999, and the file's number, its tree's and a
+#   device's as an ino_t, a dev_t and a dev_t (st_ino, st_dev, st_rdev). The handler answers EOVERFLOW for a server's
 #   value past its field, as FreeBSD's freebsd11_stat answers an nlink past
 #   its old nlink_t (docs/design-programs.md, "Descriptors and files").
 # * data_slot's bound is prog_data_slots_max - 1, written out, since a
@@ -93,7 +94,10 @@
 # the range reaches below 0, which no integer kind spells and whose C
 # value is int64_t, never a capability. "time NAME" declares a time_t of
 # whole seconds, any signed 64-bit integer, whose C value is
-# erx_profile_time_t, neither an offset nor a capability. For a union a frame to the program carries,
+# erx_profile_time_t, neither an offset nor a capability. "identity NAME"
+# declares a file's or a tree's number, FreeBSD's ino_t or dev_t, any
+# unsigned 64-bit integer, whose C value is erx_profile_identity_t, neither
+# a capability, an offset nor a time. For a union a frame to the program carries,
 # the generator walks each case's capabilities and refuses one nested
 # inside another kind.
 
@@ -178,6 +182,7 @@ protocol erx_prog
   integer stat_id u32 in 0 0xffffffff
   integer time_nsec u32 in 0 999999999
   time file_time
+  identity file_identity
   total args @prog_args_max
   text arg max @prog_args_max utf8 refuse nul sum args
   text env_var max @prog_args_max utf8 refuse nul assign sum args
@@ -291,6 +296,9 @@ protocol erx_prog
     optional mtime_nsec time_nsec
     optional ctime file_time
     optional ctime_nsec time_nsec
+    optional ino file_identity
+    optional dev file_identity
+    optional rdev file_identity
   union getattr_reply
     case ok stat
     case error errno

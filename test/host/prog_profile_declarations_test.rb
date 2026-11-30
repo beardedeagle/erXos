@@ -68,6 +68,10 @@ class ProgProfileDeclarationsTest < Minitest::Test
     "  time t2 in 0 1\n  tuple probe t2" => /a time takes no options/,
     "  time t2 unique\n  tuple probe t2" => /a time takes no options/,
     "  time t2\n  tuple at t2 fd\n  list probe at max 4 ascending" => /an ascending list needs an integer or atom key/,
+    # An identity is its own declaration, of base u64 but no capability: it takes no
+    # range or option, so it neither excepts cap_null nor is unique as a capability is.
+    "  identity id2 except @cap_null\n  tuple probe id2" => /an identity takes no options/,
+    "  identity id2 unique\n  tuple probe id2" => /an identity takes no options/,
     "  capability cap2 unique\n  tuple probe cap2" => /a capability takes no options/,
     "  capability cap2\n  tuple probe cap2" => /a protocol has at most one unique kind/,
     "#{TOTALS}\n  tuple probe #{(1..9).map { |n| "x#{n}" }.join(' ')}" => /at most 8 totals/,

@@ -543,6 +543,9 @@ stat_of(const erx_prog_getattr_reply_t *answer, struct stat *st)
 		.st_atim = stat_time(a->has_atime, a->atime, a->has_atime_nsec, a->atime_nsec),
 		.st_mtim = stat_time(a->has_mtime, a->mtime, a->has_mtime_nsec, a->mtime_nsec),
 		.st_ctim = stat_time(a->has_ctime, a->ctime, a->has_ctime_nsec, a->ctime_nsec),
+		.st_ino = a->has_ino ? a->ino.value : 0,
+		.st_dev = a->has_dev ? a->dev.value : 0,
+		.st_rdev = a->has_rdev ? a->rdev.value : 0,
 	};
 	return (0);
 }

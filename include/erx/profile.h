@@ -64,6 +64,17 @@ typedef struct erx_profile_time {
 } erx_profile_time_t;
 _Static_assert(sizeof(erx_profile_time_t) == sizeof(int64_t), "a time is stored as an int64_t");
 
+/*
+ * A frame's file or tree number, an "identity" kind's value: FreeBSD's ino_t
+ * or dev_t, in a struct of its own so that it converts to no integer and no
+ * integer converts to it, and it is neither a capability (erx_cap_t), an
+ * offset nor a time.  The check stores it as the 8 bytes of a uint64_t.
+ */
+typedef struct erx_profile_identity {
+	uint64_t	value;
+} erx_profile_identity_t;
+_Static_assert(sizeof(erx_profile_identity_t) == sizeof(uint64_t), "an identity is stored as a uint64_t");
+
 /* Why a frame was refused, the names the Erlang grammar gives too. */
 typedef enum erx_profile_reason {
 	ERX_PROFILE_OK,

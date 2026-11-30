@@ -228,6 +228,23 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   through a release directory fails. Treat the release as a read-only provider in
   `erx_run_at/3`, as the EROFS image clause does: walk the parent, answer `image_exists`,
   erofs only after the walk.
+* [Medium] `erx_file_remote:file_info/2` (`otp/erts/preloaded/src/erx_file_remote.erl`):
+  `major_device`, which a program's `st_dev` carries, is `erlang:phash2({Pid, Tree})`
+  of the grant's pid, where design-files.md ("Erlang clients") asks for a number the
+  namespace gives each mounted tree, keyed by the server's domain and the tree. A hash
+  can give two trees one number, and the grant's pid gives two grants of one tree two,
+  so `cp` (`erx_cmd_cp`'s identity check) and a program's nftw can mistake one tree for
+  another or miss that two paths are one file. The runtime takes a server's domain from
+  the grant's pid: its node name and its creation, which is the domain's id (D1 and D2
+  of design-domains.md; `erx_process_records:proc_id/2` reads the creation from
+  NEW_PID_EXT). Specify in design-files.md the number's allocation (one table of the
+  runtime, keyed by node, creation and tree, drawing from a counter at first sight, so
+  a facet's re-grant and a program's narrowed table keep it), its lifetime (the
+  runtime's, never reused) and its owner, then build it once for both `major_device`
+  and `st_dev`, with tests: two files of one tree share st_dev and differ in st_ino,
+  two trees differ, musl's nftw descends, and `cp` refuses a file onto itself but
+  copies between two distinct files. EROFS trees (`erx_erofs`) all answer
+  `major_device = 0` and need the same number.
 * [Low] `prim_file:erx_open_at/5` and `liberx`'s open pass `07777 & ~umask` to the server
   for an O_CREAT open; FreeBSD's kern_openat drops S_ISTXT. Mask it where mkdir's
   ACCESSPERMS is masked (`erx_call_at/3`), so the mode rule has one home.

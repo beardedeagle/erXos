@@ -25,6 +25,9 @@ module Erx
       OFFSET_TYPE = 'int64_t'
       # A time's C type, FreeBSD's time_t in a struct of its own (Protocols.time_kind).
       TIME_TYPE = 'erx_profile_time_t'
+      # An identity's C type, FreeBSD's ino_t or dev_t in a struct of its own
+      # (Protocols.identity_kind).
+      IDENTITY_TYPE = 'erx_profile_identity_t'
       BASE_MAX = { 'u8' => 0xff, 'u16' => 0xffff, 'u32' => 0xffff_ffff, 'u64' => 0xffff_ffff_ffff_ffff }.freeze
 
       def self.outputs(schema)
@@ -115,6 +118,7 @@ module Erx
           if kind[:capability] then 'erx_cap_t'
           elsif kind[:offset] then OFFSET_TYPE
           elsif kind[:time] then TIME_TYPE
+          elsif kind[:identity] then IDENTITY_TYPE
           else INTEGER_TYPES.fetch(kind.fetch(:base))
           end
         when 'text' then 'erx_profile_text_t'

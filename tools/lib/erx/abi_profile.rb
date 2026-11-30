@@ -37,7 +37,7 @@ module Erx
                            if %i[max values atom except].count { |option| kind[option] } > 1
                              declaration.fail!("kind #{name}: a file protocol's integer takes one of max, values, or ATOM and except")
                            end
-                           kind[:capability] || kind[:signed] || kind[:unique] || kind[:refers] || kind[:min]
+                           kind[:capability] || kind[:identity] || kind[:signed] || kind[:unique] || kind[:refers] || kind[:min]
                          when 'text'
                            if kind.fetch(:max).fetch(:value) > LENGTHS.fetch(kind.fetch(:length))
                              declaration.fail!("kind #{name}: max past its #{kind.fetch(:length)} length")
@@ -184,15 +184,17 @@ module Erx
         # left for the walk to miss. A 64-bit file offset is declared
         # offset NAME (Protocols.offset_kind), whose base, i64, is its own and
         # whose C type is int64_t, so it is never read as a handle nor a
-        # handle as it.
+        # handle as it. A file's or a tree's number is declared identity NAME
+        # (Protocols.identity_kind), of base u64 but whose C type is a struct of
+        # its own, which the capability walk never reads.
         def u64_rule!(declaration, kinds)
           offender, = kinds.find do |_, kind|
-            plain = kind.fetch(:form) == 'integer' && kind.fetch(:base) == 'u64' && !kind[:capability]
+            plain = kind.fetch(:form) == 'integer' && kind.fetch(:base) == 'u64' && !kind[:capability] && !kind[:identity]
             plain || inner_kinds(kind).include?('u64')
           end
           return unless offender
 
-          declaration.fail!("kind #{offender}: a frame protocol's u64 is a capability: declare it capability NAME, or an offset offset NAME")
+          declaration.fail!("kind #{offender}: a frame protocol's u64 is a capability: declare it capability NAME, an offset offset NAME, or a file's or tree's number identity NAME")
         end
 
         def nine_p_kinds?(kinds)

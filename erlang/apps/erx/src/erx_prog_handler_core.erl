@@ -937,12 +937,17 @@ done(C, Slot, Waiting, {error, Errno}) ->
 %% A getattr's attributes: each field of the description's record that
 %% holds a value, so a field the server did not give is no key at all.
 %% The record holds whole seconds and no nanoseconds, so no time's
-%% nanoseconds are given.
+%% nanoseconds are given. The file's number, st_ino, is its inode, the qid's
+%% path; its tree's, st_dev, the major_device the namespace numbers each tree
+%% with; and a device's, st_rdev, its minor_device (design-files.md, Erlang
+%% clients).
 stat(#file_info{mode = Mode, links = Links, uid = Uid, gid = Gid, size = Size,
-                atime = ATime, mtime = MTime, ctime = CTime}) ->
+                atime = ATime, mtime = MTime, ctime = CTime, inode = Inode,
+                major_device = Dev, minor_device = Rdev}) ->
     maps:filter(fun(_, Value) -> is_integer(Value) end,
                 #{mode => Mode, nlink => Links, uid => Uid, gid => Gid, size => Size,
-                  atime => ATime, mtime => MTime, ctime => CTime}).
+                  atime => ATime, mtime => MTime, ctime => CTime,
+                  ino => Inode, dev => Dev, rdev => Rdev}).
 
 case_of({copy, Case, _, _}) -> Case;
 case_of({count, Case, _}) -> Case;
