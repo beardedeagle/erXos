@@ -289,7 +289,9 @@ Eshell V17.1.1 (type help(). for help)
   tried. The board's Ethernet is board-verified: the kiosk's live quotes
   and SSH login run over it. `tools/erx netboot` stages the board's boot
   files for a TFTP network boot from a Mac, for development. The kiosk's
-  dashboard runs full screen at 1920x1080.
+  dashboard runs full screen at 1920x1080. The CPU clock service holds
+  the board at 1500 MHz, its sustained level, so it keeps full speed
+  past the first minute; `/proc/cpufreq/arm/status` shows its state.
   The board needs a bootloader dated 2022-12-01 or later. When the
   device tree carries no random seed, the system domain seeds its
   generator from the board's RNG200 hardware entropy source.
