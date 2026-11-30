@@ -184,11 +184,11 @@ control() ->
     end.
 
 %% /dev in the system domain's namespace, as the system shell reads and writes it: the
-%% block device's one directory, its status naming the unit and its holder domain, a
+%% one directory among the catalogue's devices whose status names the block unit, its status naming the unit and its holder domain, a
 %% write of "reset" and its newline to its ctl, so erx_blk names a new process, and a
 %% write of any other word refused with einval.
 dev() ->
-    case attempt(fun() -> file:list_dir("/dev") end) of
+    case block_dirs(attempt(fun() -> file:list_dir("/dev") end)) of
         {ok, [Name]} ->
             Dir = filename:join("/dev", Name),
             Ctl = filename:join(Dir, "ctl"),
@@ -206,6 +206,18 @@ dev() ->
              end];
         Other ->
             [text("dev failed: ~0p", [Other])]
+    end.
+
+%% The directories of /dev whose status names the block unit, or the listing's failure.
+block_dirs({ok, Names}) ->
+    {ok, [Name || Name <- lists:sort(Names), is_block(filename:join(["/dev", Name, "status"]))]};
+block_dirs(Other) ->
+    Other.
+
+is_block(Status) ->
+    case attempt(fun() -> file:read_file(Status) end) of
+        {ok, <<"unit\tblock\n", _/binary>>} -> true;
+        _Other -> false
     end.
 
 dev_status({ok, <<"unit\tblock\ncompatible\tvirtio,mmio\n", _/binary>> = Status}) ->
