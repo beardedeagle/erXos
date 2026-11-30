@@ -220,6 +220,23 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Medium] `prim_file` (`otp/erts/preloaded/src/prim_file.erl`, `erx_on/2`; the release's
+  NIFs, `otp/erts/emulator/nifs/erxos/erx_prim_file.c` `efile_make_dir`, `efile_del_file`):
+  a mkdir or unlink on the release goes to the NIF without a walk and answers erofs, where
+  FreeBSD answers eexist for an existing name and enoent below a missing directory
+  (`vfs_lookup.c`, FAILIFEXISTS and the read-only check after the lookup), so `mkdir -p`
+  through a release directory fails. Treat the release as a read-only provider in
+  `erx_run_at/3`, as the EROFS image clause does: walk the parent, answer `image_exists`,
+  erofs only after the walk.
+* [Low] `prim_file:erx_open_at/5` and `liberx`'s open pass `07777 & ~umask` to the server
+  for an O_CREAT open; FreeBSD's kern_openat drops S_ISTXT. Mask it where mkdir's
+  ACCESSPERMS is masked (`erx_call_at/3`), so the mode rule has one home.
+* [Low] `prim_file`: that a program's path reaches only its own table holds by
+  enumeration, each `erx_call_at/3` and `erx_open_at/5` clause calling `erx_at/6` or
+  `erx_resolver/2`; `erx_resolve/4` and `erx_do/4` still read `erx_table()` and the
+  runtime's cwd. Fold `erx_resolve/4` onto `erx_resolver(erx_table(), Place)` so
+  `erx_resolve_from/5` has one caller and the runtime's table is read only at its public
+  entries.
 * [Low] Preloaded modules' calls after the boot (`tools/lib/erx/preload_calls.rb`,
   `AFTER_BOOT`): erx_facets's await/3 and changed/1 call `gen_server`, erx_program calls
   `lists` and `maps`, and erx_prog_grammar's builders call `lists:sort/1`, each

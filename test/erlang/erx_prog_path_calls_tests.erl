@@ -14,7 +14,8 @@
 %% the program's table binds at /data read-write and at /ro read-only, and secret beside
 %% it, which no entry of the program's table reaches. A second grant is bound at /other,
 %% and the release at the root. The runtime's own table, the persistent term erx_ns,
-%% binds a third grant at /data, whose f is of another size and which holds no link.
+%% binds a third grant read-write at /data, /ro and /other, whose f is of another size
+%% and which holds no link, so a path resolved over it gives another answer, not a crash.
 -module(erx_prog_path_calls_tests).
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("kernel/include/file.hrl").
@@ -80,7 +81,9 @@ with_tables(Case) ->
              entry([<<"ro">>], {grant, Program, <<"tmp">>}, [<<"sub">>], ro),
              entry([<<"other">>], {grant, Other, <<"tmp">>}, [], rw)],
     persistent_term:put(erx_ns, [entry([], release, [], ro),
-                                 entry([<<"data">>], {grant, Runtime, <<"tmp">>}, [], rw)]),
+                                 entry([<<"data">>], {grant, Runtime, <<"tmp">>}, [], rw),
+                                 entry([<<"ro">>], {grant, Runtime, <<"tmp">>}, [], rw),
+                                 entry([<<"other">>], {grant, Runtime, <<"tmp">>}, [], rw)]),
     try Case(Table)
     after
         persistent_term:erase(erx_ns),

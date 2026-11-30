@@ -42,7 +42,8 @@ class ErxProgPathCallsTest < Minitest::Test
     assert_equal 1, source.scan(RESOLVER).size, 'the resolver not found once'
     output, status = eunit(source.sub(RESOLVER) { OVER_THE_RUNTIMES })
     refute status.success?, "the cases passed\n#{output}"
-    CAUGHT_BY.each { |name| assert_match(/#{Regexp.escape(name)}[^\n]*\*failed\*/, output, name) }
+    # Each case must fail on an assertion, a wrong answer, not on a crash.
+    CAUGHT_BY.each { |name| assert_match(/#{Regexp.escape(name)}[^\n]*\*failed\*\n(?:(?!\*failed\*).)*?\*\*error:\{assert/m, output, name) }
   end
 
   private

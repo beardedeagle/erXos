@@ -20,14 +20,18 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* A path below the directory argv[1] names. */
-static char paths[6][256];
-enum { DIR_, FILE_, MOVED, EMPTY, FULL, INNER };
+static int failed_with(int, int);
+static int made_file(const char *);
+static int dot_of(char *, size_t, const char *);
+int main(int, char **);
+
+/* Each path below the directory argv[1] names, by its name's index. */
+enum { TOP, FILE_F, FILE_G, DIR_E, DIR_FULL, FILE_X };
 static const char *const names[] = { "", "/f", "/g", "/e", "/full", "/full/x" };
+static char paths[sizeof(names) / sizeof(names[0])][256];
 
 /* Whether a call failed with the errno expected. */
 static int
@@ -65,42 +69,44 @@ main(int argc, char **argv)
 
 	if (argc != 2)
 		return (1);
+	/* The mode step's answer assumes this mask. */
+	umask(022);
 	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
 		if (snprintf(paths[i], sizeof(paths[i]), "%s%s", argv[1], names[i]) >= (int)sizeof(paths[i]))
 			return (2);
-	if (mkdir(paths[DIR_], 07750) != 0)
+	if (mkdir(paths[TOP], 07750) != 0)
 		return (3);
-	if (stat(paths[DIR_], &st) != 0 || !S_ISDIR(st.st_mode) || (st.st_mode & 07777) != 0750)
+	if (stat(paths[TOP], &st) != 0 || !S_ISDIR(st.st_mode) || (st.st_mode & 07777) != 0750)
 		return (4);
-	if (!failed_with(mkdir(paths[DIR_], 0755), EEXIST))
+	if (!failed_with(mkdir(paths[TOP], 0755), EEXIST))
 		return (5);
-	if (!made_file(paths[FILE_]))
+	if (!made_file(paths[FILE_F]))
 		return (6);
-	if (stat(paths[FILE_], &st) != 0 || !S_ISREG(st.st_mode) || st.st_size != 3)
+	if (stat(paths[FILE_F], &st) != 0 || !S_ISREG(st.st_mode) || st.st_size != 3)
 		return (7);
-	if (rename(paths[FILE_], paths[MOVED]) != 0 || !failed_with(stat(paths[FILE_], &st), ENOENT))
+	if (rename(paths[FILE_F], paths[FILE_G]) != 0 || !failed_with(stat(paths[FILE_F], &st), ENOENT))
 		return (8);
-	if (lstat(paths[MOVED], &st) != 0 || st.st_size != 3)
+	if (lstat(paths[FILE_G], &st) != 0 || st.st_size != 3)
 		return (9);
-	if (mkdir(paths[EMPTY], 0755) != 0 || mkdir(paths[FULL], 0755) != 0 || !made_file(paths[INNER]))
+	if (mkdir(paths[DIR_E], 0755) != 0 || mkdir(paths[DIR_FULL], 0755) != 0 || !made_file(paths[FILE_X]))
 		return (10);
-	if (!failed_with(rename(paths[EMPTY], paths[FULL]), ENOTEMPTY))
+	if (!failed_with(rename(paths[DIR_E], paths[DIR_FULL]), ENOTEMPTY))
 		return (11);
-	if (!dot_of(dot, sizeof(dot), paths[EMPTY]))
+	if (!dot_of(dot, sizeof(dot), paths[DIR_E]))
 		return (12);
-	if (!failed_with(unlink(paths[EMPTY]), EPERM) || !failed_with(unlink(dot), EPERM))
+	if (!failed_with(unlink(paths[DIR_E]), EPERM) || !failed_with(unlink(dot), EPERM))
 		return (13);
 	if (!failed_with(unlink("/"), EISDIR) || !failed_with(rmdir("/"), EISDIR))
 		return (14);
-	if (!failed_with(rmdir(paths[FULL]), ENOTEMPTY) || !failed_with(rmdir(paths[MOVED]), ENOTDIR))
+	if (!failed_with(rmdir(paths[DIR_FULL]), ENOTEMPTY) || !failed_with(rmdir(paths[FILE_G]), ENOTDIR))
 		return (15);
 	if (!failed_with(rmdir(dot), EINVAL))
 		return (16);
-	if (remove(paths[INNER]) != 0 || remove(paths[FULL]) != 0)
+	if (remove(paths[FILE_X]) != 0 || remove(paths[DIR_FULL]) != 0)
 		return (17);
-	if (unlink(paths[MOVED]) != 0 || rmdir(paths[EMPTY]) != 0 || rmdir(paths[DIR_]) != 0)
+	if (unlink(paths[FILE_G]) != 0 || rmdir(paths[DIR_E]) != 0 || rmdir(paths[TOP]) != 0)
 		return (18);
-	if (!failed_with(stat(paths[DIR_], &st), ENOENT))
+	if (!failed_with(stat(paths[TOP], &st), ENOENT))
 		return (19);
 	return (0);
 }
