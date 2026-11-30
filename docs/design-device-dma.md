@@ -459,8 +459,8 @@ reads and none changes.
 | --- | --- | --- |
 | the layout | the record's regions, each holding one structure, with that structure's writer, or a buffer; each table's region, record count and stride | made once at install from the form's layout and the counts read from the device, and checked then: every region whole granules, ascending, disjoint, inside the memory and below the form's address width |
 | the positions | for each ring the CPU writes, the next position the sequencer publishes at, with a TRB ring's cycle state there; for each structure the device writes in order, the next position the CPU consumes, with the event ring's cycle state there | publications and releases |
-| the holdings | one for each chain or run a publication made live that the device may still act on: the records it made live, the regions it handed to the device, and the report that ends it | publications begin them, one per chain or run, releases end them |
-| the occupancy | which buffers and which records some holding holds: one bit each, the ledger's index of its own holdings | set where a holding begins and cleared where it ends, by the same two transitions and nowhere else |
+| the holdings | one for each request a publication made live that the device may still act on: the records it made live, the regions it handed to the device, and the report that ends it; no two holdings hold one buffer or one record | publications begin them, one per request, releases end them |
+| the occupancy | which buffers and which records a holding holds: one bit each, the ledger's index of its own holdings, which a bit can be because the holdings are disjoint | set where a holding begins and cleared where it ends, by the same two transitions and nowhere else |
 | the persistent regions | the device's regions a region entry may name, each by its name, with its device address and whole length: the device record's one region table, read through a pointer | added to the device's table one at a time, each once, under the device lock, the same region again adding nothing; kept for the boot, a reset included |
 | the bindings | the TRB form's: the endpoint each transfer ring is bound to, and while a drop-and-add is in flight an endpoint's old ring and its new one | the publications of the commands that bind, and their completions |
 | the command's reach | the TRB form's: the command in flight's reach, its meaning's `reach` mark, and the endpoints it acts on, which it closes to new transfers; each endpoint's **state**, `disabled`, `running`, `stopped` or `halted` | a command's publication records its reach and its completion ends it, its success retiring every live transfer holding on the rings it restarts or unbinds, the ones live there at its publication since the closure admits no post in between; an endpoint's state changes only on what the trusted side did or consumed: an endpoint no ring is bound to is `disabled`; a binding, or the publication of a transfer, sets `running`; a consumed Stop Endpoint or Reset Endpoint success sets `stopped`; a consumed error event that halts it sets `halted` |
@@ -470,11 +470,19 @@ CPU's otherwise. A record is live while a holding holds it. Both are read
 from the occupancy, one bit, and the lowest free buffer is the lowest
 clear bit, one word per 64 buffers; the holdings say what each holding
 holds and the occupancy only whether something does, so asking costs no
-search of the holdings. Filling a 64-buffer receive queue reads at most
-64 occupancy words, where a search of every holding for each candidate
-would compare 45,696 times. A host property test drives every form's
-calls and asserts, after each, that the occupancy is the union of the
-holdings, with a seed that leaves one bit set at a release. A core reads
+search of the holdings. The sequencer places a publication's requests in
+order, each taking its buffer and records from the occupancy as the
+requests before it in the same plan left it, so the requests of one
+publication take distinct buffers by construction, and the names rule
+below refuses a plan in which they do not. Filling a 64-buffer receive
+queue reads at most 64 occupancy words, where a search of every holding
+for each candidate would compare 45,696 times. Two host tests hold this:
+a property test drives every form's calls and asserts, after each, that
+the occupancy is the union of the holdings, with a seed that leaves one
+bit set at a release; and a counting test fills a 64-buffer queue and
+runs completion and refill cycles with the ledger's lookups counted,
+failing above one occupancy word a lookup, with a seed that restores the
+search of the holdings. A core reads
 the ledger through accessors (which buffers are free, a ring's
 positions, a queue's live transfers, whether an endpoint is closed and
 its state) and states no writer itself.
@@ -654,11 +662,11 @@ live. The sequencer:
    consumer index when it hands buffers back; `adma_address`, ahead of
    the command `command/2` writes; an install's ready bit, run bit or
    engine enable; then the doorbell, where the form has one;
-5. records the holdings, one for each chain of a split ring's
-   publication, each frame of a register ring's, and the run of any other
-   form, under the one activation and the one doorbell above, so a
-   publication of many requests rings once: each holding has the
-   positions and records its chain or run made live,
+5. records the holdings, one for each request, a split ring's chain, a
+   register ring's frame, a TRB transfer's TD or a command, each
+   completed on its own, under the one activation and the one doorbell
+   above, so a publication of many requests rings once: each holding has
+   the positions and records its request made live,
    every region of the queue's layout its names reach (a region entry's
    persistent region is none of them), and the report that ends it; for a TRB
    command, also its meaning's reach and the endpoints it acts on, which
@@ -798,7 +806,7 @@ one pass. A plan passes when every rule holds:
 | --- | --- | --- |
 | calls | each step is one its call makes, from a closed set of calls: records and fills in a run's publication; in an install's, no record and no fill, only the zeroed rings, the queue registers the layout gives and the ready bit, on a ledger as the idle report left it; a control in a reset, copies in a take-back, reports in an observation | a store while the device may hold what it changes, such as an install zeroing a ring a live chain is on; a copy outside a take-back |
 | meanings | each record's meaning is one its table offers, and each free field's value fits its bits | a record the form never builds reaching the device (a link, an indirect table, streams, event data); a value spilling into a neighbouring field, such as a length into the interrupter target |
-| names | each name lies in its target: a buffer of the record's binding, the queue's input context, an endpoint with a ring bound to it; no name names a buffer a live holding holds; one publication may name a buffer at several ranges, each inside it, and its holding holds that buffer once | an address outside the memory or between records; a buffer the device holds posted again |
+| names | each name lies in its target: a buffer of the record's binding, the queue's input context, an endpoint with a ring bound to it; no name names a buffer a live holding holds; one request may name its buffer at several ranges, each inside it, and its holding holds that buffer once; no two requests of one publication name one buffer or one record | an address outside the memory or between records; a buffer the device holds posted again; two chains of one post sharing a buffer, so that the first to complete would free it while the device still writes it for the other |
 | bindings | a transfer record names only buffers of its own ring's block; only a command whose meaning's reach binds carries bindings, at most `ERX_DMA_BINDS_MAX`, Address Device's EP0 alone and Configure Endpoint's indexes 2 and up, each to a ring bound to no endpoint, no two to one endpoint or one ring, and to an endpoint already bound only when the command drops it | one queue's transfer reaching another's buffer; device A's endpoint run on device B's ring; a binding no command makes, which points the ledger at a ring the controller does not serve |
 | lengths | each length lies inside its named buffer from the named offset; an ADMA2 extent is at least one block | a transfer past its buffer; an ADMA2 entry of length 0, which moves 65,536 bytes |
 | reach | the TRB form's, judged by the command's meaning's `reach` mark: no transfer is published on an endpoint the command in flight closes, or on a `halted` one; a Stop Endpoint, Reset Endpoint or Set TR Dequeue Pointer names an endpoint that is not `disabled`; a Configure Endpoint that drops an endpoint, alone or with an add, is published only when that endpoint is `stopped`, or `running` with no live transfer; a Disable Slot only when no endpoint of its slot is `running` with a live transfer | a Set TR Dequeue Pointer whose success retires a transfer published after its pointer was fixed, which the controller then runs; a transfer on a ring a binding command in flight may yet unbind; a command the specification leaves undefined in the endpoint's state, a drop on a halted endpoint or on a running one that is not idle (xHCI 4.6.6, p. 117; 4.6.8, p. 132), a Disable Slot with a transfer in progress (4.6.4, p. 109); a transfer on a halted endpoint, whose doorbell the controller disables (4.6.8, p. 128), leaving the ledger's state wrong |
@@ -1815,8 +1823,13 @@ ran.
   over GENET's controller model, 32 transmit frames are 32 status stores
   and one producer index write. Each completion answers its own tag.
   Seeds: the doorbell moved inside the per-chain step, which the count
-  of notify writes fails; a list of 33, which must be `badarg` with
-  nothing written.
+  of notify writes fails; a plan whose two chains name one buffer,
+  which the check must refuse with nothing written; a list past the
+  call's bounds, a run whose frames pass the record bound, and segment
+  lengths whose sum wraps, each of which must be posted in part at the
+  bound or refused, with nothing written past it
+  ([design-runtime.md](design-runtime.md#the-device-nif), the call's
+  bounds).
 * **The device acts only on what it holds.** Every stand-in and
   controller model, the split ring's, GENET's, ADMA2's and the TRB
   form's, reads the rings and registers after every store of a decision
@@ -2090,6 +2103,11 @@ zeroing skipped.
 * FreeBSD at the network stack's pin, `975e3605ebb1`:
   `sys/arm64/broadcom/genet/if_genet.c` (SHA-256 `fbf5c90d...`) and
   `if_genetreg.h` (`5af53d30...`), the source of the GENET driver's design.
+* FreeBSD 15.1.0 (`release/15.1.0`): `sys/dev/virtio/network/if_vtnet.c`
+  (`9debb685...`), whose receive fill and transmit start post many
+  buffers and notify once; `share/man/man9/bus_space.9` (`a6af1245...`)
+  and `sys/arm64/include/bus.h` (`a452cd9c...`), the multi-access calls
+  that FIFO runs resemble.
 * FreeBSD 15.1.0 (`release/15.1.0`): `sys/dev/sdhci/sdhci.c` (`4551b7d7...`)
   and `sdhci.h` (`363ed505...`); `sys/arm64/arm64/busdma_bounce.c`
   (`4707aa4e...`), `cpufunc_asm.S` (`b6de008e...`) and `identcpu.c`

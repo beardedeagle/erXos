@@ -364,7 +364,7 @@ device may still hold an address for is given out again. This is
 **Built**.
 
 A driver posts many buffers in one call, `erx_device:post/3`, up to
-32: the NIF lays out one chain per buffer, then raises the ring's index
+64 descriptors and 64 KiB of bytes a call: the NIF lays out one chain per buffer, then raises the ring's index
 once and rings the device's doorbell once. Refilling a network card's
 64 receive buffers is two doorbells, not 64, and on QEMU each doorbell
 is an exit from the guest to the host. A burst of transmitted frames

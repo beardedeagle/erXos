@@ -3130,7 +3130,7 @@ by one word, as the SD host controller's `data` is (Host Controller,
 section 2.2.8, p.49) and a UART's `dr` is, is accessed many times in a row with
 nothing decided between the accesses: once the SD controller reports a
 block ready, the whole block is read without checking again (Host
-Controller, section 1.7.1, item 7), 128 accesses of `data` for 512 bytes. A
+Controller, section 1.7.1, item 8), 128 accesses of `data` for 512 bytes. A
 driver makes such a run in one call.
 `erx_device:read_fifo(Dev, Reg, Count, Acc)` makes `Count` reads of
 register `Reg`, each one access of its declared width, and returns `Acc`
@@ -3143,19 +3143,26 @@ of `Reg` per width of `Binary`, in order, each that many bytes read
 little-endian. Both are BIFs and both are the single accesses' rules
 applied once to the whole run: the register is named as `read/2` names
 it; `read_fifo/4` needs a readable register and `write_fifo/3` a
-writable one the NIF does not own, so a run reaches nothing a single
-access could not, and grants nothing new; `Count` is 1 to 512 and
+writable one of which the NIF owns no field, so no value of the run
+needs the owned-field check a `write/3` makes, a run reaches nothing a
+single access could not, and it grants nothing new; `Count` is 1 to 512 and
 `Binary` a whole number of accesses, 1 to 512 of them; anything else is
 `badarg` before any access. The bound keeps one call within a BIF's
 time: it charges reductions in proportion to its accesses, and 512
 covers the SD controller's largest block, 2,048 bytes (Host Controller,
 section 2.2.2, p.37), at 32 bits.
 `read_fifo/4` appends through ERTS's own binary append (`erl_bits.c`,
-the path `<<Acc/binary, ...>>` takes), which extends a writable binary
-in place and copies `Acc` only when it is not writable, so a device
-process that passes the request's binary back each time stores each
-byte once, into the request's one destination, and the request's
-answer is that binary with no join. `write_fifo/3` takes the device lock
+the path `<<Acc/binary, ...>>` takes), and makes the room for the run
+before its first access, so an append that fails consumes no word of
+the port. The append extends a writable binary, reallocating it at twice
+its used size when it is full (`GROW_PROC_BIN_SIZE`, `erl_bits.c:72`),
+and copies `Acc` whole when it is not writable, charging reductions for
+what it moves as every append does. A device process that passes the
+request's binary back each time therefore stores each byte once from
+the port, and the reallocations move fewer bytes in all than twice the
+request holds, at most 11,264 for a request of 16 sectors; the
+request's answer is that binary with no join, where joining the blocks
+would copy every byte once more. `write_fifo/3` takes the device lock
 once for the run, as `write/3` takes it for its one access, and makes
 the store wait after the run's last store; under `erx.devsync=1` every
 store of the run waits, as every other store does
@@ -3284,7 +3291,7 @@ segments longer than a buffer, empty or out of order are `badarg`. An
 copies or flattens anything.
 
 **Posting many.** `erx_device:post(Dev, Q, Requests)`, where `Requests`
-is a list of 1 to 32 `{Tag, Segments}`, each as `post/4` takes them,
+is a proper list of `{Tag, Segments}`, each as `post/4` takes them,
 posts them from the first in one decision and one **publication**: one
 chain per request, each with its own holding and its own completion,
 and one activation and one doorbell after them all, as virtio lets a
@@ -3295,16 +3302,50 @@ number and notify once (Virtio 1.2, section 2.7.13, steps 3, 5 and 7).
 from the first, fewer than the list holds when the queue has room for
 fewer;
 `{error, full}` with nothing posted; `{error, broken}` as `post/4`
-answers it; and `badarg`, with nothing posted, when any request is one
-`post/4` refuses, since the whole list is checked before the decision.
-The room is each form's own: a queue whose pool has one buffer, as
-SDHCI's ADMA2 queue has, posts one, and the TRB form's command ring,
-which holds one command at a time, posts one command, with no rule of
-the call's own. 32 is the bound a completion has, so one call's plan
-fits the NIF's fixed scratch. A driver that refills a receive queue
-posts its empty buffers in one call; a virtio network device's 64
-receive buffers are two calls and two doorbells, where one post each
-would be 64 of both, and each doorbell on QEMU is an exit to the host.
+answers it; and `badarg`, with nothing posted, when the list is
+improper or any request is one `post/4` refuses, since the whole list
+is checked before the decision.
+
+**The call's bounds.** What a post's fixed scratch holds, and what bounds
+its time, are the records its publication describes and the bytes it
+writes into buffers, so those are what a call is bounded by, once, for
+`post/3`, `post/4` and `post_frame/4,5` alike. The NIF walks at most
+`device_post_records` entries of the list, 64, a limit of the ABI file
+from which the scratch takes its size, and refuses a longer list with
+`badarg` before it reads any entry, since every request takes at least
+one record; it checks every entry and every length, with checked sums,
+before any effect. It then posts requests from the first while their
+records fit in 64, the queue has room for them, and the bytes they copy
+or zero stay within 64 KiB, the bound a completion has, stopping after
+the request that reaches 64 KiB, so a call writes less than 64 KiB and
+one buffer and stays within a reduction slice. A request is a
+`post/3` entry or, for `post_frame`, one frame, so a run is posted in
+part at a frame. The room is each form's own: a queue whose pool has one
+buffer, as SDHCI's ADMA2 queue has, posts one, and the TRB form's
+command ring, which holds one command at a time, posts one command, with
+no rule of the call's own. A driver that refills a receive queue posts
+its empty buffers in one call; a virtio network device's 64 receive
+buffers, each a device header, an Ethernet header and 1,500 bytes, are two calls and two doorbells, where one post
+each would be 64 of both, and each doorbell on QEMU is an exit to the
+host.
+
+**Prior art.** FreeBSD's `bus_space_read_multi_N` and
+`bus_space_write_multi_N` move *count* items from or to one location in
+bus space, "each successive data item ... read from the same location"
+(`bus_space(9)`, `share/man/man9/bus_space.9:1605-1625`;
+`sys/arm64/include/bus.h:362, 417`), the drivers' call for a data port;
+a FIFO run is that call with the register named rather than given by
+offset. FreeBSD's virtio network driver fills its receive queue with as
+many buffers as the ring takes and notifies once after the loop
+(`vtnet_rxq_populate`, `sys/dev/virtio/network/if_vtnet.c:1494-1515`),
+replaces each buffer a receive pass took and notifies once at its end
+(`vtnet_rxq_eof`, `if_vtnet.c:2103-2211`), and on transmit enqueues frames and notifies
+once if any were enqueued (`vtnet_start_locked`, `if_vtnet.c:2660-2700`).
+All at FreeBSD `release/15.1.0`; SHA-256 of `bus_space.9`
+`a6af1245247ebb9a60484081ee72ca9da7f96c3a6e0bd9e912ea8a7c16c1e128`, of
+`bus.h` `a452cd9c4d363a18b803365f6bc2748cf60681c4ea4212f431a57611ac5b870b`
+and of `if_vtnet.c`
+`9debb6851053a254e04af0c0ed0e6b4cd0ab27cc8aeacaac7b03a69dae17284d`.
 
 The network's form of posting, `erx_device:post_frame(Dev, Q, Tag,
 Prefix, Frame)`, puts `Prefix`, the transport's device header, before
@@ -3321,10 +3362,10 @@ cut core, `erx_tcp_cut.c`, linked into the NIF, plans and checks whole
 first and then cuts into its frames as the NIF copies them, summing each
 frame's checksums in the same pass
 ([design-network-stack.md](design-network-stack.md#each-transports-cut)).
-`erx_device:post_frame(Dev, Q, Prefix, Requests)` posts a list of 1 to
-32 `{Tag, Frame}`, each a frame, a delayed frame or a run as
+`erx_device:post_frame(Dev, Q, Prefix, Requests)` posts a list of
+`{Tag, Frame}`, each a frame, a delayed frame or a run as
 `post_frame/5` takes it, in one publication with one activation and one
-doorbell, as `post/3` does: a transmit burst is one call, and on GENET's
+doorbell, within the call's bounds, as `post/3` does: a transmit burst is one call, and on GENET's
 register ring one status store per frame and one producer index write.
 The answer is `{ok, Posted}`, the frames posted from the first, so a run
 or a list that finds fewer free heads than it has frames is posted in part;

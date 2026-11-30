@@ -3719,7 +3719,8 @@ runs the driver whole. Each check and the seeded fault it must catch:
 
 | Check | Seeded fault |
 | --- | --- |
-| counting: a 4 KiB read and a 4 KiB write, 8 sectors each, through the device process on the card model and the recording stand-in make exactly 8 FIFO runs of 128 accesses of `data` each and no single access of it, and the read's answer is the binary the runs appended to, with no join | `read_words/2` back to one `erx_device:read/2` a word, which the count of calls on `data` fails (1,024 against 8); the answer built by joining the blocks, which the identity check of the answer's binary fails |
+| counting: a 4 KiB read and a 4 KiB write, 8 sectors each, through the device process on the card model and the recording stand-in make exactly 8 FIFO runs of 128 accesses of `data` each and no single access of it, and count 10 interrupt status events, 8 of them buffer ready; the read's answer is the binary the runs appended to, with no join | `read_words/2` back to one `erx_device:read/2` a word, which the count of calls on `data` fails (1,024 against 8); a block read on a status event that is not buffer ready, which the event count fails |
+| counting, in ERTS's host build: a 16-sector read appended by `read_fifo/4` stores 8,192 bytes from the port and moves at most 11,264 bytes in reallocations, counted at `erts_bin_realloc`, with the binary's growth forced to relocate | the answer built by joining the blocks, and an append that copies `Acc` at every run, each of which the moved-bytes count fails |
 | a FIFO run over the hosted window makes exactly its count of accesses of the register's width at the register's offset, in order, records one trace entry, takes the device lock once for a write run, and refuses a count of 0 or 513, a binary not a whole number of accesses and an owned register before any access | the run's loop one access short, which the access count fails; the bound checked after the first access, which the refused run's access count fails |
 | CMD8's timeout returns the command-line reset, the data-line reset and CMD55; CMD55's illegal-command bit is accepted after it alone; a timeout anywhere else refuses | the timeout treated as a refusal; the resets dropped |
 | the expected timeout on the `raspi4b` model with a version 1 card (`sd-card`'s `spec_version=1`) on a 1 GiB image identifies a standard-capacity card, its `info/0` detail records CMD8's timeout, and a synced file survives a storage domain restart | the timeout handled as an operational failure |
@@ -4274,8 +4275,8 @@ least it needs:
 | --- | --- | --- | --- |
 | data-port accesses | 128*n*, in *n* FIFO runs | 0 | 0 with DMA; 128*n* without |
 | device-NIF calls moving data | *n* (`read_fifo/4` or `write_fifo/3`) | one `post/4`, one `complete/2` | 1 to hand the extent over, 1 to take it back |
-| interrupts | command complete, *n* buffer ready, transfer complete | command complete, transfer complete | 2 |
-| copies of a read's bytes | 1, into the request's binary | 1, the completion's copy out of the pool | 1, since no binary aliases DMA memory (R9) |
+| interrupt status events (one delivered interrupt may carry several) | command complete, *n* buffer ready, transfer complete | command complete, transfer complete | 2 |
+| copies of a read's bytes | 1 store from the port into the request's binary, and ERTS's reallocations as the binary grows, fewer than 2*n* x 512 bytes in all | 1, the completion's copy out of the pool | 1, since no binary aliases DMA memory (R9) |
 | copies of a write's bytes | 0 beyond the accesses | 1, into the pool | 1 with DMA |
 
 The command words, `blksizecnt`, `arg`, the response reads and a
