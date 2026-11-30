@@ -204,30 +204,11 @@ dom_grant_rate(const erx_grant_t *grant, uint64_t *rate)
 	}
 	if (grant->period_ns < ERX_PERIOD_MIN || grant->period_ns > ERX_PERIOD_MAX)
 		return (false);
-	most = grant->period_ns * dom_popcount(grant->cpuset);
+	most = erx_grant_most_ns(grant->period_ns, grant->cpuset);
 	if (grant->quota_ns > most)
 		return (false);
 	*rate = erx_rate_mcpu(grant->quota_ns, grant->period_ns);
 	return (true);
-}
-
-const char *
-erx_grant_effective(const erx_grant_t *grant, uint64_t cpus, erx_grant_effective_t *effective)
-{
-	erx_grant_t narrowed = *grant;
-	uint64_t most;
-
-	narrowed.cpuset = grant->cpuset & cpus;
-	if (narrowed.cpuset == 0)
-		return ("the grant's CPU set names no CPU this machine has");
-	if (narrowed.quota_ns == 0)
-		return ("the grant's quota is 0: its runtime could never run");
-	/* A period within ERX_PERIOD_MAX times at most 64 CPUs fits. */
-	most = narrowed.period_ns * dom_popcount(narrowed.cpuset);
-	if (narrowed.quota_ns != ERX_QUOTA_NONE && narrowed.quota_ns > most)
-		narrowed.quota_ns = most;
-	*effective = (erx_grant_effective_t){ .grant = narrowed };
-	return (NULL);
 }
 
 /*

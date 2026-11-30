@@ -124,13 +124,21 @@ LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t length)
 	for (size_t part = 0; part < ENV_PARTS; part++)
 		env[part].bytes = cut(&cursor, &left, request.env_len[part], &env[part].length);
 
+	/* An empty cpuset has no effective grant, so the builder never meets one. */
+	const erx_share_t declared = { .quota_ns = ERX_QUOTA_NONE, .cpuset = request.cpuset,
+	    .capacity_mcpu = request.capacity_mcpu };
+	erx_grant_effective_t effective;
+
+	if (erx_grant_effective(&declared, UINT64_MAX, &effective) != NULL)
+		return (0);
+
 	const erx_boot_inputs_t inputs = {
 		.domain_id = request.domain_id,
 		.flags = request.flags,
 		.pack_flags = request.pack_flags,
 		.group = { .raw = request.group },
 		.release_addr = request.release_addr,
-		.effective = { .grant = { .cpuset = request.cpuset, .capacity_mcpu = request.capacity_mcpu } },
+		.effective = effective,
 		.node = node,
 		.node_len = node_len,
 		.args = args,

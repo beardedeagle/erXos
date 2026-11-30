@@ -42,11 +42,22 @@ static char big[ERX_PAGE_SIZE * 2];
 static const erx_boot_words_t good_args[] = { WORDS("-S\0" "2:2\0" "--\0"), WORDS("-boot"), WORDS("/bin/start\0") };
 static const erx_boot_words_t good_env[] = { WORDS("A=1\0" "B=\0") };
 
+/* An uncapped grant of cpuset and capacity, as a machine with every CPU honours it. */
+static erx_grant_effective_t
+effective_grant(uint64_t cpuset, uint32_t capacity_mcpu)
+{
+	const erx_share_t declared = { .quota_ns = ERX_QUOTA_NONE, .cpuset = cpuset, .capacity_mcpu = capacity_mcpu };
+	erx_grant_effective_t effective;
+
+	CHECK(erx_grant_effective(&declared, UINT64_MAX, &effective) == NULL, "the effective grant");
+	return (effective);
+}
+
 static erx_boot_inputs_t
 good_inputs(void)
 {
 	return ((erx_boot_inputs_t){ .domain_id = 4, .flags = ERX_BOOT_ROOT, .pack_flags = 7, .group = { .raw = ERX_CAP_SELF },
-	    .release_addr = 0x1000, .effective = { .grant = { .cpuset = 0xf, .capacity_mcpu = 4000 } },
+	    .release_addr = 0x1000, .effective = effective_grant(0xf, 4000),
 	    .hwcap = 0x3, .hwcap2 = 0x80, .node = "system@host", .node_len = 11,
 	    .args = good_args, .nargs = COUNT(good_args), .env = good_env, .nenv = COUNT(good_env),
 	    .limits = { .max_frame = 9 } });
@@ -694,8 +705,7 @@ erts_plan(uint32_t processes, uint32_t atoms, uint64_t cpuset, uint32_t capacity
 
 	inputs.limits.processes = processes;
 	inputs.limits.atoms = atoms;
-	inputs.effective.grant.cpuset = cpuset;
-	inputs.effective.grant.capacity_mcpu = capacity_mcpu;
+	inputs.effective = effective_grant(cpuset, capacity_mcpu);
 	CHECK(erx_boot_info_build(&inputs, page, sizeof(page)) == ERX_BOOT_INFO_OK, "the page");
 	CHECK(erx_boot_info_read(page, sizeof(page), &view) == ERX_BOOT_INFO_OK, "the view");
 	return (erx_boot_argv_plan(&view, plan));

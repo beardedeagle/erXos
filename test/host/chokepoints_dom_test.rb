@@ -37,4 +37,13 @@ class ChokepointsDomTest < Minitest::Test
     found = evaluate(entries, { Rules::DOM_BOOT => "status = erx_dom_plan_partial(&lib->view, id, row, &plan);\n" })
     assert_equal ['dom-partial-entry-uncalled'], found.map(&:rule)
   end
+
+  # An effective grant's bytes are its header's, so no file writes a declared grant into one.
+  def test_only_the_grant_header_names_the_effective_bytes
+    opaque = [rule('grant-effective-opaque')]
+    assert_empty evaluate(opaque, { 'include/erx/grant.h' => "\tunsigned char grant_opaque[48];\n",
+                                    Rules::DOM_APPLY => "grant = erx_grant_effective_read(&e); my_grant_opaque = 0;\n" })
+    found = evaluate(opaque, { Rules::DOM_APPLY => "\ne.grant_opaque[0] = 1;\n" })
+    assert_equal ['grant-effective-opaque: liberx/system/dom_apply.c:2'], found.map { |v| "#{v.rule}: #{v.path}:#{v.line}" }
+  end
 end

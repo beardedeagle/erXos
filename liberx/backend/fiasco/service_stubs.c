@@ -365,10 +365,11 @@ int
 erx_space_create_domain(uint64_t budget, uint64_t parent, uint64_t fault, uint64_t label, uint32_t flags,
     uint32_t cap_limit, const erx_space_domain_t *domain, uint64_t *space)
 {
+	const erx_share_t grant = erx_grant_effective_read(&domain->effective);
 	const erx_fiasco_domain_space_create_request_t request = { .space = { .caller = erx_fiasco_thread_self()->index,
 	    .budget = budget, .parent = parent, .fault = fault, .label = label, .flags = flags, .cap_limit = cap_limit },
-	    .band = domain->band, .space_band = domain->space_band, .cpuset = domain->effective.grant.cpuset,
-	    .slice_us = domain->effective.grant.slice_us };
+	    .band = domain->band, .space_band = domain->space_band, .cpuset = grant.cpuset,
+	    .slice_us = grant.slice_us };
 	erx_fiasco_reply_t reply;
 	const int status = erx_fiasco_service_call(ERX_FIASCO_CALL_DOMAIN_SPACE_CREATE, &request, sizeof(request), &reply);
 

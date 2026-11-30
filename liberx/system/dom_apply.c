@@ -318,9 +318,10 @@ apply_group(apply_t *apply, const erx_dom_step_t *step)
 static int
 group_configure(uint64_t group, const erx_grant_effective_t *effective)
 {
-	uint64_t words[sizeof(effective->grant) / sizeof(uint64_t)];
+	const erx_share_t grant = erx_grant_effective_read(effective);
+	uint64_t words[sizeof(grant) / sizeof(uint64_t)];
 
-	memcpy(words, &effective->grant, sizeof(words));
+	memcpy(words, &grant, sizeof(words));
 	for (size_t word = 0; word < sizeof(words) / sizeof(words[0]); word++)
 		(void)erx_utcb_mr_store(erx_utcb_self(), word, words[word]);
 	return (erx_group_configure(group));

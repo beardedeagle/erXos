@@ -1151,18 +1151,6 @@ extern const erx_dom_grant_row_t erx_dom_grants[ERX_DOM_GRANTS_ROWS];
  * manifest startup and restart call it. erx_dom_plan_partial plans partial-boot program row `row`; only the
  * root's partial-boot entry calls it.
  */
-/*
- * A grant as a machine whose CPUs are `cpus` can honour it (docs/design-runtime.md, "CPUs
- * and threads"): its cpuset narrowed to `cpus`, its quota lowered to what that set can
- * spend in a period, every other field as declared. NULL, with *effective written, or the
- * reason it has none, with *effective untouched: a cpuset that meets no CPU of `cpus`, or
- * a quota of 0, under which a domain's runtime could never start. Every plan takes its
- * grants through it, and the root's entry the system share; admission compares grants as
- * declared and never reads the result. `grant` is one the manifest's reader or admission
- * accepted, so a capped grant's period is within ERX_PERIOD_MIN..ERX_PERIOD_MAX. Pure.
- */
-const char	*erx_grant_effective(const erx_grant_t *grant, uint64_t cpus,
-		    erx_grant_effective_t *effective);
 erx_status_t	erx_dom_plan_request(const erx_dom_view_t *,
 		    const erx_dom_spec_t *req, const erx_runtime_limits_t *limits,
 		    uint32_t given, erx_dom_plan_t *plan);

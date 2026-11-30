@@ -121,6 +121,20 @@ module Erx
           sites: [DOM_APPLY, DOM_APPLY_HEADER, DOM_BOOT].map { |path| Chokepoints::Site.new(glob: path) },
           seed: { 'otp/erts/emulator/nifs/erxos/erx_domain_lib_nif.c' => "status = erx_dom_lib_apply(lib, &plan, &created);\n" }
         ),
+        # A grant leaves the domain library only narrowed to the machine's CPUs: the three
+        # places it leaves take erx_grant_effective_t, whose bytes only its header names, so
+        # erx_grant_effective is the one maker of one and a declared grant written into the
+        # bytes does not pass this check. A cast or copy of a whole struct is review's to catch.
+        Chokepoints::Forbidden.new(
+          name: 'grant-effective-opaque',
+          rule: 'only include/erx/grant.h names the grant_opaque bytes of an effective grant',
+          design: 'docs/design-system.md#the-domain-library',
+          scope: Chokepoints::Scope.new(own: true, extra: [GLUE, ERXOS_NIFS]),
+          pattern: /\bgrant_opaque\b/,
+          sites: [Chokepoints::Site.new(glob: 'include/erx/grant.h')],
+          seed: { 'liberx/system/dom_apply.c' => "inputs.effective.grant_opaque[0] = 1;\n",
+                  'test/fixtures/boot_info_driver.c' => "bzero(inputs.effective.grant_opaque, 48);\n" }
+        ),
         # A firmware request's tag and argument are the manifest's (docs/design-fiasco.md,
         # "The firmware request"): the backend's form takes its row as a value, so only the
         # library's firmware entries, which resolve the row from the view's allow-list, call it. The others

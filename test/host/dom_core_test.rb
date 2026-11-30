@@ -134,11 +134,18 @@ class DomCoreTest < Minitest::Test
        "return (bridge->answered != 0 && layout->confirmed && layout->state == ERX_PCIE_STATE_READY ? layout : NULL);"],
     'a firmware row of another tag resolves' =>
       ['if (view->firmware[at].tag != tag)', 'if (view->firmware[at].tag != tag && false)'],
+    'a plan takes the sub-spaces grant on every cpu' =>
+      ['erx_grant_effective(&spec->spaces, view->cpus_online, &plan->spaces)',
+       'erx_grant_effective(&spec->spaces, UINT64_MAX, &plan->spaces)']
+  }.freeze
+
+  # The effective grant is decided in its header, which the core's build reads through a
+  # mutated copy placed ahead of the tree's.
+  GRANT = 'include/erx/grant.h'
+  GRANT_MUTANTS = {
     'the effective grant keeps the declared set' => ['narrowed.cpuset = grant->cpuset & cpus;', 'narrowed.cpuset = grant->cpuset & (cpus | grant->cpuset);'],
     'the effective quota is left unlowered' => ["\tif (narrowed.quota_ns != ERX_QUOTA_NONE && narrowed.quota_ns > most)\n", "\tif (false)\n"],
-    'a zero quota has an effective grant' => ['if (narrowed.quota_ns == 0)', 'if (false)'],
-    'a plan keeps the sub-spaces grant as declared' =>
-      ['erx_grant_effective(&spec->spaces, view->cpus_online, &plan->spaces)', '(plan->spaces.grant = spec->spaces, NULL)']
+    'a zero quota has an effective grant' => ['if (narrowed.quota_ns == 0)', 'if (false)']
   }.freeze
 
   def setup
@@ -435,13 +442,17 @@ class DomCoreTest < Minitest::Test
   end
 
   # The three places a grant leaves the domain library take only an effective grant, so a
-  # path that hands one of them the grant as declared does not build.
+  # path that hands one of them the grant as declared, assigned or wrapped in an initializer,
+  # does not build.
   APPLY = 'liberx/system/dom_apply.c'
   DECLARED_GRANT = {
     'the domain row' => ['.effective = apply->plan->grant }', '.effective = apply->plan->spec.grant }'],
     'the boot page' => ['inputs.effective = plan->grant;', 'inputs.effective = spec->grant;'],
     "the group's configuration" => ['&apply->plan->spaces : &apply->plan->grant));',
-                                    '&apply->plan->spec.spaces : &apply->plan->spec.grant));']
+                                    '&apply->plan->spec.spaces : &apply->plan->spec.grant));'],
+    'the boot page in braces' => ['inputs.effective = plan->grant;', 'inputs.effective = (erx_grant_effective_t){ spec->grant };'],
+    'the boot page as a designated member' =>
+      ['inputs.effective = plan->grant;', 'inputs.effective = (erx_grant_effective_t){ .grant = spec->grant };']
   }.freeze
 
   def test_a_declared_grant_does_not_leave_the_library
@@ -467,6 +478,19 @@ class DomCoreTest < Minitest::Test
     end
   end
 
+  def test_each_grant_mutant_is_caught
+    text = File.read(File.join(@root, GRANT))
+    GRANT_MUTANTS.each do |name, (from, to)|
+      assert_equal 1, text.scan(from).size, "the #{name} seed no longer applies"
+      include = File.join(@directory, "grant-#{name.tr(' ', '-')}")
+      FileUtils.mkdir_p(File.join(include, 'erx'))
+      File.write(File.join(include, GRANT.delete_prefix('include/')), text.sub(from) { to })
+      mutant = build_driver(File.join(@root, CORE), name: "grant-mutant-#{name.tr(' ', '-')}", include: include)
+      lines = MODES.flat_map { |mode| run_driver(mutant, mode, check: false) }
+      refute_equal clean_lines, lines, "mutant survived: #{name}"
+    end
+  end
+
   private
 
   MODES = %w[explore cases seeded principal record gives apps pci firmware effective passes].freeze
@@ -485,11 +509,12 @@ class DomCoreTest < Minitest::Test
     false
   end
 
-  def build_driver(core, name:)
+  # include, a directory searched ahead of the tree's headers, carries a mutated header.
+  def build_driver(core, name:, include: nil)
     output = File.join(@directory, name)
     @runner.run([compiler, '-std=c17', '-D_DARWIN_C_SOURCE', '-Wall', '-Wextra', '-Werror', '-Wswitch-enum',
-                 '-pedantic', '-O1', '-g', *@flags, *Erx::Generated.include_flags(root: @root),
-                 '-I', File.join(@root, 'include'), '-I', @root, '-I', File.join(@root, 'test/fixtures'),
+                 '-pedantic', '-O1', '-g', *@flags, *(include ? ['-I', include] : []),
+                 *Erx::Generated.include_flags(root: @root), '-I', File.join(@root, 'include'), '-I', @root, '-I', File.join(@root, 'test/fixtures'),
                  core, File.join(@root, 'liberx/system/dom_life.c'),
                  File.join(@root, 'liberx/system/dom_install.c'),
                  File.join(@root, 'test/fixtures/dom_install_spy.c'),

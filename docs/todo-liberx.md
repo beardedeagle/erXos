@@ -173,12 +173,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
-* [Medium] The effective grant's type, `include/erx/grant.h` (`erx_grant_effective_t`): a one-member struct
-  stops a declared grant assigned or passed by pointer to the group's configuration, the Fiasco domain row or
-  the boot page's builder, but `{ declared }` or `.grant = declared` still builds under `-Werror`, so "only
-  `erx_grant_effective` fills one" holds by convention. A chokepoint rule in `tools/lib/erx/chokepoint_rules/dom.rb`
-  (only `liberx/system/dom_core.c` writes the type, the hosted entry, the boot-page fuzz target and its test
-  driver listed) or an opaque type with read accessors would make it hold.
 * [Medium] ABI, the generated C readers hand out raw views: `erx_manifest_view_t` and the other views
   the ABI reader generator emits have public members, so a caller can build one from bytes no check read.
   `erx_pack_accepted_t` and `erx_manifest_accepted_t` (`include/erx/pack.h`, chokepoint rule

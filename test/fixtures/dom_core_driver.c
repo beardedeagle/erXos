@@ -1467,19 +1467,27 @@ firmwares(void)
 static void
 effective_case(const char *name, erx_grant_t declared, uint64_t cpus)
 {
-	erx_grant_effective_t effective = { .grant = { .cpuset = UINT64_C(0xdead) } };
-	const char *reason = erx_grant_effective(&declared, cpus, &effective);
-	const erx_grant_t *g = &effective.grant;
+	/* A grant on 0xdead first, to show that a refusal leaves *effective as it was. */
+	const erx_grant_t before = grant(ERX_QUOTA_NONE, UINT64_C(0xdead), 40);
+	erx_grant_effective_t effective;
+	const char *reason;
+	erx_grant_t g;
 
+	if (erx_grant_effective(&before, UINT64_MAX, &effective) != NULL) {
+		printf("effective %s: no grant on 0xdead\n", name);
+		return;
+	}
+	reason = erx_grant_effective(&declared, cpus, &effective);
+	g = erx_grant_effective_read(&effective);
 	if (reason != NULL) {
-		printf("effective %s refused cpuset=%#llx: %s\n", name, (unsigned long long)g->cpuset, reason);
+		printf("effective %s refused cpuset=%#llx: %s\n", name, (unsigned long long)g.cpuset, reason);
 		return;
 	}
 	printf("effective %s cpuset=%#llx quota=%llu rate=%llu slice=%u ceiling=%u\n", name,
-	    (unsigned long long)g->cpuset, (unsigned long long)g->quota_ns,
-	    (unsigned long long)(g->quota_ns == ERX_QUOTA_NONE ?
-	    UINT64_C(1000) * (uint64_t)__builtin_popcountll(g->cpuset) : erx_rate_mcpu(g->quota_ns, g->period_ns)),
-	    g->slice_us, g->ceiling.raw);
+	    (unsigned long long)g.cpuset, (unsigned long long)g.quota_ns,
+	    (unsigned long long)(g.quota_ns == ERX_QUOTA_NONE ?
+	    UINT64_C(1000) * (uint64_t)__builtin_popcountll(g.cpuset) : erx_rate_mcpu(g.quota_ns, g.period_ns)),
+	    g.slice_us, g.ceiling.raw);
 }
 
 /*
@@ -1494,6 +1502,7 @@ effectives(void)
 {
 	static erx_dom_plan_t plan;
 	erx_grant_effective_t effective;
+	erx_grant_t planned, spaces;
 	erx_dom_spec_t req;
 	uint32_t pairs = 0, wrong = 0;
 	erx_status_t status;
@@ -1513,7 +1522,7 @@ effectives(void)
 
 			pairs++;
 			if (refused != ((declared & cpus) == 0) ||
-			    (!refused && effective.grant.cpuset != (declared & cpus)))
+			    (!refused && erx_grant_effective_read(&effective).cpuset != (declared & cpus)))
 				wrong++;
 		}
 	printf("effective narrowing pairs=%u wrong=%u\n", pairs, wrong);
@@ -1531,9 +1540,11 @@ effectives(void)
 	req.grant = grant(UINT64_C(15000000), 0x3, 30);
 	req.spaces = grant(UINT64_C(2500000), 0x1, 30);
 	status = erx_dom_plan_request(&view, &req, NULL, 0, &plan);
+	planned = erx_grant_effective_read(&plan.grant);
+	spaces = erx_grant_effective_read(&plan.spaces);
 	printf("effective plan %d steps=%u grant=%#llx,%llu spaces=%#llx,%llu\n", (int)status, plan.nsteps,
-	    (unsigned long long)plan.grant.grant.cpuset, (unsigned long long)plan.grant.grant.quota_ns,
-	    (unsigned long long)plan.spaces.grant.cpuset, (unsigned long long)plan.spaces.grant.quota_ns);
+	    (unsigned long long)planned.cpuset, (unsigned long long)planned.quota_ns,
+	    (unsigned long long)spaces.cpuset, (unsigned long long)spaces.quota_ns);
 	req.spaces = grant(UINT64_C(2500000), 0x2, 30);
 	status = erx_dom_plan_request(&view, &req, NULL, 0, &plan);
 	printf("effective plan_spaces_offline %d steps=%u\n", (int)status, plan.nsteps);
@@ -1547,8 +1558,10 @@ effectives(void)
 	printf("effective plan_quota_zero %d steps=%u\n", (int)status, plan.nsteps);
 	reset_view();
 	status = erx_dom_plan_configured(&view, 7, 0, ERX_DOM_PID_NONE, &plan);
+	planned = erx_grant_effective_read(&plan.grant);
+	spaces = erx_grant_effective_read(&plan.spaces);
 	printf("effective configured_4 %d grant=%#llx spaces=%#llx\n", (int)status,
-	    (unsigned long long)plan.grant.grant.cpuset, (unsigned long long)plan.spaces.grant.cpuset);
+	    (unsigned long long)planned.cpuset, (unsigned long long)spaces.cpuset);
 	return (0);
 }
 

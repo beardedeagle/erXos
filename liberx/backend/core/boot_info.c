@@ -200,6 +200,7 @@ erx_boot_info_build(const erx_boot_inputs_t *inputs, void *page, size_t size)
 		return (ERX_BOOT_INFO_TOO_SMALL);
 
 	const size_t args_off = fixed + inputs->node_len + inputs->system_node_len;
+	const erx_share_t grant = erx_grant_effective_read(&inputs->effective);
 	erx_boot_connection_t system = inputs->system_connection;
 	erx_boot_info_t info;
 
@@ -220,10 +221,10 @@ erx_boot_info_build(const erx_boot_inputs_t *inputs, void *page, size_t size)
 		.crash_area = inputs->crash_area,
 		.system_connection = system,
 		.release_addr = inputs->release_addr,
-		.cpuset = inputs->effective.grant.cpuset,
+		.cpuset = grant.cpuset,
 		.hwcap = inputs->hwcap,
 		.hwcap2 = inputs->hwcap2,
-		.capacity_mcpu = inputs->effective.grant.capacity_mcpu,
+		.capacity_mcpu = grant.capacity_mcpu,
 		.node_off = (uint32_t)fixed,
 		.node_len = (uint32_t)inputs->node_len,
 		.args_off = (uint32_t)args_off,
