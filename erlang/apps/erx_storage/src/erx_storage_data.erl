@@ -35,7 +35,7 @@ when the volume lacks it, so a user's first login creates the home. The home
 tree has no root of its own (root `none`, which the file system's init
 refuses), so a home grant whose row states no tree is not started.
 
-**The mount step** (mount/2, docs/design-storage.md, "The first boot") asks
+**The mount step** (mount/3, docs/design-storage.md, "The first boot") asks
 the window whether its partition is fresh, its first boot's flag set over the
 stamp the packer wrote. A fresh window is formatted (erx_f2fs:format/2), then
 mounted, and only then is its flag cleared, so a cut before the clear leaves a
@@ -121,7 +121,7 @@ init([]) ->
 start_volume() ->
     case erx_blk_service:window(data) of
         {ok, Window} ->
-            case mount(Window, mode(erx_device_record:records()), recovery()) of
+            case mount(Window, mode(erx_device_record:records()), boot_option()) of
                 {ok, Volume} = Mounted ->
                     true = register(?NAME, Volume),
                     Mounted;
@@ -139,7 +139,7 @@ start_volume() ->
 
 %% The recovery option as the domain library handed it to this domain, read here
 %% alone (the chokepoint data-format-reader), so no other mount step has it.
-recovery() ->
+boot_option() ->
     case erx_dist:data_format() of
         true -> format;
         false -> none
@@ -185,7 +185,7 @@ mount(Window, Mode, Recovery) ->
                      {true, read_write} -> first_mount(Window, Sectors);
                      %% A trial writes nothing, so it formats nothing (design-storage's U4).
                      {true, read_only} -> step({error, erofs});
-                     {false, _} -> mounted(Window, Mode, Sectors, recovery(Role, Mode, Recovery))
+                     {false, _} -> mount_or_recover(Window, Mode, Sectors, recovery(Role, Mode, Recovery))
                  end,
         logger:notice("storage: data partition mounted, f2fs, ~b MiB", [Sectors div ?MIB_SECTORS]),
         ok = case Mode of
@@ -207,8 +207,8 @@ first_mount(Window, Sectors) ->
 
 %% A window that is not fresh, mounted; under Recovery format a mount that
 %% fails, for any reason, formats the window after the warning line, which is
-%% logged before the first write, and mounts the new volume.
-mounted(Window, Mode, Sectors, Recovery) ->
+%% logged before the format's first write, and mounts the new volume.
+mount_or_recover(Window, Mode, Sectors, Recovery) ->
     case {started(Window, Mode), Recovery} of
         {{ok, Volume}, _} ->
             Volume;

@@ -53,7 +53,7 @@ with the reason that a word of `erx.` is refused.
 The command line is `cmdline.txt` on the boot partition of the slot that
 boots, partition 2 (boot A, the volume `ERXSLOTA`) on a card as it was
 written. Put the card in your Mac, open `/Volumes/ERXSLOTA/cmdline.txt` in
-an editor and add the word to its one line, keeping it one line with no
+an editor, creating it if the card has none, and add the word to its one line, keeping it one line with no
 newline at its end, so that `cat` shows, for example, `erx.hostlink=1 erx.data=format`. Eject the card and boot the
 board, check that `/data` mounts, then take the word out again the same
 way.

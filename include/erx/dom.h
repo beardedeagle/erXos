@@ -1119,7 +1119,8 @@ erx_status_t	erx_dom_plan_partial(const erx_dom_view_t *, uint32_t id,
 /*
  * erx_dom_plan_boot_flags gives the boot page's flags for `plan`, made against
  * `view`: the flags of `system_flags`, the system page's, that every domain
- * inherits, ERX_BOOT_DET and ERX_BOOT_DATA_FORMAT. It sets no ERX_BOOT_SUPERVISED until
+ * inherits, those abi/erx_abi.txt marks inherited (ERX_BOOT_FLAGS_INHERITED). It
+ * sets no ERX_BOOT_SUPERVISED until
  * erx_code sends start loads (docs/todo-domains.md).
  */
 uint32_t	erx_dom_plan_boot_flags(const erx_dom_view_t *view,

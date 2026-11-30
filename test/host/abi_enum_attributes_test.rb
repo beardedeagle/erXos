@@ -60,11 +60,11 @@ class AbiEnumAttributesTest < Minitest::Test
                            /duplicate attribute writer/],
       'carried twice' => [ROLES.sub('value boot 1 writer', 'value boot 1 writer writer'), /boot carries writer twice/],
       'carried by none' => [ROLES.sub('value boot 1 writer', 'value boot 1'), /attribute writer marks no member of role/],
-      'known on flags' => ["abi 1\nflags mode u32\n  attribute known\n  bit on 0 known\n", /attribute known is a name C gives/],
+      'known on flags' => ["abi 1\nflags mode u32\n  attribute known\n  bit on 0 known\n", /attribute known is a name the generated code gives/],
       'a word after a bit that is no attribute' => ["abi 1\nflags mode u32\n  bit on 0 hot\n", /mode declares no attribute hot/],
       'an attribute line of three words' => [ROLES.sub('attribute writer', 'attribute writer extra'), /expected 1 fields for attribute/],
       'not a name' => [ROLES.sub('attribute writer', 'attribute Writer'), /invalid local identifier/],
-      'a name C gives the enum' => [ROLES.gsub('writer', 'name'), /attribute name is a name C gives the enum/]
+      'a name C gives the enum' => [ROLES.gsub('writer', 'name'), /attribute name is a name the generated code gives the type/]
     }
     refused.each do |label, (text, message)|
       error = assert_raises(Erx::ABI::SchemaError, label) { schema(text) }

@@ -50,7 +50,7 @@ module Erx
     # args maps an enum member to its EventArgument list; an enum without
     # args lines, and every flags type, has none. attributes maps each name
     # an `attribute` line declares to the members that carry it, by name and
-    # sorted, each declared name marking at least one; a flags type has none.
+    # sorted, each declared name marking at least one.
     EnumType = Struct.new(:name, :base, :members, :flags, :allowed, :args, :attributes, keyword_init: true) do
       def size
         base.size
@@ -608,7 +608,7 @@ module Erx
           line.fail!('attribute is a member line of its enum') unless line.indent == 2
           arity(line, 2)
           attribute = Names.local(line.words[1], line: line)
-          line.fail!("attribute #{attribute} is a name C gives the enum") if RESERVED_ATTRIBUTES.fetch(flags).include?(attribute)
+          line.fail!("attribute #{attribute} is a name the generated code gives the type") if RESERVED_ATTRIBUTES.fetch(flags).include?(attribute)
           line.fail!("duplicate attribute #{attribute}") if names.include?(attribute)
           names << attribute
         end.freeze

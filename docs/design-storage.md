@@ -2167,7 +2167,7 @@ passes `ERX_BOOT_DEVSYNC`, and only the data partition's mount step reads
 it, through `erx_dist:data_format/0` ([design-kernel.md](design-kernel.md#configuration)). Under it, a
 mount of the data partition that fails formats the partition, whatever
 its flag or its bytes, after one warning line on the console that names
-the partition, the reason and the size before the first write:
+the partition, the reason and the size before the format's first write:
 
 ```text
 storage: data partition does not mount (REASON); erx.data=format: formatting it, SIZE MiB, its files are lost
@@ -3879,7 +3879,7 @@ paired with the seeded fault it must catch.
   the clear's answer; a clear that fails ends the step with no request
   served; on a window that is not fresh, a failed mount answers
   `eintegrity` with no write; under `ERX_BOOT_DATA_FORMAT` a failed mount
-  of the data window logs the warning line before its first write and
+  of the data window logs the warning line before the format's first write and
   formats, and the vault's window answers `eintegrity` with no write.
   Seeds: a mount tried first on a fresh window, which reuses the old
   volume, seen by its file; a request served before the clear's answer;
