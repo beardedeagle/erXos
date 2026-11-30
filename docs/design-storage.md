@@ -1606,14 +1606,24 @@ parallel.
    Block, Count)`, at most 16 blocks a call, as binaries in the domain's
    memory that matched the tree (E1). `erx_verity` is Erlang running in
    the calling process: it answers from its cache when it holds every
-   block it needs, checked; otherwise it sends positioned reads on the mount's fid to the file's
-   server, waits for the reply, which arrives as a
-   message, and hands each block with its tree blocks to
-   its pure check, `check/2`, of the supplied blocks against the tree,
-   level by level from the root hash down, with the SHA-256 built-ins
-   ([design-runtime.md](design-runtime.md#per-byte-primitives)); it keeps
-   the tree's blocks in its cache and returns the data blocks, or
-   `{error, eio}`. Only the caller waits, in Erlang, so no scheduler
+   block it needs, checked; otherwise it asks only for what the cache
+   lacks, one run a level: on the data level the blocks from the first it
+   lacks to the last, and on each level of the tree above them the run
+   of blocks that holds that run's hashes, up to the first level whose
+   needed blocks it holds. Over a mount's fid each run is one positioned
+   read, at most 16 blocks (`p9_io_max`), all of a read's runs in one
+   exchange with the file's server; over the `system` window each block
+   is one request, the window's transfer on virtio being one block. It
+   waits for the replies, which arrive as messages, and hands the runs to
+   its pure check, `check/3`, level by level from the top down, with the
+   SHA-256 built-ins
+   ([design-runtime.md](design-runtime.md#per-byte-primitives)): each
+   block against its hash in the block above it, which a run above it
+   checked or the cache holds, and the top block against the root hash.
+   A block whose parent is neither fails the read, so a run left out
+   can fail a read but never pass one. Only once every block read
+   matched does it keep them in its cache, and it returns the data
+   blocks, or `{error, eio}`. Only the caller waits, in Erlang, so no scheduler
    blocks and no unchecked byte reaches the reader, the system
    partition's own included ([The `system` tree](#the-system-tree), E1). Whole-file reads
    return the joined binary; positioned reads return the requested range.
@@ -1624,11 +1634,35 @@ parallel.
    `apps` tree serves only once their SHA-256 is the one it recorded at
    the file check
    ([design-packaging.md](design-packaging.md#invariants) PK3).
-4. **Caching.** Verified metadata blocks (the superblock, inode and
-   directory blocks) are kept in an ETS table per image, at most 256 of
-   them (1 MiB, a default), evicting the oldest first. An image never
-   changes, so the cache is always coherent, and a miss costs one checked
-   read.
+4. **Caching.** Every block a read checked, data, metadata and tree
+   blocks alike, is kept in a cache of the reading process's own, in its
+   process dictionary, so its memory is that process's and it ends with
+   the process. It is two generations of 128 blocks
+   (`verity_cache_blocks`, 256 blocks or 1 MiB in all, for every image
+   the process reads together), each a map from the image and a source
+   block to the block, which is copied on entry to a binary of its own
+   4 KiB, so no kept block holds a larger reply alive. A block read
+   enters the current generation; when that is full, the older
+   generation is dropped and the current one becomes the older; a block
+   found in the older generation enters the current one again. So the
+   blocks reads keep using stay: the tree's upper levels, which every
+   miss below them passes through, and the directories and inodes a code
+   path's lookups walk again and again, while a large file read once
+   passes through. The cache names an image by a reference each open
+   makes, never by anything the source sends: a block enters under the
+   image and the source block the read asked for, and only after it
+   matched its chain to the root hash, so a server can make a read fail
+   but never put a block in the cache, and two opens of one image share
+   nothing. An image never changes while it is open, so a kept block
+   never goes stale and nothing is invalidated; a closed image's blocks
+   stay until the bound drops them. The readers that gain are long-lived
+   processes: the code server loading an app's modules, and the `system`
+   tree's grant process in the storage domain, which reads an inode and
+   then its data through the funnel for each 9P read it serves. One cache
+   for all of a domain's processes, an ETS table, is not used: every
+   reading process would write it, so it would need an eviction protocol
+   between them, and any process of the domain could write a block into
+   it.
 
 Every structure is decoded by binary matching with checked bounds: an
 inode number, an offset or a size that points outside the image, a
