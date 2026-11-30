@@ -4047,14 +4047,20 @@ naming any other status ([design-pcie.md](design-pcie.md#facets));
 the Bluetooth line's power for the line service
 ([design-bluetooth.md](design-bluetooth.md#the-power-line)); and the
 board sensors' readings for the sensor driver, which asks for the
-machine's rows with `erx_devices:firmware_rows(machine)`, their
+machine's reading rows with `erx_devices:firmware_rows(machine)`, their
 readings' names in row order as the domain library's boot view reads
 them from the manifest, empty on a platform with none, and then for one
 reading at a time with `erx_devices:firmware_read(Reading)`, answered
 `{ok, Answer}` with the answer's bytes, `{error, Status}` with the
 kernel call's status, or `{error, enotsup}` for a `Reading` that is
 not a machine row of the platform
-([design-board-sensors.md](design-board-sensors.md#the-sensor-driver)).
+([design-board-sensors.md](design-board-sensors.md#the-sensor-driver));
+and the levels of the CPU clocks for the frequency service, which reads
+the manifest's clocks with `erx_devices:cpu_clocks/0` and asks for one
+level's row with `erx_devices:cpu_clock(Clock, Level)`, answered as a
+reading is, with `{error, einval}` for a clock or a level the manifest
+lacks
+([design-frequency.md](design-frequency.md#setting-a-level)).
 A request may wait in the kernel up to its 1 s deadline, and a process
 running a
 dirty NIF cannot run its receive loop, so the work is split as the
@@ -4069,7 +4075,9 @@ requests, which sends the row the manifest lists for what it is asked:
 `firmware(Bridge, bridge)`, a host bridge's notification, its first
 row, with the resource the bridge's device record holds for its give;
 `firmware(Device, {power, Phase})`, a power line's phase, for a device
-whose manifest row carries the line's times; and a reading, `firmware(machine, Index)`. The library
+whose manifest row carries the line's times; a reading, `firmware(machine, Index)`;
+and a CPU clock's level, `firmware(machine, {cpu_clock, Clock, Level})`,
+for a clock and a level of the manifest's tables. The library
 offers each only to such a row and refuses any other with `enotsup`.
 Those entries are dirty I/O NIFs, since the kernel call waits and an executor's would
 answer `ERX_EWOULDBLOCK`. So two requests never meet in the kernel,
@@ -4631,6 +4639,7 @@ manifest lists: the vault.
 | facets, `erx_facet` | one process per grant of a service to a domain; admission per client | [design-domains.md](design-domains.md#facets) |
 | resource policy, `erx_policy` | the group tree, grants, capacity, budgets, lane sizes | [Resource policy](#resource-policy) |
 | device service, `erx_devices` | the device catalogue, each device given to the domain the manifest names, `/dev` | [Devices](#devices) |
+| CPU frequency service, `erx_cpufreq` | holds each CPU clock at the level its bounds give, the platform's sustained level when no other bound is held; reads back what the platform delivers; serves the `cpufreq` tree, through which root's sessions limit a clock | [design-frequency.md](design-frequency.md) |
 | watchdog, `erx_watchdog` | pets the kernel's watchdog every period, at priority `max`, once every service it lists has answered a liveness call | [Boot](#boot) |
 | clock service, `erx_clock` | the wall clock's one setter: takes ntpd's samples and root's sets through the `clock` facet, whose rows grant ntpd's template `sample` alone and root's template `set` alone ([design-time.md](design-time.md#who-may-set-it)), decides each step with `erx_clock_core`, sets the time page through `erx_clock_nif`, and reports `/proc/time` | [design-time.md](design-time.md) |
 | console service, `erx_console` | the two console lines: the UART over its driver in the system domain and the host-link port's bytes; each line's menu and login prompt, the connection of sessions' ttys, and the system-shell facet, which it grants to a login at a secure line, holds for that login and ends with it | [Devices](#devices), [design-live.md](design-live.md#the-console) |

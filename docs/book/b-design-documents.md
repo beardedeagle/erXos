@@ -135,6 +135,7 @@ gives the question the document settles.
 | [design-pinctrl.md](../design-pinctrl.md) | Pin control: a board's pin table, the pin driver, named pin states and plain GPIO |
 | [design-rp1.md](../design-rp1.md) | RP1, the Raspberry Pi 5's I/O controller: its parts, interrupts, Ethernet and USB hosts |
 | [design-board-sensors.md](../design-board-sensors.md) | The Raspberry Pi 4's firmware readings and `/proc/sensors` |
+| [design-frequency.md](../design-frequency.md) | CPU frequency: CPU clocks and their levels, floors and caps, `/proc/cpufreq` and the operator's limit |
 | [design-network-stack.md](../design-network-stack.md) | The TCP/IP stack, FreeBSD's behavior in Erlang, and its fast path |
 | [design-time.md](../design-time.md) | Network time and the clock service |
 | [design-wifi.md](../design-wifi.md) | WiFi on the Raspberry Pi 4's CYW43455 |
@@ -287,7 +288,7 @@ read next" names.
 | [12](12-memory.md) | design-fiasco.md (memory and budgets); design-system.md |
 | [13](13-native-programs.md) | design-programs.md; design-pipes.md; design-shell.md; design-fiasco.md (vCPU upcalls on Fiasco) |
 | [14](14-files.md) | design-files.md; design-tmp.md; design-app-trees.md; design-live.md (`/proc`) |
-| [15](15-devices.md) | design-system.md (devices and drivers); design-runtime.md (the device NIF); design-device-dma.md; design-device-tree.md; design-shared-devices.md; design-pcie.md; design-usb.md; design-header-io.md; design-board-sensors.md |
+| [15](15-devices.md) | design-system.md (devices and drivers); design-runtime.md (the device NIF); design-device-dma.md; design-device-tree.md; design-shared-devices.md; design-pcie.md; design-usb.md; design-header-io.md; design-board-sensors.md; design-frequency.md |
 | [16](16-storage.md) | design-storage.md; design-stopgap.md; design-drives.md; design-f2fs.md; design-platforms.md; design-fiasco.md (the end path); research-fs-caching.md |
 | [17](17-network.md) | design-network-stack.md; design-time.md |
 | [18](18-wifi.md), [19](19-bluetooth.md) | design-wifi.md; design-bluetooth.md; design-shared-devices.md |

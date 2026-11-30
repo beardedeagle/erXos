@@ -87,7 +87,7 @@ goes to the document of the subsystem its component pointer names.
   36 items (16 Medium, 20 Low).
 * [Bluetooth](docs/todo-bluetooth.md#bugs-by-subsystem): the Bluetooth host and controller, GATT and the security manager.
   19 items (8 Medium, 11 Low).
-* [Drivers and platforms](docs/todo-drivers.md#bugs-by-subsystem): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, the platforms and boards.
+* [Drivers and platforms](docs/todo-drivers.md#bugs-by-subsystem): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, the CPU's clock, the platforms and boards.
   58 items (2 High, 32 Medium, 24 Low).
 * [Shell and programs](docs/todo-shell.md#bugs-by-subsystem): the command shell (rc), programs, the console line and the terminal.
   95 items (47 Medium, 48 Low).
@@ -202,8 +202,8 @@ document's "residual risks accepted" paragraph.
   9 items (4 Medium, 5 Low).
 * [Bluetooth](docs/todo-bluetooth.md#planned-features): the Bluetooth host and controller, GATT and the security manager.
   18 items (3 High, 13 Medium, 2 Low).
-* [Drivers and platforms](docs/todo-drivers.md#planned-features): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, pin control, the platforms and boards.
-  42 items (23 Medium, 19 Low).
+* [Drivers and platforms](docs/todo-drivers.md#planned-features): drivers and the device layer: PCIe, DMA, the device tree, GENET, SD, UART, pin control, the CPU's clock, the platforms and boards.
+  46 items (25 Medium, 21 Low).
 * [Shell and programs](docs/todo-shell.md#planned-features): the command shell (rc), programs, the console line and the terminal.
   16 items (4 Medium, 12 Low).
 * [Sessions and SSH](docs/todo-session.md#planned-features): sessions, SSH, the vault and login.

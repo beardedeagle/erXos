@@ -313,7 +313,11 @@ platform record's `firmware_requests`: the VL805's notification, index 0
 of the PCIe bridge's entry; UART0's two power notifications; and the
 nine machine readings the sensor driver polls
 ([Device secrets](#device-secrets),
-[design-board-sensors.md](design-board-sensors.md#the-requests)). The
+[design-board-sensors.md](design-board-sensors.md#the-requests)); and
+the rows the generator derives from its `cpu_clocks`, one for each level
+of the ARM clock, 600 MHz and 1500 MHz, which the CPU frequency service
+sets
+([design-frequency.md](design-frequency.md#cpu-clocks-and-levels)). The
 devices erXos drives use wired interrupts. No IOMMU is described, so its
 Ethernet controller (`brcm,bcm2711-genet-v5`) and its SD controller
 (`brcm,bcm2711-emmc2`) are unconfined, and a release build's system
@@ -1079,9 +1083,11 @@ or inspection record. The platforms' keys are:
   of readings, that `erx_firmware_request` sends and reads back at most
   that row's fixed answer window: the VL805's and the Bluetooth
   controller's notifications ([design-usb.md](design-usb.md#the-vl805s-firmware)),
-  which read back only a status, and the sensor readings
-  ([design-board-sensors.md](design-board-sensors.md)). No row can name
-  the key read.
+  which read back only a status, the sensor readings
+  ([design-board-sensors.md](design-board-sensors.md)), and the levels
+  of the CPU's clock
+  ([design-frequency.md](design-frequency.md#cpu-clocks-and-levels)). No
+  row can name the key read.
   Rows that are all zero were never programmed, and the board then has no
   device secret. Programming the key cannot be undone, so erXos never
   writes OTP: provisioning a board's key with Raspberry Pi's own tools is

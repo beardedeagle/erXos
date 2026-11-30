@@ -5,12 +5,14 @@ clock rates and its throttle and under-voltage state are known only to
 the VideoCore firmware, which answers for them through the property
 interface of its mailbox. This document says who asks the firmware, how
 often, how its answers are checked, where the readings appear
-(`/proc/sensors`), who acts on them (the console's warnings; no thermal
-policy), and how QEMU's model and the board check them. It extends the
-firmware request of
+(`/proc/sensors`), who acts on them (the console's warnings and the CPU
+frequency service; no thermal policy), and how QEMU's model and the board
+check them. It extends the firmware request of
 [design-kernel.md](design-kernel.md#firmware-requests) and keeps PL2 of
 [design-platforms.md](design-platforms.md#invariants): no driver reaches
-the firmware.
+the firmware. The one request that changes the machine's speed, the set
+of the CPU's clock, is a row of the same kind and is
+[design-frequency.md](design-frequency.md)'s.
 
 Decisions every reader needs:
 
@@ -27,9 +29,12 @@ Decisions every reader needs:
   tag has the size of its request and of its answer window, so the
   kernel never takes a length or an offset from the firmware's reply,
   and a tag that reads the board's key, runs code on the VideoCore or
-  sets a clock or a voltage cannot be written in a row. Each reading
-  names its tag and argument, so a machine row is a reading's name and
-  nothing else.
+  sets a voltage cannot be written in a row. The one tag that sets a
+  clock, `set_clock_rate`, is sent only as a level of a CPU clock, a row
+  the generator derives and no record writes
+  ([design-frequency.md](design-frequency.md#cpu-clocks-and-levels)).
+  Each reading names its tag and argument, so a reading's row is the
+  reading's name and nothing else.
 * **One poll, one sender.** `erx_board_sensors`, a supervised process of
   the system domain, asks the device service for every machine row once
   every 5 s. The device service makes every firmware request from its
@@ -173,10 +178,12 @@ answers.
    the mailbox takes charged to its share.
 
 Non-goals: a thermal policy in erXos, since the firmware throttles by
-itself and no consumer needs another; setting clocks or voltages; the Pi
-5, whose record gains rows when its port checks them; the PMIC's
-readings, which `vcgencmd` reaches on the Pi 4 and Pi 5 through
-commands this design does not send.
+itself and no consumer needs another; setting the CPU's clock, which
+[design-frequency.md](design-frequency.md) does through rows of this
+design's kind; setting any other clock, or a voltage; the Pi 5, whose
+record gains rows when its port checks them; the PMIC's readings, which
+`vcgencmd` reaches on the Pi 4 and Pi 5 through commands this design
+does not send.
 
 ## The construction: the firmware's requests are rows of the platform record
 
@@ -193,14 +200,18 @@ row and the call:
 * **A row** is a name, what it belongs to (a device entry's path, or
   `machine`), a tag from the ABI's closed set, and the tag's argument
   words. The tag's declaration fixes the size of the request and of the
-  answer window; the row cannot. A machine row is written as a reading's
-  name alone, a member of the closed set `fw_reading`, whose declaration
-  gives the tag and the argument; the generator derives the row's other
-  fields from it. A device's power line is written as a power row, the
+  answer window; the row cannot. A reading's machine row is written as
+  the reading's name alone, a member of the closed set `fw_reading`,
+  whose declaration gives the tag and the argument; the generator
+  derives the row's other fields from it. A device's power line is written as a power row, the
   device and a member of the closed set `fw_power_line`, whose
   declaration gives the tag, the pin and the off and on states; the
   generator derives the device's off and on rows from it
-  ([design-bluetooth.md](design-bluetooth.md#the-power-line)).
+  ([design-bluetooth.md](design-bluetooth.md#the-power-line)). A CPU
+  clock is written as the clock, a member of the closed set
+  `fw_cpu_clock`, and its levels; the generator derives one machine row
+  per level
+  ([design-frequency.md](design-frequency.md#cpu-clocks-and-levels)).
 * **The call**, `erx_firmware_request(resource (CARVE), index)`, sends
   row `index` among the rows of what the resource names, a device's
   resource naming that device's rows and the root resource naming the
@@ -228,9 +239,12 @@ Each requirement then follows:
   request, which are not rows). What the firmware is asked is a row of
   the record the build checked, so a domain, or the system domain's own
   code, can choose only which row; and the key read's tag, the
-  code-execution and memory tags and the tags that set a clock or a
-  voltage are not in the closed set, so no row can name them.
-* **A row and its attribute cannot disagree.** A machine row names a
+  code-execution and memory tags and the tags that set a voltage are not
+  in the closed set, so no row can name them. The set of a clock's rate
+  is in the set for one use: the levels of a CPU clock, whose rows the
+  generator derives and whose clock is itself a member of a closed set
+  ([design-frequency.md](design-frequency.md#security)).
+* **A row and its attribute cannot disagree.** A reading's row names a
   reading, and the reading's declaration alone gives the tag, the
   argument and the attribute it fills, so a `soc_temperature` row cannot
   send `get_voltage`, and no record can pair them.
@@ -286,6 +300,7 @@ them.
 | `get_voltage` | `0x00030003` | machine | 4 bytes: the id | 8 | 8 | `id_value` |
 | `get_clock_rate_measured` | `0x00030047` | machine | 4 bytes: the id | 8 | 8 | `id_value` |
 | `gencmd` | `0x00030080` | machine | 64 bytes: an error word of 0 and a command of the closed set, NUL-terminated and zero-padded | 64 | 4 | `gencmd` |
+| `set_clock_rate` | `0x00038002` | machine, as a CPU clock's level alone ([design-frequency.md](design-frequency.md#cpu-clocks-and-levels)) | 12 bytes: the clock's id, the rate in hertz and a word of 0 | 8 | 8 | `id_value` |
 | the notification tags | as [design-usb.md](design-usb.md#the-vl805s-firmware) and [design-bluetooth.md](design-bluetooth.md#the-power-line) give them | device | as they give them | 0 | 0 | none |
 
 Every tag but one takes a response word with bit 31 set as performed,
@@ -321,15 +336,19 @@ same declarations:
 | `core_clock` | `get_clock_rate_measured` | 4 | `core_clock` |
 | `throttle` | `gencmd` | `get_throttled` | `throttle`, `throttle_other` |
 
-A platform record's machine rows are readings' names, in the order the
-platform polls them, and nothing else. The Raspberry Pi 4's record,
-`config/platforms/raspi4b.json`, gains a list `firmware_requests` whose
-machine part is the nine readings in the table's order, rows 0 to 8; its
-device rows move into the same list: the VL805's notification with its
-tag and argument, and UART0's power row. The generator derives a machine
-row's tag and argument from its reading and validates every device row
-against its tag's declaration, so a row cannot send one reading's tag
-under another's name. The rows reach the system domain in the system
+The machine rows a platform record writes are readings' names, in the
+order the platform polls them, and nothing else. The Raspberry Pi 4's
+record, `config/platforms/raspi4b.json`, gains a list `firmware_requests`
+whose machine part is the nine readings in the table's order, rows 0 to
+8; its device rows move into the same list: the VL805's notification
+with its tag and argument, and UART0's power row. The generator derives
+a reading's row's tag and argument from its reading and validates every
+device row against its tag's declaration, so a row cannot send one
+reading's tag under another's name. The machine's other rows are the
+levels of its CPU clocks, which the generator derives from the record's
+`cpu_clocks` and writes after the readings
+([design-frequency.md](design-frequency.md#cpu-clocks-and-levels)), so a
+reading's index is its position in the record's list. The rows reach the system domain in the system
 manifest, beside the device records
 ([design-abi.md](design-abi.md#devices-and-partition-windows)), as a
 record of name, belonging, tag and argument, and reach the kernel by the
@@ -395,9 +414,9 @@ Erlang process over a thin shim, here the kernel's request routine,
 reached through the device service. Its decisions are in the pure core `erx_board_sensors_core`.
 
 **The poll.** At its start the process asks the device service for the
-machine's rows, `erx_devices:firmware_rows(machine)`, the readings'
-names in row order, which the domain library's boot view reads from the
-system manifest, as it reads the placed devices. An empty list, as on
+machine's reading rows, `erx_devices:firmware_rows(machine)`, the
+readings' names in row order, which the domain library's boot view reads
+from the system manifest, as it reads the placed devices. An empty list, as on
 QEMU `virt`, means the process never polls and every attribute reads
 `unsupported`. Otherwise it polls at once and then 5 s after each poll
 ends, `board_sensor_period` in `abi/formats/vc_property.txt`, so polls
@@ -500,9 +519,13 @@ poll logs at most five lines, and a restarted process may repeat the
 first-reading lines once per restart, within its supervisor's
 intensity.
 
-No other consumer acts on the readings. A thermal policy, a fan driver or
-an under-voltage action would read the same snapshot, through the
-inspector or a call of its own design; none is designed here.
+One other consumer reads the snapshot: the CPU frequency service compares
+`arm_clock` with the rate the firmware accepted and takes the throttle
+flags as the firmware's limit on the clock
+([design-frequency.md](design-frequency.md#what-the-platform-delivers)).
+A thermal policy, a fan driver or an under-voltage action would read the
+same snapshot, through the inspector or a call of its own design; none
+is designed.
 
 ## `/proc/sensors` and the inspector
 
@@ -552,13 +575,16 @@ already show.
   request only after the first one's reply, and refuses one sent
   meanwhile with `{error, busy}`
   ([design-domains.md](design-domains.md#facets)), however many of the
-  domain's processes ask at once. The sensor driver and the line
-  service are the system domain's own code, inside the trusted base
-  and behind no facet; each holds one request at a time because each
-  asks the next only after the last one's answer. So a request waits
-  behind at most one of each other caller's, each at most 1 s: a
-  notification behind at most one reading, a reading behind at most a
-  power-cycle step and the VL805's notification. A request a PCIe
+  domain's processes ask at once. The sensor driver, the line service
+  and the CPU frequency service
+  ([design-frequency.md](design-frequency.md#setting-a-level)) are the
+  system domain's own code, inside the trusted base and behind no
+  facet; each holds one request at a time because each asks the next
+  only after the last one's answer. So a request waits behind at most
+  one of each other caller's, each at most 1 s: a notification behind
+  at most one reading and one set of the CPU's clock, a reading behind
+  at most a power-cycle step, the VL805's notification and one such
+  set. A request a PCIe
   incarnation's facet forwarded before the incarnation ended is still
   served, beside the next incarnation's, so the domain's restart
   intensity, not the facet, bounds those.
@@ -585,8 +611,10 @@ already show.
   share ran out, which the facet carries as a debt. Repeated requests
   that each succeed just inside the deadline cost the domain nearly the same
   share as requests that time out. The system domain's own callers are
-  charged to no facet: their rate is the poll's nine readings every 5 s
-  and the line service's power cycles, and the system group's grant
+  charged to no facet: their rate is the poll's nine readings every 5 s,
+  the line service's power cycles and the frequency service's sets, one
+  at boot, one for each change of a bound and at most one every 5 s
+  while a set fails, and the system group's grant
   pays for them as for every other system service
   ([design-scheduler.md](design-scheduler.md#service-work), S6).
   The charge, the in-flight limit and the share are the target design,
@@ -669,6 +697,13 @@ command, and the caller chooses only a row index. The replies are read as
 device-written memory: by fixed offsets, each field once, into a bounded
 window, and decoded in Erlang through a fuzzed decoder that echoes
 nothing of their text.
+
+One tag of the set changes what the machine does: `set_clock_rate`. A
+row carries it only as a level of a CPU clock, the clock a member of a
+closed set that holds the ARM clock alone and the rate one the record
+lists and the firmware clamps to its configured range, so no row
+overclocks the board, sets a voltage or moves a clock that a device
+divides ([design-frequency.md](design-frequency.md#security)).
 
 `design.md`'s chokepoint row for the mailbox records this use: every
 request after boot sends one row's fixed tag and arguments and reads back

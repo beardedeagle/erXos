@@ -1787,10 +1787,22 @@ beside the device records, each as a record of its name, its belonging
 (a device row, or the machine), its tag and its argument words, in the order of
 the platform record's `firmware_requests`, so a row's index is its
 position among those of its device or the machine; the generator derives
-a machine row's tag and argument from its reading, and a device's off
-and on rows from its power row's power line, and checks every device
-row against its tag's declaration in `abi/formats/vc_property.txt`
+a reading's machine row's tag and argument from its reading, and a
+device's off and on rows from its power row's power line, and checks
+every device row against its tag's declaration in
+`abi/formats/vc_property.txt`
 ([design-board-sensors.md](design-board-sensors.md#the-requests)).
+
+A platform's CPU clocks reach it the same way, from the platform
+record's `cpu_clocks`: a table `cpu_clocks`, each row a clock's name,
+its CPUs, its control, its levels' place and count, its sustained level
+and the index of its first row among the machine's; and a table
+`cpu_levels`, each row a rate in hertz, each clock's in ascending order.
+For a clock the firmware sets, the generator derives one machine row
+per level, after the readings' rows and in level order, so a level's
+row is the clock's first row plus the level's position. The tables'
+bounds are in `abi/formats/cpufreq.txt`
+([design-frequency.md](design-frequency.md#cpu-clocks-and-levels)).
 
 Only an unconfined DMA device has nonzero `dma_memory`; its size is
 page-aligned and is reserved for that device for the boot. A device's

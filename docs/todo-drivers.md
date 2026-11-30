@@ -382,6 +382,17 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [High] Raspberry Pi 4, the ARM clock ([design-frequency.md](design-frequency.md#order-of-work)): a normal card
+  runs the cores at 600 MHz from 60 s after boot, 2.5 times slower than in its first minute, because nothing asks the
+  firmware for a clock: a 4 MiB SHA-256 takes 31 ms in the first minute and 78 ms after
+  ([design-frequency.md](design-frequency.md#the-slowdown-this-design-removes)). The fix is the design's first
+  package, the standing floor: the `set_clock_rate` tag and `fw_cpu_clock` in `abi/formats/vc_property.txt` with a
+  three-word row, `cpu_clocks` in `config/platforms/raspi4b.json` in place of `arm_clock_hz`, the manifest's clock and
+  level tables and the derived rows, a domain library firmware entry that returns its row's answer,
+  `erx_devices:cpu_clock/2`, `erx_cpufreq` with its pure core, and `/proc/cpufreq`. Probes F1 (the board's answers to
+  the tag) and F2 (QEMU's model) come first, and the board pass's first step is the regression test: the same hash in
+  the first minute and past 150 s of uptime, within 5 percent. The comments at `tools/lib/erx/boot_partition.rb:142-144` and
+  `:521-524`, which say a card keeps the firmware's dynamic clocking, change with it.
 * [Low] PCIe domain rows, the targets figure (`config/manifest/development.txt`, the `runtime_limits pcie` comment): its
   69,957 bytes and 14,580 words were measured before `erx_pcie_function` gained its four virtio regions, whose maps add
   about 285 bytes to each of the 64 layouts the answer may hold; re-measure the widest answer and check it still fits
@@ -938,6 +949,20 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   its span and `board_sensor_period`; add the kind `sensors` at `[sensors]`, the units `mdegC`, `uV` and `Hz`, and
   `@fw_throttle`. The device-kind table that Ruby parses from `include/erx/device_kinds.h` folds with the same ABI
   form, as typed columns on ABI enum members, when these requests land.
+* [Medium] CPU frequency, readings ([design-frequency.md](design-frequency.md#what-the-platform-delivers)): the
+  design's second package, with or after the sensor driver. `erx_cpufreq_vc:read/1` takes `arm_clock` and the throttle
+  flags from the sensors' snapshot, the check compares the measured rate with the accepted one, shows `limited`, and
+  sets a level the firmware lost; the board pass's second and fourth steps. Until then `/proc/cpufreq/arm/status`
+  shows `frequency` and `limited` as `[unsupported]`, and a firmware that drops a rate it accepted is found only by the
+  board pass.
+* [Medium] CPU frequency, the control tree ([design-frequency.md](design-frequency.md#the-control-tree)): the design's
+  third package. The manifest's `cpufreq` service and its facet row for root's sessions, the tree with its `ctl`,
+  `erx_cpufreq_ctl:parse/1` with its fuzz target, the operator's cap, and the board pass's third step. Until then no
+  session can lower a clock.
+* [Low] CPU frequency, the Raspberry Pi 5 ([design-frequency.md](design-frequency.md#other-platforms)): the Pi 5's
+  platform record gains the clock `arm`, with levels 1500 MHz and 2400 MHz, once its port has checked
+  `set_clock_rate` on its firmware as probe F1 does on the Pi 4; without it the Pi 5 runs as its firmware leaves it,
+  which no boot has measured.
 * [Low] boot records, `-erx_record given` ([design-fiasco.md](design-fiasco.md#device-records)): the record's
   field list is kept by hand in its C writer (`erx_boot_given_words`), its room (`ERX_BOOT_GIVEN_WORDS_MAX`), its
   Erlang reader (`erx_device_record:spec/2`, whose error clauses match a positional tuple), the native guest's

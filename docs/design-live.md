@@ -377,6 +377,7 @@ adding attributes keeps it.
 | `[bt, connections]`, `[bt, connections, Conn]` | a connection, `Conn` its number: the peer's address, the bond's id and identity when resolved, the level, the MTU, subscriptions | runtime, of the Bluetooth domain |
 | `[bt, bonds]`, `[bt, bonds, Id]` | a bond: id, identity address, level; never a key | runtime, of the Bluetooth domain |
 | `[usb]` and the paths below it | the USB stack's controllers, ports and devices ([design-usb.md](design-usb.md#failure-handling)) | runtime, of the USB domain, which serves the path |
+| `[cpufreq]`, `[cpufreq, Clock]` | a CPU clock, `Clock` its name: its CPUs, its levels and the sustained one, the highest floor and lowest cap held on it, the level asked of the platform, the rate the platform accepted, the rate it reports the CPUs running at and whether it holds the clock down; empty on a machine with no clock erXos sets ([design-frequency.md](design-frequency.md#the-inspection-record)) | service, from the CPU frequency service |
 | `[budgets]`, `[budgets, Id]` | budget: kind (wall or elastic), guarantee, cap, used, carved, lent, pinned and threshold, the watch's threshold, as the kernel reports them; from them the inspector derives and shows spending (`used + carved + lent`), borrowing (spending above the guarantee, else 0), room (cap less spending, saturating at 0), deficit (spending above the cap after a shrink, else 0) and what a destroy would give back to the parent (`guarantee + borrowing - pinned`, exact, since a pin counts the record pages it keeps when it is made), never an unsigned difference that could wrap, with a test for a budget whose spending stands above its cap; a dead budget is not shown, since the kernel refuses every capability to it from its close, and what it still holds is in its nearest live ancestor's `used` and `pinned` ([design-kernel.md](design-kernel.md#budgets)); the funded domain (service) | kernel; the funded domain, service |
 | `[kernel, trace]`, `[kernel, log]` | trace records and log lines | kernel |
 | `[kernel, crash]` | the crash record of the machine's last end, read from the region that survives a warm reset where the platform keeps one, with its form: in a release build the brief form, the cause, program counter, fault address, build, boot value and its slot, uptime and time since the last pet, each CPU's stop state, and for a kernel panic the message and the panicking CPU's registers and backtrace ([design-debugger.md](design-debugger.md#the-records-cpu-entries)), and nothing else; in a development build the full form, with the registers, the backtrace and the kernel's final lines ([design-kernel.md](design-kernel.md#the-root-task)); `unsupported` where it has none. Only a call that presents the system-shell facet reaches it, whatever its inspect facet's scope, and the console lends that facet only to the system shell it starts ([The console](#the-console)); any other caller gets `{error, scope}`, and the console shows nothing of it before a login ([design-system.md](design-system.md#the-crash-record)) | kernel |
@@ -1995,8 +1996,9 @@ it lies, and every other path names its domain or belongs to the machine.
 A scoped facet reaches only the paths its domains own and the machine's
 `visible any` attributes: listings contain only its domains, `[]` and
 `[cpus, N]` show only the machine attributes the schema marks `visible
-any`, `[cpus]` lists the CPUs, `[time]` shows the clock's record, and
-every other machine-wide path
+any`, `[cpus]` lists the CPUs, `[time]` shows the clock's record,
+`[cpufreq]` lists the CPU clocks and `[cpufreq, Clock]` shows a clock's
+record, and every other machine-wide path
 (`[groups, ...]`, `[budgets, ...]`, `[devices, ...]`, `[kernel, ...]`)
 answers `{error, scope}`; a domain's own group and budget are under its
 path. The one machine tree a grant adds is the start table's: a scoped
@@ -2028,7 +2030,12 @@ and step, so that every session can tell whether its wall time is real
 ([design-time.md](design-time.md#what-proc-shows)). The domain that
 sent the sample and the server it came from, `source` and `server`,
 are facts of another domain and stay `visible all`, as a CPU's running
-thread, interrupts and throttled groups do.
+thread, interrupts and throttled groups do. A CPU clock's record,
+`[cpufreq, Clock]`, is `visible any` whole: a program can measure the
+rate of the CPU it runs on by timing itself, so the record tells a
+session nothing it could not learn, and the session that limits a clock
+reads there what its limit did
+([design-frequency.md](design-frequency.md#the-inspection-record)).
 
 **From a process to its source.** A process record carries its current
 location, `{Module, Function, Arity, File, Line}`, and its module's

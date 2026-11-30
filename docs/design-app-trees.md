@@ -5,8 +5,9 @@ in one file tree it serves, and a session finds every such tree it holds
 at `/svc/NAME`, NAME being the service's name. This holds for every
 kind of service: an installed or configured app, a service a configured
 domain serves (`/svc/bluetooth`, `/svc/wifi`) and the system domain's own
-(`/svc/start`, the start table's commands, and `/svc/machine`, the
-machine's end). A tree holds a `status` file to read where the service
+(`/svc/start`, the start table's commands, `/svc/machine`, the
+machine's end, and `/svc/cpufreq`, the limit on a CPU clock). A tree
+holds a `status` file to read where the service
 has words of its own, a `ctl` file for one-shot control where it takes
 commands, and any other file its design serves, such as a pairing
 window. `/proc` keeps only what the system itself observes, the start
@@ -271,9 +272,11 @@ session and installs it under `bluetooth`, the service's name, with the
 interface's number, as it installs every facet of a configured domain.
 The session's `/svc` lists `bluetooth` from then on; `btpair` opens
 `/svc/bluetooth/pair`, and `service bluetooth forget all` writes
-`forget all` to `/svc/bluetooth/ctl`. The start service's `start` and the
-domain service's `machine` reach root's sessions the same way, at
-`/svc/start` and `/svc/machine`.
+`forget all` to `/svc/bluetooth/ctl`. The start service's `start`, the
+domain service's `machine` and the frequency service's `cpufreq`
+([design-frequency.md](design-frequency.md#the-control-tree)) reach
+root's sessions the same way, at `/svc/start`, `/svc/machine` and
+`/svc/cpufreq`.
 
 ## Invariants
 
@@ -503,10 +506,11 @@ entry, so a read-only grant of `bluetooth` beside a writable one of
 empty directory.
 
 The system domain holds no `svc` grant (AT8), so its `/svc` lists
-nothing of its registry. It serves `start` and `machine` and mounts its
-own grant of each at `/svc/start` and `/svc/machine` with
+nothing of its registry. It serves `start`, `machine` and `cpufreq` and
+mounts its own grant of each at `/svc/start`, `/svc/machine` and
+`/svc/cpufreq` with
 `erx_ns:mount_own/2`, so its command shell reaches each by the path a
-session does, and its `ls /svc` shows the two as the mount points below
+session does, and its `ls /svc` shows them as the mount points below
 the directory. `mount_own/2` places a service of interface `svc` at
 `/svc/NAME`, from the interface the system domain's declaration gives
 the name ([design-system.md](design-system.md#facets-a-configured-domain-serves), "The declaration":
@@ -1171,8 +1175,8 @@ Each test is paired with the fault that proves the code ran.
 * **The listing shows what is held.** A session template granted
   `bluetooth` by a facet row and not `start` lists exactly `bluetooth`
   under `/svc`; one granted neither `machine` nor `bluetooth` finds
-  `/svc/machine` `enoent`; root's lists `bluetooth`, `machine`, `start`
-  and each serving app. Seeded: the provider listing facets whose name
+  `/svc/machine` `enoent`; root's lists `bluetooth`, `cpufreq`,
+  `machine`, `start` and each serving app. Seeded: the provider listing facets whose name
   is a pair, the old rule; the first session lists nothing. Seeded: the
   provider listing the manifest's services instead of the registry's
   facets; the second finds `/svc/machine`.

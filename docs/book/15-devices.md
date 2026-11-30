@@ -16,8 +16,9 @@
 > over PCIe, the SD controller's ADMA2 form, the device NIF's FIFO
 > runs and its posting of many buffers in one call, the pin driver, which
 > takes over the root's setting of pins, the Pi 4's header drivers,
-> `/proc/sensors`, and recovery ladders in every driver's core, with
-> paced resets and restarts and fault injection at every layer.
+> `/proc/sensors`, the service that sets the processor's clock, and
+> recovery ladders in every driver's core, with paced resets and
+> restarts and fault injection at every layer.
 
 **Background needed.** [Chapter 1](01-operating-systems.md), section
 1.5: registers, interrupts, DMA, caches and the device tree.
@@ -750,8 +751,9 @@ fails to the domain's restart: such a start leaves the group down
 ## 15.8 The Raspberry Pi 4's small devices
 
 The Pi 4's 40-pin header carries pins that can be GPIO, I2C, SPI,
-UART or PWM signals, and its firmware reports the chip's temperature
-and clocks. Both follow the rules of every other device.
+UART or PWM signals. Its firmware reports the chip's temperature and
+clocks, and sets the rate of the processor's clock when asked. All
+three follow the rules of every other device.
 
 ### 15.8.1 One table of pins
 
@@ -839,6 +841,41 @@ notifications, so there is no second route to the firmware
 A sensor driver shows the readings at `/proc/sensors`, which is
 designed and not built.
 
+### 15.8.3 The processor's clock
+
+The rate of a processor's clock decides how much work it does in a
+slice of time, and on many boards software must ask for the rate. The
+Pi 4's firmware runs the cores at 1500 MHz for the first minute after
+power-on. From then on it runs them at 600 MHz unless the operating
+system has set a rate through the mailbox. erXos sets none, so a Pi 4
+does CPU-bound work 2.5 times slower after its first minute.
+
+The design removes that with a model that is not the Pi's alone
+([design-frequency.md](../design-frequency.md#the-construction-floors-caps-and-one-standing-floor)).
+In it a **CPU clock** is one frequency control and the processors that
+share it, and a board's platform record lists the clock's **levels**,
+the rates it can be asked for. A **floor** asks for at least a level and
+a **cap** for at most one. The clock runs at the highest floor that the
+lowest cap allows. Each floor and each cap has a holder and ends with
+it, so nothing is saved when one arrives and nothing is restored when it
+goes.
+
+In the design one service of the system domain keeps the floors and
+caps. It holds a floor of its own at the highest level the board can
+sustain, so a clock runs at that level unless someone caps it. On the
+Pi 4 each level is one more row of the platform record, and the service
+asks for a level through the worker that sends the readings' rows. The
+kernel takes no part. Its quotas and timers count time on a counter
+whose rate does not change with the clock.
+
+The firmware may lower the clock by itself when the chip is hot or the
+supply is weak. In the design the service compares the rate the
+firmware accepted with the measured rate among the readings. It shows
+both at `/proc/cpufreq`, and it sets the level again only when the
+rates differ and the firmware reports no limit of its own. Root limits
+a clock by writing one line to `/svc/cpufreq/ctl`. The service, its
+rows and both files are designed and not built.
+
 ## 15.9 What fails, and what it reaches
 
 | What fails | What happens | What the user sees |
@@ -907,9 +944,10 @@ domain; their cores are built.
   line owners and the console.
 * [design-pcie.md](../design-pcie.md), [design-usb.md](../design-usb.md),
   [design-pinctrl.md](../design-pinctrl.md),
-  [design-header-io.md](../design-header-io.md) and
-  [design-board-sensors.md](../design-board-sensors.md): PCIe, USB,
-  pins, the Pi 4's header and its firmware readings.
+  [design-header-io.md](../design-header-io.md),
+  [design-board-sensors.md](../design-board-sensors.md) and
+  [design-frequency.md](../design-frequency.md): PCIe, USB, pins, the
+  Pi 4's header, its firmware readings and the processor's clock.
 * Marshall Kirk McKusick, George V. Neville-Neil and Robert N. M.
   Watson, *The Design and Implementation of the FreeBSD Operating
   System*, second edition, 2014: its chapter on devices describes

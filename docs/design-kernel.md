@@ -2772,13 +2772,17 @@ platform record the build checked
 
 * **The rows.** Each row is a tag from a closed set, with the argument
   words the record gives, or a power line's declaration for the rows
-  the build derives from a power row, as many as the tag's request, and a fixed
+  the build derives from a power row, or a CPU clock's declaration and
+  one of its levels for the rows the build derives from the record's
+  CPU clocks, as many as the tag's request, and a fixed
   answer window of at most 64 bytes. A resource carved with `ERX_CARVE_DEVICE` from a device entry
   the platform record names with requests names that device's rows, such
   as a PCIe bridge's notification that has the USB controller behind it
   load its firmware ([design-usb.md](design-usb.md#the-vl805s-firmware));
   the root resource names the machine's rows, such as the sensor readings
-  ([design-board-sensors.md](design-board-sensors.md#the-requests)).
+  ([design-board-sensors.md](design-board-sensors.md#the-requests)) and
+  the levels of a CPU clock
+  ([design-frequency.md](design-frequency.md#cpu-clocks-and-levels)).
   `index` chooses one row of the named list. An index past it, and a
   resource or platform that names no rows, answer `ERX_ENOTSUP`; a
   resource without `CARVE`, `ERX_ERIGHTS`; each before the mailbox is

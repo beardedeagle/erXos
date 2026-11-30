@@ -1379,7 +1379,8 @@ form, and the check of the Pi 4's header map. Built: the root's setting
 of the Pi 4's on-board pins at boot. Designed: the running PCIe
 and USB domains, MSI delivery, virtio over PCIe, the SD controller's
 ADMA2 form, the pin driver, which takes over the root's setting of
-pins, the Pi 4's header drivers and `/proc/sensors`.
+pins, the Pi 4's header drivers, `/proc/sensors` and the service that
+sets the processor's clock.
 
 1. **A driver is a process.** Kill the network driver's process
    mid-transfer from the shell; its supervisor restarts it, the device
@@ -1442,11 +1443,13 @@ pins, the Pi 4's header drivers and `/proc/sensors`.
    [design-usb.md, The construction](../design-usb.md#the-construction).
 8. **The Raspberry Pi 4's own devices.** The board's table of pins and
    the pin driver, the 40-pin header (GPIO, I2C,
-   SPI, PWM) and the firmware's sensor readings at `/proc/sensors`, as
-   examples of small drivers under the same rules.
+   SPI, PWM), the firmware's sensor readings at `/proc/sensors` and the
+   processor's clock, set through the firmware by a service that holds
+   floors and caps, as examples of small drivers under the same rules.
    *Draws on:* [design-pinctrl.md](../design-pinctrl.md),
    [design-header-io.md](../design-header-io.md),
-   [design-board-sensors.md](../design-board-sensors.md).
+   [design-board-sensors.md](../design-board-sensors.md),
+   [design-frequency.md](../design-frequency.md).
 
 **Figures.** 15.1: a driver domain: supervisor, driver process, device
 NIF, device, interrupts. 15.2: a call through the device NIF: rounds of

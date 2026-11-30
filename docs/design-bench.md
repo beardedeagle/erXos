@@ -1153,7 +1153,8 @@ out as the production image's boot partition is:
   platform record and pins, so the bench runs at the board's own
   settings, with one difference: a bench set's `config.txt` holds the
   record's ARM clock with `arm_freq` and `force_turbo`, where a normal
-  card has neither line and keeps the firmware's dynamic clocking
+  card has neither line and erXos's CPU frequency service asks the
+  firmware for the same rate
   ([The board's ARM clock](#the-boards-arm-clock)).
 * **The CPUs.** The count is the platform record's `cpuset`; the pair a
   two-CPU cell spans is the root's CPU and the last, as on QEMU
@@ -2920,14 +2921,20 @@ relied on.
 
 Every system benchmarked on the board runs at one known ARM clock, held
 the same way for each, by the firmware rather than by the system. The
-platform record names the clock (`config/platforms/raspi4b.json`,
-`arm_clock_hz`, 1500 MHz, which every Raspberry Pi 4 Model B revision
-runs by default), and `BootPartition.config_txt`, which writes the
+platform record names the clock (`config/platforms/raspi4b.json`, the
+sustained level of its CPU clock `arm`, 1500 MHz, which every Raspberry
+Pi 4 Model B revision runs by default;
+[design-frequency.md](design-frequency.md#cpu-clocks-and-levels)), and
+`BootPartition.config_txt`, which writes the
 `config.txt` of every bench set, erXos's, L4Re's and Linux's,
 writes it as `arm_freq=1500` and holds it with `force_turbo=1`. A normal
-erXos card is no benchmark: its `config.txt` has neither line, so it
-keeps the firmware's dynamic clocking, and the clock lines are the one
-way a bench set's `config.txt` differs from a normal card's. Raspberry
+erXos card is no benchmark: its `config.txt` has neither line, and on it
+erXos's CPU frequency service asks the firmware for the same sustained
+level and reports what the firmware delivers
+([design-frequency.md](design-frequency.md#benchmarks)). A bench set
+does not rest on that service: the lines hold the clock for the three
+systems alike, and they are the one way a bench set's `config.txt`
+differs from a normal card's. Raspberry
 Pi's `config.txt` documentation (`overclocking.adoc` of
 `github.com/raspberrypi/documentation` at `20d5b6f5`, SHA-256
 `b19ff813...a5b9c`, "Overclocking options") says `arm_freq` is the ARM's
@@ -2942,10 +2949,10 @@ sets the warranty bit only together with an `over_voltage` above 0,
 which no set writes; and that the firmware still throttles the ARM at
 80 to 85 C and under low voltage. `arm_boost` only raises an unset
 `arm_freq` on a board revision that allows 1800 MHz, so an explicit
-`arm_freq` makes it moot. So erXos and L4Re, which ask the firmware for
-no clock, and Linux, whatever governor it runs, run at 1500 MHz unless
-the firmware throttles; the Linux set's `config.txt` carries the same
-clock lines.
+`arm_freq` makes it moot. So L4Re, which asks the firmware for no clock,
+erXos, whose frequency service asks for the same 1500 MHz, and Linux,
+whatever governor it runs, run at 1500 MHz unless the firmware
+throttles; the Linux set's `config.txt` carries the same clock lines.
 
 How each system's clock is known:
 

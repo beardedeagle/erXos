@@ -1906,6 +1906,7 @@ testing](#verification-and-testing)).
 | ERTS | the adapter replaces scheduler sleep and wake, the poll set, and binds executors ([design-runtime.md](design-runtime.md#scheduling)) |
 | System domain | creates a group for each domain under its principal, owns the group tree, grants and capacity, and sizes every shared service's grant for the domains it serves ([design-system.md](design-system.md#creating-a-domain), [design-system.md](design-system.md#resource-policy)) |
 | Inspector | reads `erx_group_info`'s report, through `erx_object_info`'s group topic, and shared areas as kernel-reported values, and a service's per-client attribution as runtime-reported ones ([design-live.md](design-live.md#inspection)) |
+| CPU frequency | none: quotas, periods, slices and deadlines are times on a counter whose rate does not follow the CPU's clock, so the scheduler neither reads nor sets a rate. A service of the system domain holds each CPU clock at a level; on a machine whose CPUs share one clock a level scales every group alike, and one whose CPUs do not would weigh the policy's capacity by clock ([design-frequency.md](design-frequency.md#the-scheduler)) |
 
 ## Compatibility and migration
 
