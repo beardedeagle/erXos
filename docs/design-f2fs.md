@@ -672,12 +672,12 @@ The state is one record that `erx_f2fs_core` alone constructs:
   and moves the cursor to the next block, and the NAT's end answers
   `enospc`. **The scan is a step of the volume's own**, never part of
   the step that needs a nid. A step takes the pool's nids lowest first
-  as it makes nodes, and one that finds the pool short answers `{nids,
-  N}`, N one more than the pool held when it started, the least it can
-  need; the volume runs the scan, as it runs a checkpoint or cleaning
-  between a request's steps, one run of at most 32 NAT blocks a step,
-  until the pool holds N nids or the scan has reached the NAT's end, and
-  then runs the step again. The step takes more nids on every run than
+  as it makes nodes, and one that finds the pool short answers `nids`;
+  the volume runs the scan, as it runs a checkpoint or cleaning between
+  a request's steps, one run of at most 32 NAT blocks a step, until the
+  pool holds one more nid than it held when the step started, the least
+  the step can need, or the scan has reached the NAT's end, and then
+  runs the step again. The step takes more nids on every run than
   on the one before, and a step makes a bounded number of nodes, so it
   runs again a bounded number of times; it answers `enospc` only when the
   pool is short and the scan has reached the NAT's end.

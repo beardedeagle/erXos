@@ -51,35 +51,15 @@ over(Cache, Step, Medium, Rounds) ->
     end.
 
 -doc """
-Step's answer on State, Step a function of a core state and the cache, as
-erx_f2fs_volume runs a step that makes nodes, over a fresh cache: one
-short of nids, {nids, N}, has scan steps fill the state's pool until it
-holds N, and runs again on the scanned state; a scan's refusal answers.
+Step's answer on State, Step a function of a core state and the cache,
+run by erx_f2fs_core:pooled/3, the volume's loop for a step that makes
+nodes, its runs over one fresh cache.
 """.
 pooled(State, Step, Medium, Rounds) -> pooled(cache(State), State, Step, Medium, Rounds).
 
--doc "pooled/4 over Cache.".
+-doc "pooled/4 with each run over Cache.".
 pooled(Cache, State, Step, Medium, Rounds) ->
-    case over(Cache, fun(Given) -> Step(State, Given) end, Medium, Rounds) of
-        {nids, Count} ->
-            case scanned(Cache, State, Count, Medium, Rounds) of
-                {ok, Scanned} -> pooled(Cache, Scanned, Step, Medium, Rounds);
-                Failed -> Failed
-            end;
-        Answer ->
-            Answer
-    end.
-
-scanned(Cache, State, Count, Medium, Rounds) ->
-    case erx_f2fs_core:free_nids(State) >= Count of
-        true ->
-            {ok, State};
-        false ->
-            case over(Cache, fun(Given) -> erx_f2fs_core:scan(State, Given) end, Medium, Rounds) of
-                {ok, Scanned} -> scanned(Cache, Scanned, Count, Medium, Rounds);
-                Failed -> Failed
-            end
-    end.
+    erx_f2fs_core:pooled(Step, State, fun(Run) -> over(Cache, Run, Medium, Rounds) end).
 
 -doc """
 Mount's answer, Mount a function of the blocks read so far as

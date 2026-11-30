@@ -665,7 +665,7 @@ nat_scan_fills_the_pool_between_runs_test_() ->
      fun() ->
              {Partition, Medium0} = Fresh = fresh(),
              {ok, Mounted0} = mount(Fresh),
-             Create = fun(S, B) -> erx_f2fs_core:change(S, {create, ?ERX_F2FS_ROOT_INO, <<"f">>, regular, 8#644}, 0, B) end,
+             Create = fun(S, B) -> erx_f2fs_core:change(S, create(), 0, B) end,
              {ok, {{made, Ino, _}, _, Made}} = erx_f2fs_cached:pooled(state(Mounted0, Medium0), Create, Medium0, ?ROUNDS),
              {Plan, _} = checkpoint(Made, Medium0),
              Medium1 = written(Medium0, Plan),
@@ -675,6 +675,64 @@ nat_scan_fills_the_pool_between_runs_test_() ->
              ?assertEqual({error, {refused, enospc}},
                           scanned_write(Partition, nat_free(Partition, Medium1, lists:droplast(Free)), Ino))
      end}.
+
+%% A step that empties the free nid pool answers nids alone: how many the
+%% scan must find is erx_f2fs_core:pooled/3's to count, from the state it
+%% handed the step.
+short_step_answers_nids_test() ->
+    {_Partition, Medium} = Fresh = fresh(),
+    {ok, Mounted} = mount(Fresh),
+    State = state(Mounted, Medium),
+    ?assertEqual(0, erx_f2fs_core:free_nids(State)),
+    ?assertEqual(nids, erx_f2fs_cached:answered(State, fun(B) -> erx_f2fs_core:change(State, create(), 0, B) end,
+                                                Medium, ?ROUNDS)).
+
+%% A create on a volume whose only free nid lies in the NAT's last block,
+%% and on one with none: the scan reads each NAT block once, and the
+%% cache, trimmed after each step as the volume trims it, never holds
+%% more blocks than its share and one run of 32 NAT blocks; the second
+%% answers enospc at the NAT's end (docs/design-f2fs.md, "Performance").
+%% A scan that read the NAT to its end in one need would hold every NAT
+%% block past the cursor at once.
+nat_scan_of_the_last_block_test_() ->
+    {timeout, 120,
+     fun() ->
+             {Partition, Medium} = Fresh = fresh(),
+             {ok, #{superblock := Super}} = mount(Fresh),
+             Last = erx_f2fs_codec:nat_capacity(Super) - 1,
+             ?assert(erx_f2fs_codec:valid_nid(Super, Last)),
+             ?assertMatch({ok, {{made, Last, _}, _, _}}, scanned_create(Partition, nat_free(Partition, Medium, [Last]))),
+             ?assertEqual({error, {refused, enospc}}, scanned_create(Partition, nat_free(Partition, Medium, [])))
+     end}.
+
+create() -> {create, ?ERX_F2FS_ROOT_INO, <<"f">>, regular, 8#644}.
+
+%% A create in the root of the volume on Medium through
+%% erx_f2fs_core:pooled/3 over a cache of a share of 16 blocks, trimmed
+%% after each run, with every NAT block read at most once and the bytes
+%% the cache holds bounded by the share and one run of the scan.
+scanned_create(Partition, Medium) ->
+    {ok, #{superblock := Super} = Mounted} = mount({Partition, Medium}),
+    State = state(Mounted, Medium),
+    Share = 16 * ?BLOCK,
+    Cache = erx_blk_cache:new(#{kinds => erx_f2fs_core:kinds(Super), share => Share}),
+    Read = ets:new(read, [set, private]),
+    Medium1 = fun(Wanted) ->
+                      [?assert(ets:insert_new(Read, {A})) || A <- Wanted, nat_block(Mounted, A)],
+                      maps:from_list([{A, maps:get(A, Medium, <<0:(?BLOCK * 8)>>)} || A <- Wanted])
+              end,
+    Run = fun(Step) ->
+                  Answer = erx_f2fs_cached:over(Cache, Step, Medium1, ?ROUNDS),
+                  Held = lists:sum([byte_size(Bytes) || {_, Bytes, _} <- erx_blk_cache:entries(Cache)]),
+                  ?assert(Held =< Share + 32 * ?BLOCK),
+                  erx_blk_cache:trim(Cache),
+                  Answer
+          end,
+    erx_f2fs_core:pooled(fun(S, B) -> erx_f2fs_core:change(S, create(), 0, B) end, State, Run).
+
+%% Whether Address lies in the NAT's area of Mounted, either copy.
+nat_block(#{superblock := #{nat_blkaddr := Nat, segment_count_nat := Segments}}, Address) ->
+    Address >= Nat andalso Address < Nat + Segments * ?SEG.
 
 %% Medium with every nid its NAT leaves free taken but Free's.
 nat_free(Partition, Medium, Free) ->

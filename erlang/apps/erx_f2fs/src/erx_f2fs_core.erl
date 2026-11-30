@@ -77,7 +77,7 @@ frozen volume reads frozen_view/1, the same volume with nothing to change.
 -export([kinds/1, forms/3, written_kind/3, nat/2, inode/3, file_ref/1, ref_nid/1, largest_ref/0, presented/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
 -export([state/2, allocate/3, set_slot/5, set_node/5, put_node/3, put_dentries/3, logs/1,
          free_sections/1, charge/1, charge_bound/0, room/2, cut_free/3, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
-         change/4, scan/2, free_nids/1, max_size/1, hold/4, release/4, release_grant/2, walked/2, unheld_orphans/1]).
+         change/4, scan/2, pooled/3, free_nids/1, max_size/1, hold/4, release/4, release_grant/2, walked/2, unheld_orphans/1]).
 -export([closed/1, segment/3, held_node/3, value_slot/2, victim/1, put_victim/2, passed/1, pass_over/2]).
 -export([frozen_view/1]).
 -export_type([nat/0, node_ref/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, need/0, state/0, node_value/0,
@@ -190,9 +190,9 @@ read-write state asked of a read-only mount. erx_f2fs_volume answers each kind i
 -doc "A block a step needs: its address and the kind it is needed as.".
 -type need() :: {non_neg_integer(), erx_blk_cache:kind()}.
 -type result(Value) :: {ok, Value} | {need, [need()]} | {error, failure()}.
-%% A step's result, or {nids, N} when the free nid pool held fewer than N,
-%% the least it can need, and the volume runs scan/2 before it runs again.
--type stepped(Value) :: result(Value) | {nids, pos_integer()}.
+%% A step's result, or nids when it emptied the free nid pool and needed
+%% another, so that pooled/3 runs scan/2 before it runs again.
+-type stepped(Value) :: result(Value) | nids.
 
 -doc """
 The NAT of a volume whose superblock is Super and whose NAT journal holds
@@ -769,7 +769,7 @@ run(Read) ->
         {ok, Read()}
     catch
         throw:{?MODULE, need, Addresses} -> {need, Addresses};
-        throw:{?MODULE, nids, Count} -> {nids, Count};
+        throw:{?MODULE, nids} -> nids;
         throw:{?MODULE, failure, Failure} -> {error, Failure}
     end.
 
@@ -1209,15 +1209,10 @@ put_dentries(#state{nodes = Nodes, dentries = Dentries, altered = Altered} = Sta
                           end}.
 
 %% Fun's {Answer, State} run as one step: {Answer, Altered, State}, Altered
-%% the files whose data, size or entries the step changed. A step that
-%% empties the free nid pool and needs another answers {nids, N}, N one
-%% more than the pool held when it started.
-step(#state{pool = Pool} = State, Fun) ->
-    try Fun(State#state{altered = []}) of
-        {Answer, #state{altered = Altered} = Stepped} -> {Answer, Altered, Stepped#state{altered = []}}
-    catch
-        throw:{?MODULE, short} -> throw({?MODULE, nids, gb_sets:size(Pool) + 1})
-    end.
+%% the files whose data, size or entries the step changed.
+step(State, Fun) ->
+    {Answer, #state{altered = Altered} = Stepped} = Fun(State#state{altered = []}),
+    {Answer, Altered, Stepped#state{altered = []}}.
 
 -doc """
 State with slot Index of dirty node Owner, an inode's address array or a
@@ -1981,12 +1976,12 @@ dirty_node(#state{nodes = Nodes} = State, Kind, Ino, Nid, Offset, Blocks) ->
     end.
 
 %% The free nid pool's lowest nid and State without it; an empty pool ends
-%% the step, which step/2 answers {nids, N} (docs/design-f2fs.md, "The
-%% volume state"). The NAT entry the new node takes makes it used from then on.
+%% the step, which run/1 answers nids (docs/design-f2fs.md, "The volume
+%% state"). The NAT entry the new node takes makes it used from then on.
 new_nid(#state{pool = Pool} = State) ->
     case gb_sets:is_empty(Pool) of
         true ->
-            throw({?MODULE, short});
+            throw({?MODULE, nids});
         false ->
             {Nid, Rest} = gb_sets:take_smallest(Pool),
             {Nid, State#state{pool = Rest}}
@@ -2018,6 +2013,44 @@ scan(#state{pool = Pool, nid_cursor = Cursor, pending = Pending,
                                not gb_sets:is_member(Nid, Pending)],
                 State#state{nid_cursor = End, pool = gb_sets:union(Pool, gb_sets:from_list(Free))}
         end).
+
+-doc """
+Step's answer on State, Step a step that makes nodes (write/6, change/4)
+and Run the need loop that runs a step, a function of the blocks given
+it, to its answer (docs/design-f2fs.md, "The volume state"). A step that
+answers nids has scan steps fill the pool until it holds one more nid
+than it held when the step began, the least the step can need, and runs
+again on the scanned state; a scan's refusal, enospc at the NAT's end,
+or any answer of Run other than the scan's ok answers. Each run of the
+step takes one more nid than the one before, and a step makes a bounded
+number of nodes, so it runs a bounded number of times.
+""".
+-spec pooled(fun((state(), blocks()) -> stepped(Value)), state(),
+             fun((fun((blocks()) -> stepped(Value) | result(state()))) -> Answer)) ->
+          Answer | stepped(Value) when Value :: term(), Answer :: term().
+pooled(Step, State, Run) ->
+    case Run(fun(Given) -> Step(State, Given) end) of
+        nids ->
+            case scanned(State, free_nids(State) + 1, Run) of
+                {ok, Scanned} -> pooled(Step, Scanned, Run);
+                Failed -> Failed
+            end;
+        Answer ->
+            Answer
+    end.
+
+%% State with scan steps run until its pool holds Count nids, or the first
+%% answer of Run that is not the scan's ok.
+scanned(State, Count, Run) ->
+    case free_nids(State) >= Count of
+        true ->
+            {ok, State};
+        false ->
+            case Run(fun(Given) -> scan(State, Given) end) of
+                {ok, Scanned} -> scanned(Scanned, Count, Run);
+                Failed -> Failed
+            end
+    end.
 
 -doc "How many nids the free nid pool holds.".
 -spec free_nids(state()) -> non_neg_integer().

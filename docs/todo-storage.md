@@ -1076,12 +1076,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the free nid scan's progress is kept only when the request that needed it is adopted:
   erx_f2fs_volume:pooled/3 answers the step's answer alone, so a refused request, an `enospc`
   at the NAT's end and each room-rule retry of `attempted` drop the scanned cursor and pool and
-  the next allocation scans the same NAT blocks again (fix: keep the scanned core with every
-  answer); the `{nids, N}` count and the `short` throw rest on new_nid/1 being reached only under
-  step/2 on the state the volume handed in (fix by construction: run/1 answers a bare `nids`
-  and pooled counts `free_nids(Core) + 1` itself); erx_f2fs_cached:pooled/5 copies the volume's
-  loop, so the NAT 0/40/80 test checks the copy, and the design's last-block scan test (charge
-  within the share and one run) is not written; the `nid_cursor` could be a NAT block index,
+  the next allocation scans the same NAT blocks again (fix: erx_f2fs_core:pooled/3 answers the
+  scanned core with every answer, which erx_f2fs_volume's tried/2 and applied/2 keep); the `nid_cursor` could be a NAT block index,
   which removes scan/2's dead rounding; a crafted inode with no links,
   or a directory with fewer than two, has its count driven below them; a new inode takes its
   parent's uid and gid, which the design does not state. A change that leaves a Linux inline file or

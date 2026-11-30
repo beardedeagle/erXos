@@ -990,34 +990,10 @@ stepped(Step, #{cache := Cache} = Effects) ->
     erx_blk_cache:trim(Cache),
     Answer.
 
-%% Step of Core run as stepped/2 runs it. A step short of free nids, which
-%% answers {nids, N}, has the scan fill Core's pool first, one run of the
-%% NAT a step, until the pool holds N or the scan refuses at the NAT's end,
-%% and runs again on the scanned core (docs/design-f2fs.md, "The volume
-%% state"). Each run of the step asks one more nid than the one before, and
-%% a step makes a bounded number of nodes, so it runs a bounded number of
-%% times.
+%% Step of Core run as stepped/2 runs it, through erx_f2fs_core:pooled/3,
+%% whose scan steps fill the free nid pool when the step runs short.
 pooled(Step, Core, Effects) ->
-    case stepped(fun(Given) -> Step(Core, Given) end, Effects) of
-        {nids, Count} ->
-            case scanned(Core, Count, Effects) of
-                {ok, Scanned} -> pooled(Step, Scanned, Effects);
-                Failed -> Failed
-            end;
-        Answer ->
-            Answer
-    end.
-
-scanned(Core, Count, Effects) ->
-    case erx_f2fs_core:free_nids(Core) >= Count of
-        true ->
-            {ok, Core};
-        false ->
-            case stepped(fun(Given) -> erx_f2fs_core:scan(Core, Given) end, Effects) of
-                {ok, Scanned} -> scanned(Scanned, Count, Effects);
-                Failed -> Failed
-            end
-    end.
+    erx_f2fs_core:pooled(Step, Core, fun(Run) -> stepped(Run, Effects) end).
 
 cached(Step, Cache, Effects) ->
     case Step(Cache) of
