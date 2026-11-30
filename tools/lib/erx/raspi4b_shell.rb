@@ -81,7 +81,7 @@ module Erx
   # ERX_BENCH_SEED_ASKED_OFF ends with erx: end off, which NativeBench.check_end refuses.
   #
   # Seeded by hand, over a card file: check_card_data! refuses the card as packed, whose
-  # data partition holds a fresh volume, so the check reads the bytes from the card and
+  # data partition holds the stamp and no volume, so the check reads the bytes from the card and
   # not from anywhere else. A manifest that grants no data facet fails earlier, at
   # data-written: root's /data is then its release's read-only directory, and the write
   # answers erofs.
@@ -117,14 +117,19 @@ module Erx
     # else on the card holds.
     DATA_FILE = '/data/sd-probe'
     DATA_BYTES = 'erXos /data probe: a file on the SD card\'s F2FS volume.'.b.freeze
-    # Typed at root's Erlang shell in tcg-sd-card: writes DATA_FILE and reads it back,
-    # {ok,true}. A session takes the console only once its files grants have settled
+    # Typed at root's Erlang shell in tcg-sd-card: writes DATA_FILE, syncs and closes it,
+    # and reads it back, {ok,true}. The sync is what puts the bytes on the card: F2FS
+    # commits a file at an fsync or a checkpoint, and the machine ends before the
+    # volume's next checkpoint. A session takes the console only once its files grants have settled
     # (docs/design-system.md, "A session takes the console"), so the first write should
     # succeed; the retry on eio, once a second up to DATA_TRIES times, is defensive only,
     # and any other answer, erofs where no facet is mounted, ends the try.
     DATA_TRIES = 150
     DATA_PROBE = "begin B = <<\"#{DATA_BYTES}\">>, " \
-                 "W = fun Try(0) -> timeout; Try(N) -> case file:write_file(\"#{DATA_FILE}\", B) of " \
+                 "S = fun() -> case file:open(\"#{DATA_FILE}\", [write, binary]) of {ok, F} -> " \
+                 'Wrote = case file:write(F, B) of ok -> file:sync(F); Failed -> Failed end, ' \
+                 '_ = file:close(F), Wrote; Refused -> Refused end end, ' \
+                 'W = fun Try(0) -> timeout; Try(N) -> case S() of ' \
                  '{error, eio} -> timer:sleep(1000), Try(N - 1); Other -> Other end end, ' \
                  "R = W(#{DATA_TRIES}), {R, file:read_file(\"#{DATA_FILE}\") =:= {ok, B}} end.\r"
     STUB_DIRECTORY = 'build/raspi4b-stub'
@@ -690,13 +695,13 @@ module Erx
       report
     end
 
-    # Raises unless the card file's data partition, from its first sector to its last
-    # (MediumImage::PACKED_DATA_SECTORS), holds DATA_BYTES. A file that small is inline in its directory's metadata, so
+    # Raises unless the card file's data partition, from its first sector to the card's
+    # end, where the first boot grew it, holds DATA_BYTES. A file that small is inline in its node, so
     # its bytes lie in one block; each read overlaps the next by DATA_BYTES less one byte,
     # so bytes across two reads are found too.
     def check_card_data!(card)
       start = CODEC.constant('medium_data_start') * SECTOR_BYTES
-      finish = start + (MediumImage::PACKED_DATA_SECTORS * SECTOR_BYTES)
+      finish = File.size(card)
       chunk = 1 << 22
       overlap = DATA_BYTES.bytesize - 1
       found = File.open(card, 'rb') do |file|
