@@ -26,7 +26,7 @@ main(int argc, char **argv)
 {
 	erx_boot_range_t memory[RANGES_MAX], reserved[RANGES_MAX], range, result;
 	erx_arch_boot_header_t header;
-	erx_boot_inputs_t inputs;
+	erx_boot_locate_inputs_t inputs;
 	erx_pack_error_t error;
 	uint8_t *bytes;
 	size_t length, nmemory, nreserved;
@@ -37,7 +37,7 @@ main(int argc, char **argv)
 	if (bytes == NULL || !erx_arch_boot_header_decode(bytes, length, &header) ||
 	    length < ERX_ARCH_BOOT_LOCATOR_OFFSET + ERX_BOOT_LOCATOR_SIZE)
 		return (2);
-	inputs = (erx_boot_inputs_t){
+	inputs = (erx_boot_locate_inputs_t){
 		.locator = bytes + ERX_ARCH_BOOT_LOCATOR_OFFSET,
 		.load = strtoull(argv[2], NULL, 0),
 		.linked_end = strtoull(argv[3], NULL, 0),

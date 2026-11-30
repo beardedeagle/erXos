@@ -9,14 +9,13 @@
 #include "erx/abi_reader.h"
 #include "erx/core/boot_handoff.h"
 #include "erx/core/dt.h"
+#include "erx/pack.h"
 #include "liberx/backend/fiasco/bcm2711_pins.h"
 #include "liberx/backend/fiasco/entropy.h"
 #include "erx/core/boot_args.h"
 #include "liberx/backend/fiasco/libc_start.h"
 #include "liberx/backend/fiasco/pm_wdt.h"
 
-/* include/erx/pack.h's; that header's erx_boot_inputs_t is the first stage's, not the boot page's. */
-typedef struct erx_pack_view erx_pack_view_t;
 
 /*
  * Accepts the firmware's device tree into *tree, once, before the root's service and

@@ -545,7 +545,7 @@ erx_boot_load_plan(const erx_boot_load_request_t *request,
     erx_boot_error_t *error)
 {
 	erx_boot_work_t *work;
-	erx_boot_inputs_t inputs;
+	erx_boot_locate_inputs_t inputs;
 	erx_boot_range_t archive;
 	erx_boot_load_plan_t plan;
 	erx_pack_error_t pack_error;
@@ -558,7 +558,7 @@ erx_boot_load_plan(const erx_boot_load_request_t *request,
 		return (erx_boot_fail(error, "reservations", NULL, ERX_BOOT_NO_ENTRY,
 		    request->nreserved, 0));
 	work = (erx_boot_work_t *)(void *)workspace->bytes;
-	inputs = (erx_boot_inputs_t){
+	inputs = (erx_boot_locate_inputs_t){
 		.locator = request->locator,
 		.load = request->load,
 		.linked_end = request->linked_end,

@@ -34,7 +34,7 @@
 #define ERX_PACK_REASON_VERSION "version"
 
 typedef struct erx_blake3_ctx erx_blake3_ctx_t;
-typedef struct erx_boot_inputs erx_boot_inputs_t;
+typedef struct erx_boot_locate_inputs erx_boot_locate_inputs_t;
 typedef struct erx_pack_error erx_pack_error_t;
 typedef struct erx_pack_scratch erx_pack_scratch_t;
 typedef struct erx_pack_view erx_pack_view_t;
@@ -66,7 +66,7 @@ struct erx_pack_view {
  * and where it runs, from its own image; the rest from the device tree.
  * memory and reserved are borrowed for the call.
  */
-struct erx_boot_inputs {
+struct erx_boot_locate_inputs {
 	const uint8_t	*locator;	/* ERX_BOOT_LOCATOR_SIZE bytes */
 	uint64_t	 load;		/* physical address of the first byte */
 	uint64_t	 linked_end;	/* linked size, zero-initialised data included */
@@ -80,7 +80,7 @@ struct erx_boot_inputs {
 	size_t		 nreserved;
 };
 
-bool erx_boot_locate(const erx_boot_inputs_t *, erx_boot_range_t *,
+bool erx_boot_locate(const erx_boot_locate_inputs_t *, erx_boot_range_t *,
     erx_pack_error_t *);
 bool erx_pack_open(const uint8_t *, size_t, erx_pack_scratch_t *,
     erx_blake3_ctx_t *, erx_pack_view_t *, erx_pack_error_t *);

@@ -15,9 +15,8 @@
 #include "erx/cdefs.h"
 #include "erx/core/boot_pair.h"
 #include "erx/dom.h"
+#include "erx/pack.h"
 
-/* include/erx/pack.h's; that header's erx_boot_inputs_t is the first stage's, not the boot page's. */
-typedef struct erx_pack_view erx_pack_view_t;
 
 /*
  * The domain library's run-time half (docs/design-system.md, "The domain

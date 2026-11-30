@@ -69,7 +69,7 @@ int
 LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t length)
 {
 	erx_boot_range_t memory[RANGES_MAX], reserved[RANGES_MAX], result;
-	erx_boot_inputs_t inputs;
+	erx_boot_locate_inputs_t inputs;
 	erx_pack_error_t error;
 	uint8_t locator[ERX_BOOT_LOCATOR_SIZE];
 	erx_boot_range_t stage;
@@ -80,7 +80,7 @@ LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t length)
 	memset(locator, 0, sizeof(locator));
 	memcpy(locator, bytes, length < sizeof(locator) ? length : sizeof(locator));
 	cursor = sizeof(locator);
-	inputs = (erx_boot_inputs_t){ .locator = locator };
+	inputs = (erx_boot_locate_inputs_t){ .locator = locator };
 	inputs.load = take(bytes, length, &cursor);
 	inputs.linked_end = take(bytes, length, &cursor);
 	inputs.declared_size = take(bytes, length, &cursor);

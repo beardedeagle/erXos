@@ -66,9 +66,9 @@ static bool erx_entry_place(const erx_pack_entry_t *, uint64_t *, size_t);
 static const char *erx_release_step(erx_release_t *, const erx_pack_entry_t *,
     bool, bool);
 static bool erx_ranges_clear(erx_boot_range_t, erx_boot_range_t);
-static bool erx_locator_range(const erx_boot_inputs_t *,
+static bool erx_locator_range(const erx_boot_locate_inputs_t *,
     const erx_boot_locator_t *, erx_boot_range_t *);
-static bool erx_archive_place(const erx_boot_inputs_t *, erx_boot_range_t,
+static bool erx_archive_place(const erx_boot_locate_inputs_t *, erx_boot_range_t,
     erx_pack_error_t *);
 
 static bool
@@ -653,7 +653,7 @@ erx_ranges_clear(erx_boot_range_t left, erx_boot_range_t right)
 
 /* The archive a locator names, at or after the linked end, inside the file. */
 static bool
-erx_locator_range(const erx_boot_inputs_t *inputs,
+erx_locator_range(const erx_boot_locate_inputs_t *inputs,
     const erx_boot_locator_t *locator, erx_boot_range_t *archive)
 {
 	uint64_t end, start;
@@ -677,7 +677,7 @@ erx_locator_range(const erx_boot_inputs_t *inputs,
  * reserved range, nor the first stage's extent.
  */
 static bool
-erx_archive_place(const erx_boot_inputs_t *inputs, erx_boot_range_t archive,
+erx_archive_place(const erx_boot_locate_inputs_t *inputs, erx_boot_range_t archive,
     erx_pack_error_t *error)
 {
 	erx_boot_range_t memory, stage;
@@ -715,7 +715,7 @@ erx_archive_place(const erx_boot_inputs_t *inputs, erx_boot_range_t archive,
  * here, into locals.
  */
 bool
-erx_boot_locate(const erx_boot_inputs_t *inputs, erx_boot_range_t *result,
+erx_boot_locate(const erx_boot_locate_inputs_t *inputs, erx_boot_range_t *result,
     erx_pack_error_t *error)
 {
 	static const uint8_t magic[] = ERX_BOOT_LOCATOR_MAGIC_BYTES;

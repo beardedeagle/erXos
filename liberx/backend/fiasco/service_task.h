@@ -13,13 +13,12 @@
 
 #include "erx/abi.h"
 #include "erx/log.h"
+#include "erx/pack.h"
 #include "erx/core/crash.h"
 #include "liberx/backend/core/slot_pool.h"
 #include "liberx/backend/fiasco/band.h"
 #include "liberx/backend/fiasco/service_wire.h"
 
-/* include/erx/pack.h's; that header's erx_boot_inputs_t is the first stage's, which boot_info.h's readers of this one must not meet. */
-typedef struct erx_pack_view erx_pack_view_t;
 
 /*
  * The service's table of tasks (docs/design-fiasco.md, "Task exit", "Capabilities in
