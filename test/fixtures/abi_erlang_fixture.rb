@@ -18,7 +18,7 @@ module AbiErlangFixture
     body = original.byteslice(0, AbiManifestFixture::STRINGS_AT) + "\0".b * (strings_offset - AbiManifestFixture::STRINGS_AT)
     AbiManifestFixture.span(body, 248, units_offset, owners)
     AbiManifestFixture.span(body, 256, devices_offset, devices)
-    [*(264..352).step(8), *(384..440).step(8), 472, 480, 488].each { |offset| AbiManifestFixture.span(body, offset, strings_offset, 0) }
+    [*(264..352).step(8), *(384..440).step(8), 472, 480, 488, 496, 504].each { |offset| AbiManifestFixture.span(body, offset, strings_offset, 0) }
     owners.times do |index|
       offset = units_offset + index * 24
       name = "unit#{index}".b
@@ -49,51 +49,62 @@ module AbiErlangFixture
     body
   end
 
+  # The valid fixture as a development manifest with one domain, one service of
+  # it, one facet of the service and one parameter of the facet, of kind with
+  # scalar, index and text. Header, principal80, domain64, limits160,
+  # runtime-limits56, service24, facet80, parameter32, then strings.
   def parameter(kind:, scalar: 0, index: 0, text: ''.b)
     original = AbiManifestFixture.valid
+    domain_at = AbiManifestFixture::LIMITS_AT
+    limits_at = domain_at + 64
+    runtime_at = limits_at + 160
+    service_at = runtime_at + 56
+    facet_at = service_at + 24
+    parameter_at = facet_at + 80
+    strings_at = parameter_at + 32
     strings = original.byteslice(AbiManifestFixture::STRINGS_AT..-1) + 'clientserviceaccess'.b + text
     body = original.byteslice(0, AbiManifestFixture::LIMITS_AT) + "\0".b * 64 +
            original.byteslice(AbiManifestFixture::LIMITS_AT, 216) + "\0".b * 136
     AbiManifestFixture.integer(body, 6, 1, width: 2)
-    AbiManifestFixture.span(body, 216, 576, 1)
-    AbiManifestFixture.span(body, 224, 640, 1)
-    AbiManifestFixture.span(body, 232, 800, 1)
-    [*(240..264).step(8), 472, 480, 488].each { |offset| AbiManifestFixture.span(body, offset, 856, 0) }
-    AbiManifestFixture.span(body, 272, 856, 1)
-    AbiManifestFixture.span(body, 280, 880, 1)
-    AbiManifestFixture.span(body, 288, 960, 0)
-    AbiManifestFixture.span(body, 296, 960, 1)
-    (304..352).step(8) { |offset| AbiManifestFixture.span(body, offset, 992, 0) }
-    AbiManifestFixture.span(body, 360, 992, strings.bytesize)
-    AbiManifestFixture.span(body, 376, 640, 0)
-    AbiManifestFixture.span(body, 384, 992, 0)
-    AbiManifestFixture.span(body, 392, 992, 0)
-    (400..440).step(8) { |offset| AbiManifestFixture.span(body, offset, 992, 0) }
+    AbiManifestFixture.span(body, 216, domain_at, 1)
+    AbiManifestFixture.span(body, 224, limits_at, 1)
+    AbiManifestFixture.span(body, 232, runtime_at, 1)
+    [*(240..264).step(8), 472, 480, 488, 496, 504].each { |offset| AbiManifestFixture.span(body, offset, service_at, 0) }
+    AbiManifestFixture.span(body, 272, service_at, 1)
+    AbiManifestFixture.span(body, 280, facet_at, 1)
+    AbiManifestFixture.span(body, 288, parameter_at, 0)
+    AbiManifestFixture.span(body, 296, parameter_at, 1)
+    (304..352).step(8) { |offset| AbiManifestFixture.span(body, offset, strings_at, 0) }
+    AbiManifestFixture.span(body, 360, strings_at, strings.bytesize)
+    AbiManifestFixture.span(body, 376, limits_at, 0)
+    AbiManifestFixture.span(body, 384, strings_at, 0)
+    AbiManifestFixture.span(body, 392, strings_at, 0)
+    (400..440).step(8) { |offset| AbiManifestFixture.span(body, offset, strings_at, 0) }
 
-    AbiManifestFixture.span(body, 576, 34, 6)
-    AbiManifestFixture.integer(body, 588, 1)
-    AbiManifestFixture.integer(body, 596, 2)
-    AbiManifestFixture.integer(body, 600, 2)
-    AbiManifestFixture.integer(body, 604, 1)
-    AbiManifestFixture.integer(body, 616, 1) # restart_period_s: a configured domain's period is a second or more
-    AbiManifestFixture.span(body, 624, 40, 0)
-    AbiManifestFixture.span(body, 632, 40, 0)
-    AbiManifestFixture.span(body, 856, 40, 7)
-    AbiManifestFixture.integer(body, 868, 1)
-    AbiManifestFixture.span(body, 880, 47, 6)
-    AbiManifestFixture.span(body, 896, 960, 0)
-    AbiManifestFixture.span(body, 904, 960, 1)
-    AbiManifestFixture.integer(body, 912, 4096)
-    AbiManifestFixture.integer(body, 916, 1)
-    AbiManifestFixture.integer(body, 920, 1000, width: 8)
-    AbiManifestFixture.integer(body, 928, 1_000_000, width: 8)
-    AbiManifestFixture.integer(body, 936, 65_536, width: 8)
-    AbiManifestFixture.integer(body, 944, 4096, width: 8)
-    AbiManifestFixture.integer(body, 960, 1)
-    AbiManifestFixture.integer(body, 964, kind)
-    AbiManifestFixture.integer(body, 968, scalar, width: 8)
-    AbiManifestFixture.span(body, 976, 53, text.bytesize) if [4, 5, 9].include?(kind)
-    AbiManifestFixture.integer(body, 984, index)
+    AbiManifestFixture.span(body, domain_at, 34, 6)
+    AbiManifestFixture.integer(body, domain_at + 12, 1)
+    AbiManifestFixture.integer(body, domain_at + 20, 2)
+    AbiManifestFixture.integer(body, domain_at + 24, 2)
+    AbiManifestFixture.integer(body, domain_at + 28, 1)
+    AbiManifestFixture.integer(body, domain_at + 40, 1) # restart_period_s: a configured domain's period is a second or more
+    AbiManifestFixture.span(body, domain_at + 48, 40, 0)
+    AbiManifestFixture.span(body, domain_at + 56, 40, 0)
+    AbiManifestFixture.span(body, service_at, 40, 7)
+    AbiManifestFixture.integer(body, service_at + 12, 1)
+    AbiManifestFixture.span(body, facet_at, 47, 6)
+    AbiManifestFixture.span(body, facet_at + 16, parameter_at, 0)
+    AbiManifestFixture.span(body, facet_at + 24, parameter_at, 1)
+    AbiManifestFixture.integer(body, facet_at + 32, 4096)
+    AbiManifestFixture.integer(body, facet_at + 36, 1)
+    AbiManifestFixture.integer(body, facet_at + 40, 1000, width: 8)
+    AbiManifestFixture.integer(body, facet_at + 48, 1_000_000, width: 8)
+    AbiManifestFixture.integer(body, facet_at + 56, 65_536, width: 8)
+    AbiManifestFixture.integer(body, facet_at + 64, 4096, width: 8)
+    AbiManifestFixture.integer(body, parameter_at, 1)
+    AbiManifestFixture.integer(body, parameter_at + 4, kind)
+    AbiManifestFixture.integer(body, parameter_at + 8, scalar, width: 8)
+    AbiManifestFixture.span(body, parameter_at + 16, 53, text.bytesize) if [4, 5, 9].include?(kind)
+    AbiManifestFixture.integer(body, parameter_at + 24, index)
     body << strings
     AbiManifestFixture.integer(body, 8, body.bytesize)
     body
