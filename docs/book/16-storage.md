@@ -556,13 +556,16 @@ ends with the mount and never meets another medium, and it holds clean
 blocks only: what is dirty stays where the checkpoint's crash argument
 already covers it.
 
-File data is not kept here. As in the systems that unify files with
-virtual memory, it belongs to the file rather than to a disk address:
-the session's file objects hold it under the file's identity and version
-([design-programs.md, File objects](../design-programs.md#file-objects)), and a file-backed memory object with pages the kernel may
-drop is planned for files larger than memory. A copy in the server
-would save a disk read but not the trip between domains, and would
-double every page a program maps.
+File data is not kept here, so a file read again is read again from
+the medium. As in the systems that unify files with virtual memory, a
+data cache belongs to the file rather than to a disk address, at the
+client, under the file's identity and version: the session's file
+objects already keep code and shared mappings that way
+([design-programs.md, File objects](../design-programs.md#file-objects)),
+and a file-backed memory object with pages the kernel may drop is
+planned for files larger than memory. A copy in the server would save a
+disk read but not the trip between domains, and would double every
+page a program maps.
 
 ### 16.4.3 Crash states as the oracle
 

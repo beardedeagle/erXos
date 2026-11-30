@@ -588,7 +588,7 @@ one complete request at a time: it takes the next request, from any
 grant, only once the one under way has answered. Between the steps of
 the request under way it takes the window's answers to its block
 requests, which arrive as messages, and runs steps of its own, a
-checkpoint and cleaning, as a long truncate's checkpoint and
+checkpoint, cleaning and the NAT scan ([The volume state](#the-volume-state)), as a long truncate's checkpoint and
 foreground cleaning need, but no other client's request. So no two requests of the volume ever interleave,
 no read sees part of a write, and the volume keeps no order of its own
 for a file's requests. Running requests of different files at once is a
@@ -602,7 +602,10 @@ and the volume goes on, since a read changes nothing a later checkpoint
 could commit wrongly ([The interface](#the-interface), Errors). The
 volume monitors its window, and the window's end ends the volume as a
 failed write does, so no request is answered from the cache, and no
-`fsync` with nothing to commit answers `ok`, once the medium is gone.
+`fsync` with nothing to commit answers `ok`, once the window has ended
+([design-storage.md](design-storage.md#the-metadata-cache) gives the
+boundary for the time between the medium reference's end and the
+window's).
 Every grant fails its pending call with `eio`. A mount starts only once the
 window has answered every request of the volume it replaces; in the
 default configuration the window ends with the domain, and
@@ -666,10 +669,20 @@ The state is one record that `erx_f2fs_core` alone constructs:
   lowest first. A nid the scan has passed is in the pool or used; one it
   has not is used or free by its NAT entry alone. When the pool is empty,
   the scan fills it with every free nid of the NAT block at its cursor
-  and moves the cursor to the next block; it reads the NAT from the
-  cursor's block on in runs of 32 blocks, so a step that scans past full
-  blocks runs again once a run rather than once a block, and the NAT's
-  end answers `enospc`. **A freed nid is pending until the commit that
+  and moves the cursor to the next block, and the NAT's end answers
+  `enospc`. **The scan is a step of the volume's own**, never part of
+  the step that needs a nid: that step answers that the pool is empty,
+  and the volume runs the scan, as it runs a checkpoint or cleaning
+  between a request's steps, one run of at most 32 NAT blocks a step.
+  Each scan step keeps its progress, the cursor and the pool, in the
+  state when it answers, and the cache trims after it, so a scan past
+  many full blocks holds at most one run of the NAT at a time, reads
+  each NAT block once, and never starts again from where an earlier run
+  began; the step that needed a nid runs again once the pool holds one,
+  and answers `enospc` once the scan has reached the NAT's end. Moving
+  the cursor early changes nothing a commit writes: the pool is a list
+  of nids the committed NAT already records free and no step has
+  taken. **A freed nid is pending until the commit that
   records it free**: a node or an inode that a step frees, by one rule
   for both, leaves its nid out of the pool for the rest of the epoch,
   and the commit adds it to the pool when the scan has passed it, else
@@ -733,15 +746,16 @@ a node a checkpoint wrote is decoded once, at its first use after, from
 exactly what the medium holds, never taken from the value the plan
 encoded, which the encoder completes with its footer's next block,
 normalizes and checksums. A file's data is not kept past the step that
-read it: it is cached at the client, by the file's identity and version
+read it, so an ordinary repeated read reaches the medium again; where
+file data is kept, by the file's identity and version, is the client's
 ([design-storage.md](design-storage.md#the-metadata-cache)).
 
 The cache's **headroom**, which the storage domain reserves beside its
 share, is the most blocks one step needs: a walk's at most 64 nodes and
 the NAT and summary blocks they fall in, a write's data blocks, at most
-`p9_io_max` of them, with their nodes, and a checkpoint plan's NAT and
-summary blocks, as many as the dirty state's share allows changed
-entries to fall in. The peak test of
+`p9_io_max` of them, with their nodes, a scan step's one run of 32 NAT
+blocks, and a checkpoint plan's NAT and summary blocks, as many as the
+dirty state's share allows changed entries to fall in. The peak test of
 [design-storage.md](design-storage.md#the-metadata-cache) measures it
 over the largest of each.
 
@@ -3224,6 +3238,11 @@ must fail it:
   codec's decoding of those bytes. Seeded with the cleaner's moves
   written past the cache, and with a written node entering with the
   value its plan encoded from.
+* A volume whose only free nid lies in the NAT's last block, and one
+  with none: a create reads each NAT block once, the cache's charge
+  never passes the share and one run of 32 NAT blocks, and the second
+  answers `enospc`. Seeded with the scan run inside the step that needs
+  the nid, whose blocks then stay until it answers.
 * A warm cache meets an alias: a NAT entry, clean and dirty, placing one
   inode's node at the address of another inode's cached node. The
   lookup is refused by the footer's comparison with the expected nid,

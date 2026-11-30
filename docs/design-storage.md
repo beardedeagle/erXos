@@ -2472,16 +2472,21 @@ Each requirement follows from that:
   blocks and summary blocks, and the FAT server's FAT and directory
   sectors. A file's data is not kept: a data block a step reads enters
   for that step alone and leaves at the next trim, as a failed form
-  does (below), and an entry is kept past a trim only when it holds a
-  metadata form. File data is cached where its readers are, by the
-  file's identity and `data_version`
-  ([design-files.md](design-files.md#identity-and-version)): in the
-  session's file objects
-  ([design-programs.md](design-programs.md#file-objects)) and, for
-  files larger than memory, in the file-backed memory object with
-  evictable clean pages that the kernel's work list plans
-  ([todo-kernel.md](todo-kernel.md)), whose design owns the data
-  cache. A data cache in the server would save a device read but not the
+  does (below). Whether an entry is kept past a trim follows from the
+  kind it entered as, which `admit/3` and `written/4` both name, not
+  from whether a form has been decoded yet: a metadata block a plan
+  wrote is kept as its bytes, and decoded at its first use. So an
+  ordinary repeated `read` of a file's data reaches the server and the
+  medium each time; no cache of erXos keeps it. Where file data is kept
+  by the file's identity and `data_version`
+  ([design-files.md](design-files.md#identity-and-version)), it is at
+  the client: the session's file objects keep code and the pages of
+  shared mappings
+  ([design-programs.md](design-programs.md#file-objects)), and the
+  file-backed memory object with evictable clean pages that the
+  kernel's work list plans ([todo-kernel.md](todo-kernel.md)) is the
+  place a data cache for files larger than memory belongs; a client
+  cache for ordinary reads is not designed. A data cache in the server would save a device read but not the
   round trip between domains, and would hold a second copy of every page
   a client maps, the double caching that NetBSD's UBC was built to
   remove ([research-fs-caching.md](research-fs-caching.md#netbsd-ubc)).
@@ -2516,9 +2521,16 @@ Each requirement follows from that:
 * **The charge is derived.** The cache's charge is the bytes of the
   blocks it holds, which it counts as they enter and leave, each block
   copied out of the run it arrived in so that it holds no larger binary
-  alive, plus the memory of its tables as ETS reports it
-  (`ets:info/2`, `memory`), which covers the keys, the forms, the
-  objects and the order. Nothing in it is an estimate.
+  alive, plus the memory of its tables as ETS reports it, `ets:info/2`'s
+  `memory` in words times `erlang:system_info(wordsize)`, which covers
+  the keys, the forms, the objects and the order. Nothing in it is an
+  estimate. What the cache hands out is outside the charge and inside
+  the volume's own heap: a form copied out of the table for a lookup,
+  the bytes of a block a caller holds, and a form being decoded at
+  admission live in the volume process's heap, which the volume's own
+  bound counts (`media_volume_bytes` for a FAT volume, the storage
+  domain's grant for F2FS's), and each is the size of one block's form
+  or of the blocks of one step or run.
 * **It trims wherever no caller reads it by address.** After each F2FS
   step answers, after each written run the window answered and after
   each FAT read, the cache evicts until its charge is within its share.
@@ -2607,7 +2619,8 @@ Each requirement follows from that:
 kinds, each with whether it is metadata and its decoder, and the share;
 `form/3` answers an address's form of a kind, its failure, or `miss`;
 `admit/3` takes a block the volume read with the kind that needed it;
-`written/3` takes a block the volume wrote, as its bytes; `discarded/3`
+`written/4` takes a block the volume wrote, as its bytes, with the kind
+its writer wrote it as; `discarded/3`
 removes a range; `trim/1` evicts to the share. EROFS keeps its own cache
 ([Reading EROFS images](#reading-erofs-images)): an image never
 changes, so it has no writer to follow, and its reader runs in every
@@ -2646,7 +2659,7 @@ must fail it:
 * A model run: a fake medium, and random sequences of reads, writes and
   discards through a cache with a small share; after every step each
   entry's bytes equal the fake medium's at its address, and each form
-  equals its decoder's answer for those bytes. Seeded with `written/3`
+  equals its decoder's answer for those bytes. Seeded with `written/4`
   skipped for one write, and with a written block entering with the
   form its writer held.
 * The charge against ETS: after every step of the model run, the charge
@@ -4609,8 +4622,8 @@ sector ([The metadata cache](#the-metadata-cache)):
 | Operation | Without the cache | With it | Least |
 | --- | --- | --- | --- |
 | a lookup in a directory the cache still holds | D, one sector a request | 0 | 0 |
-| a lookup in a directory the cache does not hold, or holds in part | D | ceil(D/R) for the sectors it lacks when its clusters lie in a row; otherwise one request for each stretch of clusters in a row, at most R sectors each | the same |
-| a link the walk's last run does not hold | one request of min(R, the FAT's rest) sectors | one request of the sectors its remaining links fill, at most R, none when the cache holds them | the same |
+| a lookup in a directory the cache does not hold, or holds in part | D directory requests | for its directory sectors, one request for each stretch of them the cache lacks that lies in a row, at most R sectors each, so ceil(D/R) for a directory in a row the cache does not hold; for its chain, as for a link below | the same |
+| a link the walk's last run does not hold | one request of min(R, the FAT's rest) sectors | one request of the FAT sectors its remaining links fill that the cache lacks, at most R; none when it holds them | the same |
 | a file overwritten in order, one cluster a request | N(N+1)/2 links followed in all | N | N |
 | q reads of one file from before its position | q walks from the first cluster, each reading its FAT runs | q walks, reading no FAT sector after the first | one walk |
 
@@ -4634,9 +4647,10 @@ counts requests and sectors, with the seeded fault that must fail it:
 * The same lookups with a share smaller than the directory: each lookup
   reads only the sectors evicted since the last, never more than D.
   Seeded with a trim that empties the cache.
-* Ten reads of a file's first cluster after a read reached its 1,024th:
-  one walk of the chain's FAT sectors from the medium, then none, each
-  later walk following the chain in the cache. Seeded with the FAT runs
+* Reads of a 1,024-cluster file at offsets moving backward, one cluster
+  each, from its last cluster to its first: the chain's FAT sectors are
+  read from the medium once in all, each later walk from the first
+  cluster following the chain in the cache. Seeded with the FAT runs
   dropped at the end of each walk.
 * 1,024 cluster-sized overwrites in order of a file of 1,024 clusters:
   at most 1,024 + 1 links followed, counted by call counts on the
@@ -5078,6 +5092,7 @@ is the one route. Rejected.
 | Open: whether 0.2 moves SD data by ADMA2 on the Raspberry Pi 4. Programmed I/O runs everywhere, QEMU's `raspi4b` model included, which offers no ADMA2, and costs 128 accesses and one interrupt a block on the device process's core; ADMA2 costs none of those, but the controller's capability, whether it fetches the table at the address write and how it reports a length mismatch are left to the board probe | open | the device process's CPU per MB on SD, and the bus rate high speed would allow | recommendation: 0.2 ships programmed I/O with FIFO runs, whose counting test lands with it; ADMA2 follows once the board probe has settled its three questions and `tools/erx bench blk` shows the device process's time per block matters against the bus |
 | Open: the metadata cache's shares ([The metadata cache](#the-metadata-cache)) | open | too small a share re-reads hot metadata; too large a one takes memory the domains need elsewhere | recommendation: the data partition's F2FS 4 MiB of metadata, the bound its cache of clean blocks has, with its headroom beside it; each FAT volume `media_cache_bytes` 512 KiB, its share and one run of headroom, at most 4 MiB for the media domain's eight volumes; fixed shares, no borrowing between them; `tools/erx bench fs` and a `find` over 10,000 files on both boards settle whether they are right |
 | Open: whether a FAT directory sector is kept decoded, its entries and folded names, rather than as its bytes | open | a lookup in a large cached directory decodes and folds every name again, work in the volume's process alone | recommendation: keep the bytes, which cost the least to copy out of the table, until the watch list's measurement of a lookup in a directory of 2,048 entries shows the decoding matters; then keep each sector's decoded entries and folded name fragments as its form, leaving the joining of a long name across sectors to the lookup, and never an index of the whole directory |
+| Open: a client cache for ordinary reads of file data ([The metadata cache](#the-metadata-cache)) | open | a file read again crosses to its server and reads the medium again | recommendation: design it with the file-backed evictable object, keyed by identity and `data_version` as file objects are, not in the server; until then measure repeated reads in `tools/erx bench fs` against the release file system |
 | Open: whether `erx_verity`'s cache of checked blocks takes the metadata cache's segmented order, so one module holds the replacement policy of both ([research-fs-caching.md](research-fs-caching.md#questions-erxoss-design-must-answer), 8) | open | two replacement policies for blocks of the same kind of work | recommendation: keep them apart: `erx_verity` runs in every reading process and keeps its blocks in the process dictionary, while the metadata cache is one volume's private table; revisit when the evictable file object's design decides where checked package blocks live |
 | Open: the SD card's cache ([Why the cache stays off](#the-sd-host-controller)) | open | A2 cards' small-write figures out of reach | recommendation: keep it off until the card profile shows a gain with one request at a time; turning it on changes the start and the flush alone |
 | The Erlang block driver misses the controller's timing or costs too much of its throughput | medium | slow storage on the boards | `tools/erx bench blk` at gate G9 per controller; completion batching; a per-byte C primitive for the ring work as a measured exception row in the driver table ([design-system.md](design-system.md#the-driver-table)) |
