@@ -1479,7 +1479,11 @@ The domain record retains the origin for its lifetime. A configured
 domain's restart uses the same immutable manifest row, with a new domain
 id; a live grant adjustment validates against the CPU parent derived
 from the stored origin and the single system-reserve predicate when
-that parent is `system`. A request cannot reclassify a running domain,
+that parent is `system`. Whether an adjustment of a running domain's CPU
+set or rate restarts it under the adjusted grant, as recommended, or
+changes its group in place is an open decision of
+[design-runtime.md](design-runtime.md#risks-and-open-questions), since
+its runtime's pool and boot information are fixed at its start. A request cannot reclassify a running domain,
 and no operation changes a domain group's parent. The configured-domain
 baseline remains the manifest's; runtime changes do not edit it.
 

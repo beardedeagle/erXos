@@ -1387,15 +1387,17 @@ rounded up and at least one, the CPU an executor of a group advised no
 capacity keeps to. `erx_group_configure` publishes both as one 64-bit
 store of a sequence number, the run's first position and the value,
 clamped to the size of the group's effective cpuset and its quota per
-period, then advances
+period, in thousandths of a CPU as `erx_rate_mcpu` gives them, rounded
+up, the one rule the domain library's rate uses too
+([design-runtime.md](design-runtime.md#cpus-and-threads)), then advances
 the group's epoch and wakes one parked executor ([Park and
 wake](#park-and-wake)). A runtime adjusts the number of executors it keeps
 active at its next safe point, within the executors it created, which
 its rate sizes since capacity never exceeds it; ERTS changes
 `schedulers_online` and `dirty_cpu_schedulers_online`
-([design-runtime.md](design-runtime.md#cpus-and-threads)). Who pins
-executors to the run is an open decision of
-[design-runtime.md](design-runtime.md#risks-and-open-questions). The policy changes
+([design-runtime.md](design-runtime.md#cpus-and-threads)), while the
+kernel moves each executor to its seat in the new run ([Placement and
+affinity](#placement-and-affinity)). The policy changes
 capacity on the scale of seconds, never per slice, so allocations stay
 stable and no slice involves a negotiation. A runtime that keeps more
 executors busy than its capacity is throttled by its quota; one that keeps
@@ -1404,37 +1406,44 @@ fewer leaves CPUs to others.
 The policy places the runs so that on each CPU the shares of the runs that
 include it, each group's capacity spread evenly over its run, sum to at
 most what that CPU can give
-([design-system.md](design-system.md#resource-policy)). A runtime that
-keeps its active executors, normal and dirty alike, on its run therefore
-meets no executor of another domain there in steady state, and the problem
-of several runtimes each sized to the whole machine does not arise. The
-run is advice, as the capacity is: the cpuset alone limits where a group's
-threads may run, and a runtime that strays from its run only contends,
-within its quota.
+([design-system.md](design-system.md#resource-policy)). Every thread of a
+group sits on its run, so a runtime's active executors, normal and dirty
+alike, meet no executor of another domain there in steady state, and the
+problem of several runtimes each sized to the whole machine does not
+arise. The cpuset alone limits where a group's threads may run: a thread
+whose affinity excludes its seat runs elsewhere in its set and only
+contends, within its quota.
 
 ### Placement and affinity
 
 Every thread has an affinity mask; its effective CPUs are the mask
 intersected with its group's effective cpuset, the whole of that cpuset
-when they do not meet, so a thread pinned within a group's run stays
-pinned whatever the cpusets above it did to reach it. In C0 and C1 a wake
-never moves a thread: it joins the queues of its home CPU, or, when that CPU
-has left its effective set, its home becomes the lowest-numbered allowed CPU,
-as a move ([Concurrency](#concurrency)).
+when they do not meet. A mask that does not meet the set when it is
+requested is refused: `erx_thread_set_affinity` answers `ERX_EINVAL` and
+changes nothing, as on Fiasco. The whole set applies only to a mask that
+met it when it was set and meets it no longer, because a holder of the
+group's `CONFIGURE` narrowed the set; the mask is kept and applies again
+once the set meets it.
 
-A thread whose CPU leaves its effective set, because an affinity or a
-cpuset changed, moves at its next decision: a running thread when it next
-gives up the CPU, a ready one when a pick reaches it, which takes it off
-the queues as one of the pick's moves and has it woken on its new home.
-There is no periodic balancing. Who places ERTS's executors is an open
-decision of [design-runtime.md](design-runtime.md#risks-and-open-questions):
-the adapter pinning each online normal scheduler to one CPU of its
-group's run, so that its own work stealing does the balancing between
-them, as `+sbt` binding does on a host; the kernel starting executor
-slot `i` on the `i`-th CPU of the group's cpuset; or no one pinning,
-with the wake's placement below choosing. Each goes through this
-section's narrowing, so no choice places a thread outside its group's
-effective cpuset.
+Every thread has a **seat**, a position in its group's run: an
+executor's is its slot modulo the run's length, a worker's is 0. Its
+home is `erx_seat_cpu` of the run, the slot and its effective CPUs: the
+seat's CPU if they hold it, else the lowest of them
+([design-runtime.md](design-runtime.md#cpus-and-threads)).
+`erx_thread_create` sets it as it assigns the slot, and
+`erx_group_configure`, in the walk it already makes over the group's
+members ([Urgency resolution](#urgency-resolution)), sets it again when
+the run moves; `erx_thread_set_affinity` sets it for the one thread. No
+runtime names a CPU: ERTS's own work stealing balances its processes
+between executors that each have a CPU, as `+sbt` binding has them on a
+host. In C0 and C1 a wake never moves a thread: it joins the queues of
+its home CPU ([Concurrency](#concurrency)).
+
+A thread that is not on its home CPU, because its seat, its affinity or
+a cpuset changed, moves at its next decision: a running thread when it
+next gives up the CPU, a ready one when a pick reaches it, which takes it
+off the queues as one of the pick's moves and has it woken on its new
+home. There is no periodic balancing.
 
 *Idle-first placement is frozen, configuration C2.* With `ERX_GROUP_PLACE`,
 a wake chooses the CPU, so a dirty CPU scheduler finds an idle CPU of its
@@ -1830,8 +1839,8 @@ Every call below is bounded; only `erx_park` blocks.
 | `erx_group_configure(group)` | `CONFIGURE` | replaces the grant with the one in the caller's UTCB: a changed quota or period starts another period at once, a changed base or ceiling refreshes every thread of the group and of the groups below it before the call returns ([Urgency resolution](#urgency-resolution)), and every other limit applies at each thread's next decision ([Charging and quota](#charging-and-quota)); publishes capacity and run, advances the group's epoch and wakes one parked executor | `ERX_EINVAL`, capability errors |
 | `erx_group_info(group)` | `INSPECT` | writes into the caller's UTCB `erx_info_group`: the grant, the usage, the finishing time charged to the group, the throttling and the parked and ready counts, with a `reported` bit for each field, clear for one the kernel does not report ([design-abi.md](design-abi.md#inspection-schema)); the per-slot counters are in the status area | capability errors |
 | `erx_group_take_ready(max)` -> count | the caller's own group; the caller an executor | removes up to `max` IRQ objects, at most `ERX_MSG_WORDS` (63), from the caller's group's ready list and writes the labels they were bound with into the caller's UTCB; never blocks, and serves the members of a released group as well ([Park and wake](#park-and-wake)) | `ERX_ETYPE` (a worker) |
-| `erx_thread_create(budget, space, group, class)` -> thread, slot | `budget`: `ALLOC`; `space`: `THREADS`; `group`: `ATTACH` | creates a stopped thread of `class` in `space`, a domain's space or a sub-space ([design-kernel.md](design-kernel.md#creating-spaces)), with its starting registers in the caller's UTCB, and in `group`, which is the group it is charged to for life; the thread holds a counted reference to each group on `group`'s path until it dies ([Ownership and lifetime](#ownership-and-lifetime)); an executor takes the lowest free slot of the group under the park lock ([Park and wake](#park-and-wake)) and returns it as `slot` (a worker gets `ERX_SLOT_NONE`); a slot names its thread until the thread's teardown | `ERX_ELIMIT` (no free slot), `ERX_EBUSY` (a slot names a thread of another space, dying or not), `ERX_ENOMEM`, capability errors |
-| `erx_thread_set_affinity(thread, mask)` | `CONFIGURE` | sets the affinity; takes effect at the thread's next decision | capability errors |
+| `erx_thread_create(budget, space, group, class)` -> thread, slot | `budget`: `ALLOC`; `space`: `THREADS`; `group`: `ATTACH` | creates a stopped thread of `class` in `space`, a domain's space or a sub-space ([design-kernel.md](design-kernel.md#creating-spaces)), with its starting registers in the caller's UTCB, and in `group`, which is the group it is charged to for life; the thread holds a counted reference to each group on `group`'s path until it dies ([Ownership and lifetime](#ownership-and-lifetime)); an executor takes the lowest free slot of the group under the park lock ([Park and wake](#park-and-wake)) and returns it as `slot` (a worker gets `ERX_SLOT_NONE`); a slot names its thread until the thread's teardown; the thread's home is its seat's CPU ([Placement and affinity](#placement-and-affinity)) | `ERX_ELIMIT` (no free slot), `ERX_EBUSY` (a slot names a thread of another space, dying or not), `ERX_ENOMEM`, capability errors |
+| `erx_thread_set_affinity(thread, mask)` | `CONFIGURE` | sets the affinity and the home it gives the thread ([Placement and affinity](#placement-and-affinity)); takes effect at the thread's next decision | `ERX_EINVAL` for a mask that meets no CPU of the thread's group's effective cpuset, with nothing changed; capability errors |
 | `erx_thread_set_urgency(thread, urgency)` | `CONFIGURE` | sets the thread's base, worker or executor, and refreshes it before returning ([Urgency resolution](#urgency-resolution)); until the first call the thread takes its group's base, and no call returns it to that | `ERX_EINVAL` above `ERX_URGENCY_MAX`, capability errors |
 | `erx_park(group_epoch, slot_epoch, deadline)` | the caller's own group | the [park protocol](#park-and-wake); `deadline` is absolute in the kernel clock, `ERX_TIME_NEVER` for none | `ERX_ETYPE` (worker), `ERX_ETIMEDOUT` |
 | `erx_executor_wake(slot)` | caller in the same group | advances the slot's epoch and wakes it if parked | `ERX_EINVAL` (empty slot), `ERX_ETYPE` (caller not in the group) |
@@ -1859,8 +1868,8 @@ every child within its parent.
 A runtime that runs on executors:
 
 1. **Owns its executors.** It creates them with `erx_thread_create` in its
-   group, at most 64, and pins those it wants pinned with
-   `erx_thread_set_affinity` within the group's cpuset.
+   group, at most 64, and names no CPU for them: each runs at its seat
+   ([Placement and affinity](#placement-and-affinity)).
 2. **Reads epochs before looking for work, and parks only through
    `erx_park`** with the epochs it read. It never spins on the kernel's
    values at length; a short spin before parking is its own choice and its

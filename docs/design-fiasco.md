@@ -551,8 +551,9 @@ its domain's CPU set through `l4_scheduler_run_thread`, which takes the priority
 (`scheduler.cpp:63-110`) and checks nothing about the caller beyond its holding the scheduler; a thread that set its own urgency it runs at the band's ceiling from then on ([Urgency](#urgency)). Since
 Fiasco picks a CPU from whatever mask it is given and knows no domain (`scheduler.cpp:96-103`), the
 domain's CPU set is the root's ceiling, applied in one place: every mask the root hands Fiasco for a
-thread is the thread's requested mask, or every CPU when none was requested, intersected with its
-domain's CPU set. That set is the domain's effective cpuset, the grant's set narrowed to the online
+thread holds one CPU, the one `erx_seat_cpu` gives for the thread's seat within its requested mask, or
+every CPU when none was requested, intersected with its domain's CPU set
+([design-runtime.md](design-runtime.md#cpus-and-threads)). That set is the domain's effective cpuset, the grant's set narrowed to the online
 CPUs by the domain library's one function, `erx_grant_effective`, before the row is made
 ([design-runtime.md](design-runtime.md#cpus-and-threads)); the root's own row holds the system share's,
 through the same function. The narrowing is one function, and its result is a
@@ -685,7 +686,7 @@ callers as it says.
 | a blocking call from an executor | ERTS's executors | local: `liberx`'s stub | `ERX_EWOULDBLOCK`, which the domain's own code can bypass | FD18 |
 | `erx_thread_set_urgency` | the ERTS adapter, once, for a runtime's urgent scheduler | service: the root records the level in the thread's row and runs the thread at it with `l4_scheduler_run_thread` ([Urgency](#urgency), "The level") | on the caller's own thread: its band's ceiling for an urgency above its group's base, its band's base otherwise, kept whatever affinity change follows, and no change in a band whose ceiling is its base; above `ERX_URGENCY_MAX` `ERX_EINVAL`; on any other thread `ERX_ENOTSUP`; no refresh of other threads and no clamp along a group path | FD15, FD16 |
 | `erx_umtx_wait`, `erx_umtx_wake` | musl's futexes | local: [The umtx table](#the-umtx-table) | correct within a task | FD22 |
-| `erx_thread_create`, `_start`, `_exit`, `_set_affinity` | `pthread_create`, ERTS's threads, `libc-test` | [Thread creation](#thread-creation), [Deletion](#deletion); affinity is `l4_scheduler_run_thread` | no free index `ERX_ENOMEM`; a create past the domain's thread limit `ERX_ELIMIT`; an empty mask, or one naming no CPU of the thread's domain's CPU set, which holds only online CPUs, `ERX_EINVAL`; affinity runs the thread on one CPU of the mask within that set, its own if the mask holds it, and a mask naming CPUs outside the set is narrowed to it, as erXos's kernel narrows a thread's affinity to its group's CPUs; a thread with no mask runs on its domain's set; in a space the caller created, only that space's first thread, so a second `ERX_ENOTSUP`; a handle naming another task's thread names one only for the root or that task's creator, else `ERX_EINVAL`; a start of a started thread, a faulted one included, `ERX_EINVAL`; a thread's own-task handle, and a creator's handle to the first thread of a space it created, names no thread once it is reaped, and the index's next thread after that; an affinity change keeps the thread's urgency ([Urgency](#urgency)) and refills its quantum ([Scheduling](#scheduling)); `erx_thread_stop`, `_read`, `_write` `ERX_ENOTSUP` | FD2, FD14, FD15, FD16, FD19 |
+| `erx_thread_create`, `_start`, `_exit`, `_set_affinity` | `pthread_create`, ERTS's threads, `libc-test` | [Thread creation](#thread-creation), [Deletion](#deletion); affinity is `l4_scheduler_run_thread` | no free index `ERX_ENOMEM`; a create past the domain's thread limit `ERX_ELIMIT`; an empty mask, or one naming no CPU of the thread's domain's CPU set, which holds only online CPUs, `ERX_EINVAL` with nothing changed, as on erXos's kernel; a mask naming CPUs outside the set is narrowed to it, as erXos's kernel narrows a thread's affinity to its group's CPUs; every thread runs on one CPU, the one `erx_seat_cpu` gives: its seat's in the domain's run if the narrowed mask, or the set when it named none, holds it, else that mask's lowest; the create request carries the slot the task claimed, `ERX_SLOT_NONE` for a worker, which the root takes unchecked, since every value is a seat of the run ([design-runtime.md](design-runtime.md#cpus-and-threads)); in a space the caller created, only that space's first thread, so a second `ERX_ENOTSUP`; a handle naming another task's thread names one only for the root or that task's creator, else `ERX_EINVAL`; a start of a started thread, a faulted one included, `ERX_EINVAL`; a thread's own-task handle, and a creator's handle to the first thread of a space it created, names no thread once it is reaped, and the index's next thread after that; an affinity change keeps the thread's urgency ([Urgency](#urgency)) and refills its quantum ([Scheduling](#scheduling)); `erx_thread_stop`, `_read`, `_write` `ERX_ENOTSUP` | FD2, FD14, FD15, FD16, FD19 |
 | `erx_pthread_create_executor` | ERTS's normal and dirty CPU schedulers, through `ethr_thr_create`; a program's event executor, in `liberx`'s program layer | natively musl's `pthread_create` with the executor class, in the row above; hosted a start wrapper ([Making an executor](design-runtime.md#threads-and-synchronisation)) | `pthread_create`'s; no free index or slot `EAGAIN` | FD14 |
 | `erx_release_entry` | `erx_prim_file.c`, through `erx_release_fs_build`; `erx_program_drv.c` | in the root and hosted, local: `erx_pack_entry_at` and `erx_pack_path_at` over the archive `erx_pack_open` accepted, counting from the first path under `system/`. In a task, a service request naming the boot information's `release` and the index, answered from the slice's record: `index` counts from the slice's first entry, the path comes without its `domains/<name>/` prefix ([The production image](#the-production-image)), and it arrives in the caller's public UTCB in pieces of at most `utcb_bytes_max` bytes, so the stub loops for a longer one | path, size, offset from `release_addr` and the entry's kind, a file, an image or an empty directory; an index past the run `ERX_ERANGE`; in a task, a `release` that is not a slice `ERX_ETYPE` | FD6, FD11 |
 | `erx_space_create`, `erx_space_stop`, `erx_space_pause`, `_resume` | the domain library, for every domain, through `erx_space_create_domain`, the root-only form whose request, `domain_space_create` of `fiasco_call`, is `space_create`'s followed by the domain's band, its sub-spaces' band, its thread, object and mapping limits and its grant's CPU set ([Bands](#bands)); a session's port driver, for each program's anchor and image; the test-task launcher in the root (`libc-test` M3), through `test_space_create`, which also marks the task as a test task ([The console](#the-console)); job control and `fork`'s copy, for a pause ([design-programs.md](design-programs.md)) | service, from any task: `l4_factory_create_task`, with a handle table of `cap_limit` entries; `parent`, `fault`, `label` and the budget recorded ([Spaces, parents and exit records](#spaces-parents-and-exit-records)); the task's domain row and band recorded, a new domain row with the request's band for `domain_space_create`, else the creator's domain row and its sub-space band ([Bands](#bands)); a stop is [task exit](#task-exit) of the space and of every space below it, children first | the exit record at the fault gate once every thread of the space is deleted; a `parent` or `fault` handle that fails the lookup answers that failure unchanged ([Handles](#handles)), a stale one `ERX_ESTALE`, and one naming a live object other than a space for `parent` or a gate for `fault` `ERX_ETYPE`; `ERX_CAP_NULL` as `fault` names no gate only in the launcher's test create, which only the root makes, and every other create answers the lookup's refusal for it, as for any handle that names no gate, so only a test task's fault writes a crash frame ([The kernel's lines](#the-kernels-lines)); a space handle is only ever in its creator's table, so a `parent` that passes the lookup is the caller's space or one it created; `cap_limit` past `ERX_CAPS_MAX`, or one whose window of IRQ slots would pass Fiasco's object space ([Handles](#handles), FD1), `ERX_EINVAL`; `ERX_SPACE_JIT` from a task other than the root whose own space is not a JIT space `ERX_ERIGHTS`; `domain_space_create` from a task other than the root `ERX_ENOTSUP`, as `test_space_create`, and a band outside the limits record's band enum `ERX_EINVAL`; `erx_space_pause` answers once every thread of the space is held at its gate, or `ERX_EDEAD` once the pause's deadline has ended the space, and `_resume` lets each held thread go on ([The pause](#threads-bands-and-stops)); a space past the domain's object limit `ERX_ELIMIT`; `_clear_caps`, `_quiesce` and `_copy` `ERX_ENOTSUP` | FD1, FD9, FD17, FD20, FD21 |
@@ -1092,8 +1093,8 @@ and edges between two receipts merge into one.
 * *The thread.* One more scheduler thread, of the worker class, which the adapter starts when the
   runtime's boot information gives its group a ceiling above its base (`urgency_ceiling`,
   `urgency_base`; [Boot information](#boot-information)), which on this backend is a task of the
-  root or driver band. It sets its own urgency to the ceiling at its start and is pinned to the
-  first CPU of the runtime's run. A runtime in the interactive or app band starts none and runs
+  root or driver band. It sets its own urgency to the ceiling at its start and, a worker, sits at seat
+  0, the first CPU of the runtime's run. A runtime in the interactive or app band starts none and runs
   `high` as stock ERTS does, on its normal schedulers.
 * *Its place in ERTS.* Inside ERTS it is one more normal scheduler, the last, with its own
   scheduler data, run queue and allocator instance, so every table ERTS sizes by its count of
@@ -2428,16 +2429,15 @@ starts at the base of its task's band and never runs above the band's ceiling ([
 CPU set and with its domain's slice as its quantum, all from the domain's row in the root, which the domain's limits
 record and its grant fill.
 `l4_scheduler_run_thread(L4_BASE_SCHEDULER_CAP, thread, &param)` starts each thread, with `param` holding the
-priority and the quantum and, in `param.affinity`, the thread's mask within its
-domain's CPU set ([Threads, bands and stops](#threads-bands-and-stops)): the requested mask, or every CPU when none
-was requested, intersected with the domain's set, which holds only online CPUs and, by the domain library's plan, at
-least one. Within that
-mask Fiasco puts the thread on one CPU: its home CPU if the mask holds it, else the CPU of the thread that starts it,
-which for a task's threads is the root service's, if the mask holds that, else the mask's first CPU
-(`scheduler.cpp:96-103`). Fiasco's kernel sources hold no load balancer (a search of `src/kern` for one finds none), so a thread stays where it
-was placed, and so a domain's threads started with no
-mask share one CPU of its set rather than spread across it, until an affinity request moves them
-([the performance watch list](todo-performance.md)). `erx_thread_set_affinity` before the start takes effect at the start,
+priority and the quantum and, in `param.affinity`, one CPU, the thread's seat's
+([Threads, bands and stops](#threads-bands-and-stops)): `erx_seat_cpu` of the domain's run, the slot the task's
+create request carried, and the requested mask, or every CPU when none was requested, intersected with the domain's
+set, which holds only online CPUs and, by the domain library's plan, at least one
+([design-runtime.md](design-runtime.md#cpus-and-threads)). Given a mask of several CPUs, Fiasco would put the
+thread on its home CPU if the mask holds it, else on the CPU of the thread that starts it, the root service's for a
+task's threads, else on the mask's first CPU (`scheduler.cpp:96-103`); a one-CPU mask leaves it no choice. Fiasco's
+kernel sources hold no load balancer (a search of `src/kern` for one finds none), so a thread stays where it was
+placed, which is why the root places each thread itself rather than leave a domain's threads on its own CPU. `erx_thread_set_affinity` before the start takes effect at the start,
 and after it moves the thread at once, through the same call; a mask whose intersection is empty is
 `ERX_EINVAL` and changes nothing. An affinity change keeps the thread's level, which the root passes
 again from the thread's row ([Urgency](#urgency)), and refills its quantum
@@ -2463,17 +2463,17 @@ and `src/kern/context.cpp:2558-2564`). The quantum case measures the turn a thre
 
 **Where ERTS puts its schedulers.** A runtime starts `S` normal and `S` dirty CPU schedulers, `S` its grant's rate on
 the booted CPUs in whole CPUs, all online, since no group publishes a capacity word on Fiasco to bring a suspended one
-back (FD16; [design-runtime.md](design-runtime.md#cpus-and-threads)). Who places them is an open decision of
-[design-runtime.md](design-runtime.md#risks-and-open-questions), among the runtime pinning its own (A), the root
-starting executor slot `i` on the `i`-th CPU of the domain's set (B), and no one pinning (C); each passes the one
-narrowing above, so none can place a thread outside its domain's set. On Fiasco the choice carries more than on
-erXos's kernel, because Fiasco never moves a thread: under A or B each of the first `S` CPUs of the domain's set has
-one normal scheduler, and no normal scheduler waits behind another, while a dirty CPU scheduler shares its CPU with
-that CPU's normal scheduler and takes turns with it at the base level, where dirty work stays; under C each thread
-stays where Fiasco first put it, on the root service's CPU when the set holds it and otherwise on the set's first
-CPU, so all of a domain's schedulers share one CPU and take turns there, which is the delay the Raspberry Pi 4's
-probe measured ([Bands](#bands)). The runtime's urgent scheduler, where it has one, runs on the set's first CPU,
-above them all ([Urgency](#urgency)).
+back (FD16; [design-runtime.md](design-runtime.md#cpus-and-threads)). The root starts each at its seat: the run is
+the domain's set from its grant's `capacity_first`, as long as its rate rounded up, `S` CPUs, since no capacity is
+advised here, and normal scheduler `i` holds slot `i`, dirty CPU scheduler `i` slot `S + i`, so each CPU of the run
+has one normal scheduler, and no normal scheduler waits behind another, while a dirty CPU scheduler shares its CPU
+with that CPU's normal scheduler and takes turns with it at the base level, where dirty work stays. No runtime names
+a CPU, and none needs `erx_thread_set_affinity`. Left unplaced, every thread would stay where Fiasco first put it,
+on the root service's CPU when the set holds it, so all of a domain's schedulers would share one CPU and take turns
+there, which is the delay the Raspberry Pi 4's probe measured ([Bands](#bands)). The run is fixed for the runtime's
+life, so a seat never moves and the root knows every thread's CPU from its start. Workers, the urgent scheduler
+among them where the runtime has one, sit at seat 0, the run's first CPU, the urgent scheduler above them all
+([Urgency](#urgency)).
 
 **A wait blocks.** A thread that waits for something another thread does blocks in Fiasco, in `erx_park`, a umtx
 wait, a semaphore or an IPC, and never waits by spinning or by yielding. Two of Fiasco's properties make that a

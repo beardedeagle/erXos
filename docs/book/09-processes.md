@@ -243,13 +243,24 @@ processors: the grant's CPU time rounded up to whole processors, on
 the processors of its CPU set that came up
 ([design-runtime.md, CPUs and threads](../design-runtime.md#cpus-and-threads)).
 All of them run; none waits suspended for a capacity Fiasco never
-gives. Since Fiasco never moves a thread, each must be placed on a
-processor of the set, one normal scheduler to a processor, so that no
-normal scheduler waits behind another of its own runtime. Whether the
-runtime pins its own or the root places them as it creates them is an
-open decision of the design; either way the root narrows every
-placement to the domain's CPU set. Left unplaced, all of a domain's
-schedulers share the root service's processor and take turns there.
+gives. Fiasco never moves a thread, and erXos's own kernel has no
+periodic balancing either, so leaving the choice to the kernel, the
+third way a system could place threads, would leave them where they
+started: all of a domain's schedulers on one processor, taking turns
+there. Nor
+does the runtime place its own. Every thread has a **seat**, a position
+in its group's **run**, the processors of its CPU set the policy
+advises it, from a first one onwards, as many as its CPU time rounded
+up. An executor's seat is its slot, the number that names it to the
+kernel, modulo the run's length; every other thread sits at the run's
+first processor. Whoever starts the thread, the root on Fiasco, the
+kernel itself on erXos's, starts it on its seat's processor, or on the
+lowest one its affinity allows when that excludes the seat. ERTS
+creates its normal schedulers before its dirty CPU ones, and each takes
+the lowest free slot, so each processor of the run gets one of each,
+and no normal scheduler waits behind another of its own runtime. No
+runtime names a processor
+([design-runtime.md, CPUs and threads](../design-runtime.md#cpus-and-threads)).
 
 **A slice is 1 ms.** A thread's time slice is its domain's configured
 slice, 1 ms in the development manifests, in place of Fiasco's 10 ms.
@@ -296,8 +307,9 @@ root or driver band, that thread is the **urgent scheduler**
 ([design-fiasco.md, Urgency](../design-fiasco.md#urgency)):
 
 * It is one more scheduler thread, set once at its start to its band's
-  ceiling, the urgent level, and placed on the first processor of the
-  domain's set. No thread's level ever moves after that.
+  ceiling, the urgent level, and sits at the first processor of its
+  run, the seat every thread but an executor has. No thread's level ever
+  moves after that.
 * It runs every process whose own priority is `high`, and no other;
   `max`, which OTP keeps for the runtime's own processes such as the
   distribution's, stays on the normal schedulers. The line owners
@@ -351,6 +363,12 @@ processor is refused, at build time and at boot alike. What a grant
 is admitted against stays the grant as written, so admission does not
 depend on the machine
 ([design-runtime.md, CPUs and threads](../design-runtime.md#cpus-and-threads)).
+The narrowed grant, and the schedulers sized from it, last as long as
+the runtime; how a change to a running domain's grant reaches its
+runtime, by restarting the domain or in place, is still an open
+decision of the design, which recommends the restart. On Fiasco the
+grant bounds a domain's processors, its schedulers and its threads, not
+the CPU time they take.
 The root creates every thread and hands Fiasco each thread's processor
 mask through one call, after one more function narrows the mask to the
 domain's CPU set; that result too has a type of its own that only the
