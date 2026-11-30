@@ -7,6 +7,7 @@ require 'open3'
 require 'tmpdir'
 require_relative '../../tools/lib/erx/erlang_apps'
 require_relative '../../tools/lib/erx/oracle'
+require_relative '../../tools/lib/erx/process_group'
 # build/gen brought up to date at process entry (Erx::Generated, "Who calls ensure").
 require_relative 'generated_tree'
 
@@ -158,10 +159,27 @@ module ErlangBuild
   end
 
   # Open3.capture2e for an erl run of eunit_eval's text: the [output, status] it returns
-  # has an EunitStatus for its status.
-  def self.capture_eunit(*command, **options)
-    output, status = Open3.capture2e(*command, **options)
-    [output, EunitStatus.new(status, output)]
+  # has an EunitStatus for its status. The command leads a process group of its own, as
+  # the gtimeout every caller runs it under does anyway, and a capture that does not
+  # finish (the test process stopped at the gate's per-file deadline) ends that whole
+  # group, which the signal that stopped the test process does not reach: otherwise
+  # Open3 would wait out the command, the erl beneath it would outlive the test file,
+  # and its reader thread would report the pipe Open3 closes under it.
+  def self.capture_eunit(*command, stdin_data: '', **options)
+    Open3.popen2e(*command, pgroup: true, **options) do |input, merged, waiter|
+      reader = Thread.new { merged.read }
+      reader.report_on_exception = false
+      begin
+        input.write(stdin_data)
+      rescue Errno::EPIPE
+        # A command that reads no input may have closed it already, as with capture2e.
+      end
+      input.close
+      output = reader.value
+      [output, EunitStatus.new(waiter.value, output)]
+    ensure
+      Erx::ProcessGroup.terminate(waiter.pid) if waiter.alive?
+    end
   end
 
   # An application's modules, root-relative, as the build compiles them.
