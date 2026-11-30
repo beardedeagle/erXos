@@ -1074,6 +1074,11 @@ every_failure_has_an_errno_test() ->
     ?assertEqual(#{}, maps:filter(fun(F, E) -> E =/= eio andalso lists:member(F, writer_rules()) end, Errnos)),
     ?assertEqual(eio, maps:get({partition, short}, Errnos)),
     ?assertEqual(eintegrity, maps:get({sit, log_next_block}, Errnos)),
+    %% A data block the cache was handed that is not a block breaks the
+    %% size rule every decoder's block_size names, and answers as theirs do;
+    %% a window read already admits whole blocks alone, a short one eio.
+    ?assertEqual(eintegrity, maps:get({data, block_size}, Errnos)),
+    ?assertEqual(eintegrity, erx_f2fs_volume:errno({nat_block, block_size})),
     ?assertError(function_clause, erx_f2fs_volume:errno({unforeseen, rule})).
 
 %% The rules of erXos's own writer and its callers that erx_f2fs_core:failure()'s
@@ -1687,7 +1692,7 @@ a_write_reads_zeros_past_the_size_and_is_cut_at_64_blocks_test_() ->
 a_write_reads_only_the_partial_edges_it_keeps_test_() ->
     {timeout, 300,
      fun() ->
-             {{_Partition, Medium}, _Path, Mounted, {Nid, Size}} =
+             {{_Partition, Blocks} = Medium, _Path, Mounted, {Nid, Size}} =
                  writable_file(fun(S) -> S rem ?BLOCK > 0 andalso S < 16 * ?BLOCK end),
              Sized = Size div ?BLOCK,
              {ok, State} = on_medium(Medium, Mounted, fun(B) -> erx_f2fs_core:state(Mounted, B) end),
@@ -1698,11 +1703,11 @@ a_write_reads_only_the_partial_edges_it_keeps_test_() ->
                                                                     fun(B) -> erx_f2fs_core:slot(View, Inode, Block, B) end)]],
              ?assertMatch([_, _, _], [A || A <- Data, A =/= ?ERX_F2FS_NULL_ADDR, A =/= ?ERX_F2FS_NEW_ADDR]),
              {ok, Old} = on_medium(Medium, Mounted, fun(B) -> erx_f2fs_core:read(View, Inode, 0, Size, B) end),
-             Handle = opened({View, Medium}, Nid, ?ERX_P9_O_RDWR),
+             Handle = opened({View, Blocks}, Nid, ?ERX_P9_O_RDWR),
              Reads = fun(Offset, Length) ->
                              Bytes = binary:copy(<<16#c3>>, Length),
                              {{write, Nid, Writes, _, _}, Needed} =
-                                 needed(View, Medium, {write, {Handle, Offset, Bytes}}),
+                                 needed(View, Blocks, {write, {Handle, Offset, Bytes}}),
                              Merged = <<(overwritten(Old, Offset, Bytes))/binary, 0:(?BLOCK * 8)>>,
                              ?assertEqual([{B, binary:part(Merged, B * ?BLOCK, ?BLOCK)}
                                            || B <- lists:seq(Offset div ?BLOCK, (Offset + Length - 1) div ?BLOCK)],
@@ -1717,27 +1722,27 @@ a_write_reads_only_the_partial_edges_it_keeps_test_() ->
                            {past_size, Reads(Sized * ?BLOCK, Size rem ?BLOCK + 1)}])
      end}.
 
-%% Request's moves over View, each step's needs answered from Medium over a
-%% fresh metadata cache: its first move that is not a step, and every
-%% address its steps needed, in the order they asked, an address asked
-%% twice listed twice.
-needed(View, Medium, Request) ->
+%% Request's moves over View, each step's needs answered from the block map
+%% Blocks over a fresh metadata cache: its first move that is not a step,
+%% and every address its steps needed, in the order they asked, an address
+%% asked twice listed twice.
+needed(View, Blocks, Request) ->
     Reader = erx_f2fs_request:reader(View, fun(_Nid) -> 1 end),
-    needed_moves(erx_f2fs_request:start(Request, Reader), View, Reader, Medium, []).
+    needed_moves(erx_f2fs_request:start(Request, Reader), View, Reader, Blocks, []).
 
-needed_moves({then, Step}, View, Reader, Medium, Needed) ->
-    {Move, Asked} = needed_blocks(fun(Cache) -> Step(Reader, Cache) end, erx_f2fs_cached:cache(View), Medium, []),
-    needed_moves(Move, View, Reader, Medium, Needed ++ Asked);
-needed_moves(Move, _View, _Reader, _Medium, Needed) ->
+needed_moves({then, Step}, View, Reader, Blocks, Needed) ->
+    {Move, Asked} = needed_blocks(fun(Cache) -> Step(Reader, Cache) end, erx_f2fs_cached:cache(View), Blocks, []),
+    needed_moves(Move, View, Reader, Blocks, Needed ++ Asked);
+needed_moves(Move, _View, _Reader, _Blocks, Needed) ->
     {Move, Needed}.
 
-needed_blocks(Step, Cache, Medium, Asked) ->
+needed_blocks(Step, Cache, Blocks, Asked) ->
     case Step(Cache) of
         {need, Needs} ->
             lists:foreach(fun({Address, _Kind} = Need) ->
-                                  erx_blk_cache:admit(Cache, Need, maps:get(Address, Medium, <<0:(?BLOCK * 8)>>))
+                                  erx_blk_cache:admit(Cache, Need, maps:get(Address, Blocks, <<0:(?BLOCK * 8)>>))
                           end, Needs),
-            needed_blocks(Step, Cache, Medium, Asked ++ [Address || {Address, _Kind} <- Needs]);
+            needed_blocks(Step, Cache, Blocks, Asked ++ [Address || {Address, _Kind} <- Needs]);
         Move ->
             {Move, Asked}
     end.

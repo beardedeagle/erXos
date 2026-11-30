@@ -404,6 +404,7 @@ errno({nat, journal_nid}) -> eintegrity;
 errno({nat, journal_duplicate}) -> eintegrity;
 errno({data, block_addr}) -> eintegrity;
 errno({data, owner}) -> eintegrity;
+errno({data, block_size}) -> eintegrity;
 errno({file, size}) -> eintegrity;
 errno({file, type}) -> eintegrity;
 errno({dir, dot}) -> eintegrity;
