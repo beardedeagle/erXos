@@ -11,13 +11,15 @@
  * The source has <entries> entries, the i-th a path of <path length> bytes,
  * `p` and i in five decimal digits padded with `x`, size 3i, offset 7i, and an
  * empty directory when i is a multiple of 5, else a file. It answers ERX_EDEAD
- * for the entry <refused index>, and the <failed grow>-th call of grow, counted
- * from 1, answers NULL; -1 turns either off. Prints one line,
+ * for the entry <refused index>, and the <failed grow>-th call of resize, counted
+ * from 1, answers NULL; -1 turns either off. Every resize moves the block and
+ * fills the old one with `#`, kept until the driver ends, so a path left
+ * pointing into an array that moved reads wrong. Prints one line,
  *
  *   status <status> reads <reads> count <count> live <live> table <ok or wrong>
  *
  * where reads counts the calls of the source's entry, ERX_ERANGE's included,
- * and live the allocations grow made and release has not freed.
+ * and live the allocations resize made and dispose has not freed.
  */
 
 #include <inttypes.h>
@@ -27,13 +29,17 @@
 
 #include "erx/release_fs.h"
 
+/* Room for a block's size, keeping the block aligned. */
+#define DRIVER_HEADER	16
+
 static uint64_t entries, path_length, reads;
 static int64_t refused, failed_grow, grows, live;
 
 static void driver_path(uint64_t, uint8_t *);
 static int driver_entry(uint64_t, erx_release_entry_t *);
-static void *driver_grow(void *, size_t);
-static void driver_release(void *);
+static size_t *driver_header(void *);
+static void *driver_resize(void *, size_t);
+static void driver_dispose(void *);
 static bool driver_table_ok(const erx_release_fs_t *);
 
 static void
@@ -62,24 +68,42 @@ driver_entry(uint64_t index, erx_release_entry_t *entry)
 	return (0);
 }
 
-static void *
-driver_grow(void *old, size_t size)
+/* Each block starts DRIVER_HEADER bytes after its own size. */
+static size_t *
+driver_header(void *block)
 {
-	void *grown;
+	return ((size_t *)(void *)((uint8_t *)block - DRIVER_HEADER));
+}
+
+static void *
+driver_resize(void *old, size_t size)
+{
+	uint8_t *moved;
 
 	if (++grows == failed_grow)
 		return (NULL);
-	grown = realloc(old, size);
-	if (grown != NULL && old == NULL)
+	moved = calloc(1, DRIVER_HEADER + size);
+	if (moved == NULL)
+		abort();
+	*(size_t *)(void *)moved = size;
+	moved += DRIVER_HEADER;
+	if (old == NULL)
 		live++;
-	return (grown);
+	else {
+		const size_t kept = *driver_header(old);
+
+		memcpy(moved, old, kept < size ? kept : size);
+		memset(old, '#', kept);
+	}
+	return (moved);
 }
 
+/* Fills the block with `#` and keeps it, so nothing read through it after reads right. */
 static void
-driver_release(void *block)
+driver_dispose(void *block)
 {
 	live--;
-	free(block);
+	memset(block, '#', *driver_header(block));
 }
 
 static bool
@@ -105,7 +129,7 @@ int
 main(int argc, char **argv)
 {
 	static const erx_release_fs_source_t source = { .entry = driver_entry,
-	    .grow = driver_grow, .release = driver_release };
+	    .resize = driver_resize, .dispose = driver_dispose };
 	erx_release_fs_t fs = { 0 };
 	int status;
 

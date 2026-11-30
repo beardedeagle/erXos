@@ -56,23 +56,25 @@ typedef struct erx_release_fs_names {
 
 /*
  * Where a table is read from: entry answers as erx_release_entry does, the
- * index-th entry or ERX_ERANGE past the last, and grow and release allocate as
+ * index-th entry or ERX_ERANGE past the last, and resize and dispose allocate as
  * realloc and free do (enif_realloc and enif_free in ERTS).
  */
 typedef struct erx_release_fs_source {
 	int	(*entry)(uint64_t, erx_release_entry_t *);
-	void	*(*grow)(void *, size_t);
-	void	(*release)(void *);
+	void	*(*resize)(void *, size_t);
+	void	(*dispose)(void *);
 } erx_release_fs_source_t;
 
 /*
  * Builds the table from the source's entries, reading each entry once
- * (design-runtime.md, Files): the files go into one array and their paths into
- * another, each doubled as it fills, and every file points into the paths once
- * the last entry is read. The table stays allocated for the caller's life.
- * Returns 0, ERX_ENOMEM when an array cannot grow, ERX_ERANGE past 2^32 - 1
- * entries, or the source's own refusal of an entry, which is never taken for
- * the table's end; on a failure everything is released and *fs is unchanged.
+ * (design-runtime.md, Files). Unlike the rest of this core it performs the
+ * source's effects, a call of entry per entry and the allocations. The files
+ * go into one array and their paths into another, each doubled as it fills,
+ * and every file points into the paths once the last entry is read. The table
+ * stays allocated for the caller's life. Returns 0, ERX_ENOMEM when an array
+ * cannot grow, ERX_ELIMIT past 2^32 - 1 entries, or the source's own refusal
+ * of an entry, which is never taken for the table's end; on a failure
+ * everything is disposed of and *fs is unchanged.
  */
 int		erx_release_fs_build(erx_release_fs_t *,
 		    const erx_release_fs_source_t *);

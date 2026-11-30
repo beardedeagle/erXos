@@ -116,21 +116,27 @@ class ReleaseFsTest < Minitest::Test
   # A refused entry is no end of the table, and a failed build frees all it took.
   def test_a_failed_table_frees_everything_and_names_its_cause
     assert_equal 'status -15 reads 41 count 0 live 0 table ok', table_line(table_driver, 100, 8, refused: 40)
-    failed = (1..).lazy.map { |grow| table_line(table_driver, 1000, 40, failed_grow: grow) }
-                  .take_while { |line| !line.start_with?('status 0 ') }.to_a
+    answers = (1..64).map { |grow| table_line(table_driver, 1000, 40, failed_grow: grow) }
+    failed = answers.take_while { |line| !line.start_with?('status 0 ') }
     assert_operator failed.size, :>=, 5, 'each array grows more than once'
+    assert_operator failed.size, :<, 64, 'the build succeeds once no growth fails'
     failed.each { |line| assert_match(/\Astatus -6 reads \d+ count 0 live 0 table ok\z/, line) }
   end
 
   # A second read of each entry, the waste the one pass removes, fails the count, and
-  # a refusal taken for the table's end fails the refusal's case.
+  # a refusal taken for the table's end fails the refusal's case, and paths pointed
+  # into before their array last moved read wrong.
   def test_mutants_of_the_table_fail
-    twice = build_mutant('(status = source->entry(count, entry)) == 0;',
-                         '(status = source->entry(count, entry)) == 0 && source->entry(count, entry) == 0;',
+    twice = build_mutant('status = source->entry(count, entry);',
+                         "(void)source->entry(count, entry);\n\t\tstatus = source->entry(count, entry);",
                          name: 'table_read_twice', fixture: TABLE_FIXTURE)
     refute_equal table_answer(entries: 300, reads: 301), table_line(twice, 300, 40)
     truncated = build_mutant('if (status != ERX_ERANGE)', 'if (false)', name: 'table_refusal_ends', fixture: TABLE_FIXTURE)
     refute_match(/\Astatus -15 /, table_line(truncated, 100, 8, refused: 40))
+    early = build_mutant('.length = entry->path_length,', '.path = (const uint8_t *)paths->bytes + *used, .length = entry->path_length,',
+                         name: 'table_paths_pointed_early', fixture: TABLE_FIXTURE,
+                         also: [['table[index].path = (const uint8_t *)paths.bytes + used;', '(void)used;']])
+    refute_equal table_answer(entries: 300, reads: 301), table_line(early, 300, 40)
   end
 
   def test_mutants_of_the_core_fail
@@ -239,11 +245,14 @@ class ReleaseFsTest < Minitest::Test
     File.read(record.fetch('log')).chomp
   end
 
-  def build_mutant(from, to, name:, fixture: FS_FIXTURE)
+  def build_mutant(from, to, name:, fixture: FS_FIXTURE, also: [])
     text = File.read(File.join(@root, CORE))
-    assert_includes text, from, "the #{name} seed no longer applies"
     mutated = File.join(@directory, "#{name}.c")
-    File.write(mutated, text.sub(from) { to })
+    mutant = [[from, to], *also].reduce(text) do |source, (old, new)|
+      assert_includes source, old, "the #{name} seed no longer applies"
+      source.sub(old) { new }
+    end
+    File.write(mutated, mutant)
     build_driver(mutated, name: "mutant_#{name}", fixture: fixture)
   end
 

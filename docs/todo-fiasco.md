@@ -500,6 +500,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Medium] The release entry request, `liberx/backend/fiasco/service_stubs.c` (`erx_fiasco_release_entry`) and the
+  root's body in `liberx/backend/fiasco/slice.c`: the stub answers a reply outside its interface (a path longer
+  than an entry holds, a piece past the path, an unknown kind) with `ERX_ERANGE`, and the body answers an
+  archive entry it cannot read and a piece past the path the same, so every caller reads a failure as the end
+  of the release and `erx_release_fs_build` would build a shortened table instead of failing the start. Keep
+  `ERX_ERANGE` for an index past the run alone: `ERX_EPROTO` from the stub, `ERX_EINVAL` or `ERX_ECORRUPT` from
+  the body, with a guest probe that plants each.
 * [Low] The archive rule on the Raspberry Pi 4, `config/platforms/raspi4b.json` (`root_withheld`,
   the root startup rule in [The Phase 1 manifest check](design-fiasco.md#the-phase-1-manifest-check)): the record's 1.5 MiB comes from a
   boot on QEMU's `raspi4b` alone. Measure what a production boot on the board keeps besides the index,

@@ -29,6 +29,9 @@ static bool erx_release_fs_below(const erx_release_fs_file_t *, const uint8_t *,
 static bool erx_release_fs_utf8_valid(const uint8_t *, size_t);
 static bool erx_release_fs_reserve(const erx_release_fs_source_t *,
     erx_release_fs_array_t *, size_t);
+static int erx_release_fs_append(const erx_release_fs_source_t *,
+    erx_release_fs_array_t *, erx_release_fs_array_t *, size_t *, uint32_t,
+    const erx_release_entry_t *);
 
 /* A file's path against the key `key`, or `key/` when slash is set, by bytes. */
 static int
@@ -272,7 +275,7 @@ erx_release_fs_reserve(const erx_release_fs_source_t *source,
 		if (__builtin_mul_overflow(wanted, 2, &wanted))
 			return (false);
 	}
-	grown = source->grow(array->bytes, wanted);
+	grown = source->resize(array->bytes, wanted);
 	if (grown == NULL)
 		return (false);
 	*array = (erx_release_fs_array_t){ .bytes = grown, .capacity = wanted };
@@ -280,9 +283,36 @@ erx_release_fs_reserve(const erx_release_fs_source_t *source,
 }
 
 /*
- * One pass over the source: each entry is read once, its file appended to files
- * and its path to paths. The paths may move as they grow, so each file points
- * into them only after the last entry.
+ * Appends the count-th entry, its file to files and its path to paths after
+ * their *used bytes, leaving the file's path unset; ERX_ENOMEM when either array
+ * cannot grow.
+ */
+static int
+erx_release_fs_append(const erx_release_fs_source_t *source,
+    erx_release_fs_array_t *files, erx_release_fs_array_t *paths, size_t *used,
+    uint32_t count, const erx_release_entry_t *entry)
+{
+	erx_release_fs_file_t *table;
+	size_t files_need, paths_need;
+
+	if (__builtin_mul_overflow((size_t)count + 1, sizeof(*table), &files_need) ||
+	    __builtin_add_overflow(*used, entry->path_length, &paths_need) ||
+	    !erx_release_fs_reserve(source, files, files_need) ||
+	    !erx_release_fs_reserve(source, paths, paths_need))
+		return (ERX_ENOMEM);
+	__builtin_memcpy((uint8_t *)paths->bytes + *used, entry->path, entry->path_length);
+	table = files->bytes;
+	table[count] = (erx_release_fs_file_t){ .length = entry->path_length,
+	    .size = entry->size, .offset = entry->offset,
+	    .directory = entry->kind == ERX_ENTRY_DIRECTORY };
+	*used = paths_need;
+	return (0);
+}
+
+/*
+ * One pass over the source: each entry is read once and appended, until the
+ * source answers ERX_ERANGE. The paths may move as they grow, so each file
+ * points into them only after the last entry.
  */
 int
 erx_release_fs_build(erx_release_fs_t *fs, const erx_release_fs_source_t *source)
@@ -290,40 +320,28 @@ erx_release_fs_build(erx_release_fs_t *fs, const erx_release_fs_source_t *source
 	erx_release_fs_array_t files = { 0 }, paths = { 0 };
 	erx_release_fs_file_t *table;
 	erx_release_entry_t *entry;
-	size_t used, need;
+	size_t used;
 	uint32_t count;
 	int status;
 
 	/* An entry holds a whole path, large for a stack. */
-	entry = source->grow(NULL, sizeof(*entry));
+	entry = source->resize(NULL, sizeof(*entry));
 	if (entry == NULL)
 		return (ERX_ENOMEM);
-	status = ERX_ENOMEM;
-	if (!erx_release_fs_reserve(source, &files, 0) ||
-	    !erx_release_fs_reserve(source, &paths, 0))
-		goto fail;
+	status = erx_release_fs_reserve(source, &files, 0) &&
+	    erx_release_fs_reserve(source, &paths, 0) ? 0 : ERX_ENOMEM;
 	used = 0;
-	for (count = 0; (status = source->entry(count, entry)) == 0; count++) {
-		status = ERX_ENOMEM;
-		if (count == UINT32_MAX) {
-			status = ERX_ERANGE;
-			goto fail;
-		}
-		if (__builtin_mul_overflow((size_t)count + 1, sizeof(*table), &need) ||
-		    !erx_release_fs_reserve(source, &files, need) ||
-		    __builtin_add_overflow(used, entry->path_length, &need) ||
-		    !erx_release_fs_reserve(source, &paths, need))
-			goto fail;
-		__builtin_memcpy((uint8_t *)paths.bytes + used, entry->path, entry->path_length);
-		table = files.bytes;
-		table[count] = (erx_release_fs_file_t){ .length = entry->path_length,
-		    .size = entry->size, .offset = entry->offset,
-		    .directory = entry->kind == ERX_ENTRY_DIRECTORY };
-		used = need;
+	for (count = 0; status == 0; count++) {
+		status = source->entry(count, entry);
+		if (status == ERX_ERANGE)
+			break;
+		if (status == 0)
+			status = count == UINT32_MAX ? ERX_ELIMIT :
+			    erx_release_fs_append(source, &files, &paths, &used, count, entry);
 	}
 	if (status != ERX_ERANGE)
 		goto fail;
-	source->release(entry);
+	source->dispose(entry);
 	table = files.bytes;
 	used = 0;
 	for (uint32_t index = 0; index < count; index++) {
@@ -333,10 +351,10 @@ erx_release_fs_build(erx_release_fs_t *fs, const erx_release_fs_source_t *source
 	*fs = (erx_release_fs_t){ .files = table, .count = count };
 	return (0);
 fail:
-	source->release(entry);
+	source->dispose(entry);
 	if (files.bytes != NULL)
-		source->release(files.bytes);
+		source->dispose(files.bytes);
 	if (paths.bytes != NULL)
-		source->release(paths.bytes);
+		source->dispose(paths.bytes);
 	return (status);
 }

@@ -92,7 +92,7 @@ static int
 erx_build_table(void)
 {
 	static const erx_release_fs_source_t source = { .entry = erx_release_entry,
-	    .grow = enif_realloc, .release = enif_free };
+	    .resize = enif_realloc, .dispose = enif_free };
 	erts_atomic32_t *checked;
 	int status;
 
