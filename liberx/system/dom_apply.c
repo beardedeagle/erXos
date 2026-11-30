@@ -71,9 +71,9 @@ static erx_dom_obj_t set_find(const handle_set_t *, uint64_t);
 
 static const erx_dom_principal_held_t *apply_principal(const apply_t *);
 static uint64_t	apply_object(const apply_t *, erx_dom_obj_t);
-static int	apply_step(apply_t *, const erx_dom_step_t *);
+static int	apply_step(apply_t *, const erx_dom_step_t *, uint32_t);
 static int	apply_map(apply_t *, const erx_dom_step_t *);
-static int	apply_install(apply_t *, const erx_dom_step_t *);
+static int	apply_install(apply_t *, const erx_dom_step_t *, uint32_t);
 static bool	apply_node(const erx_dom_lib_t *, const char *, size_t, char *, size_t *);
 static int	apply_bootinfo(apply_t *);
 static int	apply_thread(apply_t *, const erx_dom_step_t *);
@@ -221,19 +221,35 @@ hook_step(const erx_dom_lib_t *lib, uint32_t step, bool after, erx_status_t stat
 {
 	return (step == lib->fail_step && after == lib->fail_made && status == ERX_OK ? ERX_ENOMEM : status);
 }
+
+/*
+ * The width of the run of installs at step `at` (erx_dom_install_run) that
+ * the hooked failure leaves: its step ends the run, or starts the next, so
+ * it fails at the step it names, as each install did alone.
+ */
+static uint32_t
+hook_width(const erx_dom_lib_t *lib, uint32_t at, uint32_t width)
+{
+	if (lib->fail_step < at || lib->fail_step >= at + width)
+		return (width);
+	return (lib->fail_step == at || lib->fail_made ? lib->fail_step - at + 1 : lib->fail_step - at);
+}
 #else
 #define hook_step(lib, step, after, status)	(status)
+#define hook_width(lib, at, width)		(width)
 #endif
 
 /*
- * One step's call. A step that makes its object in one call breaks to the
- * common apply_made; a step that makes its object and then configures it
- * (GROUP, THREAD, and BELL in make_step) notes the handle itself between the
- * two calls and returns, so a failed second call still leaves the object to
- * the undo. The steps a connection shares are make_step's.
+ * One step's call, or for an install the run of width installs that
+ * starts at step (erx_dom_install_run). A step that makes its object in one call
+ * breaks to the common apply_made; a step that makes its object and then
+ * configures it (GROUP, THREAD, and BELL in make_step) notes the handle
+ * itself between the two calls and returns, so a failed second call still
+ * leaves the object to the undo. The steps a connection shares are
+ * make_step's.
  */
 static int
-apply_step(apply_t *apply, const erx_dom_step_t *step)
+apply_step(apply_t *apply, const erx_dom_step_t *step, uint32_t width)
 {
 	uint64_t budget = apply_object(apply, step->budget);
 	uint64_t handle = ERX_CAP_NULL;
@@ -264,7 +280,7 @@ apply_step(apply_t *apply, const erx_dom_step_t *step)
 	case ERX_DOM_STEP_MAP:
 		return (apply_map(apply, step));
 	case ERX_DOM_STEP_INSTALL:
-		return (apply_install(apply, step));
+		return (apply_install(apply, step, width));
 	case ERX_DOM_STEP_BOOTINFO:
 		return (apply_bootinfo(apply));
 	case ERX_DOM_STEP_THREAD:
@@ -326,12 +342,21 @@ apply_map(apply_t *apply, const erx_dom_step_t *step)
 	return (ERX_OK);
 }
 
-/* A creation's install (A7), through the library's one funnel; the boot page names the value it takes. */
+/*
+ * A creation's run of count installs into one space (A7), at most
+ * ERX_MSG_CAPS (erx_dom_install_run), through the library's one funnel;
+ * the boot page names the values they take.
+ */
 static int
-apply_install(apply_t *apply, const erx_dom_step_t *step)
+apply_install(apply_t *apply, const erx_dom_step_t *steps, uint32_t count)
 {
-	return (erx_dom_install(step, apply_object(apply, step->obj), apply_object(apply, step->target),
-	    &apply->installed[step->obj]));
+	uint64_t objects[ERX_MSG_CAPS], *values[ERX_MSG_CAPS];
+
+	for (uint32_t at = 0; at < count; at++) {
+		objects[at] = apply_object(apply, steps[at].obj);
+		values[at] = &apply->installed[steps[at].obj];
+	}
+	return (erx_dom_install(steps, count, objects, apply_object(apply, steps[0].target), values));
 }
 
 /*
@@ -394,7 +419,25 @@ apply_doorbell_reached(const erx_dom_device_entry_t *entry, const erx_msi_messag
 }
 
 /*
- * One step of give `at`. A window is made over the page run the step
+ * Give `at`'s run of count installs into its holder's space, at most
+ * ERX_MSG_CAPS (erx_dom_install_run), through the library's one funnel.
+ */
+static int
+apply_give_install(apply_t *apply, uint32_t at, const erx_dom_step_t *steps, uint32_t count)
+{
+	const erx_dom_unit_plan_t *give = &apply->plan->gives[at];
+	uint64_t objects[ERX_MSG_CAPS], *values[ERX_MSG_CAPS];
+
+	for (uint32_t item = 0; item < count; item++) {
+		objects[item] = give_object(apply, give, at, steps[item].obj);
+		values[item] = &apply->gives[at].installed[steps[item].obj];
+	}
+	return (erx_dom_install(steps, count, objects, give_object(apply, give, at, steps[0].target), values));
+}
+
+/*
+ * One step of give `at`, or for an install the run of width installs that
+ * starts at step (erx_dom_install_run). A window is made over the page run the step
  * names; a line's, DMA window's or memory's object from the catalogue
  * entry of the device whose resource the step names, the manifest's
  * device row, from the lines and facts that row gives: the Fiasco backend has no
@@ -404,7 +447,7 @@ apply_doorbell_reached(const erx_dom_device_entry_t *entry, const erx_msi_messag
  * holds one.
  */
 static int
-apply_give_step(apply_t *apply, uint32_t at, const erx_dom_step_t *step)
+apply_give_step(apply_t *apply, uint32_t at, const erx_dom_step_t *step, uint32_t width)
 {
 	const erx_dom_unit_plan_t *give = &apply->plan->gives[at];
 	const uint64_t budget = give_object(apply, give, at, step->budget);
@@ -445,8 +488,7 @@ apply_give_step(apply_t *apply, uint32_t at, const erx_dom_step_t *step)
 		status = erx_mem_create_contiguous_in(budget, step->size, &range, &handle);
 		break;
 	case ERX_DOM_STEP_INSTALL:
-		return (erx_dom_install(step, give_object(apply, give, at, step->obj),
-		    give_object(apply, give, at, step->target), &apply->gives[at].installed[step->obj]));
+		return (apply_give_install(apply, at, step, width));
 	default:
 		return (ERX_EINVAL);
 	}
@@ -493,10 +535,13 @@ apply_give(apply_t *apply, uint32_t at)
 {
 	const erx_dom_unit_plan_t *give = &apply->plan->gives[at];
 	erx_dom_give_made_t *state = &apply->gives[at];
+	uint32_t width;
 	int status;
 
 	for (state->tried = 0; state->tried < give->nsteps;) {
-		status = apply_give_step(apply, at, &give->steps[state->tried++]);
+		width = erx_dom_install_run(&give->steps[state->tried], give->nsteps - state->tried);
+		status = apply_give_step(apply, at, &give->steps[state->tried], width);
+		state->tried += width;
 		if (status != ERX_OK)
 			return (status);
 	}
@@ -833,23 +878,31 @@ apply_keep(apply_t *apply, erx_dom_created_t *created)
 }
 
 /*
- * Applies the plan's steps in order and records it. On a refusal, the steps
- * applied so far are undone, the refused one included, since it may have
- * made its object before it failed; undo reaches that object by its budget.
+ * Applies the plan's steps in order, a run of installs into one space as
+ * one (erx_dom_install_run), and records it. On a refusal, the steps applied so
+ * far are undone, the refused step or run included, since a step may have
+ * made its object before it failed and a run may have passed its first
+ * installs; undo reaches each object by its budget, and a passed install
+ * by its object or its space.
  */
 static erx_status_t
 apply_plan(apply_t *apply, erx_dom_created_t *created)
 {
 	const erx_dom_plan_t *plan = apply->plan;
 	erx_status_t status = ERX_OK;
-	uint32_t applied;
+	uint32_t applied, width;
 
-	for (applied = 0; applied < plan->nsteps; applied++) {
+	for (applied = 0; applied < plan->nsteps; applied += width) {
+		width = hook_width(apply->lib, applied, erx_dom_install_run(&plan->steps[applied], plan->nsteps - applied));
 		status = hook_step(apply->lib, applied, false, ERX_OK);
 		if (status == ERX_OK)
-			status = hook_step(apply->lib, applied, true, apply_step(apply, &plan->steps[applied]));
-		if (status != ERX_OK)
+			status = hook_step(apply->lib, applied + width - 1, true,
+			    apply_step(apply, &plan->steps[applied], width));
+		if (status != ERX_OK) {
+			/* The run's last step, so the undo covers all of it. */
+			applied += width - 1;
 			break;
+		}
 	}
 	if (status == ERX_OK)
 		status = erx_dom_plan_record(&apply->lib->view, plan);
@@ -1164,19 +1217,25 @@ link_value(link_t *link, const erx_dom_step_t *step)
 	return (NULL);
 }
 
-/* One step of a connection; a bell's label is the one its party learns. */
+/*
+ * One step of a connection, or for an install the run of width installs
+ * into one party's space that starts at step, at most ERX_MSG_CAPS
+ * (erx_dom_install_run); a bell's label is the one its party learns.
+ */
 static int
-link_step(link_t *link, const erx_dom_step_t *step)
+link_step(link_t *link, const erx_dom_step_t *step, uint32_t width)
 {
 	handle_set_t set = set_of_link(&link->handles);
-	uint64_t *value;
+	uint64_t objects[ERX_MSG_CAPS], *values[ERX_MSG_CAPS];
 
 	if (step->kind == ERX_DOM_STEP_INSTALL) {
-		value = link_value(link, step);
-		if (value == NULL)
-			return (ERX_EINVAL);
-		return (erx_dom_install(step, link_object(link, step->obj), link_object(link, step->target),
-		    value));
+		for (uint32_t item = 0; item < width; item++) {
+			objects[item] = link_object(link, step[item].obj);
+			values[item] = link_value(link, &step[item]);
+			if (values[item] == NULL)
+				return (ERX_EINVAL);
+		}
+		return (erx_dom_install(step, width, objects, link_object(link, step->target), values));
 	}
 	if (step->kind == ERX_DOM_STEP_BELL)
 		(step->obj == ERX_DOM_OBJ_BELL_A ? &link->linked.a : &link->linked.b)->label = step->label;
@@ -1212,18 +1271,22 @@ erx_dom_lib_connect(erx_dom_lib_t *lib, uint32_t a, uint32_t b, uint32_t a_reads
 	link_t link;
 	handle_set_t set;
 	erx_status_t status;
-	uint32_t applied;
+	uint32_t applied, width;
 
 	status = erx_dom_plan_connect(&lib->view, a, b, a_reads, b_reads, area, area_reader, &plan);
 	if (status != ERX_OK)
 		return (status);
 	link = (link_t){ .lib = lib, .plan = &plan };
-	for (applied = 0; applied < plan.nsteps; applied++) {
+	for (applied = 0; applied < plan.nsteps; applied += width) {
+		width = hook_width(lib, applied, erx_dom_install_run(&plan.steps[applied], plan.nsteps - applied));
 		status = hook_step(lib, applied, false, ERX_OK);
 		if (status == ERX_OK)
-			status = hook_step(lib, applied, true, link_step(&link, &plan.steps[applied]));
-		if (status != ERX_OK)
+			status = hook_step(lib, applied + width - 1, true, link_step(&link, &plan.steps[applied], width));
+		if (status != ERX_OK) {
+			/* The run's last step, so the undo covers all of it. */
+			applied += width - 1;
 			break;
+		}
 	}
 	if (status == ERX_OK)
 		status = erx_dom_link_record(&lib->view, &plan);
@@ -1337,7 +1400,7 @@ erx_dom_lib_code_object(erx_dom_lib_t *lib, uint32_t id, uint64_t size, uint32_t
 	status = erx_mem_create_paged(budget, bytes, ERX_MEM_CODE, &object);
 	if (status != ERX_OK)
 		return (status);
-	status = erx_dom_install(&install, object, lib->handles[slot].made[ERX_DOM_OBJ_SPACE], value);
+	status = erx_dom_install(&install, 1, &object, lib->handles[slot].made[ERX_DOM_OBJ_SPACE], &value);
 	if (status != ERX_OK) {
 		(void)erx_object_destroy(object);
 		(void)erx_cap_close((erx_cap_t){ .raw = object });

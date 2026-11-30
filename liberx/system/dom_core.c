@@ -35,7 +35,9 @@
  * its group, and it learns only the bell's label. A pixel area's writer
  * gets it to write and its reader to read, as a side. A device's holder gets
  * its windows, lines and DMA window to drive it, and PHYS on its contiguous
- * memory alone.
+ * memory alone. Each space's rows are adjacent, so a plan that installs
+ * in row order installs into one space at a time, and erx_dom_install_run
+ * passes up to ERX_MSG_CAPS of them in one erx_cap_pass.
  */
 const erx_dom_grant_row_t erx_dom_grants[ERX_DOM_GRANTS_ROWS] = {
 	{ ERX_DOM_OBJ_BUDGET, ERX_DOM_OBJ_SPACE, 0, ERX_HR_ALLOC,
@@ -54,13 +56,13 @@ const erx_dom_grant_row_t erx_dom_grants[ERX_DOM_GRANTS_ROWS] = {
 	{ ERX_DOM_OBJ_SIDE_A, ERX_DOM_OBJ_SPACE_A, 0, DOM_WRITER, 0 },
 	{ ERX_DOM_OBJ_SIDE_B, ERX_DOM_OBJ_SPACE_A, 0, DOM_READER, 0 },
 	{ ERX_DOM_OBJ_BELL_B, ERX_DOM_OBJ_SPACE_A, 0, ERX_HR_TRIGGER, 0 },
+	{ ERX_DOM_OBJ_AREA_A, ERX_DOM_OBJ_SPACE_A, 0, DOM_WRITER, 0 },
+	{ ERX_DOM_OBJ_AREA_B, ERX_DOM_OBJ_SPACE_A, 0, DOM_READER, 0 },
 	{ ERX_DOM_OBJ_SIDE_B, ERX_DOM_OBJ_SPACE_B, 0, DOM_WRITER, 0 },
 	{ ERX_DOM_OBJ_SIDE_A, ERX_DOM_OBJ_SPACE_B, 0, DOM_READER, 0 },
 	{ ERX_DOM_OBJ_BELL_A, ERX_DOM_OBJ_SPACE_B, 0, ERX_HR_TRIGGER, 0 },
-	{ ERX_DOM_OBJ_AREA_A, ERX_DOM_OBJ_SPACE_A, 0, DOM_WRITER, 0 },
-	{ ERX_DOM_OBJ_AREA_A, ERX_DOM_OBJ_SPACE_B, 0, DOM_READER, 0 },
 	{ ERX_DOM_OBJ_AREA_B, ERX_DOM_OBJ_SPACE_B, 0, DOM_WRITER, 0 },
-	{ ERX_DOM_OBJ_AREA_B, ERX_DOM_OBJ_SPACE_A, 0, DOM_READER, 0 },
+	{ ERX_DOM_OBJ_AREA_A, ERX_DOM_OBJ_SPACE_B, 0, DOM_READER, 0 },
 	{ ERX_DOM_OBJ_DEV_WINDOW, ERX_DOM_OBJ_HOLDER_SPACE, 0, DOM_WRITER, 0 },
 	{ ERX_DOM_OBJ_DEV_IRQ, ERX_DOM_OBJ_HOLDER_SPACE, 0,
 	    ERX_HR_BIND | ERX_HR_ACK, 0 },
@@ -1597,6 +1599,21 @@ erx_dom_steps_undo(const erx_dom_step_t *steps, uint32_t nsteps,
 		    ERX_DOM_UNDO_DESTROY)
 			undo[count++] = steps[index - 1].obj;
 	return (count);
+}
+
+uint32_t
+erx_dom_install_run(const erx_dom_step_t *steps, uint32_t nsteps)
+{
+	uint32_t run = 1;
+
+	if (nsteps == 0)
+		return (0);
+	if (steps[0].kind != ERX_DOM_STEP_INSTALL)
+		return (1);
+	while (run < nsteps && run < ERX_MSG_CAPS && steps[run].kind == ERX_DOM_STEP_INSTALL &&
+	    steps[run].target == steps[0].target)
+		run++;
+	return (run);
 }
 
 uint32_t

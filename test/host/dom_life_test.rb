@@ -48,9 +48,9 @@ class DomLifeTest < Minitest::Test
     'connect_labels_unset' => ELIMIT,
     # A pixel area: whole pages, charged with the side its reader reads to
     # that reader's child, written by the other party and read by the reader.
-    'area_a_reads' => '0 reader=5 children=86016,28672 mem=B,a,8192 install=b,rw install=a,r recorded=5',
+    'area_a_reads' => '0 reader=5 children=86016,28672 mem=B,a,8192 install=a,r install=b,rw recorded=5',
     'area_b_reads' => '0 reader=6 children=77824,36864 mem=A,b,8192 install=a,rw install=b,r recorded=6',
-    'area_one_page' => '0 reader=5 children=81920,28672 mem=B,a,4096 install=b,rw install=a,r recorded=5',
+    'area_one_page' => '0 reader=5 children=81920,28672 mem=B,a,4096 install=a,r install=b,rw recorded=5',
     'area_unaligned' => EINVAL, 'area_half_page' => EINVAL, 'area_no_reader' => EINVAL,
     'area_third_reader' => EINVAL, 'area_reader_alone' => EINVAL, 'area_child_wraps' => EINVAL,
     # erx_dom_link_record: row 2, the parties' labels and the next number after it.
@@ -187,6 +187,7 @@ DEVICES = {
 
   # One-line edits of the domain core, each with the driver line it must change.
   CORE_MUTANTS = {
+  'an install run crosses spaces' => ['steps[run].target == steps[0].target)', '1)', 'passes link '],
   'a bar is given outside its bridge windows' =>
     ["if (window->size == 0 || (window->flags & ERX_PCIE_WINDOW_IO) != 0 || bar->address < window->pci ||\n" \
      "\t\t    bar->address - window->pci > window->size || span > window->size - (bar->address - window->pci))",
@@ -319,6 +320,19 @@ DEVICES = {
     assert_includes lines, "area-b-steps #{AREA_STEPS.join(' ')}"
   end
 
+  # Each party's installs, and a give's into its holder, take ceil(K / 4)
+  # passes through the library's funnel (dom_install_spy.c): a connection
+  # three into each party, with a pixel area four, and the full give 17.
+  PASSES = [
+    'passes link installs=6 passes=2 items=6 wrong=0',
+    'passes area installs=8 passes=2 items=8 wrong=0',
+    'passes give installs=17 passes=5 items=17 wrong=0'
+  ].freeze
+
+  def test_a_connection_and_a_give_pass_their_installs_four_at_a_time
+    assert_equal PASSES, run_driver(driver, 'passes')
+  end
+
   def test_every_result_of_connect_disconnect_and_retire
     assert_results('case', CASES, run_driver(driver, 'cases'))
   end
@@ -338,14 +352,14 @@ DEVICES = {
   end
 
   def test_each_core_mutant_changes_its_line
-    clean = run_driver(driver, 'cases')
+    clean = %w[cases passes].flat_map { |mode| run_driver(driver, mode) }
     CORE_MUTANTS.each do |name, (from, to, line)|
       text = File.read(File.join(@root, CORE))
       assert_equal 1, text.scan(from).size, "the #{name} seed no longer applies"
       mutated = File.join(@directory, "core-#{name.tr(" '", '--')}.c")
       File.write(mutated, text.sub(from) { to })
       mutant = build_driver(File.join(@root, LIFE), name: "core-#{name.tr(" '", '--')}", core: mutated)
-      lines = run_driver(mutant, 'cases', check: false)
+      lines = %w[cases passes].flat_map { |mode| run_driver(mutant, mode, check: false) }
       refute_equal clean.grep(/\A#{Regexp.escape(line)}/), lines.grep(/\A#{Regexp.escape(line)}/),
                    "mutant survived: #{name}"
     end
@@ -388,7 +402,10 @@ DEVICES = {
     output = File.join(@directory, name)
     @runner.run([compiler, '-std=c17', '-D_DARWIN_C_SOURCE', '-Wall', '-Wextra', '-Werror', '-Wswitch-enum',
                  '-pedantic', '-O1', '-g', *@flags, *Erx::Generated.include_flags(root: @root),
-                 '-I', File.join(@root, 'include'), core, life,
+                 '-I', File.join(@root, 'include'), '-I', @root, '-I', File.join(@root, 'test/fixtures'),
+                 core, life,
+                 File.join(@root, 'liberx/system/dom_install.c'),
+                 File.join(@root, 'test/fixtures/dom_install_spy.c'),
                  File.join(@root, 'liberx/erx_lane.c'),
                  Erx::Generated.path('liberx/generated/abi_reader.c', root: @root),
                  File.join(@root, 'test/fixtures/dom_life_driver.c'), '-o', output],

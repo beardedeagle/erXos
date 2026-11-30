@@ -56,6 +56,8 @@ class DomCoreTest < Minitest::Test
 
   # One-line edits of the core, each a failure the driver must catch.
   MUTANTS = {
+    'installs passed one at a time' => ['while (run < nsteps && run < ERX_MSG_CAPS &&',
+                                        'while (run < 1 && run < ERX_MSG_CAPS &&'],
     'a virtio region held to no bar size' =>
       ["\t\t    this->end > UINT64_C(1) << record->bars[this->bar].size_log2)\n", "\t\t    false)\n"],
     'placement asked of a structure bar' =>
@@ -378,6 +380,21 @@ class DomCoreTest < Minitest::Test
     assert_equal PCI, run_driver(driver, 'pci')
   end
 
+  # A creation's K installs into its space take ceil(K / 4) passes
+  # (ERX_MSG_CAPS items each) through the library's funnel, counted by the
+  # erx_cap_pass spy (test/fixtures/dom_install_spy.c), with every item's
+  # rights, handle and value its step's; a pass refused at its sixth item
+  # writes no value and ends the creation at its second pass.
+  PASSES = [
+    'passes request installs=8 passes=2 items=8 wrong=0 refused=2,6,0',
+    'passes request-spaces installs=9 passes=3 items=9 wrong=0 refused=2,6,0',
+    'passes configured installs=9 passes=3 items=9 wrong=0 refused=2,6,0'
+  ].freeze
+
+  def test_a_creation_passes_its_installs_four_at_a_time
+    assert_equal PASSES, run_driver(driver, 'passes')
+  end
+
   def test_each_mutant_is_caught
     MUTANTS.each do |name, (from, to)|
       text = File.read(File.join(@root, CORE))
@@ -392,7 +409,7 @@ class DomCoreTest < Minitest::Test
 
   private
 
-  MODES = %w[explore cases seeded principal record gives apps pci firmware].freeze
+  MODES = %w[explore cases seeded principal record gives apps pci firmware passes].freeze
 
   def clean_lines = @clean_lines ||= MODES.flat_map { |mode| run_driver(driver, mode) }
 
@@ -402,7 +419,10 @@ class DomCoreTest < Minitest::Test
     output = File.join(@directory, name)
     @runner.run([compiler, '-std=c17', '-D_DARWIN_C_SOURCE', '-Wall', '-Wextra', '-Werror', '-Wswitch-enum',
                  '-pedantic', '-O1', '-g', *@flags, *Erx::Generated.include_flags(root: @root),
-                 '-I', File.join(@root, 'include'), core, File.join(@root, 'liberx/system/dom_life.c'),
+                 '-I', File.join(@root, 'include'), '-I', @root, '-I', File.join(@root, 'test/fixtures'),
+                 core, File.join(@root, 'liberx/system/dom_life.c'),
+                 File.join(@root, 'liberx/system/dom_install.c'),
+                 File.join(@root, 'test/fixtures/dom_install_spy.c'),
                  File.join(@root, 'liberx/erx_lane.c'),
                  Erx::Generated.path('liberx/generated/abi_reader.c', root: @root),
                  File.join(@root, 'test/fixtures/dom_core_driver.c'), '-o', output],

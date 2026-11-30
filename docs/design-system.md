@@ -3567,6 +3567,25 @@ never passes out of another domain's table and never moves a capability:
 no flow in the design needs it, and a session installs into its programs
 itself.
 
+**What an install costs.** An `erx_cap_pass` carries up to
+`ERX_MSG_CAPS` (four) items into one space, and the rows of
+`erx_dom_grants` list each recipient's installs together, so a plan's
+installs into one space are adjacent steps. The library passes each run of
+them, up to four, in one call (`erx_dom_install_run`): K installs into
+one space take ceil(K / 4) round trips to the root, against K when each
+passes alone, and none can take fewer, since one call carries at most
+four. A creation passes its eight or nine in two or three, each party of a
+connection its three, or four with a pixel area, in one, and a give its
+device objects four at a time. A refused pass leaves no more than the
+installs before the refused item, which per-install passes leave too, and
+the creation's or the connection's undo clears them the same way: each
+names an object the undo destroys, which frees every entry naming it, or
+sits in the table of the space the undo destroys. A give's kept memory,
+which no undo destroys, stays its give's last install, so no refused item
+follows it in its pass. The domain library's host drivers count the passes
+and their items through a spy of `erx_cap_pass`
+(`test/fixtures/dom_install_spy.c`) and fail above ceil(K / 4).
+
 Every install and every pass intersects rights with a mask, and a pass
 between two spaces of which the caller is not the creator also with its
 type's pass set, so authority only narrows as it flows outwards from the

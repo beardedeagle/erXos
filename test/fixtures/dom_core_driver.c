@@ -33,6 +33,7 @@
 
 #include "erx/abi_reader.h"
 #include "erx/dom.h"
+#include "dom_install_spy.h"
 
 #define MIB		(UINT64_C(1) << 20)
 #define NDOMAINS	4
@@ -411,6 +412,47 @@ explore(void)
 	explore_one("partial", erx_dom_plan_partial(&view, 7, 0, &plan), &plan);
 	printf("explore variants=4 applied=%lu undone=%lu failures=%lu\n",
 	    applied_total, undone, failures);
+	return (failures == 0 ? 0 : 1);
+}
+
+/*
+ * What a creation's installs cost through the library's funnel
+ * (dom_install_spy.h): its installs, the passes and items they take, and
+ * whether a pass refused at its sixth item, inside the second pass, writes
+ * no value and stops the creation.
+ */
+static void
+passes_one(const char *variant, erx_status_t status, const erx_dom_plan_t *plan)
+{
+	spy_count_t all, refused;
+	uint32_t installs = 0;
+
+	if (status != ERX_OK) {
+		printf("FAIL %s: planned %d\n", variant, (int)status);
+		failures++;
+		return;
+	}
+	for (uint32_t index = 0; index < plan->nsteps; index++)
+		installs += plan->steps[index].kind == ERX_DOM_STEP_INSTALL;
+	all = spy_installs(plan->steps, plan->nsteps, UINT32_MAX);
+	refused = spy_installs(plan->steps, plan->nsteps, 5);
+	printf("passes %s installs=%u passes=%u items=%u wrong=%u refused=%u,%u,%u\n", variant, installs,
+	    all.passes, all.items, all.wrong, refused.passes, refused.items, refused.wrong);
+}
+
+static int
+passes(void)
+{
+	erx_dom_spec_t req;
+	erx_dom_plan_t plan;
+
+	reset_view();
+	req = base_request();
+	passes_one("request", erx_dom_plan_request(&view, &req, NULL, 0, &plan), &plan);
+	req.flags = ERX_DOM_SPACES;
+	req.spaces = grant(UINT64_C(5000000), 0x1, 20);
+	passes_one("request-spaces", erx_dom_plan_request(&view, &req, NULL, 0, &plan), &plan);
+	passes_one("configured", erx_dom_plan_configured(&view, 6, 0, ERX_DOM_PID_NONE, &plan), &plan);
 	return (failures == 0 ? 0 : 1);
 }
 
@@ -1632,6 +1674,8 @@ gives(void)
 int
 main(int argc, char **argv)
 {
+	if (argc == 2 && strcmp(argv[1], "passes") == 0)
+		return (passes());
 	if (argc == 2 && strcmp(argv[1], "explore") == 0)
 		return (explore());
 	if (argc == 2 && strcmp(argv[1], "cases") == 0)
@@ -1651,6 +1695,6 @@ main(int argc, char **argv)
 	if (argc == 2 && strcmp(argv[1], "firmware") == 0)
 		return (firmwares());
 	fprintf(stderr,
-	    "usage: dom_core_driver explore|cases|seeded|principal|record|gives|apps|pci|firmware\n");
+	    "usage: dom_core_driver explore|cases|seeded|principal|record|gives|apps|pci|firmware|passes\n");
 	return (2);
 }

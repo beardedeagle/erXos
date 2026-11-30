@@ -426,12 +426,14 @@ No page table has changed so far. The crash area exists, zeroed and
 charged to the outer budget, and nobody maps it.
 
 **5. The pass.** The domain library hands the new domain its handle
-with `erx_dom_install` (`liberx/system/dom_install.c`), which writes
-one item, the handle and a rights mask, into the thread's UTCB and
-calls `erx_cap_pass(ERX_CAP_SELF, recipient, 1)`. The root checks that
-the target is a space the caller created, copies the item out of the
-caller's UTCB once, adds an entry to the new domain's handle table
-naming the same object record, and writes the new handle back. The
+with `erx_dom_install` (`liberx/system/dom_install.c`), together with
+the domain's other installs, up to four at a time: it writes one item
+per install, the handle and a rights mask, into the thread's UTCB and
+calls `erx_cap_pass(ERX_CAP_SELF, recipient, n)` once for the n items.
+The root checks that the target is a space the caller created, copies
+the items out of the caller's UTCB once, adds an entry to the new
+domain's handle table for each, naming the same object record, and
+writes each new handle back. The
 library stores it as `crash_area` in the domain's **boot information
 page**, the page of starting facts a new domain reads first.
 

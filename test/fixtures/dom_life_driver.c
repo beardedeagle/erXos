@@ -27,6 +27,7 @@
 #include <string.h>
 
 #include "erx/dom.h"
+#include "dom_install_spy.h"
 
 #define NDOMAINS	5
 #define NCONNECTIONS	4
@@ -1259,9 +1260,53 @@ pci_seeded(void)
 	reset_view();
 }
 
+/* What a step list's installs cost through the library's funnel (dom_install_spy.h). */
+static void
+passes_one(const char *variant, const erx_dom_step_t *steps, uint32_t nsteps)
+{
+	spy_count_t all;
+	uint32_t installs = 0;
+
+	for (uint32_t index = 0; index < nsteps; index++)
+		installs += steps[index].kind == ERX_DOM_STEP_INSTALL;
+	all = spy_installs(steps, nsteps, UINT32_MAX);
+	printf("passes %s installs=%u passes=%u items=%u wrong=%u\n", variant, installs, all.passes,
+	    all.items, all.wrong);
+}
+
+/* A connection's, a connection's with a pixel area, and the full device give's of device_explore. */
+static int
+passes(void)
+{
+	erx_dom_link_plan_t link;
+	erx_dom_unit_plan_t unit;
+
+	reset_view();
+	if (erx_dom_plan_connect(&view, 5, 6, 65536, 16384, 0, 0, &link) != ERX_OK)
+		fail("a valid connection was refused", 0);
+	passes_one("link", link.steps, link.nsteps);
+	if (erx_dom_plan_connect(&view, 5, 6, 65536, 16384, 8192, 5, &link) != ERX_OK)
+		fail("a valid connection was refused", 1);
+	passes_one("area", link.steps, link.nsteps);
+	devices[1].row = 0;
+	devices[1].nranges = ERX_DEVICE_RANGES_MAX;
+	devices[1].nlines = ERX_DEVICE_IRQS_MAX;
+	for (uint32_t line = 0; line < ERX_DEVICE_IRQS_MAX; line++)
+		devices[1].lines[line] = 40 + line;
+	for (uint32_t range = 0; range < ERX_DEVICE_RANGES_MAX; range++)
+		devices[1].ranges[range] = (erx_dom_range_t){ 0x20000000 + range * 0x10000, 0x1000 };
+	if (give(5, 1, &unit) != ERX_OK)
+		fail("a valid give was refused", 1);
+	passes_one("give", unit.steps, unit.nsteps);
+	reset_view();
+	return (failures == 0 ? 0 : 1);
+}
+
 int
 main(int argc, char **argv)
 {
+	if (argc == 2 && strcmp(argv[1], "passes") == 0)
+		return (passes());
 	if (argc == 2 && strcmp(argv[1], "explore") == 0)
 		return (explore());
 	if (argc == 2 && strcmp(argv[1], "cases") == 0) {
@@ -1279,6 +1324,6 @@ main(int argc, char **argv)
 		pci_seeded();
 		return (failures == 0 ? 0 : 1);
 	}
-	fprintf(stderr, "usage: dom_life_driver explore|cases|seeded\n");
+	fprintf(stderr, "usage: dom_life_driver explore|cases|seeded|passes\n");
 	return (2);
 }

@@ -1252,6 +1252,16 @@ uint32_t	erx_dom_steps_undo(const erx_dom_step_t *steps, uint32_t nsteps,
 		    uint32_t applied, erx_dom_obj_t *undo);
 
 /*
+ * How many of the nsteps steps at steps the library applies as one: for an
+ * install, the run of installs that starts there into the same space, at
+ * most ERX_MSG_CAPS, which erx_dom_install passes in one erx_cap_pass
+ * (docs/design-system.md, "The grant table"); 1 for any other step, and 0
+ * for none. A plan writes its installs into one space together, so a
+ * creation's K installs take ceil(K / ERX_MSG_CAPS) passes.
+ */
+uint32_t	erx_dom_install_run(const erx_dom_step_t *steps, uint32_t nsteps);
+
+/*
  * A connection's plan (docs/design-system.md, "Introducing two domains"):
  * a child budget carved from each party's outer budget, the two sides, the
  * two bells and, for a connection with one, the pixel area, each charged to
