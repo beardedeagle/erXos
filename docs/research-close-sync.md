@@ -1,11 +1,18 @@
 # Does close() make a file durable? OS crash or power loss without fsync
 
-Fetched 2026-11-30 with curl over HTTPS into `src/` (not the erXos tree). Read as data; nothing run.
-FreeBSD source is release/15.1.0 (BSD); no GPL/LGPL/CDDL/APSL source was read. Linux and macOS facts come from rendered documentation and man pages only. Littlefs master was fetched without a pinned commit (its commit is not recorded; unverified pin).
+Fetched 2026-11-30 on macOS 27.0.1 (Apple Silicon, arm64) with curl 8.7.1 over HTTPS, one file per URL listed under Sources, into `src/` outside the erXos tree. FreeBSD sources came from `raw.githubusercontent.com` at the tag `release/15.1.0`; littlefs from `raw.githubusercontent.com` at the tag `v2.11.3` (commit 6cb4e86540eca0d9ba62500a298385c9d863c8be, the latest release tag on 2026-11-30, from `git ls-remote --tags`); the rest are rendered documentation pages and man pages fetched from the URLs given. Read as data; nothing run.
+FreeBSD source is release/15.1.0 (BSD); no GPL/LGPL/CDDL/APSL source was read. Linux and macOS facts come from rendered documentation and man pages only. The littlefs files are in `src/littlefs-v2.11.3/`; their hashes equal those of the earlier files fetched from master.
 Line numbers refer to the files in `src/` (file:line); doc pages give the quoted text.
 
 ## Short answer
-In every system below, close() itself does not make data durable (except littlefs, where close writes the file's data and metadata to storage). A crash after close without fsync loses whatever the OS has not flushed yet, a window of seconds (5 to 30 s typical). Replace-by-rename is made safe without fsync only where the file system adds a special case (ext4 auto_da_alloc, and QNX/littlefs/F2FS by their own design, see rows); on FreeBSD UFS, ZFS and Linux XFS/F2FS no such special case was found in the documents read.
+In every system below, close() itself does not make data durable (except littlefs, where close writes the file's data and metadata to storage). A crash after close without fsync loses whatever the OS has not flushed yet, a window of seconds (5 to 30 s typical; QNX Power-Safe up to 10 s).
+
+Replace-by-rename without fsync:
+- ext4 adds a special case (`auto_da_alloc`) that forces the new file's data out before the rename is committed; it orders the two and does not promise the rename itself is on disk.
+- littlefs makes the rename one atomic commit, and close has already written the data, so write, close, rename is safe.
+- QNX Power-Safe has no such guarantee: a snapshot may fall between the steps and leave a half-copied file; the pair is safe only if both land in one snapshot.
+- On FreeBSD UFS and ZFS no special case was found in the files read (UFS rename and ZFS ordering were not checked in detail), and none was found for Linux XFS or F2FS in the documents read (F2FS claims beyond the cited lines are unverified).
+- macOS: not found in the documents fetched (unverified).
 
 ## POSIX
 | Question | Answer | Citation |
@@ -57,10 +64,10 @@ In every system below, close() itself does not make data durable (except littlef
 ## littlefs
 | Question | Answer | Citation |
 |---|---|---|
-| close | `lfs_file_close`: "Any pending writes are written out to storage as though sync had been called"; README: "file updates are not actually committed to the filesystem until sync or close is called on the file" | src/littlefs_lfs.h:596-599; src/littlefs_README.md:113-114; src/littlefs_lfs.c:6187 |
-| sync | `lfs_file_sync` writes pending data and the file's metadata commit | src/littlefs_lfs.h:604-607 |
-| window | no background delay: unsynced data is whatever is still in the open file's cache (lost on power loss before close/sync) | README line 114 |
-| rename-over | "All POSIX operations, such as remove and rename, are atomic, even in event of power-loss"; after a successful close the rename is a single atomic metadata commit, so write, close, rename is safe | src/littlefs_README.md:112-113 |
+| close | `lfs_file_close`: "Any pending writes are written out to storage as though sync had been called"; README: "file updates are not actually committed to the filesystem until sync or close is called on the file" | src/littlefs-v2.11.3/lfs.h:596-599; src/littlefs-v2.11.3/README.md:113-114; src/littlefs-v2.11.3/lfs.c:6187 |
+| sync | `lfs_file_sync` writes pending data and the file's metadata commit | src/littlefs-v2.11.3/lfs.h:604-608 |
+| window | no background delay: unsynced data is whatever is still in the open file's cache (lost on power loss before close/sync) | src/littlefs-v2.11.3/README.md:113-114 |
+| rename-over | "All POSIX operations, such as remove and rename, are atomic, even in event of power-loss"; after a successful close the rename is a single atomic metadata commit, so write, close, rename is safe | src/littlefs-v2.11.3/README.md:112-114 |
 
 ## NFS close-to-open
 | Question | Answer | Citation |
@@ -76,7 +83,6 @@ In every system below, close() itself does not make data durable (except littlef
 - APFS close/fsync/F_FULLFSYNC behavior: only older HFS-era Apple pages read.
 - QNX4 file system, and QNX Power-Safe `close()` detail (only inferred from absence).
 - F2FS close/rename-over behavior, XFS rename special case.
-- littlefs source is master, no commit recorded.
 
 ## Sources
 | File | URL | SHA-256 |
@@ -100,9 +106,9 @@ In every system below, close() itself does not make data durable (except littlef
 | src/apple_close.html | https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/close.2.html | c031af9b25d8eb579911b7ef16362717e43d050f398e98a683f15cf95085c4a1 |
 | src/qnx_perf.html | https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/fsys_QNX6_performance.html | 0de07823b0c893e073f711cfb5b38939fa8ff4b70243a134447df65e0f446e08 |
 | src/qnx_fsqnx6.html | https://www.qnx.com/developers/docs/6.5.0SP1.update/com.qnx.doc.neutrino_utilities/f/fs-qnx6.so.html | 61b810866c7fe8789dd707108725f7e7bd48d0047b1590cfec0b23203419091d |
-| src/littlefs_README.md | https://raw.githubusercontent.com/littlefs-project/littlefs/master/README.md | 567ca1c81fa0fde6cc4230f010678fca4a0794ce9572d803dbbe2a1948bf2ac5 |
-| src/littlefs_lfs.h | https://raw.githubusercontent.com/littlefs-project/littlefs/master/lfs.h | b1befd7288d08815accc8f9af744c55686c0b9e3ac0061c32ceee38a1b3eb96d |
-| src/littlefs_lfs.c | https://raw.githubusercontent.com/littlefs-project/littlefs/master/lfs.c | a36d6a095785ddea9571d541d68d3e4ef01d5b255a99d17d3f07fb6ea60ea132 |
+| src/littlefs-v2.11.3/README.md | https://raw.githubusercontent.com/littlefs-project/littlefs/v2.11.3/README.md | 567ca1c81fa0fde6cc4230f010678fca4a0794ce9572d803dbbe2a1948bf2ac5 |
+| src/littlefs-v2.11.3/lfs.h | https://raw.githubusercontent.com/littlefs-project/littlefs/v2.11.3/lfs.h | b1befd7288d08815accc8f9af744c55686c0b9e3ac0061c32ceee38a1b3eb96d |
+| src/littlefs-v2.11.3/lfs.c | https://raw.githubusercontent.com/littlefs-project/littlefs/v2.11.3/lfs.c | a36d6a095785ddea9571d541d68d3e4ef01d5b255a99d17d3f07fb6ea60ea132 |
 | src/rfc7530.txt | https://www.rfc-editor.org/rfc/rfc7530.txt | 7ed40eee2f8019ccbfa54ff092290775abd8842a5106b9a4b84148067366e54e |
 | src/man7_nfs5.html | https://man7.org/linux/man-pages/man5/nfs.5.html | 2b9d9223f2faeadffdc7c50936a7d03ae0a194c25d9fc3d1662d40dd22e534fb |
 | src/posix_close.html | https://pubs.opengroup.org/onlinepubs/9799919799/functions/close.html | 612a50079796fc0b1be0c99f1650bb17a99c3f73009bc0ec8fa8df7876d7e8e7 |
