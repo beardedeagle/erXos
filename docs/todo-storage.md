@@ -742,6 +742,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Low] SD erase, `docs/design-storage.md:1371`: the fact that a block-addressed card erases any whole sectors cites
   Linux's `mmc-dev-attrs.rst`. The SD Physical Layer specification is the source for a fact about the card; cite its
   section on erase instead, and read it rather than Linux's documentation.
+* [High] package reads (`otp/erts/preloaded/src/erx_verity.erl`, `erx_erofs.erl`,
+  `erlang/apps/erx_files/src/erx_erofs_tree.erl`): every read of an app's package image is uncached. Each path
+  resolves again from the root inode (`erx_erofs.erl:266`), each `erx_verity:read` fetches every data and hash block
+  as its own 4 KiB 9P read (`erx_verity.erl:213`), and the storage domain re-reads the inode and verifies again per
+  request (`erx_erofs_tree.erl:156`). One module load from `/app` costs 60-156 cross-domain reads, a 1 MiB file 344.
+  On the Raspberry Pi 4 an app domain therefore starts about 9x slower than root's session, whose release is in
+  memory: `unkernel_beam:boot` takes 388 s against 40.8 s at the same clock. Fix: a cache of verified blocks per open
+  image, one read per contiguous span, and the open node's inode kept.
 
 ## Security residuals
 

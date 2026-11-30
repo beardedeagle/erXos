@@ -984,11 +984,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `Thread::transfer_fpu` (`thread.cpp`) still saves and restores the
   current thread's registers without turning the unit on; the design
   does not build it.
-* [High] Fiasco backend on the Raspberry Pi 4, app domain startup: an app domain (JIT ERTS) starts about 9x slower
-  than root's session (interpreter) at the same clock: `unkernel_beam:boot` takes 388 s against 40.8 s, and module
-  loading trickles at one every 2-3 s with the runtime not answering the inspector. QEMU `virt` under HVF takes 11 s
-  for the same start. Cause under investigation; suspected: JIT code installation under Fiasco's
-  writable-or-executable rule, and cache maintenance.
 
 
 ## Security residuals
