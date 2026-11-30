@@ -2512,7 +2512,9 @@ Each requirement follows from that:
   of the share and a protected segment of the rest, 2Q's idea without
   its list of evicted addresses, as OpenBSD's buffer cache keeps it
   ([research-fs-caching.md](research-fs-caching.md#openbsd)). A block
-  enters probation; a hit there moves it to protected; protected's least
+  enters probation; a hit there from a later step than the one that
+  read it moves it to protected, since a step run again from the start
+  meets its own blocks again and that is no reuse; protected's least
   recently used entry goes back to probation when protected is full, and
   probation's least recently used leaves. So a walk that meets many
   blocks once, a `find` over a tree or a backup, passes through
@@ -2670,8 +2672,9 @@ must fail it:
   chain across 64 FAT sectors keep the charge within the share and one
   written run at every write. Seeded with the trim after written runs
   removed.
-* A one-time walk of ten times the share interleaved with lookups of one
-  metadata block: the block is read once. Seeded with a single
+* A metadata block used in two steps, so protected, then walks each of
+  ten times the share, every block of them in a step of its own, between
+  its later uses: the block is read once. Seeded with a single
   least-recently-used order.
 * A data block a step read is gone after the step's trim, and a hit on
   it in the next step is a miss. Seeded with data kept as metadata.
@@ -4641,7 +4644,8 @@ counts requests and sectors, with the seeded fault that must fail it:
 
 * Ten lookups each of the first, the last and a missing name in a
   directory of 128 sectors in a row, at R = 128: one request for the
-  directory and the FAT sectors of its chain, then none. Seeded with the
+  directory, counted apart from the requests for the FAT sectors of its
+  chain, which are as for a link above, then none of either. Seeded with the
   directory's sectors read past the cache, and with the directory read
   one sector a request.
 * The same directory on a volume of 512-byte clusters, its chain once in

@@ -549,8 +549,8 @@ construction: an entry is what the medium holds at its address, and the
 volume process, the medium's only writer, passes every write it makes
 through the cache, as bytes. An unlink, a truncate or the cleaner's
 moves then need no rule of their own, since they change the medium only
-by writes. A block enters on probation and is protected only once it is
-used again, so a long walk or a `find` passes through without pushing
+by writes. A block enters on probation and is protected only once a later
+step uses it again, so a long walk or a `find` passes through without pushing
 out the directories in use. The table is private to the process, so it
 ends with the mount and never meets another medium, and it holds clean
 blocks only: what is dirty stays where the checkpoint's crash argument
