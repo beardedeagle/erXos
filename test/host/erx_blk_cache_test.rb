@@ -19,19 +19,23 @@ class ErxBlkCacheTest < Minitest::Test
 
   SEEDS = [
     Seed.new(fault: 'a write that leaves the entry it covers in place',
-             anchor: "        Segment -> enter(Cache, Address, Bytes, Segment, \#{})",
+             anchor: "        Segment -> enter(Cache, Address, own(Bytes), Segment, \#{})",
              replacement: '        Segment -> case ets:member(Cache#cache.entries, Address) of true -> ok; ' \
-                          "false -> enter(Cache, Address, Bytes, Segment, \#{}) end",
+                          "false -> enter(Cache, Address, own(Bytes), Segment, \#{}) end",
              failure: /model_run_test[^\n]*failed/),
     Seed.new(fault: 'a written block entering with the form held before it',
-             anchor: "        Segment -> enter(Cache, Address, Bytes, Segment, \#{})",
+             anchor: "        Segment -> enter(Cache, Address, own(Bytes), Segment, \#{})",
              replacement: '        Segment -> Old = case ets:lookup(Cache#cache.entries, Address) of ' \
-                          "[{_, _, _, F}] -> F; [] -> \#{} end, enter(Cache, Address, Bytes, Segment, Old)",
+                          "[{_, _, _, F}] -> F; [] -> \#{} end, enter(Cache, Address, own(Bytes), Segment, Old)",
              failure: /model_run_test[^\n]*failed/),
     Seed.new(fault: "an eviction that leaves the block's bytes counted",
              anchor: "            ets:delete(Order, Place),\n            count(Cache, Segment, -byte_size(Bytes)),",
              replacement: "            ets:delete(Order, Place),\n            _ = {Segment, Bytes},",
              failure: /model_run_test[^\n]*failed/),
+    Seed.new(fault: 'a read block decoded before it is copied out of its run',
+             anchor: '    Form = decode(Cache, Kind, Own),',
+             replacement: '    Form = decode(Cache, Kind, Bytes),',
+             failure: /admitted_block_keeps_no_run_alive_test[^\n]*failed/),
     Seed.new(fault: 'a single least-recently-used order',
              anchor: '        false -> move(Cache, Address, Place, protected), demote(Cache)',
              replacement: '        false -> move(Cache, Address, Place, probation), demote(Cache)',

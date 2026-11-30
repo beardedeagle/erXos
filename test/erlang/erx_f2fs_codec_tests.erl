@@ -1264,3 +1264,51 @@ a_long_name_run_with_a_clear_bit_is_refused_test() ->
     ?assertMatch({ok, #{entries := [#{slot := 2, name := Name}]}}, erx_f2fs_codec:dentry_block(Whole)),
     Holed = erx_f2fs_codec:encode_dentry_block(#{bitmap => <<0:2, 2#101:3, 0:(Slots - 5)>>, entries => [Entry]}),
     ?assertMatch({error, _}, erx_f2fs_codec:dentry_block(Holed)).
+
+%%% The metadata cache's forms
+
+%% A node's cached form, taken at the place its reader expects, is what the node's own
+%% decoder answers there: an inode's map, and a direct or an indirect node's words read by
+%% index (docs/design-f2fs.md, "Every fact is decoded once").
+node_forms_answer_as_their_decoders_test_() ->
+    Super = superblock_fields(),
+    Inode = inode_block(Super, inode_fields()),
+    Footer = #{nid => 40, ino => 4, flag => 7 bsl 3, cp_ver => 1, next_blkaddr => 0},
+    Words = [K * 3 || K <- lists:seq(1, 1018)],
+    Node = erx_abi_packed:encode(erx_f2fs_direct_node, #{addr => Words, footer => Footer}),
+    {ok, InodeForm} = erx_f2fs_codec:node(Super, Inode),
+    {ok, NodeForm} = erx_f2fs_codec:node(Super, Node),
+    Indexed = fun({ok, Bin}) -> {ok, [erx_f2fs_codec:node_word(Bin, I) || I <- lists:seq(0, 1017)]} end,
+    [?_assertEqual(erx_f2fs_codec:inode(Super, 4, Inode), erx_f2fs_codec:node_as(InodeForm, inode, 4, 4, 0)),
+     ?_assertEqual(erx_f2fs_codec:direct_node(40, 4, 7, Node),
+                   Indexed(erx_f2fs_codec:node_as(NodeForm, direct_node, 40, 4, 7))),
+     ?_assertEqual(erx_f2fs_codec:indirect_node(40, 4, 7, Node),
+                   Indexed(erx_f2fs_codec:node_as(NodeForm, indirect_node, 40, 4, 7)))].
+
+%% A cached form met at another place, as a hostile NAT entry aliasing another file's
+%% node makes it, is refused by the footer's comparison, named as its decoder names it.
+node_forms_at_another_place_are_refused_test_() ->
+    Super = superblock_fields(),
+    {ok, InodeForm} = erx_f2fs_codec:node(Super, inode_block(Super, inode_fields())),
+    Footer = #{nid => 40, ino => 4, flag => 7 bsl 3, cp_ver => 1, next_blkaddr => 0},
+    {ok, NodeForm} = erx_f2fs_codec:node(Super, erx_abi_packed:encode(erx_f2fs_direct_node,
+                                                                      #{addr => lists:duplicate(1018, 0),
+                                                                        footer => Footer})),
+    [?_assertEqual({error, {inode, footer}}, erx_f2fs_codec:node_as(InodeForm, inode, 5, 5, 0)),
+     ?_assertEqual({error, {direct_node, footer}}, erx_f2fs_codec:node_as(InodeForm, direct_node, 4, 4, 0)),
+     ?_assertEqual({error, {direct_node, footer}}, erx_f2fs_codec:node_as(NodeForm, direct_node, 41, 4, 7)),
+     ?_assertEqual({error, {direct_node, footer}}, erx_f2fs_codec:node_as(NodeForm, direct_node, 40, 5, 7)),
+     ?_assertEqual({error, {indirect_node, footer}}, erx_f2fs_codec:node_as(NodeForm, indirect_node, 40, 4, 8)),
+     ?_assertEqual({error, {inode, footer}}, erx_f2fs_codec:node_as(NodeForm, inode, 40, 40, 0))].
+
+%% One NAT or summary entry read at its offset is the whole block's entry there.
+table_entries_are_the_blocks_entries_test_() ->
+    Nat = [#{version => K rem 2, ino => K + 3, block_addr => K * 7} || K <- lists:seq(1, 455)],
+    NatBlock = erx_f2fs_codec:encode_nat_block(Nat),
+    Summaries = [#{nid => K + 9, version => 0, ofs_in_node => K} || K <- lists:seq(1, 512)],
+    SummaryBlock = erx_f2fs_codec:encode_summary_block(Summaries, 0),
+    {ok, #{entries := Read}} = erx_f2fs_codec:summary_block(SummaryBlock),
+    [?_assertEqual({ok, Nat}, {ok, [element(2, erx_f2fs_codec:nat_entry(NatBlock, I)) || I <- lists:seq(0, 454)]}),
+     ?_assertEqual(Read, [element(2, erx_f2fs_codec:summary_entry(SummaryBlock, I)) || I <- lists:seq(0, 511)]),
+     ?_assertEqual({error, {nat_block, entry_index}}, erx_f2fs_codec:nat_entry(NatBlock, 455)),
+     ?_assertEqual({error, {summary_block, entry_index}}, erx_f2fs_codec:summary_entry(SummaryBlock, 512))].

@@ -76,6 +76,7 @@ a summary block is always written with an empty journal.
          sit_journal/1, summary_block/1, compact_summaries/2, inode/3,
          direct_node/4, indirect_node/4, dentry_block/1, inline_dentries/1,
          node_footer/1, crc/2,
+         node/2, node_as/5, node_word/2, nat_entry/2, summary_entry/2,
          encode_superblock/1, encode_checkpoint/2, encode_orphan_block/3, encode_pack/4,
          encode_nat_block/1, encode_sit_block/1, encode_summary_block/2,
          encode_inode/2, inline_data/3, addressed/2, encode_direct_node/2, encode_indirect_node/2,
@@ -83,7 +84,7 @@ a summary block is always written with an empty journal.
          dentry_hash/1, dentry_slots/1, name_slots/1, file_type/1, bit/2, extra_attr_features/0,
          nat_capacity/1, valid_nid/2, node_capacity/1, main_end/1, copy_blocks/1, bitmap_bytes/1,
          table_block/4, current_block/4]).
--export_type([superblock/0, checkpoint/0, nat_entry/0, sit_entry/0,
+-export_type([superblock/0, checkpoint/0, nat_entry/0, sit_entry/0, node_form/0,
               summary/0, inode/0, dentries/0, footer/0, failure/0]).
 
 -include("generated/erx_abi.hrl").
@@ -151,6 +152,11 @@ used slot's record with its name ([F 59], [F 60]).
 -type footer() :: #{nid := non_neg_integer(), ino := non_neg_integer(),
                     flag := non_neg_integer(), cp_ver := non_neg_integer(),
                     next_blkaddr := non_neg_integer()}.
+-doc """
+A node as the metadata cache keeps it (node/2): an inode, or another
+node's footer and its words as a part of its block.
+""".
+-type node_form() :: {inode, inode()} | {node, footer(), binary()}.
 -doc "The structure a decoder read and the first rule its bytes broke.".
 -type failure() :: {superblock | checkpoint | orphan_block | nat_block |
                     nat_journal | sit_block | sit_journal | summary_block |
@@ -412,6 +418,72 @@ footer's reader to ask.
 -spec node_footer(binary()) -> {ok, footer()} | {error, failure()}.
 node_footer(Block) ->
     decode(node_footer, fun() -> read_node_footer(Block) end).
+
+-doc """
+A node block as its footer makes it, with no reader's expectation, the
+form of the metadata cache's node kind (docs/design-f2fs.md, "Every fact
+is decoded once"): {inode, Inode} when the footer names its own nid as
+its inode at node offset 0, decoded and checked as inode/3 does ([F 41],
+[F 42], [F 50]); any other node {node, Footer, Words}, its address or
+node id words as a part of the block, read with node_word/2. Which nid,
+inode and offset its reader expects is node_as/5's, at each use.
+""".
+-spec node(superblock(), binary()) -> {ok, node_form()} | {error, failure()}.
+node(Super, Block) ->
+    case node_footer(Block) of
+        {ok, #{nid := Nid, ino := Nid, flag := Flag}} when Flag bsr ?ERX_F2FS_NODE_MARK_BITS =:= 0 ->
+            case inode(Super, Nid, Block) of
+                {ok, Inode} -> {ok, {inode, Inode}};
+                {error, _} = Error -> Error
+            end;
+        {ok, Footer} ->
+            {ok, {node, Footer, binary:part(Block, 0, ?ERX_F2FS_ADDRS_PER_BLOCK * ?WORD)}};
+        {error, _} = Error ->
+            Error
+    end.
+
+-doc """
+A node form taken as Structure, node Nid of inode Ino at node offset
+Offset of its file's tree ([F 43], [F 53]), once its footer names that
+nid, that inode and that offset: an inode's map, or a direct or indirect
+node's words. The failure names Structure as inode/3, direct_node/4 and
+indirect_node/4 name theirs, so a node met through the cache is refused
+as one decoded at its use is.
+""".
+-spec node_as(node_form(), inode | direct_node | indirect_node, non_neg_integer(),
+              non_neg_integer(), non_neg_integer()) ->
+          {ok, inode() | binary()} | {error, failure()}.
+node_as({inode, #{footer := Footer} = Inode}, inode, Nid, Nid, 0) ->
+    decode(inode, fun() -> check_inode_footer(Nid, Footer), Inode end);
+node_as({node, Footer, Words}, Structure, Nid, Ino, Offset)
+  when Structure =:= direct_node; Structure =:= indirect_node ->
+    decode(Structure, fun() -> check_node_footer(Nid, Ino, Offset, Footer), Words end);
+node_as(_Form, Structure, _Nid, _Ino, _Offset) ->
+    {error, {Structure, footer}}.
+
+-doc "Word Index of a direct or indirect node's words, as node_as/5 answers them.".
+-spec node_word(binary(), non_neg_integer()) -> non_neg_integer().
+node_word(Words, Index) ->
+    <<_:Index/binary-unit:32, Word:32/little, _/binary>> = Words,
+    Word.
+
+-doc """
+Entry Index of a NAT block, read alone at its offset ([F 33]), from the
+block's bytes, the metadata cache's form of the NAT kind.
+""".
+-spec nat_entry(binary(), non_neg_integer()) -> {ok, nat_entry()} | {error, failure()}.
+nat_entry(Block, Index) ->
+    decode(nat_block, fun() -> table_entry(Block, Index, ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK,
+                                           erx_f2fs_nat_entry, ?ERX_F2FS_NAT_ENTRY_SIZE) end).
+
+-doc """
+Entry Offset of a summary block, read alone at its offset ([F 45]), from
+the block's bytes, the metadata cache's form of the summary kind.
+""".
+-spec summary_entry(binary(), non_neg_integer()) -> {ok, summary()} | {error, failure()}.
+summary_entry(Block, Offset) ->
+    decode(summary_block, fun() -> table_entry(Block, Offset, ?ERX_F2FS_SUMMARIES_PER_BLOCK,
+                                               erx_f2fs_summary_entry, ?ERX_F2FS_SUMMARY_ENTRY_SIZE) end).
 
 -doc """
 The features whose inodes Linux reads only with EXTRA_ATTR set ([F 41]),
@@ -991,6 +1063,12 @@ set_bits(Bytes) ->
     Nibbles = {0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4},
     lists:sum([element(Byte bsr 4 + 1, Nibbles) + element(Byte band 16#f + 1, Nibbles)
                || <<Byte>> <= Bytes]).
+
+%% Entry Index of a table block of Count entries of Layout, Size bytes each.
+table_entry(Block, Index, Count, Layout, Size) ->
+    require_block(Block),
+    require(Index < Count, entry_index),
+    erx_abi_packed:decode(Layout, binary:part(Block, Index * Size, Size)).
 
 %%% Segment summaries
 

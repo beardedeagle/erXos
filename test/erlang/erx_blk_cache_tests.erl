@@ -18,7 +18,8 @@
 kinds() ->
     #{meta => {metadata, fun(<<?BAD, _/binary>>) -> {error, bad}; (<<Tag, _/binary>>) -> {ok, {tag, Tag}} end},
       other => {metadata, fun(<<_, Second, _/binary>>) -> {ok, {second, Second}} end},
-      data => {step, fun(Bytes) -> {ok, byte_size(Bytes)} end}}.
+      data => {step, fun(Bytes) -> {ok, byte_size(Bytes)} end},
+      raw => {metadata, fun(Bytes) -> {ok, Bytes} end}}.
 
 new(ShareBlocks) -> erx_blk_cache:new(#{kinds => kinds(), share => ShareBlocks * ?BLOCK}).
 
@@ -134,6 +135,16 @@ written_block_decodes_at_first_use_test() ->
     ?assertEqual([{5, block(2, 9), #{}}], erx_blk_cache:entries(Cache)),
     ?assertEqual({ok, {second, 9}}, erx_blk_cache:form(Cache, 5, other)),
     ?assertEqual({ok, {tag, 2}}, erx_blk_cache:form(Cache, 5, meta)).
+
+%% A block that arrives as part of a run is copied before it is decoded, so neither it nor
+%% a form referring into it keeps the run alive.
+admitted_block_keeps_no_run_alive_test() ->
+    Cache = new(16),
+    <<_:?BLOCK/binary, Block:?BLOCK/binary, _/binary>> = binary:copy(<<0:(16 * ?BLOCK * 8)>>),
+    erx_blk_cache:admit(Cache, {1, raw}, Block),
+    {ok, Form} = erx_blk_cache:form(Cache, 1, raw),
+    [{1, Bytes, _}] = erx_blk_cache:entries(Cache),
+    ?assertEqual([?BLOCK, ?BLOCK], [binary:referenced_byte_size(B) || B <- [Bytes, Form]]).
 
 %%% A hit's cost
 

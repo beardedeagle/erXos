@@ -104,12 +104,13 @@ kind's form decoded, over whatever the cache held there.
 """.
 -spec admit(cache(), {non_neg_integer(), kind()}, binary()) -> ok.
 admit(Cache, {Address, Kind}, Bytes) ->
-    Form = decode(Cache, Kind, Bytes),
+    Own = own(Bytes),
+    Form = decode(Cache, Kind, Own),
     Segment = case Form of
                   {ok, _} -> entry_segment(Cache, Kind);
                   {error, _} -> step
               end,
-    enter(Cache, Address, Bytes, Segment, #{Kind => Form}).
+    enter(Cache, Address, Own, Segment, #{Kind => Form}).
 
 -doc """
 Takes Bytes, which a write answered ok put at Address as kind Kind, over
@@ -120,7 +121,7 @@ A step kind's block is only removed, since no later step reads it here.
 written(Cache, Address, Kind, Bytes) ->
     case entry_segment(Cache, Kind) of
         step -> remove(Cache, Address);
-        Segment -> enter(Cache, Address, Bytes, Segment, #{})
+        Segment -> enter(Cache, Address, own(Bytes), Segment, #{})
     end.
 
 -doc "Removes the entries of the Count blocks from First, which a discard covered.".
@@ -175,15 +176,18 @@ entry_segment(#cache{kinds = Kinds}, Kind) ->
         {step, _} -> step
     end.
 
-%% Puts Bytes at Address in Segment with Forms, over any entry there. The
-%% bytes are copied when they are part of a larger binary, so the entry
-%% keeps no run alive.
-enter(#cache{entries = Entries, order = Order} = Cache, Address, Bytes, Segment, Forms) ->
+%% Bytes as a binary of their own, copied when they are part of a larger
+%% one, so neither the entry nor a form decoded from it keeps a run alive.
+own(Bytes) ->
+    case binary:referenced_byte_size(Bytes) > byte_size(Bytes) of
+        true -> binary:copy(Bytes);
+        false -> Bytes
+    end.
+
+%% Puts Own, bytes own/1 made, at Address in Segment with Forms, over any
+%% entry there.
+enter(#cache{entries = Entries, order = Order} = Cache, Address, Own, Segment, Forms) ->
     remove(Cache, Address),
-    Own = case binary:referenced_byte_size(Bytes) > byte_size(Bytes) of
-              true -> binary:copy(Bytes);
-              false -> Bytes
-          end,
     Place = place(Segment),
     ets:insert(Entries, {Address, Own, Place, Forms}),
     ets:insert(Order, {Place, Address}),
