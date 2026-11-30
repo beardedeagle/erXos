@@ -3147,10 +3147,12 @@ writable one of which the NIF owns no field, so no value of the run
 needs the owned-field check a `write/3` makes, a run reaches nothing a
 single access could not, and it grants nothing new; `Count` is 1 to 512 and
 `Binary` a whole number of accesses, 1 to 512 of them; anything else is
-`badarg` before any access. The bound keeps one call within a BIF's
-time: it charges reductions in proportion to its accesses, and 512
-covers the SD controller's largest block, 2,048 bytes (Host Controller,
-section 2.2.2, p.37), at 32 bits.
+`badarg` before any access, and so is an `Acc` of more than 64 KiB.
+Together the bounds fix the most one call does: 512 accesses, which
+cover the SD controller's largest block, 2,048 bytes (Host Controller,
+section 2.2.2, p.37), at 32 bits, and a copy of at most 64 KiB of `Acc`
+when the append must move it, which covers an SD request of 16 sectors
+eight times over.
 `read_fifo/4` appends through ERTS's own binary append (`erl_bits.c`,
 the path `<<Acc/binary, ...>>` takes), and makes the room for the run
 before its first access, so an append that fails consumes no word of
@@ -3191,6 +3193,10 @@ granule and the buffers lie at a stride of `BufferSize` rounded up to
 it, so no cache line holds bytes of two writers; a descriptor form whose
 rings are the device's registers takes no ring memory
 ([design-device-dma.md](design-device-dma.md#the-construction-handoffs-of-granules)).
+A `BufferSize` above `device_buffer_max`, 1 MiB, a limit of the ABI
+file and the largest buffer SDHCI's ADMA2 table describes
+([design-device-dma.md](design-device-dma.md#the-descriptor-forms)), is
+`{error, erange}`, so no post writes more than that into one buffer.
 A queue past the object's end, or one with a device address its
 descriptor form cannot hold, is `{error, erange}`, taking nothing. It returns `{ok, Q}`, the queue's name in
 that record; the same queue again is that queue again, posted buffers
@@ -3314,11 +3320,15 @@ writes into buffers, so those are what a call is bounded by, once, for
 from which the scratch takes its size, and refuses a longer list with
 `badarg` before it reads any entry, since every request takes at least
 one record; it checks every entry and every length, with checked sums,
-before any effect. It then posts requests from the first while their
-records fit in 64, the queue has room for them, and the bytes they copy
-or zero stay within 64 KiB, the bound a completion has, stopping after
-the request that reaches 64 KiB, so a call writes less than 64 KiB and
-one buffer and stays within a reduction slice. A request is a
+before any effect. A post writes each buffer it hands over whole, its
+`out` bytes and the zeros of the rest, so the bytes a request writes
+are its buffers' size, known before any effect. The NIF then posts
+requests from the first while their records fit in 64, the queue has
+room for them, and the bytes they write total at most 64 KiB, the bound
+a completion has; the first request is posted whatever its size, so a
+queue whose buffer passes 64 KiB posts one request a call. A call
+therefore writes at most 64 KiB, or one buffer when one buffer is
+larger, and never more than `device_buffer_max`. A request is a
 `post/3` entry or, for `post_frame`, one frame, so a run is posted in
 part at a frame. The room is each form's own: a queue whose pool has one
 buffer, as SDHCI's ADMA2 queue has, posts one, and the TRB form's
