@@ -16,12 +16,16 @@ require_relative '../fixtures/erlang_build'
 # user name and another key are refused, a home line with options and a home file past
 # 16 KiB admit nothing, the daemon starts once the session's net and data facets are
 # both installed, through the registry wait, and when the net facet ends it is stopped and
-# listens again once the facet's successor is installed, the import writes the medium's keys only into a missing home
-# copy and never an empty one, the host key is made once, owner-only and whole, and
-# kept, and start/1 refuses stock's release, whose missing build facts name no
+# listens again once the facet's successor is installed, a start that fails is tried again after
+# a pause that doubles to a minute or at once at an installation, the import writes the medium's keys only into a missing home
+# copy and never an empty one, the host key is made once, owner-only and whole, its
+# directory synced after its rename, and kept, the private keys a stopped install left
+# are removed and nothing else, and start/1 refuses stock's release, whose missing build facts name no
 # development build. The module as the build compiles it exports no function that names
 # a keys file. Each seeded fault must fail the cases: the wait for data dropped, the net facet's
-# successor not listened through, a key callback that admits every
+# successor not listened through, a failed start not tried again after its pause or at an
+# installation, the pause past its cap, the host key's directory not synced after its rename, a
+# stale new key left or another name removed, a key callback that admits every
 # user name, a home copy imported again or written empty, the medium's blobs written
 # without being decoded, a medium file of any length
 # taken as blobs, keys files read by OTP's ssh_file, the default version banner (OTP's
@@ -45,7 +49,22 @@ class ErxSshDevTest < Minitest::Test
     Fault.new(name: 'the wait for data dropped', source: DEV,
               from: 'installed([net, data], Deadline)', to: 'installed([net], Deadline)'),
     Fault.new(name: "the net facet's successor not listened through", source: DEV,
-              from: 'follow(Port, Start, Net, stopped(Next));', to: 'stopped(Next), ok;'),
+              from: 'follow(Port, Start, Net, served(Port, Start, Monitor, Import, 1));',
+              to: '_ = served(Port, Start, Monitor, Import, 1), ok;'),
+    Fault.new(name: 'a failed start not tried again after its pause', source: DEV,
+              from: 'Timer = erlang:start_timer(Pause, self(), start_again),',
+              to: 'Timer = erlang:start_timer(Pause, self(), never),'),
+    Fault.new(name: 'an installation after a failed start not heard', source: DEV,
+              from: 'Changed = erx_facets:changed(Generation),', to: 'Changed = {error, noproc},'),
+    Fault.new(name: 'the pause past its cap', source: DEV,
+              from: 'min(?START_PAUSE_MAX_MS, ?START_PAUSE_MS bsl min(Attempt - 1, 16))',
+              to: '?START_PAUSE_MS bsl min(Attempt - 1, 16)'),
+    Fault.new(name: "the host key's directory not synced after the rename", source: DEV,
+              from: '{synced, ok} ?= {synced, synced_dir(Dir)},', to: '{synced, ok} ?= {synced, ok},'),
+    Fault.new(name: 'a stale new key left', source: DEV,
+              from: '[Name || Name <- Names, is_new_key(Name)]', to: '[Name || Name <- Names, is_new_key(Name), false]'),
+    Fault.new(name: 'a name install/3 never writes removed', source: DEV,
+              from: 'Number =/= "" andalso lists:all(', to: 'true orelse lists:all('),
     Fault.new(name: 'a callback for every user name', source: DEV,
               from: 'is_auth_key(Key, ?USER, Options) ->', to: 'is_auth_key(Key, _, Options) ->'),
     Fault.new(name: 'the home copy imported again', source: DEV,

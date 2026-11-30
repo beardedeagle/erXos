@@ -80,11 +80,14 @@ narrowed by that: any code it runs may start OTP's daemon with keys of its choos
 -export([host_key/2, is_auth_key/3]).
 
 -ifdef(TEST).
--export([boot/2, daemon/2, import/2]).
+-export([boot/2, daemon/2, import/2, pause/1]).
 -endif.
 
 -define(HOST_DIR, "/data/ssh").
 -define(HOST_KEY, "ssh_host_ed25519_key").
+%% What install/3 adds to a key's name for the file it writes first, before a number
+%% of its own (stale_removed/1).
+-define(NEW_SUFFIX, ".new.").
 -define(HOME_KEYS, "/root/.ssh/authorized_keys").
 -define(USER, "root").
 -define(MAX_AUTH_TRIES, 6).
@@ -99,6 +102,10 @@ narrowed by that: any code it runs may start OTP's daemon with keys of its choos
 %% start: ten minutes each, after which it stops. A medium that answers eagain or eio
 %% is read again every MEDIUM_RETRY_MS within the import's ten minutes.
 -define(GRANT_WAIT_MS, 600_000).
+%% A start that fails is tried again after a pause that doubles from START_PAUSE_MS
+%% to START_PAUSE_MAX_MS and stays there (pause/1).
+-define(START_PAUSE_MS, 1000).
+-define(START_PAUSE_MAX_MS, 60_000).
 -define(MEDIUM_RETRY_MS, 500).
 
 %% What the daemon is given: keys, the file of the development login key, and home,
@@ -132,7 +139,8 @@ it sees a running daemon; a process of its own then imports root's keys from
 the medium once the session holds its `home` and `login_keys` facets, within
 GRANT_WAIT_MS of the daemon's start, and the first process follows the `net`
 facet for as long as the session runs, listening again through each successor
-(follow/4); each step logs one line.
+(follow/4), and trying a start that failed again, paced, while the facet lives;
+each step logs one line.
 """.
 -spec boot(inet:port_number()) -> ok.
 boot(Port) ->
@@ -148,7 +156,8 @@ boot(Port, Start) ->
     _ = spawn(fun() ->
                       case installed([net, data], Deadline) of
                           {ok, _Facets} -> follow(Port, Start, none, import);
-                          {error, Reason} -> not_listening(Port, Reason)
+                          {error, Reason} ->
+                              logger:notice("erx_ssh_dev: no daemon on port ~b: ~0p", [Port, Reason])
                       end
               end),
     ok.
@@ -160,52 +169,106 @@ boot(Port, Start) ->
 %% them, while OTP's acceptor would take the closed socket's answer again and again;
 %% so the daemon is stopped, and a new one listens on the same port through Start once
 %% the registry holds the facet the new incarnation mints (erx_facets:await/3, with
-%% the ended facet as the one seen). A start that fails is logged and the facet's end
-%% followed the same way. Import is `import` until a daemon first listens, which
-%% starts the import of root's keys in a process of its own, so it never runs where
-%% start/1 refused. The following ends only with the agent, and so with the runtime.
+%% the ended facet as the one seen). Import is `import` until a daemon first listens,
+%% which starts the import of root's keys in a process of its own, so it never runs
+%% where start/1 refused. The following ends only with the agent, and so with the
+%% runtime.
 -spec follow(inet:port_number(), start(), pid() | none, import | imported) -> ok.
 follow(Port, Start, Seen, Import) ->
     case erx_facets:await(net, Seen, infinity) of
         {ok, Net} ->
             Monitor = monitor(process, Net),
-            Next = listened(listen(Port, Start), Import),
-            receive {'DOWN', Monitor, process, Net, _} -> ok end,
-            follow(Port, Start, Net, stopped(Next));
+            follow(Port, Start, Net, served(Port, Start, Monitor, Import, 1));
         {error, noproc} ->
             logger:notice("erx_ssh_dev: the daemon on port ~b stops following: the agent has ended", [Port])
     end.
 
-%% What a start leaves for the facet's end: the daemon to stop, if one listens, and
-%% whether the import is still to start.
-listened({ok, Daemon}, import) ->
-    _ = spawn(fun() -> imported(import_when_ready(deadline())) end),
-    {Daemon, imported};
-listened({ok, Daemon}, imported) ->
-    {Daemon, imported};
-listened({error, _}, Import) ->
-    {none, Import}.
-
-stopped({none, Import}) ->
-    Import;
-stopped({Daemon, Import}) ->
-    stop_daemon(Daemon),
-    Import.
-
-%% Starts a daemon on Port with Start and registers it, logging either outcome.
-listen(Port, Start) ->
+%% Listens on Port through the net facet Monitor watches until the facet ends, and
+%% answers whether the import is still to start. A start that fails, such as one whose
+%% host key cannot be made while the storage domain restarts, is tried again
+%% (docs/design-recovery.md, "The ladder", whose one rung here is the start): after
+%% pause/1 of Attempt, its place in the row of starts that failed, or at once when the
+%% registry takes an installation since the start was tried, the data facet's
+%% successor among them, as the net facet's successor is followed. The row is never
+%% given up while the facet lives, and its end leaves the next start to the
+%% successor's first.
+-spec served(inet:port_number(), start(), reference(), import | imported, pos_integer()) -> import | imported.
+served(Port, Start, Monitor, Import, Attempt) ->
+    Generation = erx_facets:generation(),
     case Start(Port) of
-        {ok, Daemon} = Listening ->
+        {ok, Daemon} ->
             true = named(Daemon),
             logger:notice("erx_ssh_dev: the daemon listens on port ~b", [Port]),
-            Listening;
-        {error, Reason} = Failed ->
-            not_listening(Port, Reason),
-            Failed
+            Imported = import_started(Import),
+            receive {'DOWN', Monitor, process, _Net, _} -> ok end,
+            stop_daemon(Daemon),
+            Imported;
+        {error, Reason} ->
+            Pause = pause(Attempt),
+            not_listening(Port, Attempt, Reason, Pause),
+            case paused(Monitor, Generation, Pause) of
+                ended -> Import;
+                again -> served(Port, Start, Monitor, Import, Attempt + 1)
+            end
     end.
 
-not_listening(Port, Reason) ->
-    logger:notice("erx_ssh_dev: no daemon on port ~b: ~0p", [Port, Reason]).
+%% The import of root's keys, started in a process of its own once, at the first
+%% daemon's start.
+import_started(import) ->
+    _ = spawn(fun() -> imported(import_when_ready(deadline())) end),
+    imported;
+import_started(imported) ->
+    imported.
+
+%% The 1st, 2nd, 4th, 8th... failed start in a row is logged, so a start that keeps
+%% failing is reported without a line a minute.
+not_listening(Port, Attempt, Reason, Pause) when Attempt band (Attempt - 1) =:= 0 ->
+    logger:notice("erx_ssh_dev: no daemon on port ~b (start ~b): ~0p; starting again within ~b ms",
+                  [Port, Attempt, Reason, Pause]);
+not_listening(_Port, _Attempt, _Reason, _Pause) ->
+    ok.
+
+%% The pause after the Attempt-th failed start in a row: START_PAUSE_MS doubled at each,
+%% to START_PAUSE_MAX_MS. Exported only to the host tests (TEST).
+-spec pause(pos_integer()) -> pos_integer().
+pause(Attempt) ->
+    min(?START_PAUSE_MAX_MS, ?START_PAUSE_MS bsl min(Attempt - 1, 16)).
+
+%% Waits Pause after a failed start, or less: `ended` once the net facet Monitor
+%% watches has ended, and `again` once Pause has passed or the registry has taken an
+%% installation past Generation, read before the start, so none since is missed
+%% (erx_facets:changed/1). With no agent, which a host without a node has and the
+%% agent's end leaves, the pause and the facet's end alone wake it. The one request it
+%% held is abandoned, so no late answer stays behind.
+-spec paused(reference(), non_neg_integer(), pos_integer()) -> ended | again.
+paused(Monitor, Generation, Pause) ->
+    Timer = erlang:start_timer(Pause, self(), start_again),
+    Changed = erx_facets:changed(Generation),
+    Woken = woken(Monitor, Timer, held(Changed)),
+    _ = erlang:cancel_timer(Timer, [{info, false}]),
+    receive {timeout, Timer, start_again} -> ok after 0 -> ok end,
+    abandoned(held(Changed)),
+    Woken.
+
+woken(Monitor, Timer, Request) ->
+    receive
+        {'DOWN', Monitor, process, _Net, _} ->
+            ended;
+        {timeout, Timer, start_again} ->
+            again;
+        Message when Request =/= none ->
+            case gen_server:check_response(Message, Request) of
+                no_reply -> woken(Monitor, Timer, Request);
+                {reply, ok} -> again;
+                {error, _AgentEnded} -> woken(Monitor, Timer, none)
+            end
+    end.
+
+held({error, noproc}) -> none;
+held(Request) -> Request.
+
+abandoned(none) -> ok;
+abandoned(Request) -> _ = gen_server:receive_response(Request, 0), ok.
 
 %% Registers Daemon as erx_ssh_dev. OTP's ssh declares ssh:daemon_ref() opaque over
 %% the pid of the daemon's supervisor (otp/lib/ssh/src/ssh.erl), which register/2
@@ -411,9 +474,10 @@ read_at_most(Fd, Left, Read) ->
 
 %% The host key file in Dir: one that decodes is kept, a missing one is made,
 %% and one that does not decode stops the start. It is read as the daemon reads
-%% it, through ssh_file.
+%% it, through ssh_file. Private keys an earlier install left are removed first.
 host_key_file(Dir) ->
     Path = filename:join(Dir, ?HOST_KEY),
+    ok = stale_removed(Dir),
     case file:read_file_info(Path) of
         {ok, _} ->
             case ssh_file:host_key('ssh-ed25519', [{system_dir, Dir}]) of
@@ -436,19 +500,58 @@ make_host_key(Dir, Path) ->
     end.
 
 %% Bytes written whole and synced under a name of its own beside Path, then renamed
-%% to Path, so a write that fails or stops part way leaves no file at Path, and a
-%% failed one deletes its file. Dir is made when missing, and it is 0700 and the file
+%% to Path and Dir synced, so a write that fails or stops part way leaves no file at
+%% Path, and an answered install survives a power cut: fsync(2) of a directory keeps
+%% its entries, which on erXos's F2FS is a checkpoint, and that commits the rename
+%% with the data synced before it (docs/design-f2fs.md, "Durability"). A failed
+%% install deletes its file; one whose rename is not known to be durable deletes
+%% Path too, so no daemon serves a key the next boot may not find. A stop between
+%% the sync and the rename leaves the file under its own name, which the next start
+%% removes (stale_removed/1). Dir is made when missing, and it is 0700 and the file
 %% 0600 before any byte is written, where the file system keeps modes.
 install(Dir, Path, Bytes) ->
-    New = Path ++ ".new." ++ integer_to_list(erlang:unique_integer([positive])),
+    New = Path ++ ?NEW_SUFFIX ++ integer_to_list(erlang:unique_integer([positive])),
     maybe
         ok ?= owner_only_dir(Dir),
         ok ?= write_owner_only(New, Bytes),
-        file:rename(New, Path)
+        ok ?= file:rename(New, Path),
+        {synced, ok} ?= {synced, synced_dir(Dir)},
+        ok
     else
+        {synced, Unsynced} ->
+            _ = file:delete(Path),
+            Unsynced;
         {error, _} = Error ->
             _ = file:delete(New),
             Error
+    end.
+
+%% Dir's entries made durable, through an open of the directory itself.
+synced_dir(Dir) ->
+    maybe
+        {ok, Device} ?= file:open(Dir, [read, directory]),
+        Synced = file:sync(Device),
+        Closed = file:close(Device),
+        ok ?= Synced,
+        Closed
+    end.
+
+%% Removes from Dir each file under a name install/3 writes first, the host key's
+%% name, NEW_SUFFIX and a number, which only a stop between its sync and its rename
+%% leaves: a private key nothing else would remove. No other name is touched, and a
+%% Dir that cannot be listed, or a file that cannot be removed, is left as it is.
+stale_removed(Dir) ->
+    Names = case file:list_dir(Dir) of
+                {ok, Listed} -> Listed;
+                {error, _} -> []
+            end,
+    lists:foreach(fun(Name) -> _ = file:delete(filename:join(Dir, Name)) end,
+                  [Name || Name <- Names, is_new_key(Name)]).
+
+is_new_key(Name) ->
+    case string:prefix(Name, ?HOST_KEY ?NEW_SUFFIX) of
+        nomatch -> false;
+        Number -> Number =/= "" andalso lists:all(fun(Digit) -> Digit >= $0 andalso Digit =< $9 end, Number)
     end.
 
 owner_only_dir(Dir) ->

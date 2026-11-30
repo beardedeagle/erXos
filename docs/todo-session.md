@@ -5,11 +5,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
-* [Low] SSH, `erlang/apps/erx_session/src/erx_ssh_dev.erl` (`install/3`): a stop between the key's sync and its
-  rename leaves a `.new.N` file holding a private key, 0600, in `/data/ssh` that nothing removes; and the rename
-  is not followed by a sync of the directory, so a power cut within F2FS's checkpoint window after the first
-  boot loses the key and the next boot makes a new one, which SSH clients see as a changed host key.
-
 * [Medium] login, a message grant's parameters (`erx_domain_srv:served_grant/3`): the row's
   parameters are merged into the grant map beside the keys the facet and its callback read
   (`behind`, `scope`, `worker`), which stay intact only because the domain service
@@ -566,17 +561,21 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   (`erlang/apps/erx_session/src/erx_ssh_dev_channel.erl`, `tty_output`):
   an empty piece of the tty's output is sent as a zero-length channel
   data message instead of being skipped.
+* [Low] SSH stage 1, two waits that give up
+  (`erlang/apps/erx_session/src/erx_ssh_dev.erl`, `boot/2` and
+  `import_when_ready/1`): boot/2 waits ten minutes (`GRANT_WAIT_MS`) for the
+  session's `net` and `data` facets and then ends with one log line, so a
+  storage or network domain that comes up later leaves no daemon for the
+  boot; the import of root's keys gives up the same way. A failed start is
+  retried, paced, while the `net` facet lives, so the first wait could
+  follow the `net` facet at once and leave a missing `data` facet to the
+  start's retries (docs/design-recovery.md, "The ladder"); what replaces
+  the log line that names a manifest giving the session no such facet is
+  the open part.
 * [Low] SSH stage 1, channels per connection
   (`erlang/apps/erx_session/src/erx_ssh_dev.erl`, `daemon/2`): the daemon
   sets no `max_channels`, so one admitted connection can open a tty per
   channel without bound.
-* [Medium] SSH stage 1, a start that fails while the `net` facet lives
-  (`erlang/apps/erx_session/src/erx_ssh_dev.erl`, `follow/4`): the daemon
-  listens again at each end of the facet, but a start that fails while the
-  facet lives, such as one whose host key read through `data` fails while
-  the storage domain restarts, is tried again only at the facet's next end.
-  Following the storage facets (the host key, the login keys) as the `net`
-  facet is followed closes it.
 * [Low] SSH stage 1, no QEMU case restarts the network domain: the host
   tests check the follow over a model registry; a QEMU case that kills the
   network domain and logs in over SSH again, and checks that ntpd samples

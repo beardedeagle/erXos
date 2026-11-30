@@ -9,7 +9,10 @@
 %% refused, a key in authorized_keys2 beside the file included, an empty or
 %% missing keys file admits no one, a home file whose key line carries options,
 %% or that is past 16 KiB, admits none of its keys, the host key is made once,
-%% owner-only and whole, kept, and a damaged one refuses the start, and start/1
+%% owner-only and whole, its directory synced after its rename, kept, and a damaged
+%% one refuses the start, a start removes the private keys a stopped install left
+%% and nothing else, a start that fails is tried again after a pause that doubles to
+%% a minute or at once at an installation, and start/1
 %% refuses a runtime whose release is not a development build's. The import
 %% writes the medium's keys as the home copy only when there is none and the
 %% medium answers a key, never replaces one, and never writes an empty file.
@@ -54,7 +57,9 @@ daemon_test_() ->
               ?_test(the_host_key_is_kept(Context)),
               ?_test(no_keys_admit_no_one(Context)),
               ?_test(the_host_key_is_owner_only(Context)),
-              ?_test(an_existing_directory_is_narrowed(Context))]
+              ?_test(an_existing_directory_is_narrowed(Context)),
+              ?_test(the_rename_is_synced_into_its_directory(Context)),
+              ?_test(only_stale_keys_of_this_module_are_removed(Context))]
      end}.
 
 %% Stock OTP's release has no build facts, so it is not a development build's.
@@ -533,16 +538,7 @@ a_failed_start_is_followed_test() ->
     with_model_agent(fun a_failed_start_is_followed/1).
 
 a_failed_start_is_followed(Agent) ->
-    Test = self(),
-    Listening = listening_start(Test),
-    %% The first start, in the follower, fails; each later one listens.
-    Start = fun(Port) ->
-                    case put(started, true) of
-                        undefined -> Test ! {daemon_started, Port, self()}, {error, closed};
-                        true -> Listening(Port)
-                    end
-            end,
-    ok = erx_ssh_dev:boot(2222, Start),
+    ok = erx_ssh_dev:boot(2222, failing_once(self())),
     _ = model_install(Agent, data),
     Net = model_install(Agent, net),
     {2222, Follower} = daemon_started(2000),
@@ -550,6 +546,54 @@ a_failed_start_is_followed(Agent) ->
     Net2 = model_install(Agent, net),
     {Follower, _Daemon} = daemon_listening(2000),
     follower_ended(Agent, Net2, Follower).
+
+%% A start that fails while the net facet lives, as one whose host key cannot be
+%% made yet does, is tried again after a pause (docs/design-recovery.md, "The
+%% ladder"), the first of a second: one failure leaves no boot without a daemon.
+a_failed_start_is_tried_again_while_net_lives_test() ->
+    with_model_agent(fun a_failed_start_is_tried_again/1).
+
+a_failed_start_is_tried_again(Agent) ->
+    ok = erx_ssh_dev:boot(2222, failing_once(self())),
+    _ = model_install(Agent, data),
+    Net = model_install(Agent, net),
+    {2222, Follower} = daemon_started(2000),
+    {Follower, _Daemon} = daemon_listening(3000),
+    follower_ended(Agent, Net, Follower).
+
+%% An installation after a failed start, the data facet's successor after the
+%% storage domain's restart among them, tries the start again at once, well within
+%% the first pause, as the net facet's successor does.
+an_installation_tries_a_failed_start_again_test() ->
+    with_model_agent(fun an_installation_tries_a_failed_start_again/1).
+
+an_installation_tries_a_failed_start_again(Agent) ->
+    Test = self(),
+    ok = erx_ssh_dev:boot(2222, fun(Port) -> Test ! {daemon_started, Port, self()}, {error, test} end),
+    _ = model_install(Agent, data),
+    Net = model_install(Agent, net),
+    {2222, Follower} = daemon_started(2000),
+    _ = model_install(Agent, data),
+    ?assertEqual({2222, Follower}, daemon_started(400)),
+    follower_ended(Agent, Net, Follower).
+
+%% The pause before the Nth start in a row doubles from a second to a minute and
+%% stays there, so the start is never given up and one that keeps failing costs
+%% one try a minute.
+the_pause_doubles_to_a_minute_test() ->
+    ?assertEqual([1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000],
+                 [erx_ssh_dev:pause(Failed) || Failed <- [1, 2, 3, 4, 5, 6, 7, 8, 1000]]).
+
+%% A Start whose first call, in the follower, fails and tells Test so; each later
+%% one listens.
+failing_once(Test) ->
+    Listening = listening_start(Test),
+    fun(Port) ->
+            case put(started, true) of
+                undefined -> Test ! {daemon_started, Port, self()}, {error, closed};
+                true -> Listening(Port)
+            end
+    end.
 
 %% A Start that makes a daemon and tells Test which, and in which follower.
 listening_start(Test) ->
@@ -753,3 +797,55 @@ an_existing_directory_is_narrowed(#{work := Work, login := Login}) ->
     ok = ssh:stop_daemon(Daemon),
     {ok, #file_info{mode = Mode}} = file:read_file_info(Host),
     ?assertEqual(8#700, Mode band 8#777).
+
+%% A made key is renamed into place and then its directory is synced, as fsync(2)
+%% of a directory keeps its entries, so a power cut after the start cannot lose
+%% the name and have the next boot make a new key. The order is read off a trace
+%% of the start's own calls of file.
+the_rename_is_synced_into_its_directory(#{work := Work, login := Login}) ->
+    Host = filename:join(Work, "synced"),
+    Path = filename:join(Host, "ssh_host_ed25519_key"),
+    %% A process's calls reach only another process as their tracer.
+    Tracer = spawn_link(fun() -> file_calls([]) end),
+    Traced = erlang:trace_pattern({file, '_', '_'}, true, []),
+    1 = erlang:trace(self(), true, [call, {tracer, Tracer}]),
+    Started = erx_ssh_dev:daemon(0, options(Login, Host)),
+    1 = erlang:trace(self(), false, [call]),
+    _ = erlang:trace_pattern({file, '_', '_'}, false, []),
+    {ok, Daemon} = Started,
+    ok = ssh:stop_daemon(Daemon),
+    ?assert(Traced > 0),
+    Delivered = erlang:trace_delivered(self()),
+    receive {trace_delivered, _, Delivered} -> ok end,
+    Tracer ! {calls, self()},
+    Calls = receive {file_calls, Tracer, Seen} -> Seen end,
+    AfterRename = lists:dropwhile(fun(Call) -> Call =/= {rename, Path} end, Calls),
+    ?assertMatch([{rename, Path}, {open, Host, [read, directory]}, sync | _],
+                 [Call || Call <- AfterRename, Call =/= close]).
+
+%% The tracer: the file calls the trace delivers, kept in order, a rename by its new
+%% name, an open by its path and modes, and sync and close by name, until it is
+%% asked for them, once erlang:trace_delivered/1 has said every one has reached it.
+file_calls(Calls) ->
+    receive
+        {trace, _, call, {file, rename, [_From, To]}} -> file_calls([{rename, To} | Calls]);
+        {trace, _, call, {file, open, [Name, Modes]}} -> file_calls([{open, Name, Modes} | Calls]);
+        {trace, _, call, {file, Name, _}} when Name =:= sync; Name =:= close -> file_calls([Name | Calls]);
+        {trace, _, call, _} -> file_calls(Calls);
+        {calls, Test} -> Test ! {file_calls, self(), lists:reverse(Calls)}
+    end.
+
+%% A start removes the private keys a stop between a key's sync and its rename left
+%% under the names install/3 writes, `ssh_host_ed25519_key.new.N`, before it makes
+%% the key; other names beside it stay.
+only_stale_keys_of_this_module_are_removed(#{work := Work, login := Login}) ->
+    Host = filename:join(Work, "stale"),
+    ok = file:make_dir(Host),
+    Kept = ["other.new.3", "ssh_host_ed25519_key.new.", "ssh_host_ed25519_key.new.7x"],
+    Stale = ["ssh_host_ed25519_key.new.17", "ssh_host_ed25519_key.new.4096"],
+    ok = lists:foreach(fun(Name) -> ok = file:write_file(filename:join(Host, Name), <<"key">>) end,
+                       Kept ++ Stale),
+    {ok, Daemon} = erx_ssh_dev:daemon(0, options(Login, Host)),
+    ok = ssh:stop_daemon(Daemon),
+    {ok, Names} = file:list_dir(Host),
+    ?assertEqual(lists:sort(["ssh_host_ed25519_key" | Kept]), lists:sort(Names)).
