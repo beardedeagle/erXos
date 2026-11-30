@@ -518,7 +518,8 @@ monitors each process holder again, and drops the bound of a holder that
 ended meanwhile. So a cap someone holds to protect a supply or an
 enclosure is in force again with the service's first request, an
 operator's limit lasts until `none` or reboot, and a service that
-restarts owes the platform the same wait before its next set as one that
+restarts owes the platform the same wait before its next set, and the
+same retry time before it sets a clock whose set failed, as one that
 did not.
 
 Whenever a clock's bounds change, the service runs `resolve/2` and, if
@@ -534,7 +535,8 @@ driver module, a behaviour of three calls. Each returns at once.
   sustained level; each level's frequency where the platform gives one;
   whether the platform chooses its own level; the clock's **channel**,
   the one path its sets share with other clocks' sets; the least time
-  the platform wants between two sets; and its **transition time**, the
+  the platform wants between two sets; its **deadline**, the longest a
+  set may go unanswered; and its **transition time**, the
   longest the platform takes to put a set in force after acknowledging
   it. A platform whose record lists the levels answers from the
   manifest's tables without asking anything.
@@ -599,18 +601,28 @@ the next state and at most one set to send. Its rules:
   and the latest wins; no queue forms. When several clocks of a channel
   want a set, the one that has waited longest goes first.
 * The next set on a channel starts no sooner after the last one ended,
-  by its acknowledgement, its failure or its deadline, than the longest
-  of three times: `cpufreq_set_gap_ms`,
-  10 ms; nine times what the last set took; and the least time the
-  platform's description asks for. So over any stretch, a channel's sets
-  hold its worker for at most one set's time, which its deadline bounds,
-  and a tenth of the rest, whatever causes them and however many clocks
-  share the worker. That is the bound on the firmware work any party can
-  induce, and it needs no account of who asked.
-* When the channel's last set was sent, when it ended and how long it
-  took are kept in the keeper's table, so a restarted service owes what
-  the ended one did: it waits for a set it finds unanswered until that
-  set's deadline, and it owes the same wait after it.
+  by its acknowledgement or its failure, than the longest of three
+  times: `cpufreq_set_gap_ms`, 10 ms; nine times what the last set
+  took; and the least time the platform's description asks for. So
+  over any stretch, a channel's sets hold its worker for at most one
+  set's time, which its deadline bounds, and a tenth of the rest,
+  whatever causes them and however many clocks share the worker. That
+  is the bound on the firmware work any party can induce, and it needs
+  no account of who asked.
+* A set its deadline ended is followed by `cpufreq_retry_ms`, 5 s, or
+  the platform's least time if that is longer, in place of nine times
+  what it took. The platform did not answer, so how long the set held
+  the worker is not known: the deadline counts the time the set queued
+  behind other callers too. On the Pi the set itself holds the worker
+  for at most the mailbox's 1 s, so the channel's sets hold the worker
+  for at most a sixth of any stretch, and a platform that does not
+  answer is asked once a retry period, as one whose sets fail is.
+* When the channel's last set was sent, when it ended, whether its
+  deadline ended it, and the retry time of each clock whose last set
+  failed are kept in the keeper's table, so a restarted service owes
+  what the ended one did: it waits for a set it finds unanswered until
+  that set's deadline, it owes the same wait after it, and it sets a
+  clock whose set failed no sooner than that clock's retry time.
 * An acknowledgement past the deadline belongs to a retired attempt and
   is dropped by its reference.
 * `unsupported` is a verdict for the life of the service: nothing more
@@ -1495,7 +1507,8 @@ enforce it (FD35,
 
 **What the firmware worker can be made to do.** At most one set in
 flight per channel, and sets that take at most one set's time and a
-tenth of the rest, whoever asks and across the service's restarts
+tenth of the rest, a sixth after a set the platform never answered,
+whoever asks and across the service's restarts
 ([Setting a level](#setting-a-level)).
 
 **What the record shows** is stated with the record

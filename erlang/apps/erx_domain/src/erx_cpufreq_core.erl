@@ -31,17 +31,19 @@ so every decision is tested with made-up clocks and channels.
   no sooner after the last one ended than the longest of
   `cpufreq_set_gap_ms`, nine times what the last set took and the
   platform's least gap. A set unanswered at its deadline ends then as
-  `{timeout, DeadlineMs}`, and its late acknowledgement is dropped by its
-  attempt number. `unsupported` ends the clock's sets for the life of the
-  state; any other failure is tried again `cpufreq_retry_ms` after it,
-  never sooner. next_deadline/1 is when the service steps the channel
-  again with `tick`; `infinity` while nothing is owed.
+  `{timeout, DeadlineMs}`, its late acknowledgement is dropped by its
+  attempt number, and the wait after it is `cpufreq_retry_ms` in place of
+  nine times what it took. `unsupported` ends the clock's sets for the
+  life of the state; any other failure is tried again `cpufreq_retry_ms`
+  after it, never sooner. next_deadline/1 is when the service steps the
+  channel again with `tick`; `infinity` while nothing is owed.
 * **What outlives the service.** pacing/1 is the channel's entry of the
-  keeper's table: the next attempt's number and when the last set was
-  sent and ended. rebuild/2 makes a channel from it that owes the same
-  wait, and waits for a set it finds unanswered until that set's
-  deadline. A rebuilt channel's clocks start with nothing requested or
-  acknowledged; the service requests each clock again.
+  keeper's table: the next attempt's number, when the last set was sent
+  and ended and whether its deadline ended it, and each failed clock's
+  retry time. rebuild/2 makes a channel from it that owes the same wait
+  and the same retry times, and waits for a set it finds unanswered until
+  that set's deadline. A rebuilt channel's clocks start with nothing
+  requested or acknowledged; the service requests each clock again.
 * **The check.** verdict/2 decides what a reading of a clock calls for,
   by the first row of "What the platform delivers" that applies:
   `nothing`, `send` (the service then steps the channel with
@@ -92,8 +94,14 @@ platform asks for between two sets.
 -type config() :: #{clocks := [clock(), ...], deadline_ms := pos_integer(),
                     gap_ms := non_neg_integer()}.
 
--doc "The channel's entry of the keeper's table; `ended` is `none` for a set still unanswered.".
--type pacing() :: #{attempt := attempt(), sent := none | time(), ended := none | time()}.
+-doc """
+The channel's entry of the keeper's table: the next attempt's number; when the
+last set was sent and ended, `ended` `none` for a set still unanswered, and
+whether its deadline ended it; and the retry time of each clock whose last set
+failed.
+""".
+-type pacing() :: #{attempt := attempt(), sent := none | time(), ended := none | time(),
+                    expired := boolean(), retries := #{clock() => time()}}.
 
 -doc """
 The events of step/3. `{request, Clock, Controls}`: the clock's request is
@@ -130,7 +138,9 @@ and `chooser`.
 -doc "The channel: its configuration, its clocks, the set in flight and the last one ended.".
 -opaque channel() :: #{config := config(), clocks := #{clock() => clock_state()},
                        attempt := attempt(), in_flight := none | in_flight(),
-                       last := none | #{sent := time(), ended := time()}}.
+                                              last := none | last()}.
+%% The last set ended: when it was sent and ended, and whether its deadline ended it.
+-type last() :: #{sent := time(), ended := time(), expired := boolean()}.
 %% A set in flight. Its clock is none for a set a rebuilt channel found unanswered.
 -type in_flight() :: #{attempt := attempt(), clock := none | clock(), request := none | controls(),
                        sent := time(), deadline := time()}.
@@ -195,7 +205,10 @@ new(#{clocks := Clocks} = Config) ->
 
 -doc "A channel rebuilt from its entry of the keeper's table, owing what the ended one did.".
 -spec rebuild(config(), pacing()) -> channel().
-rebuild(Config, #{attempt := Next} = Pacing) -> resumed(Pacing, (new(Config))#{attempt := Next}).
+rebuild(Config, #{attempt := Next, retries := Retries} = Pacing) ->
+    #{clocks := Clocks} = Fresh = new(Config),
+    Kept = maps:map(fun(Clock, State) -> State#{retry_at := maps:get(Clock, Retries, none)} end, Clocks),
+    resumed(Pacing, Fresh#{attempt := Next, clocks := Kept}).
 
 resumed(#{sent := none}, Channel) ->
     Channel;
@@ -203,17 +216,21 @@ resumed(#{sent := Sent, ended := none},
         #{config := #{deadline_ms := Deadline}, attempt := Next} = Channel) ->
     Channel#{in_flight := #{attempt => Next - 1, clock => none, request => none, sent => Sent,
                             deadline => Sent + Deadline}};
-resumed(#{sent := Sent, ended := Ended}, Channel) ->
-    Channel#{last := #{sent => Sent, ended => Ended}}.
+resumed(#{sent := Sent, ended := Ended, expired := Expired}, Channel) ->
+    Channel#{last := #{sent => Sent, ended => Ended, expired => Expired}}.
 
 -doc "The channel's entry of the keeper's table.".
 -spec pacing(channel()) -> pacing().
-pacing(#{attempt := Next, in_flight := #{sent := Sent}}) ->
-    #{attempt => Next, sent => Sent, ended => none};
-pacing(#{attempt := Next, last := none}) ->
-    #{attempt => Next, sent => none, ended => none};
-pacing(#{attempt := Next, last := #{sent := Sent, ended := Ended}}) ->
-    #{attempt => Next, sent => Sent, ended => Ended}.
+pacing(#{clocks := Clocks} = Channel) ->
+    Retries = #{Clock => RetryAt || Clock := #{retry_at := RetryAt} <- Clocks, RetryAt =/= none},
+    (last_set(Channel))#{retries => Retries}.
+
+last_set(#{attempt := Next, in_flight := #{sent := Sent}}) ->
+    #{attempt => Next, sent => Sent, ended => none, expired => false};
+last_set(#{attempt := Next, last := none}) ->
+    #{attempt => Next, sent => none, ended => none, expired => false};
+last_set(#{attempt := Next, last := #{sent := Sent, ended := Ended, expired := Expired}}) ->
+    #{attempt => Next, sent => Sent, ended => Ended, expired => Expired}.
 
 -doc """
 The channel after Event at Now: an attempt past its deadline ends first,
@@ -234,7 +251,7 @@ ended(Expired, none) -> Expired.
 expire(Now, #{in_flight := #{deadline := Deadline} = InFlight,
               config := #{deadline_ms := Ms}} = Channel)
   when Now >= Deadline ->
-    finish(InFlight, {timeout, Ms}, Deadline, Channel);
+    finish(InFlight, {timeout, Ms}, Deadline, true, Channel);
 expire(_Now, Channel) ->
     {Channel, none}.
 
@@ -243,7 +260,7 @@ handle({request, Clock, Request}, Now, Channel) ->
 handle({again, Clock}, Now, Channel) ->
     {update(Clock, fun(State) -> State#{acked := none} end, Now, Channel), none};
 handle({ack, Attempt, Result}, Now, #{in_flight := #{attempt := Attempt} = InFlight} = Channel) ->
-    finish(InFlight, Result, Now, Channel);
+    finish(InFlight, Result, Now, false, Channel);
 handle({ack, _Retired, _Result}, _Now, Channel) ->
     {Channel, none};
 handle(tick, _Now, Channel) ->
@@ -271,11 +288,11 @@ waiting(#{wanted := none}, _Target, _Now) -> none;
 waiting(#{since := none}, _Target, Now) -> Now;
 waiting(#{since := Since}, _Target, _Now) -> Since.
 
-%% The end of InFlight at Ended with Result: the channel is free, and its wait runs
-%% from Ended.
-finish(#{clock := Clock, request := Request, sent := Sent}, Result, Ended,
+%% The end of InFlight at Ended with Result, by its deadline if Expired: the channel is
+%% free, and its wait runs from Ended.
+finish(#{clock := Clock, request := Request, sent := Sent}, Result, Ended, Expired,
        #{clocks := Clocks} = Channel) ->
-    Freed = Channel#{in_flight := none, last := #{sent => Sent, ended => Ended}},
+    Freed = Channel#{in_flight := none, last := #{sent => Sent, ended => Ended, expired => Expired}},
     case Clock of
         none ->
             {Freed, none};
@@ -323,11 +340,14 @@ wait_over(_Now, #{last := none}) -> true;
 wait_over(Now, Channel) -> Now >= ready_at(Channel).
 
 %% When the wait after the last set ends: so a channel's sets hold its worker for at
-%% most a tenth of the time between them.
-ready_at(#{last := #{sent := Sent, ended := Ended}, config := #{gap_ms := Gap}}) ->
-    Ended + wait(Ended - Sent, Gap).
+%% most a tenth of the time between them. A set its deadline ended waits the retry
+%% period instead of nine times its deadline: the platform did not answer, so how
+%% long it held the worker is unknown, and the retry period paces what follows.
+ready_at(#{last := #{sent := Sent, ended := Ended, expired := Expired}, config := #{gap_ms := Gap}}) ->
+    Ended + wait(Ended - Sent, Expired, Gap).
 
-wait(Took, Gap) -> lists:max([?ERX_CPUFREQ_SET_GAP_MS, 9 * Took, Gap]).
+wait(_Took, true, Gap) -> lists:max([?ERX_CPUFREQ_SET_GAP_MS, ?ERX_CPUFREQ_RETRY_MS, Gap]);
+wait(Took, false, Gap) -> lists:max([?ERX_CPUFREQ_SET_GAP_MS, 9 * Took, Gap]).
 
 -doc "When the service steps the channel next with `tick`, or `infinity` while nothing is owed.".
 -spec next_deadline(channel()) -> time() | infinity.

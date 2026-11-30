@@ -138,8 +138,8 @@ failure_is_tried_again_after_the_retry_time_test() ->
 deadline_ends_an_unanswered_set_test() ->
     {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
     {Ended, {a, ?HIGH, {timeout, ?DEADLINE_MS}}, none} = erx_cpufreq_core:step(tick, ?DEADLINE_MS, Sent),
-    %% The wait after a set the deadline ended is nine times the deadline, past its retry time.
-    ?assertEqual(10 * ?DEADLINE_MS, erx_cpufreq_core:next_deadline(Ended)),
+    %% The wait after a set the deadline ended is the retry period, not nine times the deadline.
+    ?assertEqual(?DEADLINE_MS + ?RETRY_MS, erx_cpufreq_core:next_deadline(Ended)),
     Late = 1 + ?DEADLINE_MS,
     ?assertEqual(erx_cpufreq_core:step(tick, Late, Ended), erx_cpufreq_core:step({ack, 0, ok}, Late, Ended)).
 
@@ -173,18 +173,26 @@ longest_waiting_goes_first_test() ->
 rebuilt_channel_waits_for_an_unanswered_set_test() ->
     {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
     Pacing = erx_cpufreq_core:pacing(Sent),
-    ?assertEqual(#{attempt => 1, sent => 0, ended => none}, Pacing),
+    ?assertEqual(#{attempt => 1, sent => 0, ended => none, expired => false, retries => #{}}, Pacing),
     {Asked, none, none} = erx_cpufreq_core:step({request, a, ?HIGH}, 100, erx_cpufreq_core:rebuild(?CONFIG, Pacing)),
     ?assertEqual(?DEADLINE_MS, erx_cpufreq_core:next_deadline(Asked)),
     {Expired, none, none} = erx_cpufreq_core:step(tick, ?DEADLINE_MS, Asked),
-    ?assertEqual(?DEADLINE_MS + 9 * ?DEADLINE_MS, erx_cpufreq_core:next_deadline(Expired)),
-    ?assertMatch({_, none, {set, a, ?HIGH, 1}}, erx_cpufreq_core:step(tick, 10 * ?DEADLINE_MS, Expired)).
+    ?assertEqual(?DEADLINE_MS + ?RETRY_MS, erx_cpufreq_core:next_deadline(Expired)),
+    ?assertMatch({_, none, {set, a, ?HIGH, 1}}, erx_cpufreq_core:step(tick, ?DEADLINE_MS + ?RETRY_MS, Expired)).
 
 rebuilt_channel_owes_the_wait_test() ->
     Pacing = erx_cpufreq_core:pacing(acked_at(100, ?CONFIG)),
-    ?assertEqual(#{attempt => 1, sent => 0, ended => 100}, Pacing),
+    ?assertEqual(#{attempt => 1, sent => 0, ended => 100, expired => false, retries => #{}}, Pacing),
     {Asked, none, none} = erx_cpufreq_core:step({request, a, ?LOW}, 101, erx_cpufreq_core:rebuild(?CONFIG, Pacing)),
     ?assertEqual(1000, erx_cpufreq_core:next_deadline(Asked)).
+
+rebuilt_channel_keeps_the_retry_time_test() ->
+    {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
+    {Failed, {a, ?HIGH, {timeout, 1000}}, none} = erx_cpufreq_core:step({ack, 0, {timeout, 1000}}, 100, Sent),
+    Rebuilt = erx_cpufreq_core:rebuild(?CONFIG, erx_cpufreq_core:pacing(Failed)),
+    {Asked, none, none} = erx_cpufreq_core:step({request, a, ?HIGH}, 200, Rebuilt),
+    ?assertEqual(100 + ?RETRY_MS, erx_cpufreq_core:next_deadline(Asked)),
+    ?assertMatch({_, none, {set, a, ?HIGH, 1}}, erx_cpufreq_core:step(tick, 100 + ?RETRY_MS, Asked)).
 
 check_reports_pending_test() ->
     {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
@@ -277,7 +285,7 @@ stale_changes_nothing(_Event, _At, _Core, _Node) ->
     ok.
 
 model_expire(At, #{flight := #{deadline := Deadline} = Flight} = Node) when At >= Deadline ->
-    finish(Flight, {timeout, ?DEADLINE_MS}, Deadline, Node);
+    finish(Flight, {timeout, ?DEADLINE_MS}, Deadline, expired, Node);
 model_expire(_At, Node) ->
     {Node, none}.
 
@@ -286,7 +294,7 @@ model_handle({request, Clock, Request}, At, Node) ->
 model_handle({again, Clock}, At, Node) ->
     {change(Clock, fun(State) -> State#{acked := none} end, At, Node), none};
 model_handle({ack, Attempt, Result}, At, #{flight := #{attempt := Attempt} = Flight} = Node) ->
-    finish(Flight, Result, At, Node);
+    finish(Flight, Result, At, answered, Node);
 model_handle(_StaleOrTick, _At, Node) ->
     {Node, none}.
 
@@ -296,7 +304,7 @@ change(Clock, Change, At, #{clocks := Clocks} = Node) ->
         State -> owed_since(Node, Node#{clocks := Clocks#{Clock := Change(State)}}, At)
     end.
 
-finish(#{attempt := Attempt, clock := Clock, request := Request, sent := Sent}, Result, At,
+finish(#{attempt := Attempt, clock := Clock, request := Request, sent := Sent}, Result, At, EndedBy,
        #{clocks := Clocks} = Node) ->
     State = maps:get(Clock, Clocks),
     Outcome = case Result of
@@ -304,7 +312,7 @@ finish(#{attempt := Attempt, clock := Clock, request := Request, sent := Sent}, 
                   unsupported -> State#{unsupported := true};
                   _Failure -> State#{retry_at := At + ?RETRY_MS}
               end,
-    Freed = Node#{flight := none, last := {Sent, At}, retired := Attempt, clocks := Clocks#{Clock := Outcome}},
+    Freed = Node#{flight := none, last := {Sent, At, EndedBy}, retired := Attempt, clocks := Clocks#{Clock := Outcome}},
     {owed_since(Node, Freed, At), {Clock, Request, Result}}.
 
 %% A clock is owed a set while it is supported and wants a request that is neither in
@@ -333,9 +341,11 @@ eligible(Clock, At, #{clocks := Clocks} = Node) ->
     owed(Clock, Node) andalso (RetryAt =:= none orelse At >= RetryAt).
 
 wait_over(#{last := none}, _At) -> true;
-wait_over(#{last := {Sent, Ended}}, At) -> At >= ready(Sent, Ended).
+wait_over(#{last := Last}, At) -> At >= ready(Last).
 
-ready(Sent, Ended) -> Ended + lists:max([?SET_GAP_MS, 9 * (Ended - Sent)]).
+%% A set its deadline ended waits the retry period; any other, nine times what it took.
+ready({_Sent, Ended, expired}) -> Ended + max(?SET_GAP_MS, ?RETRY_MS);
+ready({Sent, Ended, answered}) -> Ended + lists:max([?SET_GAP_MS, 9 * (Ended - Sent)]).
 
 sendable(At, #{flight := Flight} = Node) ->
     Flight =:= none andalso wait_over(Node, At) andalso lists:any(fun(Clock) -> eligible(Clock, At, Node) end, ?CLOCKS).
@@ -380,18 +390,29 @@ holds(#{core := Core, flight := Flight, clocks := Clocks, now := Now} = Node) ->
     rebuilt_owes_the_same(Now, Node),
     Node.
 
-rebuilt_owes_the_same(Now, #{core := Core, flight := Flight, last := Last} = Node) ->
+%% A rebuilt channel's clocks keep their retry times, so the first clock asked whose
+%% retry time has come is the one sent; with none, the channel owes the later of the
+%% wait and the earliest retry time.
+rebuilt_owes_the_same(Now, #{core := Core, flight := Flight, last := Last, clocks := Clocks} = Node) ->
     Rebuilt = erx_cpufreq_core:rebuild(?CONFIG, erx_cpufreq_core:pacing(Core)),
     {AskedA, none, SetA} = erx_cpufreq_core:step({request, a, ?HIGH}, Now, Rebuilt),
     {AskedB, none, SetB} = erx_cpufreq_core:step({request, b, ?HIGH}, Now, AskedA),
-    Free = Flight =:= none andalso wait_over(Node, Now),
+    Dues = [case maps:get(retry_at, maps:get(Clock, Clocks)) of
+                none -> Now;
+                RetryAt -> max(Now, RetryAt)
+            end || Clock <- ?CLOCKS],
+    Due = [Clock || {Clock, At} <- lists:zip(?CLOCKS, Dues), At =:= Now],
+    Free = Flight =:= none andalso wait_over(Node, Now) andalso Due =/= [],
     case {Free, SetA, SetB} of
-        {true, {set, a, ?HIGH, _}, none} ->
+        {true, {set, a, ?HIGH, _}, none} when hd(Due) =:= a ->
+            ok;
+        {true, none, {set, b, ?HIGH, _}} when hd(Due) =:= b ->
             ok;
         {false, none, none} ->
             Owed = case {Flight, Last} of
                        {#{deadline := Deadline}, _} -> Deadline;
-                       {none, {Sent, Ended}} -> ready(Sent, Ended)
+                       {none, none} -> lists:min(Dues);
+                       {none, _} -> max(lists:min(Dues), ready(Last))
                    end,
             erx_cpufreq_core:next_deadline(AskedB) =:= Owed
                 orelse violation(rebuilt_owes_another_wait, Node, {Owed, erx_cpufreq_core:next_deadline(AskedB)});
