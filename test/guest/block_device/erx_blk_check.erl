@@ -102,7 +102,7 @@
 -define(POLL_MS, 200).
 -define(STEP_MS, 60000).
 %% data_restart's file, data_content(2), and how long it waits for the storage domain to
-%% end once its worker is killed. The kill waits KILL_DELAY_MS, so the kill step's answer
+%% end once its volume process is killed. The kill waits KILL_DELAY_MS, so the kill step's answer
 %% leaves the node before the domain's end can overtake it.
 -define(RESTARTED, "/data/restarted").
 -define(STORAGE_END_MS, 60000).

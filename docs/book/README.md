@@ -1480,9 +1480,10 @@ partition; the boot-selection record the packer writes and the QEMU
 harness reads; the system partition as an EROFS image with a dm-verity
 hash tree, read only through blocks that pass the tree, and the
 partition's packages served as the `system` tree; the pure FAT reader
-for root's login keys on the card. Designed: the slot writer, updates with a trial boot and a
+for root's login keys on the card; erXos's F2FS's power-cut harness,
+run on the host. Designed: the slot writer, updates with a trial boot and a
 commit, the reset count, the vault's storage domain, the FAT server, drives
-and the media domain, and the power-cut harness of erXos's F2FS.
+and the media domain.
 
 1. **Storage as a service.** Storage runs in a domain of its own, in
    Erlang, over the block driver; a bug in a file system crashes a

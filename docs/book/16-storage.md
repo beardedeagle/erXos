@@ -2,7 +2,7 @@
 
 > **Status.** **Built:** a storage domain serves `/data` from erXos's
 > F2FS over the virtio block driver on QEMU and the SD card driver on the
-> Raspberry Pi 4; killing the block driver in the middle of a transfer
+> Raspberry Pi 4, and the power-cut harness checks F2FS on the host; killing the block driver in the middle of a transfer
 > ends the domain, its restart mounts `/data` again, and every file
 > synced before the kill is there. The first boot grows the data
 > partition to the medium's end and formats it, and `erx.data=format`
@@ -21,7 +21,6 @@
 > FAT and EROFS volumes the media domain serves at `/media`, checking
 > and repairing a drive's FAT volume with `fsck_fat` over its raw sectors,
 > making one with `newfs_msdos`,
-> the power-cut harness of erXos's F2FS,
 > the metadata cache that F2FS and the FAT server share,
 > the SD driver's discard, and block drivers that reset their devices and
 > restart without ending their domain.
@@ -227,9 +226,11 @@ what the device's cache held. A file system that carried on over the
 new driver could believe a write was safe that the reset threw away.
 So each window binds itself to the first device process it reaches and
 answers `eio` to everything once that process is gone, even if a new
-one runs. The volume ends at its next write or flush, the domain ends
-with it, and the restarted domain mounts the volume afresh from what
-the medium holds.
+one runs. A driver's end ends the domain at once, through its
+supervisor; the binding is what keeps a volume safe where the recovery design lets a driver
+restart under it, since the volume's next write or flush then fails,
+the domain ends with it, and the restarted domain mounts the volume
+afresh from what the medium holds.
 
 Follow that event when the block driver is killed:
 
@@ -237,9 +238,8 @@ Follow that event when the block driver is killed:
    is running.
 2. The block driver in the storage domain is killed while the transfer
    runs.
-3. The F2FS volume's next block write or flush gets `eio` from the
-   window; the volume process ends, and with it its supervisors and
-   the storage domain.
+3. The driver's supervisor, which restarts nothing, ends, and with it
+   `erx_storage_sup`, the F2FS volume and the storage domain.
 4. Meanwhile `/data` answers `eio` in root's session, and a file
    opened before the restart must be opened again.
 5. The domain service restarts the domain. The driver resets the
@@ -367,8 +367,8 @@ partition costs packages, never the boot.
 partition's window, and the storage domain serves it
 ([design-storage.md, Read-write
 storage](../design-storage.md#read-write-storage)). The file system is
-Erlang, like the block driver beneath it, so a fault in either is a
-process exit the domain's supervisors see.
+Erlang, like the block driver beneath it, so a fault in either ends
+the storage domain and nothing else.
 
 > **Background: how a file system survives a cut.** A file system
 > changes several blocks for one operation: the file's data, its size,
@@ -388,8 +388,8 @@ process exit the domain's supervisors see.
 
 The partition's layout belongs to the storage domain, not to the file
 system. Which trees the partition holds, where each lies, how a facet
-row roots a grant within them and how a mount is made live in one
-storage module, `erx_storage_data`. The F2FS callback module,
+row roots a grant within them and how a mount is made are all kept in
+one storage module, `erx_storage_data`. The F2FS callback module,
 `erx_f2fs`, stays a plain file system: the storage domain hands it
 each grant's root and its rules for homes and packages. Its volume
 process, `erx_f2fs_volume`, is the window's one client
@@ -402,7 +402,7 @@ mounted, and only then is its flag cleared. Any other partition is
 mounted and never formatted: blocks that hold no volume, or a volume
 that fails its checks, fail the mount with `eintegrity` and stay as
 they are, unless the boot carries `erx.data=format`, which formats a
-data partition whose volume the mount's reading refuses
+data partition whose blocks the mount reader refuses
 ([design-storage.md, The first
 boot](../design-storage.md#the-first-boot)). A trial boot mounts the
 volume read-only and writes nothing. The volume process starts only
@@ -428,9 +428,9 @@ A block write or flush that the window refuses, the window's end or a
 crash of the volume process ends the volume and, as section 16.1.3
 traced, the storage domain. Until a checkpoint's last flush is
 answered the medium holds the committed checkpoint whole, and the
-restart mounts it. A block read that the window refuses, or a
-structure that fails its checks while a request is served, answers
-`eio` for that request alone and logs a line: a read changes nothing a
+restart mounts it. A block read that the window refuses answers `eio`,
+and a structure that fails its checks while a request is served
+answers `eintegrity`, each for that request alone and with a log line: a read changes nothing a
 later checkpoint could commit, so the volume goes on
 ([design-f2fs.md, Failure
 handling](../design-f2fs.md#failure-handling)). A partition that fails
@@ -491,8 +491,8 @@ writes, and erXos can mount what they write. erXos's F2FS serves
 reads a volume's on-disk structures and has a fuzz target, the mount
 core, which picks the superblock copy and checkpoint and decides the
 mount mode, the pure core of requests and checkpoints, the cleaner,
-the formatter and the volume process. The power-cut harness of
-section 16.4.3 is designed.
+the formatter and the volume process, with the power-cut harness of
+section 16.4.3.
 
 ### 16.4.1 The durable view is never overwritten
 
@@ -593,7 +593,7 @@ Each property has a
 seeded fault the harness must catch, such as a record's first flush
 dropped ([design-f2fs.md, The power-cut
 harness](../design-f2fs.md#the-power-cut-harness)). The harness is
-designed and not built.
+built and runs on the host.
 
 ### 16.4.4 Fitting the card
 
@@ -1019,7 +1019,7 @@ domain. The reset count is designed and not built.
 | --- | --- | --- |
 | A crash of the F2FS volume, or a write or flush it cannot finish | the storage domain, then restarted | `/data` answers `eio` for a moment; open files must be reopened |
 | A block driver crash | the storage domain, then restarted | the same; files synced before it are kept |
-| A crafted data partition | the storage domain, at every restart | `/data` stays unavailable; the partition is never formatted, since it is not fresh |
+| A crafted data partition | the storage domain, at every restart | `/data` stays unavailable; the partition is never formatted, since it is not fresh, unless the boot carries `erx.data=format` |
 | A changed block of a system partition | the one read | `eio` on that file; the machine boots, since nothing at boot reads the partition |
 | A crafted stick | that stick's mounts, in the design | `eio` on that stick until the next walk mounts it afresh, at most a few times a minute; every other drive goes on |
 | A stick pulled out | its volumes, in the design | open files on it answer `eio`; the next stick mounts afresh |
@@ -1090,14 +1090,15 @@ manifest written last makes the note unnecessary.
 
 Storage in erXos is Erlang services in their own domains. A file
 system reaches the medium only through partition windows, each
-serving one partition. When the driver or the file system fails, the
-storage domain ends and restarts, and every file synced before the
-failure is kept. The system's files sit on a read-only EROFS image
+serving one partition. When the driver ends or the file system cannot
+write, the storage domain ends and restarts, and every file synced
+before the failure is kept. The system's files sit on a read-only EROFS image
 whose every block is checked against a hash tree before it is parsed,
 with the root hash taken from the boot image. erXos's F2FS, in Erlang,
 with a pure core and crash states as its oracle, holds `/data` in the
-storage domain; its power-cut harness is designed. Updates write the spare slot, try it once and commit only from
-a healthy trial, with the boot-selection record as the only state; the
+storage domain, and its power-cut harness checks it on the host.
+Updates write the spare slot, try it once and commit only from a
+healthy trial, with the boot-selection record as the only state; the
 record's layout is built, and the trial and commit are designed.
 Every other medium is a drive: served whole by its transport's domain,
 its table and formats read in the media domain, each volume behind a
