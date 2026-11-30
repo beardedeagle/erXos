@@ -18,10 +18,18 @@ and the files of a drive's EROFS volume, rooted at the image's root
   hash-checked image, whose packer writes no entry leading out of `apps/`,
   that keeps every node below `apps/`.
 * **Kinds.** A tree serves the file types new/3 names and answers `enotsup`
-  for any other: the `system` tree directories and regular files, all the
-  packer writes there, and a volume symbolic links as well, served as links
-  whose text readlink/2 answers and which nothing here follows. A link's
-  text is the image's bytes, untrusted text that whatever shows it escapes.
+  for any other when it is reached: the `system` tree directories and
+  regular files, all the packer writes there, and a volume symbolic links as
+  well, served as links whose text readlink/2 answers and which nothing here
+  follows. A link's text is the image's bytes, untrusted text that whatever
+  shows it escapes.
+* **Listings.** A directory's entries come from the decoder's one pass over
+  its blocks (`erx_erofs:read_dir/2`): each entry's qid and dirent type are
+  made from the inode number and file type its directory entry gives, and no
+  entry's inode is read, so a listing of b blocks reads the directory's inode
+  and its b blocks once (docs/design-storage.md, "Reading EROFS images"). An
+  entry of a type the tree does not serve is listed with its entry's dirent
+  type, and only a walk, getattr or open of it answers `enotsup`.
 * **Identity.** A node's qid path is the tree's base, which new/3 is given,
   or'ed with 0 for the root and with its inode number plus one for any
   other node, so the root's path is the base itself and no two inodes share
@@ -84,24 +92,16 @@ path_node(Path, #tree{base = Base}) -> Path - Base - 1.
 
 -doc """
 The entries of directory Dir, each its qid, its dirent type and its name, in
-the image's order; the first error of any.
+the image's order, as the directory's entries give them; the decoder's error.
 """.
 -spec entries(non_neg_integer(), tree()) -> {ok, [{erx_fs:qid(), 0..255, binary()}]} | {error, file:posix()}.
 entries(Dir, #tree{fs = Fs} = Tree) ->
-    case erx_erofs:list_dir(Fs, {Dir, []}) of
-        {ok, Names} -> entries(Dir, Names, Tree, []);
+    case erx_erofs:read_dir(Fs, {Dir, []}) of
+        {ok, Entries} -> {ok, [entry(Entry, Tree) || Entry <- Entries]};
         {error, _} = Error -> Error
     end.
 
-entries(_Dir, [], _Tree, Entries) ->
-    {ok, lists:reverse(Entries)};
-entries(Dir, [Name | Names], Tree, Entries) ->
-    case info({Dir, [Name]}, Tree) of
-        {ok, #{type := Type} = Info} ->
-            entries(Dir, Names, Tree, [{qid(Info, Tree), dirent_type(Type), Name} | Entries]);
-        {error, _} = Error ->
-            Error
-    end.
+entry({Name, Nid, Type}, Tree) -> {qid(Type, Nid, Tree), dirent_type(Type), Name}.
 
 %% ---------------------------------------------------------------------------
 %% The erx_fs callbacks
@@ -123,7 +123,7 @@ walk(_Dir, Name, _Tree) when Name =:= <<".">>; Name =:= <<"..">> ->
     {error, enoent};
 walk(Dir, Name, Tree) ->
     case info({Dir, [Name]}, Tree) of
-        {ok, #{inode := Nid} = Info} -> {ok, Nid, qid(Info, Tree)};
+        {ok, #{type := Type, inode := Nid}} -> {ok, Nid, qid(Type, Nid, Tree)};
         {error, _} = Error -> Error
     end.
 
@@ -204,7 +204,9 @@ info(File, #tree{fs = Fs, kinds = Kinds}) ->
 info(_File, {none, _}) ->
     {error, eio}.
 
-qid(#{type := Type, inode := Nid}, #tree{top = Top, base = Base}) ->
+%% The qid of inode Nid, of file type Type: the inode's (erx_erofs:info()) or a
+%% directory entry's (erx_erofs:entry_type()).
+qid(Type, Nid, #tree{top = Top, base = Base}) ->
     Path = case Nid of
                Top -> Base;
                _ -> Base bor (Nid + 1)
@@ -213,17 +215,27 @@ qid(#{type := Type, inode := Nid}, #tree{top = Top, base = Base}) ->
 
 qid_type(directory) -> ?ERX_P9_QTDIR;
 qid_type(symlink) -> ?ERX_P9_QTSYMLINK;
-qid_type(regular) -> 0.
+qid_type(regular) -> 0;
+qid_type(char_device) -> 0;
+qid_type(block_device) -> 0;
+qid_type(fifo) -> 0;
+qid_type(socket) -> 0;
+qid_type(unknown) -> 0.
 
 dirent_type(directory) -> ?ERX_P9_DT_DIR;
 dirent_type(symlink) -> ?ERX_P9_DT_LNK;
-dirent_type(regular) -> ?ERX_P9_DT_REG.
+dirent_type(regular) -> ?ERX_P9_DT_REG;
+dirent_type(char_device) -> ?ERX_P9_DT_CHR;
+dirent_type(block_device) -> ?ERX_P9_DT_BLK;
+dirent_type(fifo) -> ?ERX_P9_DT_FIFO;
+dirent_type(socket) -> ?ERX_P9_DT_SOCK;
+dirent_type(unknown) -> ?ERX_P9_DT_UNKNOWN.
 
 %% What getattr shows: the inode's mode, owner, links, size and time, every time the
 %% image's modification time, as the format keeps no other.
 attr(#{type := Type, mode := Mode, size := Size, nlink := Nlink, uid := Uid, gid := Gid,
-       mtime := {Seconds, Nanoseconds}} = Info, Tree) ->
-    {ok, Attr} = erx_fs_node:attr(qid(Info, Tree), kind(Type), Mode band 8#7777),
+       mtime := {Seconds, Nanoseconds}, inode := Nid}, Tree) ->
+    {ok, Attr} = erx_fs_node:attr(qid(Type, Nid, Tree), kind(Type), Mode band 8#7777),
     {ok, Attr#{size := Size, nlink := Nlink, uid := Uid, gid := Gid, blocks := (Size + 511) div 512,
                atime_sec := Seconds, atime_nsec := Nanoseconds, mtime_sec := Seconds,
                mtime_nsec := Nanoseconds, ctime_sec := Seconds, ctime_nsec := Nanoseconds}}.

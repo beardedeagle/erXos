@@ -619,6 +619,120 @@ an_erofs_stick_is_served_read_only_from_its_root_test() ->
         stop(Tree)
     end.
 
+%% Listing a directory of the tree every EROFS mount shares decodes its entries once:
+%% the listing reads the directory's inode and each of its blocks once from the medium,
+%% whatever its entry count, and no entry's inode; an open of it reads the inode once
+%% more, for its type (docs/design-storage.md, "Reading EROFS images"). Each entry's
+%% qid and dirent type are the ones a walk to it answers. The image's `many` directory
+%% holds 200 entries over more than one block.
+an_erofs_listing_reads_its_directory_once_test() ->
+    Reads = counters:new(1, []),
+    Counted = fun(_First, _Blocks, Part) -> counters:add(Reads, 1, 1), {ok, Part} end,
+    {ok, Fs} = erx_erofs:mount_source(erx_erofs_tests:source(erx_erofs_tests:fixture("compact"), Counted),
+                                      fun(_Line) -> ok end),
+    {ok, Tree} = erx_media_erofs:tree(Fs, 0),
+    {ok, _Name, Root, _} = erx_erofs_tree:root(Tree),
+    {ok, Many, _} = erx_erofs_tree:walk(Root, <<"many">>, Tree),
+    {ok, #{size := Size}} = erx_erofs:read_file_info(Fs, [<<"many">>]),
+    Blocks = (Size + ?ERX_EROFS_BLOCK_SIZE - 1) div ?ERX_EROFS_BLOCK_SIZE,
+    ?assert(Blocks > 1),
+    Measured = fun(Operation) ->
+                       Before = counters:get(Reads, 1),
+                       Answer = Operation(),
+                       {Answer, counters:get(Reads, 1) - Before}
+               end,
+    {{ok, Entries}, Listed} = Measured(fun() -> erx_erofs_tree:entries(Many, Tree) end),
+    ?assertEqual(1 + Blocks, Listed),
+    {{ok, _Listing}, Opened} = Measured(fun() -> erx_erofs_tree:open(Many, 0, Tree) end),
+    ?assertEqual(2 + Blocks, Opened),
+    ?assertEqual(lists:sort([Name || {regular, [<<"many">>, Name], _, _} <- erx_erofs_tests:expected()]),
+                 lists:sort([Name || {_, _, Name} <- Entries])),
+    [?assertEqual({{ok, Qid}, ?ERX_P9_DT_REG}, {walked(Many, Name, Tree), Type}) || {Qid, Type, Name} <- Entries].
+
+walked(Dir, Name, Tree) ->
+    case erx_erofs_tree:walk(Dir, Name, Tree) of
+        {ok, _Node, Qid} -> {ok, Qid};
+        {error, _} = Error -> Error
+    end.
+
+%% A listing checks the entry words it answers: a file type the format does not name, or
+%% an inode number outside the image, fails the listing with eio and a diagnostic of
+%% numbers, while a walk, which reads neither, still reaches the entry's siblings. A
+%% FIFO's entry is listed as a FIFO, and only reaching it answers enotsup.
+an_erofs_listing_checks_the_entries_it_answers_test() ->
+    Image = erx_erofs_tests:fixture("compact"),
+    First = <<"entry-0000-with-a-name-long-enough-to-fill-blocks">>,
+    Second = <<"entry-0001-with-a-name-long-enough-to-fill-blocks">>,
+    Entry = many_entry(Image, First),
+    Typed = [{Entry + ?ERX_EROFS_DIRENT_OFF_FILE_TYPE, <<8>>}],
+    Far = [{Entry + ?ERX_EROFS_DIRENT_OFF_NID_LO, <<0:32, 256:32/little>>}],
+    [begin
+         {Fs, Logged} = mounted(Image, Patches),
+         ?assertEqual({error, eio}, erx_erofs:list_dir(Fs, [<<"many">>])),
+         ?assertMatch([<<"erofs: inode ", _/binary>>], Logged()),
+         ?assertMatch({ok, #{type := regular}}, erx_erofs:read_file_info(Fs, [<<"many">>, Second]))
+     end || Patches <- [Typed, Far]],
+    {Plain, _} = mounted(Image, []),
+    {ok, #{inode := Nid}} = erx_erofs:read_file_info(Plain, [<<"many">>, First]),
+    <<_:(?ERX_EROFS_SUPER_OFFSET + ?ERX_EROFS_SUPER_BLOCK_OFF_META_BLKADDR)/binary, Meta:32/little, _/binary>> = Image,
+    Mode = Meta * ?ERX_EROFS_BLOCK_SIZE + Nid * 32 + ?ERX_EROFS_INODE_COMPACT_OFF_I_MODE,
+    {Fs, _} = mounted(Image, [{Entry + ?ERX_EROFS_DIRENT_OFF_FILE_TYPE, <<?ERX_EROFS_FT_FIFO>>},
+                              {Mode, <<8#010644:16/little>>}]),
+    {ok, Tree} = erx_media_erofs:tree(Fs, 0),
+    {ok, _Name, Root, _} = erx_erofs_tree:root(Tree),
+    {ok, Many, _} = erx_erofs_tree:walk(Root, <<"many">>, Tree),
+    {ok, Entries} = erx_erofs_tree:entries(Many, Tree),
+    [{{0, 0, Path}, ?ERX_P9_DT_FIFO, First}] = [Listed || {_, Type, _} = Listed <- Entries, Type =/= ?ERX_P9_DT_REG],
+    Node = erx_erofs_tree:path_node(Path, Tree),
+    ?assertEqual(Nid, Node),
+    ?assertEqual({error, enotsup}, erx_erofs_tree:walk(Many, First, Tree)),
+    ?assertEqual({error, enotsup}, erx_erofs_tree:getattr(Node, Tree)),
+    ?assertEqual({error, enotsup}, erx_erofs_tree:open(Node, 0, Tree)),
+    ?assertMatch({ok, _, _}, erx_erofs_tree:walk(Many, Second, Tree)).
+
+%% The byte offset in Image of the directory entry of Name, a name of the `many`
+%% directory's first block, which starts on a block boundary.
+many_entry(Image, Name) ->
+    {At, _} = binary:match(Image, Name),
+    Block = At - At rem ?ERX_EROFS_BLOCK_SIZE,
+    <<_:Block/binary, Dirents/binary>> = Image,
+    Count = name_offset(Dirents, 0) div ?ERX_EROFS_DIRENT_SIZE,
+    [Entry] = [Block + K * ?ERX_EROFS_DIRENT_SIZE || K <- lists:seq(0, Count - 1), name_offset(Dirents, K) =:= At - Block],
+    Entry.
+
+name_offset(Dirents, K) ->
+    <<_:(K * ?ERX_EROFS_DIRENT_SIZE + ?ERX_EROFS_DIRENT_OFF_NAMEOFF)/binary, Offset:16/little, _/binary>> = Dirents,
+    Offset.
+
+patched(Image, Patches) ->
+    lists:foldl(fun({At, Bytes}, Patched) ->
+                        <<Head:At/binary, _:(byte_size(Bytes))/binary, Tail/binary>> = Patched,
+                        <<Head/binary, Bytes/binary, Tail/binary>>
+                end, Image, Patches).
+
+%% A mount of Image with Patches applied, as a drive's volume mounts, and a function
+%% that answers the diagnostics it has logged since the last call. The medium answers
+%% Image's own blocks until the mount ends, since the fixture's inodes share block 0,
+%% whose superblock CRC-32C the mount checks (as erx_erofs_tests' compressed inode).
+mounted(Image, Patches) ->
+    Mounted = atomics:new(1, []),
+    Serve = fun(First, Blocks, Part) ->
+                    case atomics:get(Mounted, 1) of
+                        0 -> {ok, binary:part(Image, First * ?ERX_EROFS_BLOCK_SIZE, Blocks * ?ERX_EROFS_BLOCK_SIZE)};
+                        1 -> {ok, Part}
+                    end
+            end,
+    Self = self(),
+    {ok, Fs} = erx_erofs:mount_source(erx_erofs_tests:source(patched(Image, Patches), Serve),
+                                      fun(Line) -> Self ! {erofs_log, Line} end),
+    atomics:put(Mounted, 1, 1),
+    {Fs, fun() -> logged_lines([]) end}.
+
+logged_lines(Lines) ->
+    receive {erofs_log, Line} -> logged_lines([Line | Lines])
+    after 0 -> lists:reverse(Lines)
+    end.
+
 %% An image that declares compression is refused by name: its volume serves no files,
 %% and its status says why in the decoder's words.
 a_compressed_erofs_stick_is_refused_by_name_test() ->

@@ -180,7 +180,12 @@ class ErxMediaVolumeTest < Minitest::Test
               caught_by: 'an_erofs_stick_is_served_read_only_from_its_root_test'),
     Fault.new(name: "a drive's EROFS tree made without links", path: 'erlang/apps/erx_media/src/erx_media_erofs.erl',
               from: '-define(KINDS, [directory, regular, symlink]).', to: '-define(KINDS, [directory, regular]).',
-              caught_by: 'an_erofs_stick_is_served_read_only_from_its_root_test')
+              caught_by: 'an_erofs_stick_is_served_read_only_from_its_root_test'),
+    Fault.new(name: "an EROFS listing that looks each entry's name up again", path: 'erlang/apps/erx_files/src/erx_erofs_tree.erl',
+              from: '{ok, Entries} -> {ok, [entry(Entry, Tree) || Entry <- Entries]};',
+              to: '{ok, Entries} -> {ok, [entry(Entry, Tree) || {Name, _, _} = Entry <- Entries, ' \
+                  '{ok, _} <- [info({Dir, [Name]}, Tree)]]};',
+              caught_by: 'an_erofs_listing_reads_its_directory_once_test')
   ].freeze
 
   def self.images

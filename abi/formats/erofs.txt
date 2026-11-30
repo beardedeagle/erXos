@@ -114,6 +114,16 @@ layout erx_erofs_dirent wire_le 4 12
   field nameoff u16 8
   field file_type u8 10
   padding 11 1
+# A directory entry's file type, which a listing answers; a listing refuses any
+# other value. fsimg's lib/formats/erofs/erofs.h names them from erofs_fs.h.
+limit erofs_ft_unknown u8 0
+limit erofs_ft_regular u8 1
+limit erofs_ft_directory u8 2
+limit erofs_ft_char_device u8 3
+limit erofs_ft_block_device u8 4
+limit erofs_ft_fifo u8 5
+limit erofs_ft_socket u8 6
+limit erofs_ft_symlink u8 7
 layout erx_erofs_xattr_ibody_header wire_le 4 12
   field h_name_filter u32 0
   field h_shared_count u8 4

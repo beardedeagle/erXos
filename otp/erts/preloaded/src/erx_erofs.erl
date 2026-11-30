@@ -55,8 +55,8 @@ resolves and an open file of the image is `erx_erofs_file`'s, and
 """.
 
 -export([mount/2, mount_source/2, identity/1, walk/2, read_link/2, read_file_info/2, file_info/2,
-         list_dir/2, read_file/2, pread/4]).
--export_type([fs/0, source/0, file/0, kind/0, info/0]).
+         read_dir/2, list_dir/2, read_file/2, pread/4]).
+-export_type([fs/0, source/0, file/0, kind/0, info/0, entry_type/0]).
 
 -include("file.hrl").
 -include("generated/erx_abi.hrl").
@@ -110,6 +110,9 @@ Where a mount's blocks come from: `Count` blocks from block `First`, 1 to
                   uid := non_neg_integer(), gid := non_neg_integer(),
                   mtime := {non_neg_integer(), non_neg_integer()},
                   inode := non_neg_integer()}.
+-doc "A directory entry's file type, as the entry names it.".
+-type entry_type() :: regular | directory | symlink | char_device | block_device | fifo | socket
+                    | unknown.
 
 %% A failure inside an operation: its error and its diagnostic.
 -define(FAIL(Posix, Text, Args), throw({?MODULE, Posix, Text, Args})).
@@ -218,16 +221,41 @@ type_bits(regular) -> 8#100000;
 type_bits(directory) -> 8#040000;
 type_bits(symlink) -> 8#120000.
 
--doc "Lists the names of the directory `File` names, without `.` and `..`.".
--spec list_dir(fs(), file()) -> {ok, [name()]} | {error, posix()}.
-list_dir(Fs, Names) ->
+-doc """
+Lists the entries of the directory `File` names, without `.` and `..`, in the
+image's order: each its name, its inode number and its file type as the entry
+gives them, from one pass over the directory's blocks. No entry's inode is
+read, so a type is the directory's word for the file: nothing compares it with
+the inode's, which a walk and a stat answer. An entry whose inode number lies
+outside the image, or whose type the format does not name, fails the listing
+with `eio` as any malformed entry does; a walk, which takes only an entry's
+name and number, checks neither.
+""".
+-spec read_dir(fs(), file()) -> {ok, [{name(), non_neg_integer(), entry_type()}]} | {error, posix()}.
+read_dir(Fs, Names) ->
     operation(Fs, Names, fun(#inode{type = directory} = Dir) ->
-                                 [Name || Index <- seq(0, dir_blocks(Dir) - 1),
-                                          {Name, _} <- dir_block(Fs, Dir, Index),
-                                          Name =/= <<".">>, Name =/= <<"..">>];
+                                 [listed(Fs, Dir, Index, Entry)
+                                  || Index <- seq(0, dir_blocks(Dir) - 1),
+                                     {Name, _, _} = Entry <- dir_block(Fs, Dir, Index),
+                                     Name =/= <<".">>, Name =/= <<"..">>];
                             (_) ->
                                  throw({?MODULE, enotdir})
                          end).
+
+%% An entry of block Index of directory Dir as a listing answers it: its inode
+%% number one whose inode lies inside the image and its file type one the format names.
+listed(#fs{meta = Meta, blocks = Blocks}, #inode{nid = Nid}, Index, {Name, Child, Type}) ->
+    Meta * ?BLOCK + Child * ?SLOT + ?ERX_EROFS_INODE_COMPACT_SIZE =< Blocks * ?BLOCK
+        orelse ?FAIL(eio, "inode ~b block ~b: an entry names inode ~b, outside the image", [Nid, Index, Child]),
+    {Name, Child, entry_type(Type, Nid, Index)}.
+
+-doc "Lists the names of the directory `File` names, without `.` and `..`: `read_dir/2`'s names.".
+-spec list_dir(fs(), file()) -> {ok, [name()]} | {error, posix()}.
+list_dir(Fs, Names) ->
+    case read_dir(Fs, Names) of
+        {ok, Entries} -> {ok, [Name || {Name, _, _} <- Entries]};
+        {error, _} = Error -> Error
+    end.
 
 -doc "Reads the whole regular file `File` names.".
 -spec read_file(fs(), file()) -> {ok, binary()} | {error, posix()}.
@@ -336,8 +364,8 @@ search_blocks(_, _, _, Low, High) when Low > High ->
 search_blocks(Fs, Dir, Name, Low, High) ->
     Middle = (Low + High) div 2,
     Entries = list_to_tuple(dir_block(Fs, Dir, Middle)),
-    {First, _} = element(1, Entries),
-    {Last, _} = element(tuple_size(Entries), Entries),
+    {First, _, _} = element(1, Entries),
+    {Last, _, _} = element(tuple_size(Entries), Entries),
     if
         Name < First -> search_blocks(Fs, Dir, Name, Low, Middle - 1);
         Name > Last -> search_blocks(Fs, Dir, Name, Middle + 1, High);
@@ -349,14 +377,14 @@ search_entries(_, _, Low, High) when Low > High ->
 search_entries(Entries, Name, Low, High) ->
     Middle = (Low + High) div 2,
     case element(Middle, Entries) of
-        {Name, Nid} -> Nid;
-        {Other, _} when Name < Other -> search_entries(Entries, Name, Low, Middle - 1);
+        {Name, Nid, _} -> Nid;
+        {Other, _, _} when Name < Other -> search_entries(Entries, Name, Low, Middle - 1);
         _ -> search_entries(Entries, Name, Middle + 1, High)
     end.
 
 dir_blocks(#inode{size = Size}) -> (Size + ?BLOCK - 1) div ?BLOCK.
 
-%% The entries of a directory's block Index, {Name, Nid} in strictly
+%% The entries of a directory's block Index, {Name, Nid, FileType} in strictly
 %% increasing order of name. The first entry's name offset counts the
 %% entries; each name runs to the next entry's name, the last one to the
 %% end of the block's data or its first NUL.
@@ -373,7 +401,7 @@ dir_block(Fs, #inode{nid = Nid, size = Size} = Dir, Index) ->
     Offsets = [u16(Bytes, Entry * ?ERX_EROFS_DIRENT_SIZE + ?ERX_EROFS_DIRENT_OFF_NAMEOFF)
                || Entry <- seq(0, Count - 1)] ++ [Length],
     Entries = entries(Bytes, Offsets, 0, {Nid, Index}),
-    ordered([Name || {Name, _} <- Entries])
+    ordered([Name || {Name, _, _} <- Entries])
         orelse ?FAIL(eio, "inode ~b block ~b: names out of order", [Nid, Index]),
     Entries.
 
@@ -391,7 +419,20 @@ entries(Bytes, [Start, End | Rest], Entry, {Nid, Index} = Where) ->
      andalso binary:match(Name, [<<0>>, <<"/">>]) =:= nomatch)
         orelse ?FAIL(eio, "inode ~b block ~b: entry ~b has a bad name", [Nid, Index, Entry]),
     Child = u64(Bytes, Entry * ?ERX_EROFS_DIRENT_SIZE + ?ERX_EROFS_DIRENT_OFF_NID_LO),
-    [{Name, Child} | entries(Bytes, [End | Rest], Entry + 1, Where)].
+    Type = u8(Bytes, Entry * ?ERX_EROFS_DIRENT_SIZE + ?ERX_EROFS_DIRENT_OFF_FILE_TYPE),
+    [{Name, Child, Type} | entries(Bytes, [End | Rest], Entry + 1, Where)].
+
+%% A directory entry's file type, of an entry in block Index of directory Nid.
+entry_type(?ERX_EROFS_FT_REGULAR, _, _) -> regular;
+entry_type(?ERX_EROFS_FT_DIRECTORY, _, _) -> directory;
+entry_type(?ERX_EROFS_FT_SYMLINK, _, _) -> symlink;
+entry_type(?ERX_EROFS_FT_CHAR_DEVICE, _, _) -> char_device;
+entry_type(?ERX_EROFS_FT_BLOCK_DEVICE, _, _) -> block_device;
+entry_type(?ERX_EROFS_FT_FIFO, _, _) -> fifo;
+entry_type(?ERX_EROFS_FT_SOCKET, _, _) -> socket;
+entry_type(?ERX_EROFS_FT_UNKNOWN, _, _) -> unknown;
+entry_type(Type, Nid, Index) ->
+    ?FAIL(eio, "inode ~b block ~b: an entry has file type ~b, which the format does not name", [Nid, Index, Type]).
 
 seq(From, To) when From > To -> [];
 seq(From, To) -> [From | seq(From + 1, To)].

@@ -1629,6 +1629,22 @@ parallel.
    ([design-files.md](design-files.md#resolving-a-path)). On a package
    mount a link inode answers `enotsup` instead, since a package holds
    no links ([design-packaging.md](design-packaging.md#the-package)).
+   **Listing.** A directory's listing, `erx_erofs:read_dir/2`, is one
+   pass over its blocks: each entry's name, inode number and file type
+   as the entry gives them. Listing a directory of b blocks costs 1 + b
+   block reads for a compact inode and 2 + b for an extended one, whose
+   head is read again whole, whatever its entry count; no entry's inode
+   is read. A listing checks what it answers: an entry's inode number
+   must lie inside the image and its type be one the format names, or
+   the listing fails with `eio`. Nothing compares a listed type with the
+   inode's, which a walk and a stat answer, and a file of a type the
+   tree does not serve is listed and answers `enotsup` only when it is
+   reached. The tree over a mount, `erx_erofs_tree`, builds its entries
+   from that pass. Its open of a directory reads the inode once more,
+   for the type the open checks, so it costs 2 + b for a compact inode;
+   only an operation answering a file's stat and its listing together
+   would save that read. A counting test in the media tree's suite
+   holds both figures for a compact directory of three blocks.
 3. **Reading.** A file's data blocks come from `erx_verity:read(Image,
    Block, Count)`, at most 16 blocks a call, as binaries in the domain's
    memory that matched the tree (E1). `erx_verity` is Erlang running in
