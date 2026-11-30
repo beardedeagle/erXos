@@ -80,6 +80,17 @@
  *   lost ROW busy=0|1 timedout=0|1
  *
  * tag and argument in hexadecimal, the rest in decimal.
+ *
+ * With cpu, it prints instead each CPU clock the view keeps, then the row each of the
+ * clock's levels resolves to (erx_dom_cpu_clock_row), then the status for a level the
+ * clock lacks, one above its highest, and for a clock past the view's:
+ *
+ *   clock INDEX name=NAME control=CONTROL levels=COUNT sustained=AT first_row=ROW
+ *   clock INDEX level LEVEL tag=TAG arguments=ARGUMENT0,ARGUMENT1,ARGUMENT2
+ *   clock INDEX level LEVEL status=STATUS
+ *   clock outside status=STATUS
+ *
+ * tag and argument in hexadecimal, the rest in decimal.
  */
 
 #include <inttypes.h>
@@ -507,6 +518,39 @@ print_firmware(erx_dom_lib_t *lib)
 	erx_dom_lib_pci_firmware(lib, lib->view.ndevices, ERX_ETIMEDOUT);
 }
 
+/*
+ * Each CPU clock, the rows its levels resolve to, and the refusals of a level it lacks and of
+ * a clock past the view's.
+ */
+static void
+print_cpu_clocks(const erx_dom_view_t *view)
+{
+	erx_mf_firmware_request_t row;
+	erx_status_t status;
+
+	for (uint32_t index = 0; index < view->ncpu_clocks; index++) {
+		const erx_dom_cpu_clock_t *clock = &view->cpu_clocks[index];
+		uint32_t above = 0;
+
+		printf("clock %" PRIu32 " name=%.*s control=%" PRIu32 " levels=%" PRIu32 " sustained=%" PRIu32
+		    " first_row=%" PRIu32 "\n", index, (int)clock->name_len, clock->name, clock->control, clock->nlevels,
+		    clock->sustained, clock->first_row);
+		for (uint32_t at = 0; at < clock->nlevels; at++) {
+			const uint32_t level = view->cpu_levels[clock->first_level + at].level;
+
+			if ((status = erx_dom_cpu_clock_row(view, index, level, &row)) == ERX_OK)
+				printf("clock %" PRIu32 " level %" PRIu32 " tag=0x%" PRIx32 " arguments=0x%" PRIx32 ",0x%" PRIx32
+				    ",0x%" PRIx32 "\n", index, level, row.tag, row.arguments[0], row.arguments[1], row.arguments[2]);
+			else
+				printf("clock %" PRIu32 " level %" PRIu32 " status=%d\n", index, level, (int)status);
+			above = level + 1;
+		}
+		printf("clock %" PRIu32 " level %" PRIu32 " status=%d\n", index, above,
+		    (int)erx_dom_cpu_clock_row(view, index, above, &row));
+	}
+	printf("clock outside status=%d\n", (int)erx_dom_cpu_clock_row(view, view->ncpu_clocks, 0, &row));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -520,7 +564,7 @@ main(int argc, char **argv)
 	size_t length, region_len;
 
 	if (argc < 2 || argc > 3 || (argc == 3 && strcmp(argv[2], "framebuffer") != 0 && strcmp(argv[2], "pci") != 0 &&
-	    strcmp(argv[2], "firmware") != 0) ||
+	    strcmp(argv[2], "firmware") != 0 && strcmp(argv[2], "cpu") != 0) ||
 	    (bytes = erx_host_input_read(argv[1], &length)) == NULL ||
 	    !erx_manifest_open(bytes, length, &manifest, &error))
 		return (2);
@@ -543,6 +587,10 @@ main(int argc, char **argv)
 	}
 	if (argc == 3 && strcmp(argv[2], "firmware") == 0) {
 		print_firmware(&lib);
+		return (fflush(stdout) == 0 ? 0 : 2);
+	}
+	if (argc == 3 && strcmp(argv[2], "cpu") == 0) {
+		print_cpu_clocks(&lib.view);
 		return (fflush(stdout) == 0 ? 0 : 2);
 	}
 	if (argc == 3) {

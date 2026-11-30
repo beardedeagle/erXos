@@ -767,6 +767,66 @@ class DomPlannerTest < Minitest::Test
     assert_equal ["lost #{device} busy=0 timedout=1"], lines.grep(/\Alost /)
   end
 
+  # The Pi 4's CPU clock in the view (docs/design-frequency.md, "CPU clocks and levels"):
+  # the view keeps arm and its two levels, each level resolves to the machine's
+  # SET_CLOCK_RATE row of the clock at that level's rate with the skip-turbo word 0, and a
+  # level the clock lacks and a clock past the view's are refused einval (-1).
+  def test_the_view_keeps_the_pi_s_cpu_clock_and_its_rows
+    bytes = pi_manifest
+    first_row = word(bytes, word(bytes, CPU_CLOCKS_AT) + CLOCK_FIRST_ROW)
+    assert_equal ["clock 0 name=arm control=3 levels=2 sustained=1 first_row=#{first_row}",
+                  'clock 0 level 600 tag=0x38002 arguments=0x3,0x23c34600,0x0',
+                  'clock 0 level 1500 tag=0x38002 arguments=0x3,0x59682f00,0x0',
+                  'clock 0 level 1501 status=-1', 'clock outside status=-1'],
+                 view_lines(bytes, 'cpu', 'cpu')
+  end
+
+  # A manifest the reader takes but whose CPU clock's rows are not the machine's sets of
+  # that clock at its levels' rates: its first row a power row, a row's rate not its
+  # level's, a row's skip-turbo word other than 0. The view refuses each; the seeded fault,
+  # the rate's check removed, lets the second through.
+  def test_the_view_refuses_a_cpu_level_whose_row_is_not_its_clock_s_set
+    bytes = pi_manifest
+    rows = word(bytes, FIRMWARE_REQUESTS_AT)
+    clock = word(bytes, CPU_CLOCKS_AT)
+    first_row = word(bytes, clock + CLOCK_FIRST_ROW)
+    power = (0...first_row).find { |row| word(bytes, rows + (row * ROW_SIZE) + ROW_TAG) == SET_GPIO_STATE }
+    refute_nil power, 'the Pi 4 manifest has no power row'
+    rate = rows + (first_row * ROW_SIZE) + ROW_ARGUMENTS + 4
+    cases = { 'power-row' => [clock + CLOCK_FIRST_ROW, power], 'rate' => [rate, word(bytes, rate) + 1],
+              'skip-turbo' => [rate + 4, 1] }
+    refusal = ['refused manifest: a CPU level whose row is not the machine\'s set of its clock']
+    cases.each do |name, (at, value)|
+      assert_equal refusal, view_lines(replaced_word(bytes, at, value), "cpu-#{name}", 'cpu'), name
+    end
+    source = File.read(File.join(ROOT, 'liberx/system/dom_boot_view.c'))
+    check = " ||\n\t\t\t    row->arguments[1] != level->hz || "
+    assert_equal 1, source.scan(check).size, 'the seed no longer applies'
+    seeded = File.join(@directory, 'dom_boot_view.c')
+    File.write(seeded, source.sub(check, " ||\n\t\t\t    level->hz == UINT64_MAX || "))
+    driver = self.class.view_driver_from(seeded, name: 'dom-view-no-rate')
+    refute_equal refusal, view_lines(replaced_word(bytes, rate, word(bytes, rate) + 1), 'cpu-rate-seeded', 'cpu',
+                                     driver: driver)
+  end
+
+  # The header's spans and the rows' fields the CPU clock cases patch (abi/manifest.txt).
+  FIRMWARE_REQUESTS_AT = 480
+  CPU_CLOCKS_AT = 496
+  CLOCK_FIRST_ROW = 32
+  ROW_SIZE = 28
+  ROW_TAG = 12
+  ROW_ARGUMENTS = 16
+  SET_GPIO_STATE = 0x38041
+
+  def word(bytes, at) = bytes.byteslice(at, 4).unpack1('V')
+
+  # The packed manifest of the Raspberry Pi 4's board, on its own platform record.
+  def pi_manifest
+    pi = Erx::Platform.load(root: ROOT, name: 'raspi4b')
+    context = Erx::Manifest::Context.new(**ManifestContextFixture.arguments(@codec).merge(platform: pi.record))
+    Erx::Manifest.admit(source: pi.manifest_source(ROOT), codec: @codec, context: context, planner: @planner).bytes
+  end
+
   # A host bridge's catalogue at boot (docs/design-pcie.md, "Records", "The catalogue and
   # gives"): the view holds one per bridge row, its record's row, closed mark and places the
   # manifest's; once the root joins the tree's windows, the library takes the PCIe domain's
