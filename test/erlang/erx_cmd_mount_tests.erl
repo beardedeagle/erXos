@@ -42,11 +42,11 @@ media_grant_line_test() ->
                  line(entry({grant, server(), <<"media">>}, [<<"media">>], [], rw),
                       {magic, ?ERX_P9_MAGIC_MEDIA})).
 
-%% The case the user met: /data, a facet's grant on the SD card's littlefs volume.
-littlefs_grant_line_test() ->
-    ?assertEqual(<<"<0.88.0>:/data on /data (littlefs)\n">>,
+%% The case the user meets: /data, a facet's grant on the data partition's F2FS volume.
+data_grant_line_test() ->
+    ?assertEqual(<<"<0.88.0>:/data on /data (f2fs)\n">>,
                  line(entry({grant, server(), <<"data">>}, [<<"data">>], [], rw),
-                      {magic, ?ERX_P9_MAGIC_LITTLEFS})).
+                      {magic, ?ERX_P9_MAGIC_F2FS})).
 
 read_only_and_runnable_grants_are_read_only_test() ->
     [?assertEqual(<<"<0.88.0>:/bin on /usr/local/bin (littlefs, read-only)\n">>,
