@@ -493,6 +493,21 @@ scripts live in `~/erxos-scratch/tools/`.
   rewrite makes a property expensive, ask first whether to keep the
   property, then how. Design, simplicity and external reviews ask of every
   costly mechanism: "what if we did not need this?"
+* **No wasted work, by design.** Every design states the cost of its
+  common operations: copies of the data, round trips across domains,
+  device reads and writes, and recomputation (hashing, parsing,
+  re-verifying), each against the least the operation needs.
+  * Work is done once: a fact that cannot change (a verified block of an
+    immutable image, a resolved name, a parsed header) is kept, not
+    recomputed. Contiguous work is batched, and data is passed by
+    reference or mapping rather than copied where the interfaces allow.
+  * Each stated cost has a **counting test**: a host test or QEMU probe
+    that counts copies, round trips or device operations for the
+    operation and fails above the stated figure. Counts, unlike times,
+    are deterministic and run at the landing gate.
+  * Design, code and drift reviews ask of every common path: "how many
+    copies, round trips and reads does this take, and what is the least
+    it could take?"
 * **Checks stay few and earn their place.**
   * Derive, don't declare: a fact the build can compute is never written by
     hand and then checked for agreement.
