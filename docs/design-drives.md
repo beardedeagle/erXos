@@ -75,8 +75,8 @@ Decisions every reader needs:
   system's own images as it stands.
 * **No C parses a drive.** Every format a drive serves is Erlang in the
   volume's own process. littlefs, whose C would need a sub-space of its
-  own, serves no drive; it names the volume, which is refused as not
-  served.
+  own, serves no drive, and erXos carries no code for it; the probe names
+  the volume, which is refused as not served.
 
 ## Context
 
@@ -861,8 +861,8 @@ The media domain's row allows it no sub-spaces (`spaces none`), since
 every format runs in its own processes. The row serves the one
 service `media`, and gives the system domain its durability facet ([Finishing a volume](#finishing-a-volume)). The
 release check refuses a release other than the media domain's that names
-`erx_media`, and a media domain's release that names `erx_storage`,
-whose `erx_littlefs` loads the NIF, or `erx_blk`, the block driver. FAT's read core, `erx_fat_read`, lies in `erx_fat`,
+`erx_media`, and a media domain's release that names `erx_storage`, the storage domain's
+application, or `erx_blk`, the block driver. FAT's read core, `erx_fat_read`, lies in `erx_fat`,
 the FAT server's application, a library application with no `mod` that
 depends on neither, so the media domain's release and the storage
 domain's both name it and `erx_media` depends on it, never on
@@ -1193,9 +1193,9 @@ rights](#links-and-rights)).
 
 ### littlefs, named and refused
 
-No drive serves littlefs. It is a stopgap that F2FS replaces on the
-data partition, and its C would need a sub-space of its own for each
-volume, a mechanism with no consumer. The probe names a littlefs volume, which the media tree shows as
+No drive serves littlefs. erXos carries no code for it, and its C would
+need a sub-space of its own for each volume, a mechanism with no
+consumer. The probe names a littlefs volume, which the media tree shows as
 `sN littlefs`, `sN_mount none format`, as it shows any format it has no
 module for. The format table's `littlefs` row exists for that refusal
 alone; the volume gets no process of a format module and nothing of
@@ -2532,8 +2532,8 @@ It loses: in the domain, an assertion or crash would end the media
 domain and every drive's mounts, a stick that fails at every mount would
 use up its restarts, and a memory error would reach every drive it
 serves and the next medium in its own drive; in a sub-space, it would
-keep a channel, a block-request check and a deadline for a stopgap that
-F2FS replaces, with no consumer of a littlefs stick.
+keep a channel, a block-request check and a deadline for a file system
+no system volume uses, with no consumer of a littlefs stick.
 
 **The `unchecked` mode of `erx_verity` for drives.** It loses: the
 funnel E1 rests on would carry a form that checks nothing, held apart

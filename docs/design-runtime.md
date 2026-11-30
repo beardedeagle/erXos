@@ -2960,7 +2960,7 @@ idle before it does not. Stock OTP charges a dirty I/O call one
 reduction, whatever it took, which would make a service's work on a
 dirty I/O worker free to the facet that admits its client by measured
 reductions ([design-scheduler.md](design-scheduler.md#service-work)):
-the board sensors' firmware worker and littlefs's worker both make long
+the board sensors' firmware worker makes long
 dirty I/O calls. The difference shows in a process's `reductions` from
 `process_info/2` and in `statistics(reductions)` after a dirty I/O call;
 `test/integration/runtime_dirty_io_reductions_test.rb` pins it, and the
@@ -4120,8 +4120,8 @@ that musl copes with, each with its reason: `mremap` in `realloc`, `__map_file`'
 calls, `exit`'s `ppoll` and `clock_gettime`'s `gettimeofday`. A number the disassembly
 cannot read is closed by the name check. An object with an `only_<object>` section of
 `imports.txt` is read against that list as well, so a name one object needs, such as
-`write` for `erx_output.c` or the timed wait of `erx_littlefs_nif.c`'s block
-callbacks, reaches no other.
+`write` for `erx_output.c` or the `poll` of `erx_stdio_nif.c`'s console device,
+reaches no other.
 
 **How each refused call ends.** A probe linked an unmodified interpreter
 `beam.smp` against the Phase 1 seam: 60 refused call names, plus an `unknown`

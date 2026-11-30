@@ -2578,7 +2578,7 @@ that is no decimal number fails the caller's start with
 `{bad_serves, Detail}`, so a domain that cannot read its declaration
 does not start rather than mint by guess. A server reads it when it
 starts its mints, and starts a mint only for a service it declares:
-the storage domain's littlefs starts the mint of each of its trees,
+the storage domain starts the mint of each of its trees,
 `data`, `packages`, `home` and the development state trees `bt_state`
 and `ssh_state`, only where its row declares that tree as
 a `files` service and the volume it lies on is present, while
@@ -4075,9 +4075,7 @@ lacks
 ([design-frequency.md](design-frequency.md#setting-a-level)).
 A request may wait in the kernel up to its 1 s deadline, and a process
 running a
-dirty NIF cannot run its receive loop, so the work is split as the
-stopgap's littlefs glue splits it
-([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain)).
+dirty NIF cannot run its receive loop, so the work is split.
 The device service's process takes every request into a queue and
 never waits on the kernel. Its **firmware worker** (`erx_firmware_worker`),
 a process linked to it, alone calls the domain library's firmware entries,
@@ -4188,7 +4186,7 @@ domain library's boot view, which the manifest check builds too,
 refuses a device marked confined, as it refuses a unit split across
 rows, so such a manifest fails the build. The development manifest gives
 the block device to the storage domain, which runs the block driver and
-the file systems (littlefs as a NIF behind the `erx_fs` seam), the
+the file systems (F2FS, in Erlang, behind the `erx_fs` seam), the
 network device to the network domain, and virtio-gpu and virtio-input to
 a display domain where it configures one; the system domain holds only
 the console's and the host link's UARTs. The manifest check accepts these
@@ -4572,7 +4570,7 @@ restarts them after a crash, so it adds no authority over a device.
 Unlike a crash, a stop holds the driver down until a start: in between
 the driver serves nothing, a request it was serving fails as at its
 crash, and what its clients do with that failure is theirs, as for
-littlefs over the block driver ([design-storage.md](design-storage.md)).
+F2FS over the block driver ([design-storage.md](design-storage.md)).
 
 Only the system domain holds such a facet. The manifest check proves it
 (property 8) from the service's interface, not from its name, and the
@@ -4823,10 +4821,7 @@ as for any service ([design-domains.md](design-domains.md#facets)).
   storage domain compromised by crafted requests or a crafted data
   partition reaches no key file, and re-creating the data partition
   leaves the vault's files alone. The vault's storage domain runs the
-  same release as the data partition's, erXos's F2FS with littlefs as its
-  stopgap, and nothing on the partition is ever converted: the installation that brings erXos's F2FS creates the
-  partition afresh, as any fresh installation does
-  ([design-storage.md](design-storage.md#system-updates)).
+  same release as the data partition's, erXos's F2FS.
 
 * **Keys never become terms.** A private key the vault opens lives only as
   an OpenSSL key object inside a NIF resource of the vault's, and a master
@@ -5551,10 +5546,9 @@ domain.
   its own at that moment, or that can also rewrite the vault's partition,
   sees the authorization values and released secrets of the slots opened
   through it.
-* Until erXos's F2FS, littlefs's C code serves the vault's partition, a
-  stopgap: a crafted partition can end that storage domain, which leaves
-  the vault `unavailable`, and a defect in littlefs can lose a key file;
-  neither reveals a key, since every file is sealed under keys the
+* erXos's F2FS serves the vault's partition: a crafted partition can
+  end that storage domain, which leaves the vault `unavailable`, and a
+  defect in the file system can lose a key file; neither reveals a key, since every file is sealed under keys the
   storage domain never holds.
 
 ## Verification and testing

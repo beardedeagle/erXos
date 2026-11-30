@@ -4274,7 +4274,8 @@ data, one `bootstrap` build, the random generator's read, and the kernel's other
   [Slots and the boot-selection record](design-platforms.md#slots-and-the-boot-selection-record) describes: the
   record's partition, whose FAT16 data area begins with `autoboot.txt`; boot A, a FAT32 volume of the boot files below;
   boot B, empty; system A, the EROFS image of the slot's packages; system B, empty; the vault's partition; and the data
-  partition with a fresh littlefs volume. `kernel8.img` and `autoboot.txt` are each placed contiguous at the layout's
+  partition, of the layout's minimum length with only its stamp, which the first boot grows and formats
+  ([design-storage.md](design-storage.md#the-first-boot)). `kernel8.img` and `autoboot.txt` are each placed contiguous at the layout's
   start sector (`medium_slot_boot_start`, `medium_record_select_start`) with fsimg's `place` option, so the harness and
   the slot writer find them without parsing FAT and the firmware finds them through FAT; the packer reads each placed
   file back through its cluster chain and refuses a chain that is not consecutive from the placement sector, ends early or runs on
@@ -4283,7 +4284,7 @@ data, one `bootstrap` build, the random generator's read, and the kernel's other
   `sdcard.img.xz` beside it is the card xz-compressed. The firmware boots this card only if the board's EEPROM
   bootloader reads `autoboot.txt` and honours `tryboot_a_b` and `boot_partition`; the board's port records the oldest
   bootloader version that does ([design-platforms.md](design-platforms.md#slots-and-the-boot-selection-record)). The
-  Pi's development manifest gives the SD controller's unit to the domain that runs the block driver and littlefs at
+  Pi's development manifest gives the SD controller's unit to the domain that runs the block driver and F2FS at
   `/data`, as QEMU `virt`'s gives its block unit.
 * **Boot files.** One directory, `boot/`, serves as the firmware's network boot root and holds the files slot A's
   FAT holds, written by `tools/erx pack --medium --platform raspi4b` beside `sdcard.img`

@@ -570,9 +570,8 @@ these:
 
 A later file system plugs in the same way: F2FS's `fsync`, for one,
 acknowledges its file, so writing two files and syncing one promises
-nothing of the other. littlefs is a stopgap that no release ships and is
-not a target of this design; erXos's F2FS replaces it
-([design-f2fs.md](design-f2fs.md#replacing-littlefs)).
+nothing of the other. The `/data` volume's F2FS is the one that matters
+here ([design-f2fs.md](design-f2fs.md#what-is-durable-when)).
 
 ### The checks of one state
 

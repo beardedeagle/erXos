@@ -556,7 +556,7 @@ files' paths come from one numbering, so one file has one identity
 through every grant that reaches it
 ([Identity and version](#identity-and-version)). The storage domain's
 `data`, `packages`, `home`, `bt_state` and `ssh_state` services are
-grants of one tree, its littlefs volume's, rooted at the volume's top,
+grants of one tree, its F2FS volume's, rooted at the volume's top,
 at `/packages` or below, at one user's home, and at `/bt` and `/ssh` ([Building, binding and
 mounting](#building-binding-and-mounting), "The tree beneath an
 entry"). `attach`'s `Aname` names the tree, and a grant answers an
@@ -1646,10 +1646,10 @@ grant is narrowed to, whatever service serves it and whatever rights it
 carries. The tree keys identities and nothing else; it decides no
 authority, and a display is kept from programs by its facet's interface
 ([Narrowing for a program](#narrowing-for-a-program)). A tree names the
-backing numbering, never a grant's root: the storage domain's littlefs
-volume draws every qid path from its owner's one path table
-([design-storage.md](design-storage.md#read-write-storage)), so
-`erx_lfs`'s `root` answers one tree, `data`, the name of the volume's
+backing numbering, never a grant's root: the storage domain's F2FS
+volume draws every qid path from its node numbers and their generations
+([design-f2fs.md](design-f2fs.md#processes-and-ownership)), so
+`erx_f2fs`'s `root` answers one tree, `data`, the name of the volume's
 partition role, for the grants of the `data`, `packages` and `home`
 services alike, rooted at the volume's top, at `/packages` or
 `/packages/installed`, and at one user's home. In root's development
@@ -1862,7 +1862,7 @@ added:
 * **The tree.** The storage domain serves the volume's homes as a files
   service of their own, `home`, beside `data` and `packages`. A grant of
   `home` is always rooted at one user's home: its facet row states the
-  files interface's tree `home` (`files_tree`), and `erx_lfs`'s
+  files interface's tree `home` (`files_tree`), and `erx_f2fs`'s
   `subtree/3` roots it at the home of the user the mint request names,
   the grantee's user name, which the domain service puts in every mint
   request, `root` for the system principal as its sessions are named.
@@ -1913,7 +1913,7 @@ layout (`sbin/mount/mount.c`, `prmount`, FreeBSD 15.1):
 
 ```
 release on / (release, local, read-only)
-<5.120.0>:/data on /data (littlefs)
+<5.120.0>:/data on /data (f2fs)
 ```
 
 The source is `release` or `erofs` for a local provider, the server's
@@ -1925,7 +1925,7 @@ server's statfs at the entry's root (`erx_file_remote:statfs/2`), whose
 `abi/protocols/9p.txt` for erXos's servers. `mount` prints a member's
 name, which the ABI file gives as FreeBSD's name where FreeBSD has the
 file system (`tmpfs`, `procfs`, `devfs`), the project's own otherwise
-(`littlefs`, `erofs`, and `media`, the drives' tree), and `ramfs` for the made trees with no type of
+(`f2fs`, `erofs`, and `media`, the drives' tree), and `ramfs` for the made trees with no type of
 their own (the start service's tree, `/svc/machine` and a display's window
 tree), after
 the Linux number it answers; a number no member names prints in hex,
@@ -2732,10 +2732,7 @@ other client's request can come between its parts:
   because the tree makes it so, and each tree's design states how:
   `/tmp`'s grant, the one process its own tree lives in, runs every
   request as one step ([design-tmp.md](design-tmp.md#concurrency)),
-  littlefs's worker runs
-  one operation of the volume at a time
-  (`erlang/apps/erx_storage/src/erx_lfs.erl`, its module documentation),
-  and F2FS's volume runs one request at a time
+  F2FS's volume runs one request at a time
   ([design-f2fs.md](design-f2fs.md#processes-and-ownership)). Within one
   grant the order is the grant's, which runs one callback at a time.
   Atomic is not enough: **every open of a file sees the file as it
@@ -2870,11 +2867,10 @@ other client's request can come between its parts:
   its largest with `largest_node/0`, which the grant's heap reserve
   counts for each fid; it counts the grant's heap words three times, a
   measured allowance for what ERTS's collections count beyond the live
-  words, and its binaries off the heap once. `/tmp`'s node is an inode number, fixed in size,
-  so its fids cost the same at any depth; a tree whose node is its path,
-  as littlefs's grant holds a path binary, holds a node that grows with
-  depth only within that tree's own bound on a path, 1,023 bytes for
-  littlefs. A fid keeps its node when another grant
+  words, and its binaries off the heap once. `/tmp`'s node is an inode number and F2FS's a node id with its generation, each fixed in size,
+  so their fids cost the same at any depth; a tree whose node is its path
+  would hold a node that grows with depth only within that tree's own
+  bound on a path. A fid keeps its node when another grant
   renames it, even out of this grant's subtree: F2 is that no walk
   goes up, so the client keeps what it had reached, that node and what
   lies below it, and never reaches its new parent or siblings; it is
@@ -2916,7 +2912,7 @@ other client's request can come between its parts:
   ([design-storage.md](design-storage.md#interfaces)).
 
 Every file server is such a module: the storage services, erXos's F2FS
-and littlefs among them
+among them
 ([design-storage.md](design-storage.md#read-write-storage)), the FAT
 server, `/proc`, `/dev` and a session's export. So one implementation of
 the protocol's decoding and checks stands in front of every tree, and
@@ -4212,7 +4208,7 @@ request function.
   not a directory, which then serves); an `attach` that answers the
   qid the start admitted (the version case);
 * trees: a facet entry whose tree is its facet's name (the two facets of
-  one tree, which then have two mappers); an `erx_lfs` whose `root`
+  one tree, which then have two mappers); an `erx_f2fs` whose `root`
   answers the service's name, `home` (the overlapping grants, which then
   give `/data/root/notes` and `/root/notes` two identities and two
   mappers); a host link bridge that selects a grant by its tree's name

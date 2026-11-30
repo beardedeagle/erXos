@@ -755,9 +755,8 @@ the release otherwise only loads, declared per script
   that mounts the volume at `/data`, so failing to list `/data/bt` is
   an unavailable store and an empty listing is one without bonds. The
   grant confines the Bluetooth domain to `bt/`, not the files to the
-  Bluetooth domain: a `data` grant roots at the volume's top, and
-  littlefs keeps no modes to refuse it, so the holders of `data`, the
-  system domain and root's session, read and write `/data/bt` and
+  Bluetooth domain: a `data` grant roots at the volume's top, so
+  the holders of `data`, the system domain and root's session, read and write `/data/bt` and
   `/data/ssh` as well, in development builds only. The storage domain
   starts the `bt_state` mint only where the manifest declares the
   service;

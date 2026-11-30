@@ -1798,10 +1798,10 @@ high-capacity card of the card's own size and what a real card reports for
 a read past its end are seen only on a board. The suite's run also ends at
 the machine's halt, so `/data` across a real reset is checked only here.
 
-`/data` is the littlefs volume on the card's data partition. The storage
+`/data` is the F2FS volume on the card's data partition. The storage
 domain serves it, and root's session reaches it through a grant, an entry
 of its namespace that names the storage domain's file service, so `mount`
-shows `PID:/data on /data (littlefs)`. A write that fails with `erofs`
+shows `PID:/data on /data (f2fs)`. A write that fails with `erofs`
 means the session holds no `data` grant, so `/data` is the release slice's
 own empty read-only directory; one that fails with `eio` means the grant is
 there and no volume is behind it. While the storage domain serves no

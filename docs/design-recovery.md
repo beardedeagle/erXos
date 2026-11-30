@@ -445,9 +445,9 @@ The rest follows:
   every volume of it, so the medium's supervisor ends every volume and
   the next walk mounts the medium afresh from its next window
   ([design-drives.md](design-drives.md#failure-handling)); no volume can
-  take another's notice, since there is no notice to take. littlefs's
-  next request fails and the storage domain ends, as erXos's F2FS's does in its
-  place ([design-f2fs.md](design-f2fs.md#replacing-littlefs)). Any other holder fails
+  take another's notice, since there is no notice to take. The
+  data volume's next request fails and the storage domain ends
+  ([design-f2fs.md](design-f2fs.md#failure-handling)). Any other holder fails
   its operation. Each file system already recovers from a removal, since
   a stick can be pulled anyway; the model adds no second path and no new
   answer.
@@ -576,7 +576,7 @@ says otherwise.
 | an SD card | `cancel` (stop command), `device_reset` twice (the start sequence again, CID compared), `controller_reset` | `driver_restart`, held | every clean window; a clean volume notices nothing |
 | virtio-blk | a request deadline; `device_reset` (the device's reset and its queue set up again) | `driver_restart`, held | as for SD |
 | a FAT volume in the media domain | none of its own: its window carries the transport's rungs | its window's end at a break that finds it unclean: every volume of the medium ends and mounts afresh at the next walk; its process's end, or the medium's raw process's, other than by its finish, whatever ended it, a window request past its deadline included, or its medium's reading ending without its table: every volume of the medium ends, the drive process discards the window, and the next walk asks the drive's grant again, whose restart answers or refuses the ended process's requests before the medium's next window, paced by the window rule over the drive process's history of its asks after discards, which outlives each medium ([design-drives.md](design-drives.md#time-and-memory)) | its mount point; files open before the end answer `eio`, on every volume of the medium |
-| littlefs on `/data` | none of its own | its window's end at a break that finds it unclean, or a failed request, ends the storage domain, as it does under erXos's F2FS ([design-f2fs.md](design-f2fs.md#what-littlefss-release-contract-held)) | across a break or a driver restart that finds its window clean with nothing outstanding, everything; across a domain restart, what the medium holds |
+| F2FS on `/data` | none of its own | its window's end at a break that finds it unclean, or a failed request, ends the storage domain ([design-f2fs.md](design-f2fs.md#failure-handling)) | across a break or a driver restart that finds its window clean with nothing outstanding, everything; across a domain restart, what the medium holds |
 
 A FAT volume mounted again after its window ended with unflushed
 changes finds its dirty flag set. Its mount clears the flag and mounts
@@ -960,7 +960,7 @@ The cases this layer must hold, each with its seed:
 | --- | --- |
 | an SD read fails its checksum once; the read answers its data and the storage domain stays up | turn off the retry: the read answers `eio` |
 | the SD card goes silent; the driver restarts within its hold; a file opened on a clean `/data` before it still reads | restore `erx_blk_sup`'s intensity 0: the open file answers `eio` |
-| a write is answered, the card is reset before a flush and drops its volatile part; the window ends, littlefs's next request fails, and after the domain's restart every flushed file reads back | tell the window of the break before the write's answer: the window survives and the flush answers `ok` over the lost write |
+| a write is answered, the card is reset before a flush and drops its volatile part; the window ends, the volume's next request fails, and after the domain's restart every flushed file reads back | tell the window of the break before the write's answer: the window survives and the flush answers `ok` over the lost write |
 | an SD card that fails its checksum past two card resets; the controller resets and the card serves again, and no driver restart is logged | leave `controller_reset` out of the ladder: the inspection record shows `driver_restart` |
 | an SD card that never answers its start sequence; the driver's start returns, its bring-up fails, and it restarts once per hold while the storage domain stays up | bring the card up inside the start: the start fails and the supervisor gives up |
 | a device that fails at once, recovers at once and then serves one request, over and over; its breaks stay within `Max` per `Window` | clear the admission's history on a success: the breaks follow the device's pace |

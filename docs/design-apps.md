@@ -580,10 +580,8 @@ not known, and the file holds the old text
 or the new one, whole. The data partition's storage services make the
 rename durable at that sync: erXos's F2FS waits for a checkpoint for a
 sync of a file renamed since the last one
-([design-f2fs.md](design-f2fs.md#what-is-durable-when)), and under
-littlefs a rename is a metadata commit that ends with the block
-device's sync (`lfs_dir_commitcrc`, `littlefs/lfs.c:1771-1777`,
-v2.11.3), and a client's sync then flushes the medium
+([design-f2fs.md](design-f2fs.md#what-is-durable-when)), and a client's
+sync then flushes the medium
 ([design-storage.md](design-storage.md#read-write-storage)). So a
 power cut after `enable` or `disable` has reported success never undoes
 it. A command is refused, and writes nothing, when a value it was given

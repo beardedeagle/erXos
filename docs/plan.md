@@ -201,7 +201,7 @@ The order reaches a usable system first:
 * The shell runs on ERTS with only the changes it cannot run without,
   hosted first; the live machine follows at once, because it is the
   product's identity and the instrument every later milestone is debugged
-  with; then files from EROFS and littlefs, and the Erlang command shell.
+  with; then files from EROFS and F2FS, and the Erlang command shell.
 * Phase 1b stands further on Fiasco, so that every item is a demo a
   person can watch before erXos's kernel exists. The order puts the
   demos a person sees soonest first. Domains over connections come first
@@ -224,7 +224,7 @@ The order reaches a usable system first:
   interface, and the guarantees they would rest on are recorded as
   residuals, not built.
 * Beside that path: BeamAsm beside 1b-A, and erXos's F2FS on QEMU (1b-H),
-  which 0.2 ships in littlefs's place. The Raspberry Pi 4
+  which 0.2 ships. The Raspberry Pi 4
   on Fiasco (1b-I) starts its serial shell on QEMU's `raspi4b` model
   once Phase 1 is done, passes it once on the board by hand, and
   brings each later stage to the board once the
@@ -242,7 +242,7 @@ The order reaches a usable system first:
   in their Fiasco form, the user-facing milestones that would otherwise
   wait for erXos's kernel: M9's devices, the rest of track P, M10, M12
   and track D's parts 5 and 9; track Q follows 0.2. Its read-write
-  storage is erXos's F2FS (M13), in littlefs's place, and it ships one
+  storage is erXos's F2FS (M13), and it ships one
   stopgap, LVGL, under its release contract.
 * Track F follows 0.2: the contained fixes of Fiasco and the root,
   Fiasco's scheduler stages, budgets with caps and a pager in the root
@@ -263,9 +263,8 @@ The order reaches a usable system first:
   users, the second tier, the security closure, and then the boards with
   their storage and networking; where 0.2 took a milestone's Fiasco form,
   what lands on erXos's kernel is that milestone's criteria that need it.
-* Storage stands on littlefs, a stopgap no release ships, until erXos's
-  F2FS, written in Erlang, replaces it at parity, decided on QEMU in 1b-H
-  before 0.2, which ships erXos's F2FS on the boards. Networking has
+* Storage is erXos's F2FS, written in Erlang, decided on QEMU in 1b-H
+  before 0.2, which ships it on the boards. Networking has
   no stopgap stack: erXos's network stack, written in Erlang by
   translating the logic of FreeBSD's `netinet` and `netinet6`, is the
   network service from its first release, accepted against FreeBSD's
@@ -729,9 +728,9 @@ pauses.
 domain with its authority, as the system shell does; the session domain,
 programs and executables from EROFS through sealed file objects follow
 1b-A, on Fiasco, as 1b-B, whose first slice is the session domain; the
-job control of programs follows M7, on erXos's kernel. littlefs runs as a
-NIF in the storage domain that 1b-E configures until F2FS replaces it, and a
-crash injected into littlefs mid-write ends the storage domain, whose
+job control of programs follows M7, on erXos's kernel. F2FS runs in the
+storage domain that 1b-E configures, and a
+crash injected into its volume mid-write ends the storage domain, whose
 restart remounts the volume with no acknowledged write lost. On Fiasco a
 program's budget and group are unenforced records, and the backend gains
 here the rows a session is the first to call
@@ -847,7 +846,7 @@ against GP's budget; isolation, the latency and throughput a well-behaved
 domain keeps while a hostile domain floods it, spins, exhausts its budget
 or crashes beside it, with the hostile-runtime and hostile-program suites
 under load, the system domain on its own grant; and the throughput and
-commit latency of the EROFS reader, of littlefs and of the block driver
+commit latency of the EROFS reader, of F2FS and of the block driver
 on QEMU, with `tools/erx bench fs` from a program and from an Erlang
 process and `tools/erx bench blk`, against M6's baseline and the G6
 baseline. Decides whether
@@ -1447,11 +1446,11 @@ the guest's power cut and the next boot.
   the packer's host tool, which writes and verifies each image; and the
   packer's disk image for QEMU, laid out by the ABI file's medium layout
   ([design-storage.md](design-storage.md)).
-* **One practical data store.** littlefs as the stopgap read-write file
+* **One practical data store.** erXos's F2FS as the read-write file
   system behind `erx_fs`'s callback module, with a fuzz target for its
   images, on the data partition
-  ([design-storage.md](design-storage.md#read-write-storage)). No release ships
-  littlefs: erXos's F2FS replaces it before 0.2 ([M13](#m13-erxoss-f2fs)).
+  ([design-storage.md](design-storage.md#read-write-storage),
+  [M13](#m13-erxoss-f2fs)).
 * **Booting from the disk image.** The QEMU harness's normal boot, without
   trials: it plays the firmware, reads the record from the disk image with
   its slot parser, which has its fuzz target, boots the slot the record
@@ -1469,11 +1468,11 @@ violation; a file synced under `/data` survives
 a power cut after the sync and the next boot, under HVF; the
 build check that only the driver's modules reference the device NIF
 passes, with its seeded violation; the partition-table parser, the EROFS
-reader, littlefs's
+reader, F2FS's
 images and the per-byte primitives run their fuzz budgets clean.
 
 **Baseline.** M6 records the throughput and commit latency of the EROFS
-reader, of littlefs and of the block driver on QEMU with
+reader, of F2FS and of the block driver on QEMU with
 `tools/erx bench fs` and `tools/erx bench blk`, under HVF and TCG apart,
 as the baseline G6 compares against.
 
@@ -1596,10 +1595,10 @@ website's browser demo runs 0.1's image.
   development build makes `all` for root's session
   ([design-live.md](design-live.md#inspection),
   [The /proc tree](design-live.md#the-proc-tree)).
-* **Persistence and recovery.** `/data` on littlefs on the card, 1b-I's
+* **Persistence and recovery.** `/data` on F2FS on the card, 1b-I's
   part (b) ([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain));
-  a file there survives a power cut once it is closed, and 0.1 has no
-  `sync`. A root fault and a missed pet reset the machine, as
+  a file there is durable at its `fsync` or the next checkpoint
+  ([design-f2fs.md](design-f2fs.md#what-is-durable-when)). A root fault and a missed pet reset the machine, as
   [design-fiasco.md](design-fiasco.md#the-end-path) has it: 0.1
   takes the end path's reset, in which every end names its cause. The
   root's watchdog thread arms the Pi 4's power-management watchdog on
@@ -1765,8 +1764,7 @@ neighbour answering. The release notes carry the downsides table.
 * **One stopgap, under its release contract.** LVGL, as a program of
   its application's session
   ([design-display.md](design-display.md#lvgls-release-contract)). 0.2
-  ships no other stopgap: littlefs is deleted at M13's switch, after
-  G13 and before 0.2. Gate GD decides
+  ships no other stopgap. Gate GD decides
   whether LVGL leaves the panels; a release after a GD that retires it
   ships no LVGL.
 
@@ -2248,7 +2246,7 @@ root's session, which echoes again once the link has its lease, and the
 ping runs from root's session through the network domain's `net` grant.
 
 **Scope, on Fiasco (1b-E).** The storage domain, which holds the block
-driver and the file systems from here, with littlefs as a NIF
+driver and the file systems from here, with F2FS in Erlang
 ([design-stopgap.md](design-stopgap.md#littlefs-in-the-storage-domain));
 the device service in full, with the system manifest's placement of
 devices and its `/dev` tree ([design-system.md](design-system.md#devices));
@@ -2309,7 +2307,7 @@ frame's use on Fiasco first; M9's kernel part moves them onto erXos's
 kernel, whose kernel drives the frame.
 
 **Exit criteria, on Fiasco (1b-E).** A storage domain killed under
-load restarts with no acknowledged write lost; a littlefs failure ends the
+load restarts with no acknowledged write lost; a file-system failure ends the
 storage domain, which restarts and remounts with no acknowledged write lost;
 driver restarts under load
 lose no acknowledged data, and a device reset after a driver's crash
@@ -2494,7 +2492,7 @@ by side; (f) needs (b) and (c).
   ([design-storage.md](design-storage.md#the-sd-host-controller)). The
   storage domain holds the SD card, laid out as the ABI file's medium
   layout, with the slot's system partition served as the `system` tree
-  and littlefs at `/data`; fsimg's `place` option writes the record
+  and F2FS at `/data`; fsimg's `place` option writes the record
   partition's FAT16 and slot A's FAT32 with their placed files
   ([design-platforms.md](design-platforms.md#slots-and-the-boot-selection-record));
   each DMA device's entry in the platform record carries its bus offset
@@ -3475,10 +3473,10 @@ numbers.
 ## M13: erXos's F2FS
 
 **Goal.** erXos's own read-write file system, F2FS implemented in Erlang
-from its on-disk format, replacing littlefs at parity
+from its on-disk format, at parity with Linux's
 ([design-storage.md](design-storage.md#read-write-storage)). It lands on
 QEMU as 1b-H, after M6 alone, and on the Pi 4 with M12, in 0.2, which
-ships it in littlefs's place. 0.2 takes it in its **0.2 form**, stages
+ships it. 0.2 takes it in its **0.2 form**, stages
 1 to 16 below: every `fsync` asks for a checkpoint
 ([design-f2fs.md](design-f2fs.md#fsync)), and a mount whose walk finds
 a roll-forward chain, which only another writer leaves, refuses the
@@ -3534,10 +3532,9 @@ checkpoint and power cuts: every crash state erXos's writes leave
 without records (C1 to C6, C13 to C18), in erXos and in the guest.
 (14) The cleaner, under churn to high utilisation at every format
 size. (15) Integration: the callbacks under `erx_fs`, the QEMU suites,
-erXos's file-system test tool and the file-semantics corpus against littlefs. (16) Parity
-and the switch: gate G13, then the seam's change with the first boot
-and littlefs's deletion
-([design-f2fs.md](design-f2fs.md#replacing-littlefs)). (17) After 0.2,
+erXos's file-system test tool and the file-semantics corpus. (16) Parity
+and the first boot: gate G13, then the first boot
+([design-storage.md](design-storage.md#the-first-boot)). (17) After 0.2,
 records: outgoing records with their pre-images, the walk and replay of
 erXos's and Linux's chains up to the walk's bound, the mount
 checkpoint's copies and the size rule, the remaining crash states (C7
@@ -3547,8 +3544,8 @@ about 8,000 lines of Erlang, 2,000 of Ruby and 5,000 of tests.
 **Scope, with M12, in 0.2.** The installation that brings erXos's
 F2FS to the boards, whose medium sets both fresh flags, so that the
 first boot grows the data partition to the card's end and formats both
-partitions afresh ([design-storage.md](design-storage.md#the-first-boot)),
-with nothing littlefs wrote carried across; the card image that holds
+partitions afresh ([design-storage.md](design-storage.md#the-first-boot));
+the card image that holds
 only what is written, the populated partitions first and the image
 ending after boot A (`TODO.md`); the recovery option `erx.data=format`; and the
 update service's refusal of an update whose storage formats differ from
@@ -3563,8 +3560,8 @@ Linux guest at the last completed checkpoint with every acknowledged
 `fsync`; a read-only mount writes nothing, over a window that fails every
 write, and Linux's `ro,norecovery` mount of each erXos image shows its
 last checkpoint without the records; the file-semantics corpus
-agrees with littlefs and with Linux's F2FS, every difference a bug fixed,
-a documented improvement with a test, or a bug in littlefs recorded as
+agrees with Linux's F2FS, every difference a bug fixed,
+a documented improvement with a test, or a bug in Linux's recorded as
 such; the fuzz target runs its budget clean; the host runs and the
 guest's batch run their milestone budgets clean, and every corpus image
 meets its verdict. In the 0.2 form the cases of records and of chains
@@ -3575,12 +3572,12 @@ for byte the partition before it; the installation and the update
 service's refusal have their tests on the Pi 4; and M11's closure holds
 over what M12 adds, as the ground rules require.
 
-**Gate G13.** Measures erXos's F2FS against littlefs over the
-file-semantics corpus and against Linux's F2FS in the oracle guest, the
+**Gate G13.** Measures erXos's F2FS against Linux's F2FS over the
+file-semantics corpus in the oracle guest, the
 power-cut harness's results, and throughput, commit latency and the
-cleaner's overhead, on QEMU in 1b-H. It decides the replacement of
-littlefs there on the corpus, the oracle guest and the power cuts alone,
-before 0.2, which ships erXos's F2FS and no littlefs.
+cleaner's overhead, on QEMU in 1b-H. It decides on the corpus, the
+oracle guest and the power cuts alone, before 0.2, which ships
+erXos's F2FS.
 Its throughput, commit latency and cleaner numbers on Fiasco, whose
 block path pays a service round trip per interrupt and acknowledgement,
 are a baseline recorded with Fiasco named; the Pi 4's SD card
@@ -3663,7 +3660,7 @@ their numbers.
 | G5 | 1b-A, provisionally; confirmed at GK3 | on Fiasco: E-D1 and E-D2 (`tools/erx bench xdomain-pingpong`, `xdomain-throughput`); BeamAsm's speedup and footprint in an ordinary domain; translation time at a domain's start. At GK3: E-D3 and E-D4 (`xdomain-stall`, `domain-lifecycle`) and full E-S2 | provisionally: the runtimes' and the domain service's default table sizes, `cap_limit` among them; `lane` and the manifest's `system_lane`, the producer's wait rule, encoding straight into the lane; the funnel's allowance per step; the busy limit and the facets' limits; the ahead-of-time roster's triggers. At GK3: the manifest's `system_queue` and the death path's batching; no kernel object per lightweight process; the rest confirmed or revised |
 | GP | track P | a program's start (`tools/erx bench spawn`) against its budget and `posix_spawn` on Linux; the `make`-shaped workload and `tools/erx bench pipe`, hosted and under HVF, Fiasco's numbers provisional | the channel's and data area's defaults; the handler's batching; one ring per write end (whether a program's start needs a cheaper path is GK3's) |
 | G6 baseline | the end of 1b-D, on Fiasco | an idle domain's memory by kind, a session's and a program's, the session services' floor and a facet's heap; E-D1 and E-D2; `tools/erx bench fs` and `blk` against M6's baseline | nothing; it records the baseline G6 compares against |
-| G6 | after M5's and M9's kernel parts | the system on erXos's kernel: an idle domain's memory by kind, a session's and a program's, the session services' floor and a facet's heap; E-D1 and E-D2; a program's start; isolation beside hostile domains; the EROFS reader's, littlefs's and the block driver's throughput and commit latency on QEMU (`tools/erx bench fs`, `blk`) against M6's baseline and the G6 baseline | whether the system meets the design's budgets before M8 and M10 build on it; G5's lane defaults and the facets' limits confirmed or revised |
+| G6 | after M5's and M9's kernel parts | the system on erXos's kernel: an idle domain's memory by kind, a session's and a program's, the session services' floor and a facet's heap; E-D1 and E-D2; a program's start; isolation beside hostile domains; the EROFS reader's, F2FS's and the block driver's throughput and commit latency on QEMU (`tools/erx bench fs`, `blk`) against M6's baseline and the G6 baseline | whether the system meets the design's budgets before M8 and M10 build on it; G5's lane defaults and the facets' limits confirmed or revised |
 | GW | track D's part 1, in 1b-C | a record view's round trip over the host tool's front end for the machine's record and a 1,000-child listing, under HVF and over a host link paced to a 115,200-baud UART's rate, a stand-in that a board's UART replaces at M12 | whether whole records stay on the wire or the web protocol gains a record difference: whole records stay, since an update of the listing crosses the paced link in about 1.1 s, so a view of a changing listing still refreshes about once a second |
 | GD | track D's part 5, on its panel, once part 7 has run the Erlang renderer | the Erlang renderer's frame time on a 240 by 240 panel against LVGL's on the same panel; the parity test through both; part 7's Erlang renderer may record a QEMU frame time as a preview before the panel exists, deciding nothing | whether LVGL leaves the panels |
 | G8 | M8 | E-S1 (the ladder C0 to C2), E-S3 to E-S9 | default cooperation features; time slice, grace and period; capacity rules; the shared services' sizing rule and whether a service needs a child group per client class |
@@ -3674,7 +3671,7 @@ their numbers.
 | GR | 1b-I, before the first board boot | the boot probe on the Pi 4 under Fiasco; the board is a 4 GB Pi 4 and the board pass is manual | the RAM the Pi 4's platform record names |
 | GR5 | 1b-J, before the first board boot | the boot probe on the Pi 5 under Fiasco; the board is a 4 GB Pi 5 and the board pass is manual | the RAM the Pi 5's platform record names; whether the Pi 4's `bootstrap` build serves it |
 | GN-board | M12 | the same on the Pi 4, against Linux's stack on the board and line rate | GK3's decision on TCP's fast path confirmed or reopened |
-| G13 | M13: 1b-H on QEMU, before 0.2; the Pi 4 at M12 | erXos's F2FS against littlefs over the file-semantics corpus and against Linux's F2FS and `fsck.f2fs`; the power-cut harness; throughput, commit latency and the cleaner's overhead, on Fiasco a baseline; the Pi 4's SD card at M12 | the replacement of littlefs, on QEMU, from the corpus, the oracle guest and the power cuts; the Pi 4's numbers may reopen it |
+| G13 | M13: 1b-H on QEMU, before 0.2; the Pi 4 at M12 | erXos's F2FS against Linux's F2FS and `fsck.f2fs` over the file-semantics corpus; the power-cut harness; throughput, commit latency and the cleaner's overhead, on Fiasco a baseline; the Pi 4's SD card at M12 | whether 0.2 ships erXos's F2FS, on QEMU, from the corpus, the oracle guest and the power cuts; the Pi 4's numbers may reopen it |
 | G14 | M14: 1b-G on QEMU, the boards at M12 | erXos's stack against FreeBSD's over the network test corpus and the packet scripts; throughput, latency and memory on QEMU, a baseline on Fiasco, and on both boards | the acceptance of erXos's stack, on QEMU; the boards confirm it |
 
 A numbered gate takes its milestone's number: M7's gate is GK3, G6's
@@ -3700,7 +3697,6 @@ interpreter, within a frame's cost across a connection).
 | The Phase 1 manifest check and root startup rule | the packer's `Admitted` value and the manifest's properties | track K (`erx_root_plan`); M5, M9 and M11 (the properties, as [design-fiasco.md](design-fiasco.md#the-phase-1-manifest-check) lists them) |
 | Virtio-mmio devices with ordinary interrupts and unconfined DMA, driven by the same Erlang drivers | DMA profiles; IRQ objects; the device NIF | M9's kernel part (virtio-pci with MSIs and the IOMMU), M11 (refused unless configured) |
 | A host link holding every facet but the system-shell facet | session facet tables | M10, M11 |
-| littlefs, the read-write file system of the data partition and the vault's partition, a NIF in the system domain at M6, in the storage domain from 1b-E, until F2FS replaces it | `erx_fs`, the storage service's file interface | M13, by erXos's F2FS, in Erlang, at G13, decided on QEMU in 1b-H, through an installation that creates both partitions afresh, which comes to the boards with M12, in 0.2; no release ships littlefs |
 | LVGL, the widget renderer on panels, a native program of the application's session | the renderer behaviour `erx_ui_renderer` and the generated reader of `ui.txt`'s operations | by the Erlang renderer, when GD admits it; GD is first measured on track D's part 5 panel |
 
 Fiasco carries the rows of the backend's table in

@@ -2325,7 +2325,7 @@ naming line, its `done` form, a naming line of no entry and a tail line.
 
 `tools/erx bench fs` times the data file system as a program of the system
 domain sees it, through `file` at `/data`, so one set of cells measures
-whichever file system the image mounts: littlefs, and F2FS beside it
+whichever file system the image mounts, F2FS
 ([design-f2fs.md](design-f2fs.md#performance)). It is a benchmark of its own
 boot, `fs`, on demand only: one CPU on QEMU's `virt` under HVF, a release
 medium, the guests loaded into the system's Erlang shell and run there, with
