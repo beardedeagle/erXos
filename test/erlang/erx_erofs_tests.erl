@@ -567,3 +567,74 @@ verity_three_levels_flipped_test_() ->
                     ?assertEqual({error, eio}, deep_read(Flipped, Serve, 16600, 1)),
                     ?assertEqual(First, deep_read(Flipped, Serve, 0, 1))
             end} || {Name, Flipped, Serve, First} <- Cases].
+
+%% The funnel's cache: a process keeps each block a read checked, so a read of blocks it
+%% holds asks the window for nothing, and a read of new blocks asks only for them and for
+%% the tree blocks above them it does not hold. counting(Bytes) is a window that tells the
+%% test each block it is asked for; asked/0 takes those blocks, in order.
+counting(Bytes) -> counting(Bytes, fun(_, _, Part) -> {ok, Part} end).
+
+counting(Bytes, Serve) ->
+    Self = self(),
+    window(Bytes, fun(First, Count, Part) -> Self ! {asked, First, Count}, Serve(First, Count, Part) end).
+
+asked() ->
+    receive {asked, First, Count} -> lists:seq(First, First + Count - 1) ++ asked() after 0 -> [] end.
+
+%% "levels": 200 blocks, the tree's top at window block T and its lowest level at T + 1
+%% and T + 2, the second holding the hashes of blocks 128 to 199.
+verity_cache_serves_checked_blocks_test() ->
+    {Bytes, #{tree_offset := TreeOffset} = Layout} = verity_case("levels"),
+    T = TreeOffset div ?BLOCK,
+    {ok, Image} = erx_verity:open(counting(Bytes), Layout),
+    Data = fun(First, Count) -> binary:part(Bytes, First * ?BLOCK, Count * ?BLOCK) end,
+    {ok, First} = erx_verity:read(Image, 0, 16),
+    ?assertEqual({Data(0, 16), lists:seq(0, 15) ++ [T + 1, T]}, {iolist_to_binary(First), asked()}),
+    {ok, Again} = erx_verity:read(Image, 0, 16),
+    ?assertEqual({Data(0, 16), []}, {iolist_to_binary(Again), asked()}),
+    {ok, Next} = erx_verity:read(Image, 8, 16),
+    ?assertEqual({Data(8, 16), lists:seq(16, 23)}, {iolist_to_binary(Next), asked()}),
+    {ok, Across} = erx_verity:read(Image, 120, 16),
+    ?assertEqual({Data(120, 16), lists:seq(120, 135) ++ [T + 2]}, {iolist_to_binary(Across), asked()}),
+    %% Another open of the same image holds none of them.
+    {ok, Other} = erx_verity:open(counting(Bytes), Layout),
+    {ok, _} = erx_verity:read(Other, 0, 1),
+    ?assertEqual([0, T + 1, T], asked()).
+
+%% A block that does not match is never kept: it fails on every read, the first and the
+%% ones after, and also once its tree blocks are held, when only the block is asked for.
+verity_cache_keeps_no_failed_block_test() ->
+    {Bytes, #{tree_offset := TreeOffset} = Layout} = verity_case("levels"),
+    T = TreeOffset div ?BLOCK,
+    {ok, Image} = erx_verity:open(counting(flip_byte(Bytes, 150 * ?BLOCK + 5)), Layout),
+    ?assertEqual({error, eio}, erx_verity:read(Image, 150, 1)),
+    ?assertEqual([150, T + 2, T], asked()),
+    ?assertEqual({error, eio}, erx_verity:read(Image, 150, 1)),
+    ?assertEqual([150, T + 2, T], asked()),
+    ?assertMatch({ok, [_]}, erx_verity:read(Image, 149, 1)),
+    ?assertEqual([149, T + 2, T], asked()),
+    ?assertEqual({error, eio}, erx_verity:read(Image, 150, 1)),
+    ?assertEqual([150], asked()),
+    %% A tree block that does not match fails the read of every block below it.
+    {ok, Tree} = erx_verity:open(counting(flip_byte(Bytes, (T + 2) * ?BLOCK + 5)), Layout),
+    ?assertMatch({ok, [_]}, erx_verity:read(Tree, 0, 1)),
+    _ = asked(),
+    ?assertEqual({error, eio}, erx_verity:read(Tree, 199, 1)),
+    ?assertEqual({error, eio}, erx_verity:read(Tree, 199, 1)),
+    ?assertEqual([199, T + 2, 199, T + 2], asked()).
+
+%% A process holds at most ERX_VERITY_CACHE_BLOCKS blocks of every image it reads, each a
+%% binary of its own 4 KiB, not a part of a larger answer that it would keep alive, and
+%% reads go on answering what the image holds past that bound.
+verity_cache_is_bounded_test() ->
+    {Tree, Layout} = verity_case("deep"),
+    {ok, Image} = erx_verity:open(deep_window(Tree, fun numbered/1), Layout),
+    Count = ?ERX_VERITY_CACHE_BLOCKS + 3 * ?ERX_VERITY_READ_BLOCKS_MAX,
+    [?assertEqual(numbered(First, ?ERX_VERITY_READ_BLOCKS_MAX),
+                  erx_verity:read(Image, First, ?ERX_VERITY_READ_BLOCKS_MAX))
+     || First <- lists:seq(0, Count - 1, ?ERX_VERITY_READ_BLOCKS_MAX)],
+    {Current, Older} = get({erx_verity, cache}),
+    Held = maps:values(maps:merge(Older, Current)),
+    ?assert(length(Held) =< ?ERX_VERITY_CACHE_BLOCKS),
+    ?assertEqual([], [Block || Block <- Held, binary:referenced_byte_size(Block) =/= ?BLOCK]),
+    ?assertEqual(numbered(0, 1), erx_verity:read(Image, 0, 1)).

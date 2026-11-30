@@ -24,6 +24,7 @@ ns_test_() ->
       fun a_grant_entry_takes_the_lesser_of_its_rights_and_its_grants/0,
       fun an_app_mount_reads_the_package_through_its_record/0,
       fun an_app_mount_of_a_changed_package_answers_eio/0,
+      fun an_app_mount_reads_each_block_once/0,
       fun an_rx_app_mount_needs_an_rx_grant/0,
       fun app_mount_refusals/0,
       fun the_fid_closes_when_the_last_entry_of_the_image_goes/0,
@@ -259,6 +260,32 @@ an_app_mount_reads_the_package_through_its_record() ->
     ?assertEqual(ok, erx_ns:unmount(<<"/app">>)),
     ?assertEqual(ok, erx_ns:mount({erofs, app}, <<"/app">>, [])),
     ?assertMatch([_, #{point := [<<"app">>], rights := ro}], table()).
+
+%% A reading process asks the package's server for each block once: a walk as the code
+%% server makes for a module (a name that is missing, then one found, its file read)
+%% sends one positioned read for each run of blocks it lacks and one for each level of
+%% the tree above them the first time, and nothing once it holds them, every block it
+%% kept having matched the tree: 3 reads cold, none warm, where a read for each block and
+%% each tree block on its path, every time, took 62 each.
+an_app_mount_reads_each_block_once() ->
+    {Bytes, _} = package(),
+    _ = app_package(Bytes),
+    ?assertEqual(ok, erx_ns:mount({erofs, app}, <<"/app">>, [rx])),
+    [_, #{provider := {erofs, Fs}}] = table(),
+    _ = tree_calls(),
+    Leaf = [<<"a">>, <<"b">>, <<"c">>, <<"leaf">>],
+    Walk = fun() ->
+                   ?assertEqual({error, enoent}, erx_erofs:read_file_info(Fs, [<<"a">>, <<"b">>, <<"missing">>])),
+                   ?assertMatch({ok, #{type := regular}}, erx_erofs:read_file_info(Fs, Leaf)),
+                   ?assertEqual({ok, erx_erofs_tests:contents(10, 4)}, erx_erofs:read_file(Fs, Leaf)),
+                   ?assertEqual({ok, erx_erofs_tests:contents(12388, 3)}, erx_erofs:read_file(Fs, [<<"big">>]))
+           end,
+    Walk(),
+    Cold = length([read || read <- tree_calls()]),
+    Walk(),
+    Warm = length([read || read <- tree_calls()]),
+    ?assert(Cold =< 3),
+    ?assertEqual(0, Warm).
 
 %% The app mount rests on the grant its fid came through: rx only through a grant whose
 %% facet carries rx, so an rx mount through an ro or rw packages grant is refused with

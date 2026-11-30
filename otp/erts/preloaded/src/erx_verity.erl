@@ -41,21 +41,47 @@ it but these:
 
 `read/3` runs in the calling process, so a slow read delays only its
 caller. It checks the request against the image's size and the per-call
-limit, and asks the source for each block it needs, all at once: the data
-blocks asked for and, on each level of the tree, the blocks that hold their
-hashes. A window is sent a `gen_server` call for each block with an alias
-of its own, so each answer is matched to its block whatever order they
-come in; a file is sent one 9P exchange of positioned reads, whose answers
+limit, then takes what the process's cache holds of the blocks it needs:
+the data blocks asked for and, on each level of the tree, the blocks that
+hold their hashes. It asks the source only for what the cache lacks, all
+at once: on the data level the run from the first block it lacks to the
+last, and on each level above the run of the blocks that hold that run's
+hashes, again from the first it lacks to the last, up to the first level
+whose needed blocks the cache holds every one of. A read whose blocks the
+cache holds asks for nothing. A window is sent a `gen_server` call for
+each block of each run with an alias of its own, so each answer is
+matched to its block whatever order they come in; a file is sent one 9P
+exchange with one positioned read for each run (at most
+`ERX_VERITY_READ_BLOCKS_MAX` blocks, a 9P read's limit), whose answers
 come in the order of the reads.
-Each answer must be a whole block, its block the one its alias names; then it checks the
-tree level by level, top first, in `check/2`: the top block against the
-root hash, each lower block against its hash in the level above, and each
-data block against its hash in the lowest level, every hash the SHA-256 of
-the salt and the block. It returns the data blocks only if every one
-matched, each a binary of `ERX_EROFS_BLOCK_SIZE` bytes. Every failure, a
-bad request, a refused, short or late answer, a window or file server that
-ended and a block that does not match its hash included, answers
-`{error, eio}`. A file's exchange waits as `erx_file_remote` waits, until
+Each answer must be whole blocks, as many as its request named; then it
+checks the runs level by level, top first, in `check/3`: each block
+against its hash in the block above it, which a run above it checked or
+the cache holds, the top block against the root hash, every hash the
+SHA-256 of the salt and the block. A block whose parent is neither does
+not match, so a run left out fails the read rather than passing it. It
+returns the data blocks only if every block read matched, each a binary
+of `ERX_EROFS_BLOCK_SIZE` bytes, and only then keeps the blocks it read.
+Every failure, a bad request, a refused, short or late answer, a window
+or file server that ended and a block that does not match its hash
+included, answers `{error, eio}` and keeps nothing.
+
+The cache (docs/design-storage.md, Reading EROFS images) is the calling
+process's own, in its process dictionary, so its memory is that process's
+and it ends with it: two generations, each a map from the image and a
+source block to a block that matched the image's tree, each block a binary
+copied to its own 4 KiB so it keeps no larger answer alive. A block read
+enters the current generation; when that holds half of
+`ERX_VERITY_CACHE_BLOCKS`, the older generation is dropped and the current
+becomes the older; a block found in the older generation enters the
+current again, so the blocks reads keep using stay, the tree's upper
+blocks first among them. A process holds at most `ERX_VERITY_CACHE_BLOCKS`
+blocks, of every image it reads together. Each `open/2` and `open_file/3`
+makes a reference that names the image in the cache, so two handles never
+share a block, and nothing the source answers names one: a block enters
+under the image and source block the read asked for, and only after it
+matched. An image never changes while it is open, so a kept block never
+goes stale; one whose handle is gone stays until the bound drops it. A file's exchange waits as `erx_file_remote` waits, until
 the answers or the server's end, with no deadline of its own. A call to a
 window waits at most `ANSWER_WAIT` for each request; its aliases end with
 it, so an answer that arrives later is dropped by the runtime, and one
@@ -85,35 +111,42 @@ this module.
 %% answers a device that did not is heard first.
 -define(ANSWER_WAIT, 40000).
 
-%% An open image: its source, the source block that is the image's block 0, the image's
-%% size in blocks, and how its blocks are checked: against the tree's salt
-%% (kept as the SHA-256 state after it, made once at open and continued by every block's
-%% hash, since a state is a value), its root hash and the window block where each level
-%% of the tree starts, the lowest first.
+%% The process dictionary's key of the calling process's cache, and the most blocks each
+%% of its two generations holds.
+-define(CACHE, {?MODULE, cache}).
+-define(GENERATION, (?ERX_VERITY_CACHE_BLOCKS div 2)).
+
+%% An open image: its source, the image's size in blocks, how its blocks are checked, and
+%% the reference that names it in the cache. A tree is checked against its salt (kept as
+%% the SHA-256 state after it, made once at open and continued by every block's hash,
+%% since a state is a value), its root hash and the source block where each level starts:
+%% level 0 the image's own blocks, then the tree's levels, the lowest first, the top last.
 -record(erx_verity, {source :: source(),
-                 base :: non_neg_integer(),
                  blocks :: non_neg_integer(),
-                 tree :: checking()}).
+                 tree :: checking(),
+                 name :: reference()}).
 
 %% Where an image's blocks come from: the block service's window on it, or a fid open
 %% for reading on a file server's grant, whose blocks are the file's 4 KiB blocks.
 -type source() :: {window, pid()} | {file, {pid(), binary(), ro | rw | rx}, non_neg_integer()}.
 
 %% How an open image's blocks are checked against its tree.
--type checking() :: #{salted := erx_bytes:sha256_state(), root_hash := <<_:256>>, starts := [non_neg_integer()]}.
+-type checking() :: #{salted := erx_bytes:sha256_state(), root_hash := <<_:256>>,
+                      starts := tuple()}.
 
 -doc "An open image: its window or file, which only this module reads through.".
 -opaque image() :: #erx_verity{}.
 
-%% Blocks First to Last of one level of a read, counted from the level's block 0, which
-%% is window block Base. The image's own blocks are the level below the tree's lowest.
-%% A read is a list of spans, the data blocks first and then the blocks on their path
-%% through the tree, the lowest level first; read/3 asks the window for the blocks in that
-%% order, and levels/3 takes the answers back by the same list.
--type span() :: {Base :: non_neg_integer(), First :: non_neg_integer(), Last :: non_neg_integer()}.
+%% Blocks First to Last of a level, counted from the level's block 0: level 0 the image's
+%% own blocks, the levels above the tree's, the lowest first.
+-type span() :: {Level :: non_neg_integer(), First :: non_neg_integer(), Last :: non_neg_integer()}.
 
-%% A level read: its blocks from index First, as a span named them.
--type level() :: {First :: non_neg_integer(), Blocks :: [binary()]}.
+%% The blocks a read holds, by source block: those the cache gave it and those it checked.
+-type known() :: #{non_neg_integer() => binary()}.
+
+%% The cache: the current generation and the older one, each from an image's name and a
+%% source block to a block that matched the image's tree.
+-type cache() :: {#{{reference(), non_neg_integer()} => binary()}, #{{reference(), non_neg_integer()} => binary()}}.
 
 -doc """
 Opens the image the window `Window` holds under `Layout`, or answers
@@ -144,9 +177,10 @@ opened(Source, WindowBlocks, #{image_offset := Offset, image_length := Length, t
         true ->
             Lengths = erx_verity_tree:levels(Blocks),
             Starts = starts(lists:reverse(Lengths, []), TreeOffset div ?BLOCK, []),
-            {ok, #erx_verity{source = Source, base = Offset div ?BLOCK, blocks = Blocks,
+            {ok, #erx_verity{source = Source, blocks = Blocks, name = make_ref(),
                          tree = #{salted => erx_bytes:sha256_update(erx_bytes:sha256_init(), Salt),
-                                  root_hash => Root, starts => Starts}}};
+                                  root_hash => Root,
+                                  starts => list_to_tuple([Offset div ?BLOCK | Starts])}}};
         false ->
             {error, eio}
     end;
@@ -173,8 +207,8 @@ open_file({Server, _, _} = Grant, Fid, Layout) when is_pid(Server), is_integer(F
 open_file(_, _, _) ->
     {error, eio}.
 
-%% The window block where each level starts, the lowest first, from the length of each
-%% level in blocks, top first, as they lie from the tree's first block At.
+%% The source block where each tree level starts, the lowest first, from the length of
+%% each level in blocks, top first, as they lie from the tree's first block At.
 starts([], _At, Starts) -> Starts;
 starts([Length | Lengths], At, Starts) -> starts(Lengths, At + Length, [At | Starts]).
 
@@ -185,49 +219,80 @@ Returns `Count` blocks of the image from block `Block`, 1 to
 `{error, eio}`.
 """.
 -spec read(image(), non_neg_integer(), pos_integer()) -> {ok, [binary()]} | {error, eio}.
-read(#erx_verity{source = Source, base = Base, blocks = Blocks, tree = Tree}, Block, Count)
+read(#erx_verity{source = Source, blocks = Blocks, tree = Tree, name = Name}, Block, Count)
   when is_integer(Block), Block >= 0, is_integer(Count),
        Count >= 1, Count =< ?ERX_VERITY_READ_BLOCKS_MAX, Block + Count =< Blocks ->
     Last = Block + Count - 1,
-    Spans = [{Base, Block, Last} | path(Tree, Block div ?HASHES, Last div ?HASHES)],
-    case fetched(Source, [At || Span <- Spans, At <- window_blocks(Span)]) of
-        {ok, Answers} -> checked(Tree, Spans, Answers);
+    Held = cached(Name, path(Tree, 0, Block, Last)),
+    Spans = wanted(Tree, Held, 0, Block, Last),
+    maybe
+        {ok, Runs} ?= fetched(Source, [run(Tree, Span) || Span <- Spans]),
+        Read = zip(Spans, Runs),
+        {ok, Known} ?= check(Tree, Held, lists:reverse(Read, [])),
+        remember(Name, Tree, Read),
+        {ok, [map_get(at(Tree, 0, I), Known) || I <- indexes(Last, Block, [])]}
+    else
         error -> {error, eio}
     end;
 read(_, _, _) ->
     {error, eio}.
 
-%% The answers for the source's blocks Ats, in order, each {ok, Block} when it came: a
-%% window is asked by sectors, a file by positioned reads on its fid, all at once.
-fetched({window, Pid}, Ats) ->
-    call(Pid, [{read, At * ?SECTORS, ?SECTORS} || At <- Ats]);
-fetched({file, Grant, Fid}, Ats) ->
-    {ok, erx_file_remote:exchange(Grant, [{read, Fid, At * ?BLOCK, ?BLOCK} || At <- Ats])}.
+%% The source blocks that hold blocks First to Last of Level and, on each level above it,
+%% the tree blocks that hold their hashes: every block a read of them may need.
+-spec path(checking(), non_neg_integer(), non_neg_integer(), non_neg_integer()) -> [non_neg_integer()].
+path(Tree, Level, First, Last) ->
+    Blocks = indexes(at(Tree, Level, Last), at(Tree, Level, First), []),
+    case Level =:= top(Tree) of
+        true -> Blocks;
+        false -> Blocks ++ path(Tree, Level + 1, First div ?HASHES, Last div ?HASHES)
+    end.
 
-%% The window blocks a span names, in order.
--spec window_blocks(span()) -> [non_neg_integer()].
-window_blocks({Base, First, Last}) -> indexes(Base + Last, Base + First, []).
+%% The spans a read of blocks First to Last of Level fetches, Level's first: the run from
+%% the first of them Held lacks to the last, then, the same way, the run of the blocks on
+%% the level above that hold that run's hashes, up to the top or to the first level of
+%% whose needed blocks Held has every one. Held having every block asked for, none.
+-spec wanted(checking(), known(), non_neg_integer(), non_neg_integer(), non_neg_integer()) -> [span()].
+wanted(Tree, Held, Level, First, Last) ->
+    case [I || I <- indexes(Last, First, []), not is_map_key(at(Tree, Level, I), Held)] of
+        [] ->
+            [];
+        [From | _] = Lacking ->
+            To = last(Lacking),
+            case Level =:= top(Tree) of
+                true -> [{Level, From, To}];
+                false -> [{Level, From, To} | wanted(Tree, Held, Level + 1, From div ?HASHES, To div ?HASHES)]
+            end
+    end.
 
-%% The spans of the tree blocks that hold the hashes of blocks First to Last of the level
-%% below, on each level, the lowest first.
--spec path(checking(), non_neg_integer(), non_neg_integer()) -> [span()].
-path(#{starts := Starts}, First, Last) ->
-    path(Starts, First, Last, []).
+%% The source blocks of a span: its first and how many.
+run(Tree, {Level, First, Last}) -> {at(Tree, Level, First), Last - First + 1}.
 
-path([], _First, _Last, Spans) ->
-    lists:reverse(Spans, []);
-path([Start | Starts], First, Last, Spans) ->
-    path(Starts, First div ?HASHES, Last div ?HASHES, [{Start, First, Last} | Spans]).
+at(#{starts := Starts}, Level, Index) -> element(Level + 1, Starts) + Index.
 
-%% The data blocks, once every answer is a whole block and every block matched its
-%% hash.
--spec checked(checking(), [span(), ...], [term()]) -> {ok, [binary()]} | {error, eio}.
-checked(Tree, Spans, Answers) ->
-    case whole(Answers, []) of
-        {ok, Read} ->
-            check(Tree, levels(Spans, Read, []));
-        error ->
-            {error, eio}
+top(#{starts := Starts}) -> tuple_size(Starts) - 1.
+
+%% The blocks of each run {At, Count} of source blocks, in order, or error once an answer
+%% is missing, refused or not whole blocks: a window is asked one block a request, a file
+%% one positioned read a run, all at once.
+-spec fetched(source(), [{non_neg_integer(), pos_integer()}]) -> {ok, [[binary()]]} | error.
+fetched(_Source, []) ->
+    {ok, []};
+fetched({window, Pid}, Runs) ->
+    case call(Pid, [{read, At * ?SECTORS, ?SECTORS} || {First, Count} <- Runs, At <- indexes(First + Count - 1, First, [])]) of
+        {ok, Answers} -> grouped(Runs, Answers, []);
+        error -> error
+    end;
+fetched({file, Grant, Fid}, Runs) ->
+    split_runs(Runs, erx_file_remote:exchange(Grant, [{read, Fid, At * ?BLOCK, Count * ?BLOCK} || {At, Count} <- Runs]), []).
+
+%% A window's answers, one a block, as each run's blocks.
+grouped([], [], Groups) ->
+    {ok, lists:reverse(Groups, [])};
+grouped([{_At, Count} | Runs], Answers, Groups) ->
+    {Run, Rest} = split(Count, Answers, []),
+    case whole(Run, []) of
+        {ok, Blocks} -> grouped(Runs, Rest, [Blocks | Groups]);
+        error -> error
     end.
 
 whole([], Blocks) ->
@@ -237,51 +302,104 @@ whole([{ok, Block} | Answers], Blocks) when is_binary(Block), byte_size(Block) =
 whole(_, _) ->
     error.
 
-%% The levels read, one for each span, from the blocks read in the spans' order: the
-%% reverse of that order, so the top level first and the data blocks last.
--spec levels([span()], [binary()], [level()]) -> [level()].
-levels([], [], Levels) ->
-    Levels;
-levels([{_Base, First, Last} | Spans], Read, Levels) ->
-    {Blocks, Rest} = split(Last - First + 1, Read, []),
-    levels(Spans, Rest, [{First, Blocks} | Levels]).
+%% A file's answers, one a run, each its run's blocks.
+split_runs([], [], Groups) ->
+    {ok, lists:reverse(Groups, [])};
+split_runs([{_At, Count} | Runs], [{ok, Data} | Answers], Groups)
+  when is_binary(Data), byte_size(Data) =:= Count * ?BLOCK ->
+    split_runs(Runs, Answers, [[binary:part(Data, I * ?BLOCK, ?BLOCK) || I <- indexes(Count - 1, 0, [])] | Groups]);
+split_runs(_, _, _) ->
+    error.
 
-%% The pure check of the levels read, the top first and the data blocks last: each level
-%% against the level above it, the root hash standing above the top as a level of one
-%% block holding one hash. It returns the last level's blocks, the data, when every block
-%% matched.
--spec check(checking(), [level(), ...]) -> {ok, [binary()]} | {error, eio}.
-check(#{salted := Salted, root_hash := Root}, [_ | _] = Levels) ->
-    check(Salted, {0, [Root]}, Levels).
-
-check(_Salted, {_First, Checked}, []) ->
-    {ok, Checked};
-check(Salted, Parent, [Level | Levels]) ->
-    case matches(Salted, Parent, Level) of
-        true -> check(Salted, Level, Levels);
-        false -> {error, eio}
+%% The pure check of the spans read, the top level's first: each block against its hash
+%% in the block above it, which a span above it checked or the cache held (Held), the top
+%% level's one block against the root hash. It answers the blocks Held had and the blocks
+%% read, once every block read matched.
+-spec check(checking(), known(), [{span(), [binary()]}]) -> {ok, known()} | error.
+check(_Tree, Known, []) ->
+    {ok, Known};
+check(Tree, Known, [{{Level, First, _Last}, Blocks} | Read]) ->
+    case matched(Tree, Known, Level, First, Blocks) of
+        {ok, Checked} -> check(Tree, Checked, Read);
+        error -> error
     end.
 
-%% Whether each block of a level, index First onwards, hashes to its slot in the parent
-%% level: block I's hash is hash I of the parent level, its parent blocks read from index
-%% ParentFirst, HASHES hashes in each (the root, at index 0, is the one hash). A block
-%% whose slot lies outside the parent blocks read does not match.
-matches(Salted, {ParentFirst, Parents}, {First, Blocks}) ->
-    Hashes = iolist_to_binary(Parents),
-    SlotOffset = (First - ParentFirst * ?HASHES) * ?ERX_VERITY_HASH_SIZE,
-    SlotOffset >= 0 andalso SlotOffset =< byte_size(Hashes)
-        andalso hashed(Salted, binary:part(Hashes, SlotOffset, byte_size(Hashes) - SlotOffset), Blocks).
+%% Known with blocks Index on of Level, once each matched its hash.
+matched(_Tree, Known, _Level, _Index, []) ->
+    {ok, Known};
+matched(Tree, Known, Level, Index, [Block | Blocks]) ->
+    case hash(Tree, Block) =:= slot(Tree, Known, Level, Index) of
+        true -> matched(Tree, Known#{at(Tree, Level, Index) => Block}, Level, Index + 1, Blocks);
+        false -> error
+    end.
 
-%% Whether each block hashes to the next hash of Hashes.
-hashed(_Salted, _Hashes, []) ->
-    true;
-hashed(Salted, <<Hash:?ERX_VERITY_HASH_SIZE/binary, Hashes/binary>>, [Block | Blocks]) ->
-    Hash =:= hash(Salted, Block) andalso hashed(Salted, Hashes, Blocks);
-hashed(_Salted, _Hashes, _Blocks) ->
-    false.
+%% The hash block Index of Level must have: the root hash for the top level's block 0,
+%% else its slot in the block above that holds it, or none when Known lacks that block.
+slot(#{root_hash := Root} = Tree, Known, Level, Index) ->
+    case Level =:= top(Tree) of
+        true when Index =:= 0 ->
+            Root;
+        true ->
+            none;
+        false ->
+            Parent = at(Tree, Level + 1, Index div ?HASHES),
+            case Known of
+                #{Parent := Block} -> binary:part(Block, (Index rem ?HASHES) * ?ERX_VERITY_HASH_SIZE, ?ERX_VERITY_HASH_SIZE);
+                #{} -> none
+            end
+    end.
 
-hash(Salted, Block) ->
+hash(#{salted := Salted}, Block) ->
     erx_bytes:sha256_final(erx_bytes:sha256_update(Salted, Block)).
+
+%% The cache --------------------------------------------------------------------------
+
+-spec cache() -> cache().
+cache() ->
+    case get(?CACHE) of
+        {#{}, #{}} = Cache -> Cache;
+        undefined -> {#{}, #{}}
+    end.
+
+%% The blocks of the image Name among the source blocks Ats the cache holds, each found
+%% in the older generation entering the current one.
+-spec cached(reference(), [non_neg_integer()]) -> known().
+cached(Name, Ats) ->
+    cached(Name, Ats, cache(), #{}).
+
+cached(_Name, [], Cache, Held) ->
+    _ = put(?CACHE, Cache),
+    Held;
+cached(Name, [At | Ats], {Current, Older} = Cache, Held) ->
+    Key = {Name, At},
+    case {Current, Older} of
+        {#{Key := Block}, _} -> cached(Name, Ats, Cache, Held#{At => Block});
+        {_, #{Key := Block}} -> cached(Name, Ats, kept(Key, Block, Cache), Held#{At => Block});
+        _ -> cached(Name, Ats, Cache, Held)
+    end.
+
+%% Keeps the blocks a read checked, each copied to a binary of its own.
+remember(Name, Tree, Read) ->
+    _ = put(?CACHE, remembered(Name, Tree, Read, cache())),
+    ok.
+
+remembered(_Name, _Tree, [], Cache) ->
+    Cache;
+remembered(Name, Tree, [{_Span, []} | Read], Cache) ->
+    remembered(Name, Tree, Read, Cache);
+remembered(Name, Tree, [{{Level, First, Last}, [Block | Blocks]} | Read], Cache) ->
+    Kept = kept({Name, at(Tree, Level, First)}, binary:copy(Block), Cache),
+    remembered(Name, Tree, [{{Level, First + 1, Last}, Blocks} | Read], Kept).
+
+%% The cache with Block in its current generation; a full current generation becomes the
+%% older one first, and the older one is dropped.
+-spec kept({reference(), non_neg_integer()}, binary(), cache()) -> cache().
+kept(Key, Block, {Current, Older}) when is_map_key(Key, Current) ->
+    {Current#{Key := Block}, Older};
+kept(Key, Block, {Current, _Older}) when map_size(Current) >= ?GENERATION ->
+    {#{Key => Block}, Current};
+kept(Key, Block, {Current, Older}) ->
+    {Current#{Key => Block}, Older}.
 
 %% The window's answers to Requests, in order, or error once one is missing: the window
 %% ended or did not answer by the deadline. Each request is a gen_server call made by
@@ -316,9 +434,9 @@ drop(Tags) ->
     _ = [receive {Tag, _} -> ok after 0 -> ok end || Tag <- Tags],
     ok.
 
-%% lists:seq/2, lists:split/2 and lists:zip/2, which this module cannot call (lists is not
-%% preloaded; its reverse/2 is a BIF): From to To in order onto a tail, a list's first N
-%% elements and the rest, and two lists paired. As indexes/3 makes no index of an empty
+%% lists:seq/2, lists:split/2, lists:zip/2 and lists:last/1, which this module cannot call
+%% (lists is not preloaded; its reverse/2 is a BIF): From to To in order onto a tail, a
+%% list's first N elements and the rest, two lists paired, and a list's last element. As indexes/3 makes no index of an empty
 %% range, split/3 takes no element for a count below one.
 indexes(To, From, Indexes) when To < From -> Indexes;
 indexes(To, From, Indexes) -> indexes(To - 1, From, [To | Indexes]).
@@ -328,4 +446,7 @@ split(N, [Head | List], Taken) -> split(N - 1, List, [Head | Taken]).
 
 zip([A | As], [B | Bs]) -> [{A, B} | zip(As, Bs)];
 zip([], []) -> [].
+
+last([Element]) -> Element;
+last([_ | Elements]) -> last(Elements).
 

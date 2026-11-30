@@ -4,6 +4,7 @@
 
 require 'minitest/autorun'
 require 'open3'
+require 'fileutils'
 require 'tmpdir'
 require_relative '../../tools/lib/erx/generated'
 require_relative '../../tools/lib/erx/app_package'
@@ -28,17 +29,53 @@ class ErxErofsTest < Minitest::Test
                erlang/apps/erx_media/src/erx_media_blocks.erl erlang/apps/erx_media/src/erx_media_table.erl].map { |path| File.join(ROOT, path) }.freeze
   INCLUDES = %w[build/gen/erlang/apps/erx/include otp/lib/kernel/include].flat_map { |dir| ['-I', File.join(ROOT, dir)] }.freeze
   FIXTURES = File.join(ROOT, 'test/fixtures/erofs')
+  VERITY = File.join(ROOT, 'otp/erts/preloaded/src/erx_verity.erl')
+
+  # Seeded faults of the funnel's cache and runs (docs/design-storage.md, "Reading EROFS
+  # images"): each a change to erx_verity.erl and the case that must fail on it.
+  VerityFault = Data.define(:name, :from, :to, :caught_by)
+  VERITY_FAULTS = [
+    VerityFault.new(name: 'a block kept before its check',
+                    from: "        {ok, Known} ?= check(Tree, Held, lists:reverse(Read, [])),\n        remember(Name, Tree, Read),\n",
+                    to: "        remember(Name, Tree, Read),\n        {ok, Known} ?= check(Tree, Held, lists:reverse(Read, [])),\n",
+                    caught_by: 'verity_cache_keeps_no_failed_block_test'),
+    VerityFault.new(name: 'a read that leaves out the run of a tree level',
+                    from: '| wanted(Tree, Held, Level + 1, From div ?HASHES, To div ?HASHES)]',
+                    to: '| tl(wanted(Tree, Held, Level + 1, From div ?HASHES, To div ?HASHES))]',
+                    caught_by: 'funnel_refuses_what_it_cannot_serve_test'),
+    VerityFault.new(name: 'a cache past its bound',
+                    from: 'when map_size(Current) >= ?GENERATION ->',
+                    to: 'when map_size(Current) >= 2 * ?GENERATION ->',
+                    caught_by: 'verity_cache_is_bounded_test'),
+    VerityFault.new(name: 'a kept block that keeps its answer alive',
+                    from: 'binary:copy(Block)',
+                    to: 'Block',
+                    caught_by: 'verity_cache_is_bounded_test')
+  ].freeze
 
   def test_reader_cases_pass_under_eunit
     output, status = eunit
     assert status.success?, output
   end
 
+  # One test per seeded fault, named by its place in VERITY_FAULTS.
+  VERITY_FAULTS.each_with_index do |fault, index|
+    define_method(:"test_verity_fault_#{index}_is_caught") do
+      text = File.read(VERITY)
+      assert_equal 1, text.scan(fault.from).size, "#{fault.name}: the text to seed not found once"
+      output, status = eunit(text.sub(fault.from) { fault.to })
+      refute status.success?, "#{fault.name}: the tests passed\n#{output}"
+      assert_match(/#{Regexp.escape(fault.caught_by)}\.\.\.\*failed\*/, output, fault.name)
+    end
+  end
+
   private
 
-  def eunit
+  # The EUnit run, over erx_verity.erl's text Verity when given (a seeded fault's).
+  def eunit(verity = nil)
     Dir.mktmpdir('erx-erofs-test') do |work|
-      output, status = Open3.capture2e(ENV.fetch('ERX_ERLC'), '-Werror', *INCLUDES, '-o', work, *SOURCES,
+      sources = verity ? SOURCES.map { it == VERITY ? seeded(work, verity) : it } : SOURCES
+      output, status = Open3.capture2e(ENV.fetch('ERX_ERLC'), '-Werror', *INCLUDES, '-o', work, *sources,
                                        stdin_data: '')
       return [output, status] unless status.success?
 
@@ -48,6 +85,13 @@ class ErxErofsTest < Minitest::Test
                                 '-eval', ErlangBuild.eunit_eval('erx_erofs_tests'),
                                 chdir: work, stdin_data: '')
     end
+  end
+
+  # The seeded erx_verity.erl, written in its own directory below work.
+  def seeded(work, text)
+    dir = File.join(work, 'seeded')
+    FileUtils.mkdir_p(dir)
+    File.join(dir, 'erx_verity.erl').tap { File.write(it, text) }
   end
 
   # One case of the hash check: the image's salt and bytes, what lies before the image (as

@@ -45,6 +45,10 @@ limit erofs_s_iflnk u16 0xa000
 limit erofs_xattr_entry_size u32 4
 # The most blocks one erx_verity:read/3 call returns.
 limit verity_read_blocks_max u32 16
+# The most blocks the cache of erx_verity in one process holds, of every image it
+# reads: two generations of half as many (docs/design-storage.md, "Reading EROFS
+# images").
+limit verity_cache_blocks u32 256
 # A dm-verity hash (SHA-256) and the salt prepended to each block it hashes
 # (docs/design-storage.md, "Data model").
 bytes verity_hash 32
