@@ -246,17 +246,13 @@ erx_fiasco_libc_fd(long n, const long args[6], long *result)
 	case SYS_pwritev:
 	case SYS_preadv2:
 	case SYS_pwritev2:
-	case SYS_fsync:
-	case SYS_fdatasync:
 	case SYS_syncfs:
 	case SYS_sync_file_range:
-	case SYS_ftruncate:
 	case SYS_fallocate:
 	case SYS_fadvise64:
 	case SYS_readahead:
 	case SYS_getdents64:
 	case SYS_fchdir:
-	case SYS_fchmod:
 	case SYS_fchown:
 	case SYS_fstatfs:
 	case SYS_flock:
@@ -301,31 +297,31 @@ erx_fiasco_libc_fd(long n, const long args[6], long *result)
 		*result = erx_prog_fd_held_or(fd, -ENOSYS);
 		return (true);
 	case SYS_fsync:
-case SYS_fdatasync:	/* a whole fsync also commits what fdatasync asks for */
-	*result = erx_prog_fd_fsync(fd);
-	return (true);
-case SYS_ftruncate:
-	*result = erx_prog_fd_ftruncate(fd, (off_t)args[1]);
-	return (true);
-case SYS_fchmod:
-	*result = erx_prog_fd_fchmod(fd, (mode_t)args[1]);
-	return (true);
-case SYS_truncate:
-	*result = erx_prog_file_truncate((const char *)args[0], (off_t)args[1]);
-	return (true);
-case SYS_faccessat:	/* musl's access and faccessat without flags pass none (src/unistd/faccessat.c) */
-	*result = erx_prog_file_faccessat(fd, (const char *)args[1], (int)args[2], 0);
-	return (true);
-case SYS_faccessat2:
-	*result = erx_prog_file_faccessat(fd, (const char *)args[1], (int)args[2], (int)args[3]);
-	return (true);
-case SYS_fchmodat:	/* musl's chmod and fchmodat without flags pass none (src/stat/fchmodat.c) */
-	*result = erx_prog_file_fchmodat(fd, (const char *)args[1], (mode_t)args[2], 0);
-	return (true);
-case SYS_fchmodat2:
-	*result = erx_prog_file_fchmodat(fd, (const char *)args[1], (mode_t)args[2], (int)args[3]);
-	return (true);
-case SYS_mkdirat:
+	case SYS_fdatasync:	/* a whole fsync also commits what fdatasync asks for */
+		*result = erx_prog_fd_fsync(fd);
+		return (true);
+	case SYS_ftruncate:
+		*result = erx_prog_fd_ftruncate(fd, (off_t)args[1]);
+		return (true);
+	case SYS_fchmod:
+		*result = erx_prog_fd_fchmod(fd, (mode_t)args[1]);
+		return (true);
+	case SYS_truncate:
+		*result = erx_prog_file_truncate((const char *)args[0], (off_t)args[1]);
+		return (true);
+	case SYS_faccessat:	/* musl's access and faccessat without flags pass none (src/unistd/faccessat.c) */
+		*result = erx_prog_file_faccessat(fd, (const char *)args[1], (int)args[2], 0);
+		return (true);
+	case SYS_faccessat2:
+		*result = erx_prog_file_faccessat(fd, (const char *)args[1], (int)args[2], (int)args[3]);
+		return (true);
+	case SYS_fchmodat:	/* musl's chmod and fchmodat without flags pass none (src/stat/fchmodat.c) */
+		*result = erx_prog_file_fchmodat(fd, (const char *)args[1], (mode_t)args[2], 0);
+		return (true);
+	case SYS_fchmodat2:
+		*result = erx_prog_file_fchmodat(fd, (const char *)args[1], (mode_t)args[2], (int)args[3]);
+		return (true);
+	case SYS_mkdirat:
 		*result = erx_prog_file_mkdirat(fd, (const char *)args[1], (mode_t)args[2]);
 		return (true);
 	case SYS_unlinkat:

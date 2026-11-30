@@ -1,3 +1,4 @@
+/* Modified by erXos: remove() of a directory falls back to rmdir when unlink answers EPERM, FreeBSD's answer. */
 #include <stdio.h>
 #include <errno.h>
 #include <fcntl.h>
