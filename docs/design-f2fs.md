@@ -935,6 +935,19 @@ run between two pairs, and then commits the pairs installed so far: a
 prefix of the write in file order, ending on a block boundary, with the
 size it reaches.
 
+What a write reads of the file's old data is the least the merge
+needs: the old block of a partial first or last block whose bytes it
+keeps, and nothing else. An aligned write of whole blocks reads no old
+data block, a write with one partial edge reads that block, one with
+two reads both, and one inside a single block reads it once; a kept
+edge at or past the size reads as zeros without a read. The blocks it
+writes it writes whole, once each. The first step's other reads are the
+file's node path to the slots it covers and, for each slot that holds a
+block, its segment's summary block unless the state holds that
+segment's summaries, which checks that the slot owns the block.
+A volume test counts the old data blocks the first step needs for each
+of these shapes.
+
 **No byte at or past a file's size is kept or trusted.** A truncate to a
 size inside a block it keeps rewrites that block out of place, as a
 write does, with zeros from the new size to the block's end, and frees

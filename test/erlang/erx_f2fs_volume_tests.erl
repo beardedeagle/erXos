@@ -1608,6 +1608,71 @@ a_write_reads_zeros_past_the_size_and_is_cut_at_64_blocks_test_() ->
              stop(Volume)
      end}.
 
+%% A write's first step needs the old contents only of a partial first or
+%% last block whose bytes it keeps, the count docs/design-f2fs.md's
+%% "Operations" states: over a file's first two blocks an aligned
+%% overwrite of one or both reads no old data block, one with a partial
+%% head only or a partial tail only reads that edge's block, one with both
+%% reads both, and one inside a single block reads it once; a write from
+%% the start of the block holding the size to past the size reads none,
+%% the edge it keeps lying past the size. The step writes exactly the
+%% blocks the write covers, each holding the file's old bytes wherever the
+%% write does not cover them and zeros past the size.
+a_write_reads_only_the_partial_edges_it_keeps_test_() ->
+    {timeout, 300,
+     fun() ->
+             {{_Partition, Medium}, _Path, Mounted, {Nid, Size}} =
+                 writable_file(fun(S) -> S rem ?BLOCK > 0 andalso S < 16 * ?BLOCK end),
+             Sized = Size div ?BLOCK,
+             {ok, State} = given(fun(B) -> erx_f2fs_core:state(Mounted, B) end, Medium, #{}),
+             View = erx_f2fs_core:view(State),
+             {ok, Inode} = given(fun(B) -> erx_f2fs_core:inode(View, Nid, B) end, Medium, #{}),
+             Data = [Address || Block <- [0, 1, Sized],
+                                {ok, {_, _, Address}} <- [given(fun(B) -> erx_f2fs_core:slot(View, Inode, Block, B) end,
+                                                                Medium, #{})]],
+             ?assertMatch([_, _, _], [A || A <- Data, A =/= ?ERX_F2FS_NULL_ADDR, A =/= ?ERX_F2FS_NEW_ADDR]),
+             {ok, Old} = given(fun(B) -> erx_f2fs_core:read(View, Inode, 0, Size, B) end, Medium, #{}),
+             Handle = opened({View, Medium}, Nid, ?ERX_P9_O_RDWR),
+             Reads = fun(Offset, Length) ->
+                             Bytes = binary:copy(<<16#c3>>, Length),
+                             {{write, Nid, Writes, _, _}, Needed} =
+                                 needed(View, Medium, {write, {Handle, Offset, Bytes}}),
+                             Merged = <<(overwritten(Old, Offset, Bytes))/binary, 0:(?BLOCK * 8)>>,
+                             ?assertEqual([{B, binary:part(Merged, B * ?BLOCK, ?BLOCK)}
+                                           || B <- lists:seq(Offset div ?BLOCK, (Offset + Length - 1) div ?BLOCK)],
+                                          Writes),
+                             length([A || A <- Needed, lists:member(A, Data)])
+                     end,
+             ?assertEqual([{aligned_two, 0}, {aligned_one, 0}, {head_only, 1}, {tail_only, 1}, {both, 2},
+                           {inside_one, 1}, {past_size, 0}],
+                          [{aligned_two, Reads(0, 2 * ?BLOCK)}, {aligned_one, Reads(?BLOCK, ?BLOCK)},
+                           {head_only, Reads(100, 2 * ?BLOCK - 100)}, {tail_only, Reads(0, 2 * ?BLOCK - 100)},
+                           {both, Reads(100, 2 * ?BLOCK - 200)}, {inside_one, Reads(100, 200)},
+                           {past_size, Reads(Sized * ?BLOCK, Size rem ?BLOCK + 1)}])
+     end}.
+
+%% Request's moves over View, each step's needs answered from Medium: its
+%% first move that is not a step, and every address its steps needed, in
+%% the order they asked, an address asked twice listed twice.
+needed(View, Medium, Request) ->
+    Reader = erx_f2fs_request:reader(View, fun(_Nid) -> 1 end),
+    needed_moves(erx_f2fs_request:start(Request, Reader), Reader, Medium, []).
+
+needed_moves({then, Step}, Reader, Medium, Needed) ->
+    {Move, Asked} = needed_blocks(fun(Given) -> Step(Reader, Given) end, Medium, #{}, []),
+    needed_moves(Move, Reader, Medium, Needed ++ Asked);
+needed_moves(Move, _Reader, _Medium, Needed) ->
+    {Move, Needed}.
+
+needed_blocks(Step, Medium, Given, Asked) ->
+    case Step(Given) of
+        {need, Addresses} ->
+            Read = #{A => maps:get(A, Medium, <<0:(?BLOCK * 8)>>) || A <- Addresses},
+            needed_blocks(Step, Medium, maps:merge(Given, Read), Asked ++ Addresses);
+        Move ->
+            {Move, Asked}
+    end.
+
 %% A file's version, getattr's data_version with its valid bit, is drawn
 %% from the domain's counter and changes with the file's data or size: a
 %% write, a truncate by a setattr or an open, and, for a directory, a

@@ -396,7 +396,8 @@ write_step(Node, Offset, Bytes, Raised) ->
     presented(Node, fun(Inode, Reader, Blocks) -> write(Inode, Offset, Bytes, Raised, Reader, Blocks) end).
 
 %% The first step of a write of Bytes at Offset to Inode: the blocks it
-%% covers, at most ?WRITE_BLOCKS of them, merged, each slot checked. An
+%% covers, at most ?WRITE_BLOCKS of them, merged with the old bytes of a
+%% partial first or last block it keeps, each slot checked. An
 %% append's offset 'end' is the size as this step reads it. A write that
 %% starts past the block holding the size truncates the file to its old
 %% size first. An inline file's size lies in block 0, so a write into it
@@ -418,12 +419,11 @@ write(#{i_size := Size, footer := #{ino := Ino}} = Inode, Offset, Bytes0, Raised
                      truncated(Inode, #{size => Size}, {then, write_step(erx_f2fs_core:file_ref(Inode), Offset, Bytes0, true)},
                                Reader, Blocks),
         ok ?= mapped(Reader, Inode, lists:seq(First, Last), Blocks),
-        {ok, Head} ?= old_block(Reader, Inode, First, Blocks),
-        {ok, Tail} ?= old_block(Reader, Inode, Last, Blocks),
         Lead = Offset - First * ?BLOCK_SIZE,
         Trail = (Last + 1) * ?BLOCK_SIZE - End,
-        Merged = <<(binary:part(Head, 0, Lead))/binary, Bytes/binary,
-                   (binary:part(Tail, ?BLOCK_SIZE - Trail, Trail))/binary>>,
+        {ok, Head} ?= kept(Reader, Inode, First * ?BLOCK_SIZE, Lead, Blocks),
+        {ok, Tail} ?= kept(Reader, Inode, End, Trail, Blocks),
+        Merged = <<Head/binary, Bytes/binary, Tail/binary>>,
         {write, Ino, [{Block, binary:part(Merged, (Block - First) * ?BLOCK_SIZE, ?BLOCK_SIZE)}
                  || Block <- lists:seq(First, Last)],
          max(Size, End), {ok, byte_size(Bytes), Offset}}
@@ -473,8 +473,8 @@ sized(#{footer := #{ino := Ino}} = Inode, #{size := Size} = Changes, Reader, Blo
     Kept = Size rem ?BLOCK_SIZE,
     maybe
         true ?= rewrites(Inode, Block, Kept, Reader, Blocks),
-        {ok, Old} ?= old_block(Reader, Inode, Block, Blocks),
-        Zeroed = <<(binary:part(Old, 0, Kept))/binary, 0:((?BLOCK_SIZE - Kept) * 8)>>,
+        {ok, Old} ?= kept(Reader, Inode, Block * ?BLOCK_SIZE, Kept, Blocks),
+        Zeroed = <<Old/binary, 0:((?BLOCK_SIZE - Kept) * 8)>>,
         {ok, {write, Ino, [{Block, Zeroed}], {setattr, Changes}, ok}}
     else
         false -> {ok, {change, {setattr, Ino, Changes}, fun(ok) -> {reply, ok} end}};
@@ -536,11 +536,15 @@ times(Changes) ->
         _ -> {error, einval}
     end.
 
-%% File block Block's bytes below the size, zeros at and past it.
-old_block(Reader, Inode, Block, Blocks) ->
+%% The Length old bytes of Inode's file from offset From, inside one
+%% block, that a write or a truncate keeps, those at and past the size as
+%% zeros. The core reads only the blocks a range covers, and none for an
+%% empty range or one at or past the size, so an edge the write covers
+%% whole costs no read.
+kept(Reader, Inode, From, Length, Blocks) ->
     maybe
-        {ok, Bytes} ?= erx_f2fs_core:read(volume(Reader), Inode, Block * ?BLOCK_SIZE, ?BLOCK_SIZE, Blocks),
-        {ok, <<Bytes/binary, 0:((?BLOCK_SIZE - byte_size(Bytes)) * 8)>>}
+        {ok, Bytes} ?= erx_f2fs_core:read(volume(Reader), Inode, From, Length, Blocks),
+        {ok, <<Bytes/binary, 0:((Length - byte_size(Bytes)) * 8)>>}
     end.
 
 %% ok for a file a read reads; a directory's handle answers eisdir.
