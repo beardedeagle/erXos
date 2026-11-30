@@ -2189,7 +2189,7 @@ order would leave a volume shorter than its partition, which F2FS could
 not use beyond its own end. On the first boot the console shows
 
 ```text
-blk: data partition grown from 128 MiB to SIZE MiB, the medium's end
+erx_blk_service: data partition grown to SIZE MiB, the medium's end
 storage: vault partition fresh; formatting f2fs, 64 MiB
 storage: data partition fresh; formatting f2fs, SIZE MiB
 storage: data partition formatted in SECONDS s
@@ -2217,9 +2217,20 @@ length. When the data partition is fresh the partition process first writes each
 the three records whose bytes differ from those derived for the grown
 length, in any order, flushes, and only then reads and admits. A cut
 leaves any mix of old records, new records and torn sectors, and none of
-it is ever admitted: the next boot's flag is still set, so its rewrite
-compares bytes, parses nothing and overwrites whatever differs before
-admission reads the table. The one state no rewrite can mend is a master
+it is ever admitted: the rewrite writes neither the fresh sector nor the
+data partition's block 0, so the next boot finds the partition fresh
+again, and its rewrite compares bytes, parses nothing and overwrites
+whatever differs before admission reads the table, which it then admits
+at the grown end. A boot after such a cut whose read of the fresh sector
+or of block 0 fails grows nothing, admits no mix and serves none of the
+medium; the boot after it reads them again. Admission reads the records
+back after the flush, never the bytes meant to be written, so a write
+the device acknowledged but lost is a refused table, not a grown one. A
+write or flush of the rewrite that fails makes that boot treat the data
+partition as not fresh, as a block 0 that does not read does: the
+process reads the records again and admits what the medium holds, the
+table as found when nothing was written, so no volume is made shorter
+than its partition, and the flag stays for the next boot. The one state no rewrite can mend is a master
 boot record torn so that the firmware no longer boots the card, since
 erXos never runs; the image written again from a host recovers it, and
 what the Raspberry Pi 4's firmware does with a damaged extended entry or
@@ -2264,8 +2275,9 @@ The partition process alone writes the fresh sector, holds the flags it
 read in its own state and clears them one request at a time, so the
 vault's and the data partition's clears cannot undo each other. On a
 trial boot the write path refuses the table's writes, the format and the
-clear alike (U4): the format fails, the trial is unhealthy, and the
-committed slot boots and formats. A trial meets a fresh partition only
+clear alike (U4): the data partition is then not fresh at that boot and
+its mount fails on the stamp, the vault's format fails, the trial is
+unhealthy, and the committed slot boots, grows and formats. A trial meets a fresh partition only
 if the medium was written again after its update was.
 
 **What a crafted medium can make the system do.** The partition process
@@ -3796,10 +3808,15 @@ paired with the seeded fault it must catch.
   length, read back, admit a data window that ends at the grown end; an
   extended or link entry that differs from the derivation for the data
   partition's own length, and a data partition past the grown end, are
-  refused. Seeds: an admission that lets the extended entry reach
-  anywhere past the data partition's end, which admits a crafted
-  extended entry; a grown end without the 2^32 cap, which a field no
-  longer holds.
+  refused; the derivation writes only the three length records, keeps
+  the master boot record's bytes before its entries, and writes nothing
+  over records the packer wrote for the grown end. Seeds: an admission
+  that lets the extended entry reach anywhere past the data partition's
+  end, which admits a crafted extended entry; a grown end without the
+  2^32 cap, which a field no longer holds; a grown end not rounded down
+  to 1 MiB, which admits a partition past the last boundary; a
+  derivation from zeros, which loses the disk identifier; a rewrite of
+  the system slots' records too.
 * *The fresh sector*, a host test: each of the three encodings names its
   partitions; zeros, any one byte changed at the first or the last
   offset, and a sector whose first half is an encoding and whose second
@@ -3824,7 +3841,12 @@ paired with the seeded fault it must catch.
   compared with the stamp by its first sector only; a block 0 that did
   not read taken for the stamp; a clear that takes its role from
   anything but the calling window; the rewrite after admission instead of
-  before, which refuses a mixed table under the flag; a clear that writes
+  before, which refuses a mixed table under the flag; a rewrite on the
+  flag alone, which grows a partition whose block 0 is not the stamp; a
+  rewrite admitted without its flush; the records meant to be written
+  admitted in place of those read back, which admits a write the device
+  lost; a refused rewrite that keeps the data partition fresh, which
+  formats a volume shorter than its partition; a clear that writes
   the sector from the flags read at the start instead of its own current
   state, which sets the data flag again when the vault's is cleared; a
   clear that drops the flag before its read-back, which leaves the
