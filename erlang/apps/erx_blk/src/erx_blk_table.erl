@@ -191,10 +191,10 @@ admit(Capacity, Sectors) when is_list(Sectors) ->
 %% it, each of the three length records (length_records/0) whose sector differs from the
 %% one derived for that length, as its sector and bytes in records/0's order. Nothing
 %% Sectors holds is parsed, only compared: the derived master boot record keeps the bytes
-%% before its entries as read, the disk identifier among them, so it alone must be one
-%% sector, and an extended boot record is derived whole. Written over Sectors, the
-%% records admit/2 a data window that ends at the grown end, from whatever Sectors held,
-%% so a rewrite a cut stopped is mended by the next one. That Sectors has one term per
+%% before its entries as read, the disk identifier among them, so the master boot record
+%% alone must be one sector, and an extended boot record is derived whole. Once written
+%% over Sectors, these records make admit/2 name a data window ending at the grown end,
+%% whatever Sectors held, so a rewrite a cut stopped is mended by the next one. That Sectors has one term per
 %% record is the caller's precondition, as for admit/2.
 -spec grow(term(), [term()]) -> {ok, pos_integer(), [{non_neg_integer(), binary()}]} | {error, reason()}.
 grow(Capacity, [Mbr | _] = Sectors) ->
