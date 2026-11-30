@@ -725,21 +725,24 @@ erx_open_at(Path, Flags, Mode, Table, Cwd) ->
 %% erXos: a native program's path call (design-programs.md, Descriptors and files),
 %% resolved over the program's narrowed Table from its working directory Cwd as
 %% erx_open_at/5 resolves an open, each with the operations make_dir/1, delete/1,
-%% del_dir/1, rename/2 and read_link_info/1 run, but answered as POSIX answers rather
-%% than through the file module's error steps: mkdir makes the directory with the
-%% program's Mode on a grant; unlinkat of a directory without AT_REMOVEDIR is eperm, as
-%% FreeBSD's kern_funlinkat answers it; rmdir's and renameat's enotempty stays; and stat
-%% answers a #file_info{} with posix times, its last link followed or not.
+%% del_dir/1, rename/2 and read_link_info/1 run, but answered as FreeBSD's system calls
+%% answer rather than through the file module's error steps. mkdir makes the directory
+%% with the program's Mode masked to ACCESSPERMS, as kern_mkdirat masks it. unlinkat
+%% without AT_REMOVEDIR answers as kern_funlinkat: eperm for a directory, which a
+%% server answers as eisdir, and for the lookup's einval, a last "."; the degenerate
+%% name's eisdir, "/", stays. rmdir's and renameat's enotempty stays, and stat answers a
+%% #file_info{} with posix times, its last link followed or not.
 erx_call_at({mkdir, Path, Mode}, Table, Cwd) ->
     erx_at(Path, create, #{follow => false, willbedir => true},
            #{release => fun make_dir_nif/1,
-             remote => fun(Grant, Where) -> erx_file_remote:make_dir(Grant, Where, Mode) end,
+             remote => fun(Grant, Where) -> erx_file_remote:make_dir(Grant, Where, Mode band 8#777) end,
              image_exists => fun erx_eexist/1, top => {error, eexist}}, Table, Cwd);
 erx_call_at({unlinkat, Path, 0}, Table, Cwd) ->
     case erx_at(Path, delete, ?ERX_NOFOLLOW,
-                #{release => fun del_file_nif/1, remote => fun erx_file_remote:delete/2,
+                #{release => fun(Names) -> erx_unlinked(del_file_nif(Names)) end,
+                  remote => fun(Grant, Where) -> erx_unlinked(erx_file_remote:delete(Grant, Where)) end,
                   top => {error, eperm}}, Table, Cwd) of
-        {error, eisdir} -> {error, eperm};
+        {error, einval} -> {error, eperm};
         Answer -> Answer
     end;
 erx_call_at({unlinkat, Path, ?ERX_P9_AT_REMOVEDIR}, Table, Cwd) ->
@@ -747,7 +750,7 @@ erx_call_at({unlinkat, Path, ?ERX_P9_AT_REMOVEDIR}, Table, Cwd) ->
            #{release => fun del_dir_nif/1, remote => fun erx_file_remote:del_dir/2,
              top => {error, ebusy}}, Table, Cwd);
 erx_call_at({renameat, From, To}, Table, Cwd) ->
-    erx_rename(fun(Text, Op, Flags) -> erx_resolve_from(Text, Op, Flags, Table, Cwd) end, From, To);
+    erx_rename(erx_resolver(Table, Cwd), From, To);
 erx_call_at({stat, Path, Link}, Table, Cwd) ->
     FollowLinks = case Link of
                       follow -> 1;
@@ -760,7 +763,16 @@ erx_call_at({stat, Path, Link}, Table, Cwd) ->
 
 %% An operation's answer at Path, resolved over Table from Cwd with Flags.
 erx_at(Path, Op, Flags, Ops, Table, Cwd) ->
-    element(2, erx_run_at(erx_resolve_from(Path, Op, Flags, Table, Cwd), erx_mode(Flags), Ops)).
+    element(2, erx_run_at((erx_resolver(Table, Cwd))(Path, Op, Flags), erx_mode(Flags), Ops)).
+
+%% The one resolver of a program's paths: over its Table from its working directory
+%% Cwd, never over the runtime's own table.
+erx_resolver(Table, Cwd) ->
+    fun(Text, Op, Flags) -> erx_resolve_from(Text, Op, Flags, Table, Cwd) end.
+
+%% A server's or the release's answer to an unlink: a directory is eperm.
+erx_unlinked({error, eisdir}) -> {error, eperm};
+erx_unlinked(Answer) -> Answer.
 
 %% The action an operation ran at, each walk that stopped handed to its resumption, and
 %% the operation's answer there.

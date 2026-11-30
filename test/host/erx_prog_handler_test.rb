@@ -192,6 +192,10 @@ class ErxProgHandlerTest < Minitest::Test
       Mutant.new(file: HANDLER, original: 'Mode, erx_facets:program_table(Program), Cwd),',
                  replacement: 'Mode, erx_facets:table(Program), Cwd),',
                  caught_by: 'an_open_walks_no_display'),
+    'a program path call resolved through table/1, which refuses a program table' =>
+      Mutant.new(file: HANDLER, original: 'Call, erx_facets:program_table(Program), Cwd),',
+                 replacement: 'Call, erx_facets:table(Program), Cwd),',
+                 caught_by: 'a_path_call_walks_no_display'),
     'a first draw that takes an entry at /dev for the shared /dev, which opens a window on its grant' =>
       Mutant.new(file: CORE, original: '#{point := Point} -> Point =:= []',
                  replacement: '#{point := Point} -> length(Point) =< 1', caught_by: 'first_window_test_'),

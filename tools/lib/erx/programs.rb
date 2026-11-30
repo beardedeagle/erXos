@@ -80,6 +80,9 @@ module Erx
 #   open, write, read, dup and close reach the handler as file requests, the bytes cross
 #   the data area; it then reads the file back with fstat, lseek, read and pread, checking
 #   its size and bytes, and it ends with 0.
+# * pathcalls runs test/guest/programs/pathcalls.c over the session's /tmp: its mkdir,
+#   stat, lstat, rename, unlink, rmdir and remove are path requests the handler resolves
+#   over the program's namespace, each answered as FreeBSD answers it, and it ends with 0.
   # The shell then answers node() again.
   #
   # The programs are file entries, so the backend copies their segments into the space
@@ -91,7 +94,7 @@ module Erx
     # them there as the toolkit's program, which every release that holds erx_ui carries
     # (ProductionImage.toolkit_parts); the image carries the client script, TOOLKIT_BOOT,
     # for it, which no domain of the suite boots.
-    PROGRAMS = %w[exit42 fault spin args bigargs note pipeio fileio rcio].to_h { |name| [name, "test/guest/programs/#{name}.c"] }.freeze
+    PROGRAMS = %w[exit42 fault spin args bigargs note pipeio fileio pathcalls rcio].to_h { |name| [name, "test/guest/programs/#{name}.c"] }.freeze
     TOOLKIT_BOOT = ProductionImage.domain_boot('client')
     # How many rounds many runs: more than the 32 programs the gate worker's 64
     # registrations hold at once, for each way a program ends.
@@ -460,6 +463,13 @@ Case.new(name: 'fileio', seconds: 120, answer: '{fileio,{exited,0}}', expression
      {ok, H, Monitor, []} = erx_prog_handler:start(#{handler_spec('fileio', argv: '[<<"fileio">>, <<"/tmp/fileio">>]')}),
      Status = receive {'DOWN', Monitor, process, H, Why} -> case Why of {shutdown, {program_exit, S}} -> S; _ -> {lost, Why} end after #{WAIT_MS} -> timeout end,
      {fileio, Status}
+   end)().
+ERLANG
+Case.new(name: 'pathcalls', seconds: 120, answer: '{pathcalls,{exited,0}}', expression: line(<<~ERLANG)),
+  (fun() ->
+     {ok, H, Monitor, []} = erx_prog_handler:start(#{handler_spec('pathcalls', argv: '[<<"pathcalls">>, <<"/tmp/pathcalls">>]')}),
+     Status = receive {'DOWN', Monitor, process, H, Why} -> case Why of {shutdown, {program_exit, S}} -> S; _ -> {lost, Why} end after #{WAIT_MS} -> timeout end,
+     {pathcalls, Status}
    end)().
 ERLANG
        Case.new(name: 'exit42', seconds: 60, answer: '{exit42,42}', expression: line(<<~ERLANG)),

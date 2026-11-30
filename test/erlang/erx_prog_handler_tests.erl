@@ -72,7 +72,8 @@ fun an_end_behind_a_closed_port_keeps_its_status/1,
       fun window_names_before_draw_are_enoent/1,
       fun opens_behind_the_first_draw_meet_its_tree/1,
       fun an_image_beneath_a_display_is_not_found/1,
-      fun an_open_walks_no_display/1]}.
+      fun an_open_walks_no_display/1,
+      fun a_path_call_walks_no_display/1]}.
 
 setup() ->
     erx_pipe_fake_nif:setup(self()),
@@ -577,6 +578,19 @@ an_open_walks_no_display(_) ->
                                   after ?WAIT -> none
                                   end,
                          ?_assertEqual({<<"/n/display/w">>, [?RELEASE_ENTRY]}, Opened)
+                 end).
+
+%% A path call walks the program's table as an open does (erx_prog_handler's act clause
+%% hands erx_facets:program_table/1's), so the display's facet is left out of it too.
+a_path_call_walks_no_display(_) ->
+    on_a_display([?RELEASE_ENTRY], fun() ->
+                         persistent_term:put(erx_win, self()),
+                         {H, Port, []} = started([]),
+                         H ! {erx_channel, Port, {erx_prog, 1, 4, {file, stat, <<"/n/display/w">>, follow}}},
+                         Called = receive {erx_win, {path_call, Call, Table}} -> {Call, Table}
+                                  after ?WAIT -> none
+                                  end,
+                         ?_assertEqual({{stat, <<"/n/display/w">>, follow}, [?RELEASE_ENTRY]}, Called)
                  end).
 
 %% Case with the stand-in's table holding Entries and a display's facet at /n/display,

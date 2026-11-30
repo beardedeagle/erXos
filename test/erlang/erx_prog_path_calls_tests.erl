@@ -1,0 +1,198 @@
+%% Copyright (c) 2026, Stanislav Sedov <stas@deglitch.com>
+%% SPDX-License-Identifier: BSD-2-Clause
+
+%% EUnit cases of a native program's path calls (docs/design-programs.md, "Descriptors
+%% and files"): prim_file:erx_call_at/3, which resolves each over the program's table
+%% from its working directory, with erx_file_remote:make_dir/3 beneath it, and
+%% erx_file_description:path_call/4, the process that runs one for the handler.
+%% test/host/erx_prog_path_calls_test.rb runs them on stock's emulator against erXos's
+%% prim_file compiled as erx_prim_file_under_test, since stock's own prim_file is
+%% preloaded, and seeds the faults that would resolve a program's path over the
+%% runtime's own table.
+%%
+%% The grants are /tmp's, erx_ramfs under erx_fs. The program's grant holds sub, which
+%% the program's table binds at /data read-write and at /ro read-only, and secret beside
+%% it, which no entry of the program's table reaches. A second grant is bound at /other,
+%% and the release at the root. The runtime's own table, the persistent term erx_ns,
+%% binds a third grant at /data, whose f is of another size and which holds no link.
+-module(erx_prog_path_calls_tests).
+-include_lib("eunit/include/eunit.hrl").
+-include_lib("kernel/include/file.hrl").
+
+-define(NOFID, 16#ffffffff).
+-define(AT_REMOVEDIR, 16#200).
+-define(CAP, 1000000).
+-define(REPLY_BOUND, 30000).
+-define(PRIM, erx_prim_file_under_test).
+
+%% Fixtures --------------------------------------------------------------
+
+grant() ->
+    ok = erx_fs_version:init(),
+    {ok, Grant, _} = erx_fs:start_link(erx_ramfs, ?CAP, rw),
+    unlink(Grant),
+    Grant.
+
+call(Grant, Request) ->
+    Alias = alias([reply]),
+    Grant ! {erx_9p, Alias, self(), Request},
+    receive {erx_9p, Alias, Reply} -> Reply
+    after ?REPLY_BOUND -> erlang:error({no_reply, Request})
+    end.
+
+%% Walks fid 1 to the directory Names, runs Make on it and clunks it.
+in(Grant, Names, Make) ->
+    {ok, _} = call(Grant, {walk, ?NOFID, 1, Names}),
+    Answer = call(Grant, Make(1)),
+    ok = call(Grant, {clunk, 1}),
+    Answer.
+
+dir(Grant, Names, Name) ->
+    {ok, _} = in(Grant, Names, fun(Fid) -> {mkdir, Fid, Name, 8#755, 0} end).
+
+file(Grant, Names, Name, Data) ->
+    {ok, _} = call(Grant, {walk, ?NOFID, 2, Names}),
+    {ok, _, _} = call(Grant, {lcreate, 2, Name, 2, 8#644, 0}),
+    Size = byte_size(Data),
+    {ok, Size, _} = call(Grant, {write, 2, 0, Data}),
+    ok = call(Grant, {clunk, 2}).
+
+link(Grant, Names, Name, Target) ->
+    {ok, _} = in(Grant, Names, fun(Fid) -> {symlink, Fid, Name, Target, 0} end).
+
+entry(Point, Provider, Root, Rights) ->
+    #{point => Point, provider => Provider, root => Root, rights => Rights}.
+
+%% The program's table, with the runtime's own put in its place, and the grants ended
+%% after Case.
+with_tables(Case) ->
+    Program = grant(),
+    [dir(Program, [], Name) || Name <- [<<"sub">>, <<"secret">>]],
+    file(Program, [<<"sub">>], <<"f">>, <<"abc">>),
+    [dir(Program, [<<"sub">>], Name) || Name <- [<<"d">>, <<"e">>, <<"full">>]],
+    file(Program, [<<"sub">>, <<"full">>], <<"x">>, <<>>),
+    link(Program, [<<"sub">>], <<"l">>, <<"/data/f">>),
+    Other = grant(),
+    Runtime = grant(),
+    file(Runtime, [], <<"f">>, <<"runtime">>),
+    Table = [entry([], release, [], ro),
+             entry([<<"data">>], {grant, Program, <<"tmp">>}, [<<"sub">>], rw),
+             entry([<<"ro">>], {grant, Program, <<"tmp">>}, [<<"sub">>], ro),
+             entry([<<"other">>], {grant, Other, <<"tmp">>}, [], rw)],
+    persistent_term:put(erx_ns, [entry([], release, [], ro),
+                                 entry([<<"data">>], {grant, Runtime, <<"tmp">>}, [], rw)]),
+    try Case(Table)
+    after
+        persistent_term:erase(erx_ns),
+        [exit(Grant, kill) || Grant <- [Program, Other, Runtime]]
+    end.
+
+at(Call, Table) -> ?PRIM:erx_call_at(Call, Table, []).
+
+size_at(Path, Table) ->
+    {ok, #file_info{size = Size}} = at({stat, Path, follow}, Table),
+    Size.
+
+%% Cases ------------------------------------------------------------------
+
+%% A rename between two grants is exdev, as between two UNIX file systems, and leaves
+%% the file where it was.
+rename_across_two_grants_is_exdev_test() ->
+    with_tables(fun(T) ->
+                        ?assertEqual({error, exdev}, at({renameat, <<"/data/f">>, <<"/other/f">>}, T)),
+                        ?assertEqual(3, size_at(<<"/data/f">>, T)),
+                        ?assertEqual({error, enoent}, at({stat, <<"/other/f">>, follow}, T))
+                end).
+
+%% A rename onto or from a read-only entry of a grant the program also holds read-write,
+%% or onto the release, is erofs.
+rename_on_a_read_only_entry_is_erofs_test() ->
+    with_tables(fun(T) ->
+                        ?assertEqual({error, erofs}, at({renameat, <<"/data/f">>, <<"/ro/g">>}, T)),
+                        ?assertEqual({error, erofs}, at({renameat, <<"/ro/f">>, <<"/data/g">>}, T)),
+                        ?assertEqual({error, erofs}, at({renameat, <<"/data/f">>, <<"/g">>}, T)),
+                        ?assertEqual(3, size_at(<<"/data/f">>, T))
+                end).
+
+%% ".." stops at the program's root: /data's ".." is the program's root, never the
+%% directory of the grant above the entry's root, whose secret the program cannot reach.
+dot_dot_stops_at_the_programs_root_test() ->
+    with_tables(fun(T) ->
+                        Bare = tl(T),
+                        ?assertEqual({error, enoent}, at({stat, <<"/data/../secret">>, follow}, Bare)),
+                        ?assertEqual({error, enoent},
+                                     ?PRIM:erx_call_at({stat, <<"../../../secret">>, follow}, Bare, [<<"data">>])),
+                        ?assertMatch({ok, #file_info{size = 3}},
+                                     ?PRIM:erx_call_at({stat, <<"../../data/f">>, follow}, Bare, [<<"data">>])),
+                        ?assertEqual({error, enoent}, at({mkdir, <<"/data/../../secret/m">>, 8#755}, Bare))
+                end).
+
+%% An absolute link's text resolves over the program's table: /data/l leads to the
+%% program's /data/f, never to the runtime's.
+absolute_link_resolves_over_the_programs_table_test() ->
+    with_tables(fun(T) ->
+                        ?assertMatch({ok, #file_info{type = regular, size = 3}}, at({stat, <<"/data/l">>, follow}, T)),
+                        ?assertMatch({ok, #file_info{type = symlink}}, at({stat, <<"/data/l">>, nofollow}, T))
+                end).
+
+%% unlink(2) as FreeBSD's kern_funlinkat answers it: a directory is eperm, its mount
+%% point's too; a last "." is the lookup's einval, which unlink turns into eperm; and
+%% "/" is the degenerate name's eisdir, which it keeps.
+unlink_answers_as_freebsd_test() ->
+    with_tables(fun(T) ->
+                        [?assertEqual({Path, Answer}, {Path, at({unlinkat, Path, 0}, T)})
+                         || {Path, Answer} <- [{<<"/data/d">>, {error, eperm}},
+                                               {<<"/data/d/.">>, {error, eperm}},
+                                               {<<"/data">>, {error, eperm}},
+                                               {<<"/">>, {error, eisdir}},
+                                               {<<"/data/missing">>, {error, enoent}},
+                                               {<<"/ro/f">>, {error, erofs}},
+                                               {<<"/data/f">>, ok}]],
+                        ?assertEqual({error, enoent}, at({stat, <<"/data/f">>, follow}, T))
+                end).
+
+%% rmdir(2) as kern_frmdirat answers it: a non-empty directory is enotempty, a file
+%% enotdir, a last "." einval, "/" eisdir and a mount point ebusy.
+rmdir_answers_as_freebsd_test() ->
+    with_tables(fun(T) ->
+                        [?assertEqual({Path, Answer}, {Path, at({unlinkat, Path, ?AT_REMOVEDIR}, T)})
+                         || {Path, Answer} <- [{<<"/data/full">>, {error, enotempty}},
+                                               {<<"/data/f">>, {error, enotdir}},
+                                               {<<"/data/e/.">>, {error, einval}},
+                                               {<<"/">>, {error, eisdir}},
+                                               {<<"/data">>, {error, ebusy}},
+                                               {<<"/data/e">>, ok}]],
+                        ?assertEqual({error, enoent}, at({stat, <<"/data/e">>, follow}, T))
+                end).
+
+%% mkdir(2) makes the directory with the program's mode masked to ACCESSPERMS, as
+%% kern_mkdirat does, answers eexist for a name that exists and erofs on a read-only
+%% entry.
+mkdir_answers_as_freebsd_test() ->
+    with_tables(fun(T) ->
+                        ?assertEqual(ok, at({mkdir, <<"/data/m">>, 8#7750}, T)),
+                        {ok, #file_info{type = directory, mode = Mode}} = at({stat, <<"/data/m">>, follow}, T),
+                        ?assertEqual(8#750, Mode band 8#7777),
+                        ?assertEqual({error, eexist}, at({mkdir, <<"/data/f">>, 8#755}, T)),
+                        ?assertEqual({error, erofs}, at({mkdir, <<"/ro/n">>, 8#755}, T))
+                end).
+
+%% A directory renamed onto a non-empty one is enotempty, as rename(2) answers; the file
+%% module's eexist is rename/2's alone.
+rename_onto_a_full_directory_is_enotempty_test() ->
+    with_tables(fun(T) ->
+                        ?assertEqual({error, enotempty}, at({renameat, <<"/data/e">>, <<"/data/full">>}, T)),
+                        ?assertEqual(ok, at({renameat, <<"/data/f">>, <<"/data/g">>}, T)),
+                        ?assertEqual(3, size_at(<<"/data/g">>, T))
+                end).
+
+%% The handler's runner: one process runs the call over the table it is handed from the
+%% working directory, answers the calling process on the call's slot and ends.
+path_call_answers_the_handler_on_its_slot_test() ->
+    with_tables(fun(T) ->
+                        Runner = erx_file_description:path_call(7, {stat, <<"f">>, follow}, T, [<<"data">>]),
+                        Monitor = monitor(process, Runner),
+                        Answer = receive {erx_file_done, 7, Done} -> Done after ?REPLY_BOUND -> none end,
+                        ?assertMatch({ok, #file_info{size = 3}}, Answer),
+                        ?assertEqual(normal, receive {'DOWN', Monitor, _, _, Why} -> Why after ?REPLY_BOUND -> none end)
+                end).
