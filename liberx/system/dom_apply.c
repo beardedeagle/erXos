@@ -232,7 +232,7 @@ hook_width(const erx_dom_lib_t *lib, uint32_t at, uint32_t width)
 {
 	if (lib->fail_step < at || lib->fail_step >= at + width)
 		return (width);
-	return (lib->fail_step == at || lib->fail_made ? lib->fail_step - at + 1 : lib->fail_step - at);
+	return (lib->fail_step - at + (lib->fail_step == at || lib->fail_made ? 1 : 0));
 }
 #else
 #define hook_step(lib, step, after, status)	(status)
@@ -432,7 +432,8 @@ apply_give_install(apply_t *apply, uint32_t at, const erx_dom_step_t *steps, uin
 		objects[item] = give_object(apply, give, at, steps[item].obj);
 		values[item] = &apply->gives[at].installed[steps[item].obj];
 	}
-	return (erx_dom_install(steps, count, objects, give_object(apply, give, at, steps[0].target), values));
+	return (erx_dom_install(steps, count, objects, give_object(apply, give, at, steps[0].target),
+	    values));
 }
 
 /*
@@ -893,7 +894,8 @@ apply_plan(apply_t *apply, erx_dom_created_t *created)
 	uint32_t applied, width;
 
 	for (applied = 0; applied < plan->nsteps; applied += width) {
-		width = hook_width(apply->lib, applied, erx_dom_install_run(&plan->steps[applied], plan->nsteps - applied));
+		width = hook_width(apply->lib, applied,
+		    erx_dom_install_run(&plan->steps[applied], plan->nsteps - applied));
 		status = hook_step(apply->lib, applied, false, ERX_OK);
 		if (status == ERX_OK)
 			status = hook_step(apply->lib, applied + width - 1, true,
@@ -1278,10 +1280,12 @@ erx_dom_lib_connect(erx_dom_lib_t *lib, uint32_t a, uint32_t b, uint32_t a_reads
 		return (status);
 	link = (link_t){ .lib = lib, .plan = &plan };
 	for (applied = 0; applied < plan.nsteps; applied += width) {
-		width = hook_width(lib, applied, erx_dom_install_run(&plan.steps[applied], plan.nsteps - applied));
+		width = hook_width(lib, applied,
+		    erx_dom_install_run(&plan.steps[applied], plan.nsteps - applied));
 		status = hook_step(lib, applied, false, ERX_OK);
 		if (status == ERX_OK)
-			status = hook_step(lib, applied + width - 1, true, link_step(&link, &plan.steps[applied], width));
+			status = hook_step(lib, applied + width - 1, true,
+			    link_step(&link, &plan.steps[applied], width));
 		if (status != ERX_OK) {
 			/* The run's last step, so the undo covers all of it. */
 			applied += width - 1;

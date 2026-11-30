@@ -39,7 +39,7 @@ erx_utcb_self(void)
 int
 erx_cap_pass(uint64_t from, uint64_t to, uint32_t n)
 {
-	uint64_t desc = 0, cap = 0;
+	uint64_t desc = 0, cap = 0, expect;
 
 	count.passes++;
 	if (from != ERX_CAP_SELF || n == 0 || n > ERX_MSG_CAPS || to != SPY_SPACE(run[0].target))
@@ -47,8 +47,10 @@ erx_cap_pass(uint64_t from, uint64_t to, uint32_t n)
 	for (uint32_t at = 0; at < n && at < ERX_MSG_CAPS; at++) {
 		(void)erx_utcb_mr_load(&utcb, 2 * at, &desc);
 		(void)erx_utcb_mr_load(&utcb, 2 * at + 1, &cap);
-		if (erx_msg_item_desc_rights_get(desc) != run[at].rights || erx_msg_item_desc_move_get(desc) != 0 || cap != SPY_OBJECT(run[at].obj) ||
-		    run[at].target != run[0].target)
+		/* The step's rights and nothing else: no move, no checked type. */
+		expect = 0;
+		(void)erx_msg_item_desc_rights_set(&expect, run[at].rights);
+		if (desc != expect || cap != SPY_OBJECT(run[at].obj) || run[at].target != run[0].target)
 			count.wrong++;
 		if (count.items++ == refuse_item)
 			return (ERX_ENOMEM);
