@@ -205,6 +205,17 @@ access_answers_as_freebsd_test() ->
                         ok = at({chmod, <<"/data/f">>, 8#755, follow}, T),
                         ?assertEqual(ok, at({access, <<"/bin/f">>, 4 bor 1, follow}, T)),
                         ?assertEqual({error, eacces}, at({access, <<"/data/f">>, 1, follow}, T)),
+                        %% The owner's bits gate R_OK, W_OK and a directory's X_OK, as the
+                        %% trees' own opens and walks check them (erx_fs:open_permitted/3).
+                        ok = at({chmod, <<"/data/f">>, 8#444, follow}, T),
+                        ?assertEqual({error, eacces}, at({access, <<"/data/f">>, 2, follow}, T)),
+                        ?assertEqual(ok, at({access, <<"/data/f">>, 4, follow}, T)),
+                        ok = at({chmod, <<"/data/f">>, 8#200, follow}, T),
+                        ?assertEqual({error, eacces}, at({access, <<"/data/f">>, 4, follow}, T)),
+                        ?assertEqual(ok, at({access, <<"/data/f">>, 0, follow}, T)),
+                        ok = at({chmod, <<"/data/f">>, 8#644, follow}, T),
+                        ok = at({mkdir, <<"/data/shut">>, 8#600}, T),
+                        ?assertEqual({error, eacces}, at({access, <<"/data/shut">>, 1, follow}, T)),
                         %% A link is followed, or with nofollow answered for itself.
                         ?assertEqual(ok, at({access, <<"/data/l">>, 2, follow}, T)),
                         ?assertEqual(ok, at({access, <<"/data/l">>, 0, nofollow}, T))

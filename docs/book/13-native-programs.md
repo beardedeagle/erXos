@@ -215,7 +215,7 @@ starter could not reach is not found
 ([chapter 14](14-files.md)), and a call that changes a file reaches no
 further than the table entry it resolved through: a `chmod` or a
 `truncate` through an entry that takes no write answers `EROFS`, as on
-a read-only mount, and `access` answers from the same entry's rights.
+a read-only mount, and `access` answers from the same entry's rights and the file's mode.
 
 ### 13.2.3 The command server
 

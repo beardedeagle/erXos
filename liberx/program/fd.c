@@ -705,7 +705,7 @@ erx_prog_fd_fstat(int fd, struct stat *st)
 	return (result);
 }
 
-/* The calls of erx_prog_fd_call, each answered by a file's open. */
+/* The calls of fd_call, each answered by a file's open. */
 typedef enum fd_call {
 	FD_FSYNC,
 	FD_FTRUNCATE,

@@ -64,7 +64,8 @@
 -define(ERX_FOLLOW, #{follow => true, willbedir => false}).
 -define(ERX_NOFOLLOW, #{follow => false, willbedir => false}).
 -define(LARGEFILESIZE, (1 bsl 63)).
-%% access(2)'s mode bits, the same on FreeBSD and in musl: W_OK and X_OK.
+%% access(2)'s mode bits, the same on FreeBSD and in musl: R_OK, W_OK and X_OK.
+-define(ERX_R_OK, 4).
 -define(ERX_W_OK, 2).
 -define(ERX_X_OK, 1).
 
@@ -736,8 +737,9 @@ erx_open_at(Path, Flags, Mode, Table, Cwd) ->
 %% server answers as eisdir, and for the lookup's einval, a last "."; the degenerate
 %% name's eisdir, "/", stays. rmdir's and renameat's enotempty stays, and stat answers a
 %% #file_info{} with posix times, its last link followed or not. access answers from
-%% the file's entry and its mode (erx_access/3); chmod, with the mode masked to
-%% ALLPERMS as setfmode masks it, and truncate set an attribute (erx_set_at/5).
+%% the file's entry and its mode (erx_access/3); chmod, its mode already within
+%% ALLPERMS (liberx masks it as setfmode does, and the grammar bounds it), and truncate
+%% set an attribute (erx_set_at/5).
 erx_call_at({mkdir, Path, Mode}, Table, Cwd) ->
     erx_at(Path, create, #{follow => false, willbedir => true},
            #{release => fun make_dir_nif/1,
@@ -765,7 +767,7 @@ erx_call_at({access, Path, Amode, Link}, Table, Cwd) ->
         {_, {error, _} = Error} -> Error
     end;
 erx_call_at({chmod, Path, Mode, Link}, Table, Cwd) ->
-    erx_set_at(Path, Link, {mode, Mode band 8#7777}, Table, Cwd);
+    erx_set_at(Path, Link, {mode, Mode}, Table, Cwd);
 erx_call_at({truncate, Path, Size}, Table, Cwd) ->
     erx_set_at(Path, follow, {size, Size}, Table, Cwd);
 erx_call_at({stat, Path, Link}, Table, Cwd) ->
@@ -779,20 +781,30 @@ erx_follow_links(follow) -> 1;
 erx_follow_links(nofollow) -> 0.
 
 %% access(2)'s answer for a file found through an entry with Rights, as FreeBSD's
-%% kern_accessat gives it for one identity that owns every file: W_OK needs an entry
-%% that takes writes, erofs otherwise, as ufs_access answers on a read-only mount; X_OK
-%% of anything but a directory needs an entry that allows execution and an execute
-%% bit in the mode, eacces otherwise, so access predicts what a start does
-%% (design-app-model.md, The execute bit); a directory is searched through any entry,
-%% and R_OK and F_OK ask only that the file is there.
+%% kern_accessat gives it for the file's owner, the one identity that owns every file:
+%% W_OK through an entry that takes no write is erofs, as ufs_access answers on a
+%% read-only mount, before any bit is read; then R_OK, W_OK and a directory's X_OK need
+%% the owner's read, write and search bits, eacces otherwise, as the trees' own opens
+%% and walks check them (erx_fs:open_permitted/3, search_permitted/1); X_OK of anything
+%% else needs an entry that allows execution and an execute bit, the image check's rule
+%% for a start (design-app-model.md, The execute bit), though a start also refuses a
+%% link that access follows. A mode the server does not give gates no read, write or
+%% search, as its tree cannot check one, and allows no execution.
 erx_access(Amode, Rights, #file_info{type = Type, mode = Mode}) ->
     Writes = Amode band ?ERX_W_OK =/= 0,
     Runs = Amode band ?ERX_X_OK =/= 0 andalso Type =/= directory,
+    %% The owner's bits, 8#700, are access(2)'s three shifted up.
+    Asked = case Type of
+                directory -> Amode;
+                _ -> Amode band (?ERX_R_OK bor ?ERX_W_OK)
+            end,
+    Owner = Asked bsl 6,
     if
         Writes, Rights =/= rw -> {error, erofs};
         Runs, Rights =/= rx -> {error, eacces};
         Runs, not is_integer(Mode) -> {error, eacces};
         Runs, Mode band 8#111 =:= 0 -> {error, eacces};
+        is_integer(Mode), Mode band Owner =/= Owner -> {error, eacces};
         true -> ok
     end.
 
@@ -827,7 +839,7 @@ erx_open_call(#file_descriptor{module = erx_file_remote} = Fd, fsync) ->
 erx_open_call(#file_descriptor{module = erx_file_remote} = Fd, {ftruncate, Size}) ->
     erx_file_remote:set_open(Fd, {size, Size});
 erx_open_call(#file_descriptor{module = erx_file_remote} = Fd, {fchmod, Mode}) ->
-    erx_file_remote:set_open(Fd, {mode, Mode band 8#7777});
+    erx_file_remote:set_open(Fd, {mode, Mode});
 erx_open_call(#file_descriptor{}, fsync) -> ok;
 erx_open_call(#file_descriptor{}, {ftruncate, _}) -> {error, einval};
 erx_open_call(#file_descriptor{}, {fchmod, _}) -> {error, erofs}.

@@ -252,7 +252,7 @@ session code and the program's own driver.
                 | {pwrite, description(), slot(), slot(), non_neg_integer(), pos_integer()}
                 | {seek, description(), slot(), integer(), bof | cur | eof}
                 | {getattr, description(), slot()}
-| {open_call, description(), slot(), erx_file_description:open_call()}
+                | {open_call, description(), slot(), erx_file_description:open_call()}
                 | {copy_in, slot(), slot(), binary()}
                 | {clunk, description(), slot()}
                 | {path_call, slot(), erx_file_description:path_call(), erx_facets:program(), erx_path:place()}.

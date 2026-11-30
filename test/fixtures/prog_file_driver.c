@@ -569,42 +569,42 @@ serve(const erx_prog_request_t *q, erx_prog_reply_t *reply)
 		serve_stat(q, &reply->u.file_stat);
 		break;
 	case ERX_PROG_REQUEST_FILE_ACCESS:
-	snprintf(line, sizeof(line), "access:%.*s:%u:%s", (int)q->u.file_access.file_path.len,
-	    (const char *)q->u.file_access.file_path.bytes, q->u.file_access.access_mode,
-	    q->u.file_access.link == ERX_PROG_LINK_FOLLOW ? "follow" : "nofollow");
-	log_line(line);
-	reply->u.file_access = done_of(fail_next);
-	break;
-case ERX_PROG_REQUEST_FILE_CHMOD:
-	snprintf(line, sizeof(line), "chmod:%.*s:%#o:%s", (int)q->u.file_chmod.file_path.len,
-	    (const char *)q->u.file_chmod.file_path.bytes, q->u.file_chmod.file_mode,
-	    q->u.file_chmod.link == ERX_PROG_LINK_FOLLOW ? "follow" : "nofollow");
-	log_line(line);
-	reply->u.file_chmod = done_of(fail_next);
-	break;
-case ERX_PROG_REQUEST_FILE_TRUNCATE:
-	snprintf(line, sizeof(line), "truncate:%.*s:%lld", (int)q->u.file_truncate.file_path.len,
-	    (const char *)q->u.file_truncate.file_path.bytes, (long long)q->u.file_truncate.file_offset);
-	log_line(line);
-	reply->u.file_truncate = done_of(fail_next);
-	break;
-case ERX_PROG_REQUEST_FILE_FSYNC:
-	snprintf(line, sizeof(line), "fsync:%u", q->u.file_fsync.open);
-	log_line(line);
-	reply->u.file_fsync = done_of(fail_next);
-	break;
-case ERX_PROG_REQUEST_FILE_FTRUNCATE:
-	snprintf(line, sizeof(line), "ftruncate:%u:%lld", q->u.file_ftruncate.open,
-	    (long long)q->u.file_ftruncate.file_offset);
-	log_line(line);
-	reply->u.file_ftruncate = done_of(fail_next);
-	break;
-case ERX_PROG_REQUEST_FILE_FCHMOD:
-	snprintf(line, sizeof(line), "fchmod:%u:%#o", q->u.file_fchmod.open, q->u.file_fchmod.file_mode);
-	log_line(line);
-	reply->u.file_fchmod = done_of(fail_next);
-	break;
-case ERX_PROG_REQUEST_FILE_CLUNK:
+		snprintf(line, sizeof(line), "access:%.*s:%u:%s", (int)q->u.file_access.file_path.len,
+		    (const char *)q->u.file_access.file_path.bytes, q->u.file_access.access_mode,
+		    q->u.file_access.link == ERX_PROG_LINK_FOLLOW ? "follow" : "nofollow");
+		log_line(line);
+		reply->u.file_access = done_of(fail_next);
+		break;
+	case ERX_PROG_REQUEST_FILE_CHMOD:
+		snprintf(line, sizeof(line), "chmod:%.*s:%#o:%s", (int)q->u.file_chmod.file_path.len,
+		    (const char *)q->u.file_chmod.file_path.bytes, q->u.file_chmod.file_mode,
+		    q->u.file_chmod.link == ERX_PROG_LINK_FOLLOW ? "follow" : "nofollow");
+		log_line(line);
+		reply->u.file_chmod = done_of(fail_next);
+		break;
+	case ERX_PROG_REQUEST_FILE_TRUNCATE:
+		snprintf(line, sizeof(line), "truncate:%.*s:%lld", (int)q->u.file_truncate.file_path.len,
+		    (const char *)q->u.file_truncate.file_path.bytes, (long long)q->u.file_truncate.file_offset);
+		log_line(line);
+		reply->u.file_truncate = done_of(fail_next);
+		break;
+	case ERX_PROG_REQUEST_FILE_FSYNC:
+		snprintf(line, sizeof(line), "fsync:%u", q->u.file_fsync.open);
+		log_line(line);
+		reply->u.file_fsync = done_of(fail_next);
+		break;
+	case ERX_PROG_REQUEST_FILE_FTRUNCATE:
+		snprintf(line, sizeof(line), "ftruncate:%u:%lld", q->u.file_ftruncate.open,
+		    (long long)q->u.file_ftruncate.file_offset);
+		log_line(line);
+		reply->u.file_ftruncate = done_of(fail_next);
+		break;
+	case ERX_PROG_REQUEST_FILE_FCHMOD:
+		snprintf(line, sizeof(line), "fchmod:%u:%#o", q->u.file_fchmod.open, q->u.file_fchmod.file_mode);
+		log_line(line);
+		reply->u.file_fchmod = done_of(fail_next);
+		break;
+	case ERX_PROG_REQUEST_FILE_CLUNK:
 		open_find(q->u.file_clunk.open)->file = NULL;
 		snprintf(line, sizeof(line), "clunk:%u", q->u.file_clunk.open);
 		log_line(line);
@@ -1008,21 +1008,21 @@ main(int argc, char **argv)
 
 			print_stat(erx_prog_file_fstatat(dirfd_of(word), path_of(arg, sizeof(arg)), &st, at_flags(arg2)), &st);
 		} else if (strcmp(word, "access") == 0 && sscanf(line, "%*s %31s %s %llu %255s", word, arg, &a, arg2) == 4) {
-	/* access DIRFD PATH AMODE FLAGS: FLAGS 0, nofollow, eaccess or bad. */
-	printf("%d\n", erx_prog_file_faccessat(dirfd_of(word), path_of(arg, sizeof(arg)), (int)a,
-	    strcmp(arg2, "eaccess") == 0 ? AT_EACCESS : at_flags(arg2)));
-} else if (strcmp(word, "chmod") == 0 && sscanf(line, "%*s %31s %s %llo %255s", word, arg, &a, arg2) == 4) {
-	/* chmod DIRFD PATH MODE FLAGS: FLAGS 0, nofollow or bad. */
-	printf("%d\n", erx_prog_file_fchmodat(dirfd_of(word), path_of(arg, sizeof(arg)), (mode_t)a, at_flags(arg2)));
-} else if (strcmp(word, "truncate") == 0 && sscanf(line, "%*s %s %lld", arg, &off) == 2) {
-	printf("%d\n", erx_prog_file_truncate(path_of(arg, sizeof(arg)), (off_t)off));
-} else if (strcmp(word, "fsync") == 0 && sscanf(line, "%*s %d", &fd) == 1) {
-	printf("%d\n", erx_prog_fd_fsync(fd));
-} else if (strcmp(word, "ftruncate") == 0 && sscanf(line, "%*s %d %lld", &fd, &off) == 2) {
-	printf("%d\n", erx_prog_fd_ftruncate(fd, (off_t)off));
-} else if (strcmp(word, "fchmod") == 0 && sscanf(line, "%*s %d %llo", &fd, &a) == 2) {
-	printf("%d\n", erx_prog_fd_fchmod(fd, (mode_t)a));
-} else if (strcmp(word, "fcntl") == 0 && sscanf(line, "%*s %d %31s %255s", &fd, arg, arg2) == 3) {
+			/* access DIRFD PATH AMODE FLAGS: FLAGS 0, nofollow, eaccess or bad. */
+			printf("%d\n", erx_prog_file_faccessat(dirfd_of(word), path_of(arg, sizeof(arg)), (int)a,
+			    strcmp(arg2, "eaccess") == 0 ? AT_EACCESS : at_flags(arg2)));
+		} else if (strcmp(word, "chmod") == 0 && sscanf(line, "%*s %31s %s %llo %255s", word, arg, &a, arg2) == 4) {
+			/* chmod DIRFD PATH MODE FLAGS: FLAGS 0, nofollow or bad. */
+			printf("%d\n", erx_prog_file_fchmodat(dirfd_of(word), path_of(arg, sizeof(arg)), (mode_t)a, at_flags(arg2)));
+		} else if (strcmp(word, "truncate") == 0 && sscanf(line, "%*s %s %lld", arg, &off) == 2) {
+			printf("%d\n", erx_prog_file_truncate(path_of(arg, sizeof(arg)), (off_t)off));
+		} else if (strcmp(word, "fsync") == 0 && sscanf(line, "%*s %d", &fd) == 1) {
+			printf("%d\n", erx_prog_fd_fsync(fd));
+		} else if (strcmp(word, "ftruncate") == 0 && sscanf(line, "%*s %d %lld", &fd, &off) == 2) {
+			printf("%d\n", erx_prog_fd_ftruncate(fd, (off_t)off));
+		} else if (strcmp(word, "fchmod") == 0 && sscanf(line, "%*s %d %llo", &fd, &a) == 2) {
+			printf("%d\n", erx_prog_fd_fchmod(fd, (mode_t)a));
+		} else if (strcmp(word, "fcntl") == 0 && sscanf(line, "%*s %d %31s %255s", &fd, arg, arg2) == 3) {
 			/* fcntl FD getfd|getfl|setfl FLAGS: FLAGS as an open's, rdonly for none. */
 			const int cmd = strcmp(arg, "getfd") == 0 ? F_GETFD : strcmp(arg, "getfl") == 0 ? F_GETFL : F_SETFL;
 

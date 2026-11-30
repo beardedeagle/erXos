@@ -7,10 +7,9 @@ An open-file description of a native program's file
 (docs/design-programs.md, "Descriptors and files"): a session process
 that opens one file for the program's handler and owns it, the file's
 offset and status flags with it, and serves the handler's reads, writes,
-seeks, getattrs, fsyncs, ftruncates, fchmods and clunk on it one at a time, in
-the order sent, so a seek's
-reading of the offset and its move are one step, as FreeBSD's
-foffset_lock makes them.
+seeks, getattrs, fsyncs, ftruncates, fchmods and clunk on it one at a
+time, in the order sent, so a seek's reading of the offset and its move
+are one step, as FreeBSD's foffset_lock makes them.
 
 The open resolves the program's path over the program's narrowed
 namespace from its working directory, with 9P2000.L's open flags and
@@ -25,9 +24,8 @@ with posix times, or `{error, Errno}`), an fsync, an ftruncate or an fchmod
 (`ok` or `{error, Errno}`, prim_file:erx_open_call/2) and the clunk (`ok` or
 `{error, Errno}`), after which the description ends.
 
-A path call (mkdir, unlinkat, renameat, stat, access, chmod or truncate) holds
-no file: a process
-of the same kind runs it once over the program's namespace from its
+A path call (mkdir, unlinkat, renameat, stat, access, chmod or truncate)
+holds no file: a process of the same kind runs it once over the program's namespace from its
 working directory (prim_file:erx_call_at/3), answers
 `{erx_file_done, Slot, Answer}` (`ok`, a stat's `{ok, #file_info{}}` with
 posix times, or `{error, Errno}`) and ends, so the handler goes on serving
@@ -171,9 +169,9 @@ serve(Handler, File) ->
             Handler ! {erx_file_done, Slot, file:read_file_info(File, [{time, posix}])},
             serve(Handler, File);
         {open_call, Slot, Op} ->
-    Handler ! {erx_file_done, Slot, prim_file:erx_open_call(File, Op)},
-    serve(Handler, File);
-{clunk, Slot} ->
+            Handler ! {erx_file_done, Slot, prim_file:erx_open_call(File, Op)},
+            serve(Handler, File);
+        {clunk, Slot} ->
             Handler ! {erx_file_done, Slot, file:close(File)};
         {'EXIT', Handler, _} ->
             _ = file:close(File)
