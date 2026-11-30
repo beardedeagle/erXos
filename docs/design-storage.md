@@ -1916,12 +1916,13 @@ Linux's. erXos's F2FS has a design of its own,
   the matching features, its superblock and inodes; file data carries a
   checksum only in files made read-only under its verity feature. A
   checksum catches corruption, not a crafted image, so a crafted data
-  partition can make its file system's process fail, which its supervisor
-  restarts, serve wrong data from that partition or damage it, and nothing
+  partition can end its file system's volume, and so the storage domain,
+  which the domain service restarts, serve wrong data from that partition or damage it, and nothing
   more: Erlang code cannot write outside its own heap.
 * **The cleaner**, which reclaims segments, runs as steps of the volume
   process, greedy in its choice of victim
   ([design-f2fs.md](design-f2fs.md#the-cleaner)).
+
 **The storage domain** serves the data partition. The development
 manifest configures it as a service domain holding the `block` unit, and
 it runs `erx_blk` and `erx_storage`: `erx_storage_sup` starts the block
@@ -1930,8 +1931,8 @@ which owns the partition's layout, its trees and its mount step
 ([design-f2fs.md](design-f2fs.md#the-switch)). The system release ships
 neither application, so a manifest that leaves the `block` unit with the
 system domain runs no block driver and serves no `/data`.
-`erx_storage_data` starts one volume process, `erx_f2fs_volume`, the
-data window's only client, then the grant that mounts the volume's
+`erx_storage_data` starts one volume process, `erx_f2fs_volume`, on the
+data window, then the grant that mounts the volume's
 `data` tree at the storage domain's own `/data`, then one mint for each
 tree the domain serves, all permanent under `one_for_all` at intensity 0.
 The volume process runs one request at a time, so a request waits for
@@ -1942,8 +1943,10 @@ domain serves the `data` tree as the `data` service, of the `files`
 interface, whose facets the manifest grants to the system domain and to
 root's session template: each grant is read-write over the whole of
 `/data`, so every session of root's principal reads and writes all of
-it, which a development build's trusted code allows and no release runs
-(property 16 of [design-system.md](design-system.md) holds both ends to
+it, which a development build's trusted code allows and no release runs:
+a release roots each grant at one client's tree
+([design-files.md](design-files.md#building-binding-and-mounting), "A
+user's home"; property 16 of [design-system.md](design-system.md) holds both ends to
 the protocol's frame floor).
 
 **A failure the volume cannot answer alone ends the storage domain.**
@@ -1961,13 +1964,16 @@ records of the files synced since
 ([design-f2fs.md](design-f2fs.md#mount-and-recovery)). The volume mounts
 before `erx_storage_data`'s start returns, so `/data` is mounted, and the
 domain reports ready, only over a mounted volume, and a mount that fails
-ends the domain's start. The block driver recovers under the mounted
-volume as [design-recovery.md](design-recovery.md#storage) gives every
-block device, and a window that may hold a write answered `ok` and not
-yet flushed ends at a reset of its device
-([design-recovery.md](design-recovery.md#promises-across-a-break)),
-which ends the volume. So a reset while every write is flushed is not
-seen by the volume, and no volume vouches for a write across a reset.
+ends the domain's start; a machine whose block service has no data
+window starts no volume, grant or mint and serves no `/data`. The block
+driver's supervisor, `erx_blk_sup`, restarts nothing, so the end of its
+device process ends the storage domain, and a partition window answers
+`eio` once its device process ends, so no volume vouches for a write
+across a reset. The driver that recovers under the mounted volume, whose
+window carries on across a reset only when it holds no write answered
+`ok` and not yet flushed, is [design-recovery.md](design-recovery.md#storage)'s
+([Promises across a break](design-recovery.md#promises-across-a-break),
+and [Where design and code disagree](design-recovery.md#where-design-and-code-disagree)).
 
 **`/data` for other domains.** Each tree of the volume is a files service
 of its name, and its mint, an `erx_fs_mint`, the module of every files
@@ -1981,8 +1987,8 @@ domain's envelope and with that domain's names. The grant exports itself
 to the grantee, with `send` alone, before its start returns, so no answer
 names a grant the grantee cannot reach; a refused export is the mint's
 answer, and no grant is left. A grant for any domain but the system
-domain ends with this domain's connection to the grantee
-(`erx_connections:connection/1`): a grantee's restart is a new domain id
+domain monitors this domain's connection to the grantee
+(`erx_connections:connection/1`) before the export and ends with it: a grantee's restart is a new domain id
 over a new connection, and no grant of the old incarnation remains to
 take its frames. The system domain's grant lives as long as the storage
 domain. The grants are temporary children of a supervisor linked to the
@@ -4104,7 +4110,7 @@ caller took, that virtio-blk decides its deadlines before it takes a
 call and that the Bulk-Only engine sends no command again past its
 issue limit, each seeded by removing the rule; and a check that
 `blk_answer_ms` stays below `erx_blk`'s timeout, from which the
-window's is derived. A QEMU test
+window's and the media proxy's are derived. A QEMU test
 that a trial boot's driver refuses every write but the record's (U4). The
 same storage service passes unchanged against a local window and one
 exported from a driver domain of its own. A controller that returns a
