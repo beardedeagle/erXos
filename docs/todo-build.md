@@ -1426,6 +1426,22 @@ design does not have, to be deleted so no side-by-side table can show it under s
   rule its example falls under, and nothing checks that a row's example file still exists and holds the
   block: 13 rows name files of the dropped `libstdc++-v3` and `libstdc++-headers`. Scope a pointer to its
   package, and have `--notices` refuse a row whose example is gone.
+* [Low] chokepoint check, `tools/lib/erx/chokepoint_rules/shell.rb` (`EVALUATOR_ALLOWED`, :20): the evaluator-spawns rule
+  matches call sites by a regex over source text, not by the function they sit in, so a comment or string-like text
+  can satisfy or trip it. Match by enclosing function, as the other Erlang chokepoint rules that name a function do.
+* [Low] oracle, the stock-OTP `erlc`: an absolute input or output path is mangled when the current directory is a
+  string prefix of it (cwd `/Users/x/erxos` turns `/Users/x/erxos-scratch/...` into `-scratch/...`).
+  Located: `shorten_filename/1` (`otp/lib/compiler/src/compile.erl:3141`, used at :2320 for the output file and
+  at :3105-3135) tests `lists:prefix(Cwd, Name)` without requiring a path separator after the prefix. erXos's tree
+  holds the same OTP 29.1.2 source, so this is upstream behavior (an upstream bug, not fixed here); callers run the
+  oracle's `erlc` from a directory that is not a string prefix of their paths.
+* [Low] seeded-fault tests, `test/host/erx_usb_bus_test.rb:197`, `test/host/erx_bt_hci_test.rb:260`,
+  `test/host/erx_domain_test.rb:421`: each runs only the catching case (`ErlangBuild.eunit_spec(TESTS, only)`) with
+  the fault seeded, and takes the failure as the check's catch; nothing checks that the case passes alone, unseeded,
+  so a case that fails on its own would pass every seed. Add one unseeded run of each catching case alone.
+* [Low] example gate test, `test/host/example_fetch_test.rb:125`: it refuses the Doom fetch text anywhere in the
+  Makefile, so a comment trips it, yet accepts a gate recipe that builds the published medium
+  (`tools/erx pack --published`), which builds Doom. Narrow it to recipe lines and add `--published`.
 
 ## Security residuals
 

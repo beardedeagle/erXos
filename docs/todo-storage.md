@@ -735,6 +735,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   new qid path, since those formats draw paths from the domain's counter;
   stable paths across a close would need a persistent identity the formats
   lack ([design-storage.md](design-storage.md#data-model)).
+* [Low] block layer, netboot ([design-storage.md](design-storage.md)): a netbooted Pi 4 (HTTP boot) has no
+  `-erx_record boot` slot (`boot_slot/1`, `erlang/apps/erx_blk/src/erx_blk_table.erl:219`), so it has no system
+  window and no packages; `service NAME` then says "NAME does not exist in the system manifest" and nothing logs why
+  packages are absent. Log one line at boot that packages are not loaded on a boot with no slot.
+* [Low] SD erase, `docs/design-storage.md:1371`: the fact that a block-addressed card erases any whole sectors cites
+  Linux's `mmc-dev-attrs.rst`. The SD Physical Layer specification is the source for a fact about the card; cite its
+  section on erase instead, and read it rather than Linux's documentation.
 
 ## Security residuals
 

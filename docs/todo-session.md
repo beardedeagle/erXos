@@ -388,6 +388,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   draws qid paths from (docs/design-files.md, "The tree beneath an entry"), so one word names two things. Rename the
   parameter and its enum to `root` (`files_root`) in `abi/services/files.txt`, the manifest check's `files_grant`
   and the design documents that cite it.
+* [Medium] sessions, `erx_session`, `erx_ssh_dev` and the shell: root's session crashed with `eheap_alloc: Cannot
+  allocate 1898305688 bytes (old_heap)` ("session root_1 ended: crash") after a long-running call driven over SSH was
+  killed. Likely cause, not confirmed: the shell process's message queue filling from a killed producer (the output of
+  `unkernel_beam`'s `uk_vm`). A session should not die of a peer's message flood: bound what the shell queues from a
+  producer, or drop a dead producer's output. Seen on the Raspberry Pi 4, lab run of 2026-11-29.
 
 ## Security residuals
 

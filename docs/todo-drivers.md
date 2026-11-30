@@ -767,6 +767,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `erx_domain_srv:boot_args/2`: a row's `args` may carry `-erx_record`, as they may not carry `-boot`, so
   a row's own words can read as a record the domain library writes (for `system_image`, the
   `record_volume` mark, which grants nothing without the block device). Refuse `-erx_record` there.
+* [High] Raspberry Pi 4 platform clock: cards and netboot images run at 600 MHz after the first 60 s. The firmware
+  drops to `arm_freq_min` when no OS driver sets a clock, and `tools/lib/erx/boot_partition.rb` (`card_settings`,
+  :142-144, :207-212, :520-525) writes `arm_freq` and `force_turbo` on benchmark cards only;
+  `docs/design-bench.md:2927-2946` assumes a normal card "keeps the firmware's dynamic clocking". Measured 2.5x
+  slower (4 MiB SHA-256: 31 ms against 78 ms). The fix is the frequency control design in progress
+  (`docs/design-frequency.md`).
 
 
 ## Security residuals
