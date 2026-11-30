@@ -616,9 +616,10 @@ dom_spec_request(const erx_dom_view_t *view,
 
 /*
  * The boot page's flags of a plan: the machine's flags of the system's page,
- * det for deterministic mode and data_format for the data partition's recovery
- * (docs/design-storage.md, "The first boot"), which every domain inherits; root
- * and installed_only are the system page's own. No plan sets supervised: a
+ * those abi/erx_abi.txt marks inherited (det for deterministic mode and
+ * data_format for the data partition's recovery, docs/design-storage.md, "The
+ * first boot"), which every domain inherits; root and installed_only are the
+ * system page's own. No plan sets supervised: a
  * supervised domain's code server waits for its start load
  * (docs/design-live.md, "The code server"), and nothing sends start loads
  * until erx_code's targets are built (docs/todo-domains.md, "code service,
@@ -629,7 +630,7 @@ uint32_t
 erx_dom_plan_boot_flags(const erx_dom_view_t *view ERX_UNUSED,
     const erx_dom_plan_t *plan ERX_UNUSED, uint32_t system_flags)
 {
-	return (system_flags & (ERX_BOOT_DET | ERX_BOOT_DATA_FORMAT));
+	return (system_flags & ERX_BOOT_FLAGS_INHERITED);
 }
 
 bool

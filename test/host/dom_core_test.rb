@@ -6,6 +6,7 @@
 require 'fileutils'
 require 'minitest/autorun'
 require 'tmpdir'
+require_relative '../../tools/lib/erx/generated_abi'
 require_relative '../../tools/lib/erx/runner'
 require_relative '../fixtures/generated_tree'
 
@@ -252,10 +253,14 @@ class DomCoreTest < Minitest::Test
     # No plan sets the boot page's supervised flag until erx_code sends start loads
     # (docs/todo-domains.md): a supervised code server would wait for one until its
     # domain's boot timeout ended it.
-    # det and data_format (1 and 16) are the machine's, which every domain inherits; root and
-    # installed_only stay the system domain's own.
+    # The machine's flags, those abi/erx_abi.txt marks inherited, are det and data_format,
+    # which every domain inherits; root, installed_only and supervised stay each page's own.
+    inherited = Erx::ABI::Generated::CODEC.constant('boot_flags_inherited')
+    assert_equal %w[det data_format].sum { |bit| Erx::ABI::Generated::CODEC.constant("boot_#{bit}") }, inherited,
+                 'the inherited boot flags are det and data_format alone'
     %w[request configured session partial].each do |origin|
-      assert_includes lines, "ctor boot_flags #{origin} 0 17", "#{origin}'s boot flags carry no supervised, or not the machine's"
+      assert_includes lines, "ctor boot_flags #{origin} 0 #{inherited}",
+                      "#{origin}'s boot flags carry no supervised, or not the machine's"
     end
     assert_includes lines, 'ctor bands partial=2,2 request=0,3,3 configured=0,1,1 session=0,2,3',
                     'a partial boot runs at its native_limits record\'s band, a principal\'s request at the app ' \

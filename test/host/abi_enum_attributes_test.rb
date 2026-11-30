@@ -43,9 +43,16 @@ class AbiEnumAttributesTest < Minitest::Test
     assert_raises(Erx::ABI::DecodeError) { codec.attribute?('role', 4, 'writable') }
   end
 
+  # A flags type's attribute is the mask of the bits that carry it, beside the mask of
+  # every bit.
+  def test_a_flags_attribute_is_the_mask_of_its_bits
+    codec = Erx::ABI::Codec.new(schema("abi 1\nflags mode u32\n  attribute hot\n  bit on 0 hot\n  bit off 1\n  bit up 4 hot\n"))
+    assert_equal [0b10011, 0b10001], %w[mode_known mode_hot].map { |name| codec.constant(name) }
+  end
+
   # Strict, as the spec rules ask: a name no attribute line declares fails generation,
   # as do a second declaration, a name twice on one member, a declaration no member
-  # carries and an attribute of a flags type.
+  # carries and a flags type's attribute named known, the mask of every bit.
   def test_an_attribute_the_enum_does_not_declare_refuses_the_schema
     refused = {
       'undeclared' => [ROLES.sub('value data 3', 'value data 3 hidden'), /role declares no attribute hidden/],
@@ -53,8 +60,8 @@ class AbiEnumAttributesTest < Minitest::Test
                            /duplicate attribute writer/],
       'carried twice' => [ROLES.sub('value boot 1 writer', 'value boot 1 writer writer'), /boot carries writer twice/],
       'carried by none' => [ROLES.sub('value boot 1 writer', 'value boot 1'), /attribute writer marks no member of role/],
-      'on flags' => ["abi 1\nflags mode u32\n  attribute hot\n  bit on 0 hot\n", /attributes belong to an enum, not to flags/],
-      'a word after a bit' => ["abi 1\nflags mode u32\n  bit on 0 hot\n", /expected 2 fields for bit/],
+      'known on flags' => ["abi 1\nflags mode u32\n  attribute known\n  bit on 0 known\n", /attribute known is a name C gives/],
+      'a word after a bit that is no attribute' => ["abi 1\nflags mode u32\n  bit on 0 hot\n", /mode declares no attribute hot/],
       'an attribute line of three words' => [ROLES.sub('attribute writer', 'attribute writer extra'), /expected 1 fields for attribute/],
       'not a name' => [ROLES.sub('attribute writer', 'attribute Writer'), /invalid local identifier/],
       'a name C gives the enum' => [ROLES.gsub('writer', 'name'), /attribute name is a name C gives the enum/]

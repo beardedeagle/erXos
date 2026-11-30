@@ -568,7 +568,7 @@ module Erx
             line.fail!('empty or duplicate flag combination') if allowed.empty? || allowed.uniq.size != allowed.size
             next
           end
-          line.fail!("expected 2 fields for #{line.words.first}") if line.tokens.size < 3 || (flags && line.tokens.size > 3)
+          line.fail!("expected 2 fields for #{line.words.first}") if line.tokens.size < 3
           keyword, member, literal, *names = line.words
           expected = flags ? 'bit' : 'value'
           line.fail!("expected #{expected} member") unless line.indent == 2 && keyword == expected
@@ -595,19 +595,20 @@ module Erx
                      attributes: attribute_members(declared, carried, name: name, line: declaration.line)).freeze
       end
 
-      # An enum's `attribute NAME` lines: the closed set of names its member
-      # lines may carry after their value. A flags type takes none. Each
+      # An enum's or a flags type's `attribute NAME` lines: the closed set of
+      # names its member lines may carry after their value. An enum's
       # attribute becomes C's erx_<enum>_<attribute>(), so a name that C
-      # already gives the enum (its _t, _name and _describe) is refused.
-      RESERVED_ATTRIBUTES = %w[t name describe].freeze
+      # already gives the enum (its _t, _name and _describe) is refused; a
+      # flags type's becomes the mask <type>_<attribute> of the bits that
+      # carry it, so known, the mask of every bit, is refused.
+      RESERVED_ATTRIBUTES = { false => %w[t name describe], true => %w[known] }.freeze
 
       def declared_attributes(declaration, flags:)
         declaration.members.select { |line| line.words.first == 'attribute' }.each_with_object([]) do |line, names|
-          line.fail!('attributes belong to an enum, not to flags') if flags
           line.fail!('attribute is a member line of its enum') unless line.indent == 2
           arity(line, 2)
           attribute = Names.local(line.words[1], line: line)
-          line.fail!("attribute #{attribute} is a name C gives the enum") if RESERVED_ATTRIBUTES.include?(attribute)
+          line.fail!("attribute #{attribute} is a name C gives the enum") if RESERVED_ATTRIBUTES.fetch(flags).include?(attribute)
           line.fail!("duplicate attribute #{attribute}") if names.include?(attribute)
           names << attribute
         end.freeze
@@ -1131,14 +1132,20 @@ module Erx
 
       # Each enumeration member, for each flags type its known bits as
       # <type>_known, the one mask a reader refuses an unknown bit with, and
-      # for each enum that counts an array its members' count as <enum>_count.
+      # each attribute's bits as <type>_<attribute>, and for each enum that
+      # counts an array its members' count as <enum>_count.
       def type_constants(types)
         constants = {}
         indices = types.each_value.grep(Layout).flat_map { |layout| layout.fields.filter_map(&:numbered_by) }
         types.each_value do |type|
           next unless type.is_a?(EnumType)
           generated = type.members.transform_keys { |name| "#{constant_prefix(type.name)}_#{name}" }
-          generated["#{type.name}_known"] = type.members.values.reduce(0, :|) if type.flags
+          if type.flags
+            generated["#{type.name}_known"] = type.members.values.reduce(0, :|)
+            type.attributes.each do |attribute, holders|
+              generated["#{type.name}_#{attribute}"] = holders.sum { |member| type.members.fetch(member) }
+            end
+          end
           generated[count_constant(type.name)] = type.members.size if indices.include?(type.name)
           generated.each do |key, value|
             raise SchemaError, "generated constant collision #{key}" if constants.key?(key)

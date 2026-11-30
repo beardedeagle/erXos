@@ -247,8 +247,12 @@ enum prot u32
   value r 1
   value rw 3
   value rx 5
+# inherited: the machine's flags, which the root sets on the system domain's page and
+# the domain library passes on to every domain's (liberx/system/dom_core.c,
+# erx_dom_plan_boot_flags); the others are each page's own.
 flags boot_flags u32
-  bit det 0
+  attribute inherited
+  bit det 0 inherited
   bit installed_only 1
   bit root 2
 # A domain of a specification the domain service starts again when it ends
@@ -256,7 +260,7 @@ flags boot_flags u32
   bit supervised 3
 # The data partition's recovery (docs/design-storage.md, "The first boot"): the root sets it
 # under erx.data=format, every domain inherits it, and only the data partition's mount step reads it.
-  bit data_format 4
+  bit data_format 4 inherited
 flags vm_flags u32
   bit fixed 0
   bit noreplace 1
