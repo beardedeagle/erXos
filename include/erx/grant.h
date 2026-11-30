@@ -22,8 +22,9 @@
  * Only erx_grant_effective (liberx/system/dom_core.c) fills one, and the three places a
  * grant leaves the domain library take only this type: the group's configuration, the
  * Fiasco domain row (erx_space_domain_t) and the boot page's builder (erx_boot_inputs_t).
- * One member, so a grant as declared does not convert to it and a path that hands one
- * on does not build.
+ * One member, so a declared grant assigned or passed by pointer where this is wanted does
+ * not build under the tree's flags; a brace initializer that wraps a declared grant still
+ * would, which no type here prevents (docs/todo-liberx.md).
  */
 typedef struct erx_grant_effective {
 	erx_share_t	grant;
@@ -33,10 +34,10 @@ typedef struct erx_grant_effective {
  * Thousandths of a CPU a quota per period pays for, rounded up: the one rule by which the
  * domain library rates a grant and erXos's kernel clamps a group's capacity, so a pool
  * sized from a rate is never larger than the capacity the kernel can publish. Divided
- * first, so it needs no bound on the quota: the remainder is below the period, which
- * ERX_PERIOD_MAX bounds, and the quotient times a thousand fits for any quota. The
- * period is never zero: every caller holds a capped grant's period to
- * ERX_PERIOD_MIN..ERX_PERIOD_MAX.
+ * first, so it needs no bound on the quota: the quotient times a thousand fits for any
+ * quota because the period is at least ERX_PERIOD_MIN, and the remainder times a thousand
+ * because the period is at most ERX_PERIOD_MAX. Every caller holds a capped grant's period
+ * to ERX_PERIOD_MIN..ERX_PERIOD_MAX.
  */
 static inline uint64_t
 erx_rate_mcpu(uint64_t quota_ns, uint64_t period_ns)

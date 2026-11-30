@@ -120,7 +120,7 @@ library_up(const erx_boot_handoff_view_t *handoff, uint64_t cpus_online)
 {
 	/*
 	 * A block holder's boot page carries the pair, and every domain's page the build, as the
-	 * root's own does; every plan narrows its grants to the machine's CPUs, as the root's page did.
+	 * root's own does; every plan narrows its grants to the machine's CPUs, as the root's page is.
 	 */
 	library.boot = handoff->boot;
 	library.build_id = erx_boot_handoff_build_id(handoff);

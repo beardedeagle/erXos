@@ -815,8 +815,9 @@ typedef struct erx_dom_view {
 						  * so none is reused in a boot; 0
 						  * once they are spent */
 	uint64_t		 cpus_online;	/* the machine's CPUs, which each plan
-						 * narrows its grants to; erx_dom_boot_up
-						 * alone writes it */
+						 * narrows its grants to; on the target
+						 * erx_dom_boot_up writes it, and 0 refuses
+						 * every plan */
 	uint64_t		 system_space;	/* object id of the system domain's
 						 * space, as records name it */
 	bool			 ending;	/* the ending record is installed */

@@ -207,7 +207,7 @@ module Erx
     end
 
     # Every runtime the boot started, the storage domain's on share users among them, has no
-    # more schedulers than the cell has CPUs; a log without the storage domain's line fails too.
+    # more schedulers than the cell has CPUs; a log with fewer than two executor lines fails.
     def check_cpus(log, cpus:)
       executors = log.scan(EXECUTORS)
       raise Error, 'no runtime logged its executors' if executors.size < 2
