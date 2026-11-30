@@ -851,30 +851,39 @@ system has set a rate through the mailbox. erXos sets none, so a Pi 4
 does CPU-bound work 2.5 times slower after its first minute.
 
 The design removes that with a model that is not the Pi's alone
-([design-frequency.md](../design-frequency.md#the-construction-floors-caps-and-one-standing-floor)).
-In it a **CPU clock** is one frequency control and the processors that
-share it, and a board's platform record lists the clock's **levels**,
-the rates it can be asked for. A **floor** asks for at least a level and
-a **cap** for at most one. The clock runs at the highest floor that the
-lowest cap allows. Each floor and each cap has a holder and ends with
-it, so nothing is saved when one arrives and nothing is restored when it
-goes.
+([design-frequency.md](../design-frequency.md#the-construction-bounds-and-the-cheapest-level-that-is-fast-enough)).
+In it a **CPU clock** is the processors that share one control of how
+fast they run, together with that control. A **level** is a number on
+the clock's own scale: on the Pi a rate in megahertz that the board's
+platform record lists, and on other platforms a member of a list or of
+a range the platform defines. A **floor** asks for at least a level and
+a **cap** for at most one. The clock runs between the highest floor and
+the lowest cap, and the cap wins. Each floor and each cap has a holder
+and ends with it, so nothing is saved when one arrives and nothing is
+restored when it goes.
 
 In the design one service of the system domain keeps the floors and
-caps. It holds a floor of its own at the highest level the board can
-sustain, so a clock runs at that level unless someone caps it. On the
-Pi 4 each level is one more row of the platform record, and the service
-asks for a level through the worker that sends the readings' rows. The
-kernel takes no part. Its quotas and timers count time on a counter
-whose rate does not change with the clock.
+caps and holds a floor of its own. Where a board's platform record
+says what each level costs in power, that floor is the cheapest level
+that keeps up with the work the kernel measured. Where the record says
+nothing of cost, as the Pi 4's does, the floor is the highest level the
+board can sustain, so the clock runs at that level unless someone caps
+it. On the Pi 4 each level is one more row of the platform record, and
+the service asks for a level through the worker that sends the
+readings' rows. The kernel chooses no level. Its quotas and timers
+count time on a counter whose rate does not change with the clock. In
+the design it reports how busy each processor was, chooses how deeply
+an idle processor sleeps within a wake limit, and charges each group
+the energy its work drew.
 
 The firmware may lower the clock by itself when the chip is hot or the
-supply is weak. In the design the service compares the rate the
-firmware accepted with the measured rate among the readings. It shows
-both at `/proc/cpufreq`, and it sets the level again only when the
-rates differ and the firmware reports no limit of its own. Root limits
-a clock by writing one line to `/svc/cpufreq/ctl`. The service, its
-rows and both files are designed and not built.
+supply is weak. In the design the service keeps three values apart:
+what it asked for, what the firmware said it set, and the measured rate
+among the readings. It shows them at `/proc/cpufreq`, and it sets the
+level again only when the firmware lost the setting and reports no
+limit of its own. Root limits a clock by writing one line to
+`/svc/cpufreq/ctl`. The service, its rows and both files are designed
+and not built.
 
 ## 15.9 What fails, and what it reaches
 

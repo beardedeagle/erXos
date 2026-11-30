@@ -389,7 +389,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   package, the standing floor: the `set_clock_rate` tag and `fw_cpu_clock` in `abi/formats/vc_property.txt` with a
   three-word row, `cpu_clocks` in `config/platforms/raspi4b.json` in place of `arm_clock_hz`, the manifest's clock and
   level tables and the derived rows, a domain library firmware entry that returns its row's answer,
-  `erx_devices:cpu_clock/2`, `erx_cpufreq` with its pure core, and `/proc/cpufreq`. Probes F1 (the board's answers to
+  `erx_devices:cpu_clock/2`, `erx_cpufreq` with its pure core (`resolve/2`, `step/3` with its gap between sets,
+  `verdict/2`), the driver seam with `erx_cpufreq_vc`, and `/proc/cpufreq`. Probes F1 (the board's answers to
   the tag) and F2 (QEMU's model) come first, and the board pass's first step is the regression test: the same hash in
   the first minute and past 150 s of uptime, within 5 percent. The comments at `tools/lib/erx/boot_partition.rb:142-144` and
   `:521-524`, which say a card keeps the firmware's dynamic clocking, change with it.
@@ -951,18 +952,30 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   form, as typed columns on ABI enum members, when these requests land.
 * [Medium] CPU frequency, readings ([design-frequency.md](design-frequency.md#what-the-platform-delivers)): the
   design's second package, with or after the sensor driver. `erx_cpufreq_vc:read/1` takes `arm_clock` and the throttle
-  flags from the sensors' snapshot, the check compares the measured rate with the accepted one, shows `limited`, and
-  sets a level the firmware lost; the board pass's second and fourth steps. Until then `/proc/cpufreq/arm/status`
-  shows `frequency` and `limited` as `[unsupported]`, and a firmware that drops a rate it accepted is found only by the
-  board pass.
+  flags from the sensors' snapshot; the check keeps `limited` as the firmware reports it and sets again only a level
+  the firmware lost while it reports no limit; the board pass's second and fourth steps. Until then
+  `/proc/cpufreq/arm/status` shows `delivered`, `frequency` and `limited` as `[unsupported]`, and a firmware that drops
+  a rate it acknowledged is found only by the board pass.
 * [Medium] CPU frequency, the control tree ([design-frequency.md](design-frequency.md#the-control-tree)): the design's
   third package. The manifest's `cpufreq` service and its facet row for root's sessions, the tree with its `ctl`,
-  `erx_cpufreq_ctl:parse/1` with its fuzz target, the operator's cap, and the board pass's third step. Until then no
-  session can lower a clock.
+  `erx_cpufreq_ctl:parse/1` with its fuzz target, the operator's cap, `erx_cpufreq_keeper`, which holds the bounds
+  across the service's restart, and the board pass's third step. Until then no session can lower a clock.
 * [Low] CPU frequency, the Raspberry Pi 5 ([design-frequency.md](design-frequency.md#other-platforms)): the Pi 5's
   platform record gains the clock `arm`, with levels 1500 MHz and 2400 MHz, once its port has checked
   `set_clock_rate` on its firmware as probe F1 does on the Pi 4; without it the Pi 5 runs as its firmware leaves it,
   which no boot has measured.
+* [Medium] CPU frequency, following the load ([design-frequency.md](design-frequency.md#order-of-work)): the design's
+  packages 5 to 7, built for the first battery-powered board, or for the Pi 4 if the measurement of its power at each
+  level ([todo-performance.md](todo-performance.md)) shows its clock would rest below 1500 MHz. A CPU's background
+  time and `erx_cpu_watch` in erXos's kernel with the charge core's cases, and `cost/3`, `want/3` and `follow/3` in
+  the service; the record's `idle_states` with `erx_idle_pick` and `erx_cpu_configure`; energy charged to groups and
+  the policy's quota from an allowance. Until then every clock stands at its sustained level and an idle CPU waits
+  for its next interrupt. On Fiasco none of it exists (FD35).
+* [Low] CPU frequency, the parts that wait for a consumer ([design-frequency.md](design-frequency.md#order-of-work)):
+  the design's package 8, each part with its first consumer: `erx_cpufreq:hold/3` for a process of the system domain
+  (a battery's or a temperature's cap, a device's wake limit), the `pace` facet with `erx_pace` (first for the
+  display's frame), the rows and runtime priorities that place work below `ERX_URGENCY_BACKGROUND`, and speed and
+  placement for a machine with two CPU clocks.
 * [Low] boot records, `-erx_record given` ([design-fiasco.md](design-fiasco.md#device-records)): the record's
   field list is kept by hand in its C writer (`erx_boot_given_words`), its room (`ERX_BOOT_GIVEN_WORDS_MAX`), its
   Erlang reader (`erx_device_record:spec/2`, whose error clauses match a positional tuple), the native guest's

@@ -353,8 +353,8 @@ adding attributes keeps it.
 | Path | Kind and attributes | Reporter |
 | --- | --- | --- |
 | `[]` | machine: build identifier, development flag, DMA profile, entropy quality, CPUs online, memory total and free, uptime, the boot value | kernel |
-| `[cpus]`, `[cpus, N]` | CPU: running thread, idle time, ready threads per urgency, interrupts taken, throttled groups | kernel |
-| `[groups]`, `[groups, Id]` | group: grant, capacity, usage, throttling, executors and their states, child groups; machine-wide, for scope `all` | kernel; the policy's intent, service |
+| `[cpus]`, `[cpus, N]` | CPU: running thread, idle time, background time, the time in each idle state, ready threads per urgency, interrupts taken, throttled groups | kernel |
+| `[groups]`, `[groups, Id]` | group: grant, capacity, usage, the energy its work drew, throttling, executors and their states, child groups; machine-wide, for scope `all` | kernel; the policy's intent, service |
 | `[domains, Id, group]`, `[domains, Id, budget]` | the domain's group and budget, as above, within the facet's scope | kernel |
 | `[domains]`, `[domains, Id]` | domain: name, principal, state and death record, and for a domain of a supervised specification its overlay's published revision and the revision its start load carried (service, the last from the code service; the system domain, which the domain service did not build and its view does not hold, from the service's report of it: its name the identifier of its node name, its principal the system principal, and its state init's, since its life is the machine's: `booting` while init starts the system release, `running` once it has, and `ending` once init stops the system); budget guarantee, cap and spending, group usage, threads (kernel); atom count, ETS tables, modules, process count, run queue, and its answer to its start load as the code service received it (runtime) | each attribute marked |
 | `[domains, Id, threads]`, `[domains, Id, threads, T]` | the domain's threads by object id, from `ERX_INFO_THREAD` on its space; thread: state and wait kind | kernel |
@@ -377,7 +377,7 @@ adding attributes keeps it.
 | `[bt, connections]`, `[bt, connections, Conn]` | a connection, `Conn` its number: the peer's address, the bond's id and identity when resolved, the level, the MTU, subscriptions | runtime, of the Bluetooth domain |
 | `[bt, bonds]`, `[bt, bonds, Id]` | a bond: id, identity address, level; never a key | runtime, of the Bluetooth domain |
 | `[usb]` and the paths below it | the USB stack's controllers, ports and devices ([design-usb.md](design-usb.md#failure-handling)) | runtime, of the USB domain, which serves the path |
-| `[cpufreq]`, `[cpufreq, Clock]` | a CPU clock, `Clock` its name: its CPUs, its levels and the sustained one, the highest floor and lowest cap held on it, the level asked of the platform, the rate the platform accepted, the rate it reports the CPUs running at and whether it holds the clock down; empty on a machine with no clock erXos sets ([design-frequency.md](design-frequency.md#the-inspection-record)) | service, from the CPU frequency service |
+| `[cpufreq]`, `[cpufreq, Clock]` | a CPU clock, `Clock` its name: its CPUs, its levels and the sustained one, the highest floor, the lowest cap and the shortest wake limit held on it, the range asked of the platform, the range the platform says is in force, the level and the rate it reports the CPUs running at, whether it holds the clock down and, on a clock that follows the load, its busiest CPU's load and what its work costs; empty on a machine with no clock erXos sets ([design-frequency.md](design-frequency.md#the-inspection-record)) | service, from the CPU frequency service |
 | `[budgets]`, `[budgets, Id]` | budget: kind (wall or elastic), guarantee, cap, used, carved, lent, pinned and threshold, the watch's threshold, as the kernel reports them; from them the inspector derives and shows spending (`used + carved + lent`), borrowing (spending above the guarantee, else 0), room (cap less spending, saturating at 0), deficit (spending above the cap after a shrink, else 0) and what a destroy would give back to the parent (`guarantee + borrowing - pinned`, exact, since a pin counts the record pages it keeps when it is made), never an unsigned difference that could wrap, with a test for a budget whose spending stands above its cap; a dead budget is not shown, since the kernel refuses every capability to it from its close, and what it still holds is in its nearest live ancestor's `used` and `pinned` ([design-kernel.md](design-kernel.md#budgets)); the funded domain (service) | kernel; the funded domain, service |
 | `[kernel, trace]`, `[kernel, log]` | trace records and log lines | kernel |
 | `[kernel, crash]` | the crash record of the machine's last end, read from the region that survives a warm reset where the platform keeps one, with its form: in a release build the brief form, the cause, program counter, fault address, build, boot value and its slot, uptime and time since the last pet, each CPU's stop state, and for a kernel panic the message and the panicking CPU's registers and backtrace ([design-debugger.md](design-debugger.md#the-records-cpu-entries)), and nothing else; in a development build the full form, with the registers, the backtrace and the kernel's final lines ([design-kernel.md](design-kernel.md#the-root-task)); `unsupported` where it has none. Only a call that presents the system-shell facet reaches it, whatever its inspect facet's scope, and the console lends that facet only to the system shell it starts ([The console](#the-console)); any other caller gets `{error, scope}`, and the console shows nothing of it before a login ([design-system.md](design-system.md#the-crash-record)) | kernel |
@@ -2031,10 +2031,15 @@ and step, so that every session can tell whether its wall time is real
 sent the sample and the server it came from, `source` and `server`,
 are facts of another domain and stay `visible all`, as a CPU's running
 thread, interrupts and throttled groups do. A CPU clock's record,
-`[cpufreq, Clock]`, is `visible any` whole: a program can measure the
-rate of the CPU it runs on by timing itself, so the record tells a
-session nothing it could not learn, and the session that limits a clock
-reads there what its limit did
+`[cpufreq, Clock]`, is `visible any` whole, so that the session that
+limits a clock reads there what its limit did. It tells every session
+more than a program learns by timing itself: the board's levels, the
+bounds in force though not their holders, what the platform
+acknowledged and whether it holds the clock down, and on a clock that
+follows the load, through its floor, when demand moved the level. None
+of it names a domain, and a CPU's idle time, itself `visible any`,
+shows the same activity sooner; the record's `load` and `power`, which
+state that activity as numbers, are `visible all`
 ([design-frequency.md](design-frequency.md#the-inspection-record)).
 
 **From a process to its source.** A process record carries its current

@@ -519,9 +519,9 @@ poll logs at most five lines, and a restarted process may repeat the
 first-reading lines once per restart, within its supervisor's
 intensity.
 
-One other consumer reads the snapshot: the CPU frequency service compares
-`arm_clock` with the rate the firmware accepted and takes the throttle
-flags as the firmware's limit on the clock
+One other consumer reads the snapshot: the CPU frequency service takes
+`arm_clock` as the rate the firmware delivers and the throttle flags as
+the firmware's own limit on the clock
 ([design-frequency.md](design-frequency.md#what-the-platform-delivers)).
 A thermal policy, a fan driver or an under-voltage action would read the
 same snapshot, through the inspector or a call of its own design; none
@@ -613,8 +613,11 @@ already show.
   share as requests that time out. The system domain's own callers are
   charged to no facet: their rate is the poll's nine readings every 5 s,
   the line service's power cycles and the frequency service's sets, one
-  at boot, one for each change of a bound and at most one every 5 s
-  while a set fails, and the system group's grant
+  at boot, one for each change of its request and one every 5 s while a
+  set fails, which hold the worker for at most a tenth of the time
+  whoever causes them
+  ([design-frequency.md](design-frequency.md#setting-a-level)), and the
+  system group's grant
   pays for them as for every other system service
   ([design-scheduler.md](design-scheduler.md#service-work), S6).
   The charge, the in-flight limit and the share are the target design,
@@ -700,10 +703,12 @@ nothing of their text.
 
 One tag of the set changes what the machine does: `set_clock_rate`. A
 row carries it only as a level of a CPU clock, the clock a member of a
-closed set that holds the ARM clock alone and the rate one the record
-lists and the firmware clamps to its configured range, so no row
-overclocks the board, sets a voltage or moves a clock that a device
-divides ([design-frequency.md](design-frequency.md#security)).
+closed set that holds the ARM clock alone and the rate one of the
+record's levels, so no row sets a voltage or moves a clock that a device
+divides. That no level overclocks the board rests on the record's
+review against the board's documentation; on a normal card the firmware
+also clamps a level to the board's own default range
+([design-frequency.md](design-frequency.md#security)).
 
 `design.md`'s chokepoint row for the mailbox records this use: every
 request after boot sends one row's fixed tag and arguments and reads back

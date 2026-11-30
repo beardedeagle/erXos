@@ -877,7 +877,7 @@ in a table of its own; the ABI file defines both sets.
 | `SERVE` | bind a gate to a thread with a label, and name it as a space's fault gate |
 | `TRIGGER` | trigger an IRQ object |
 | `BIND`, `ACK` | bind an IRQ object to a thread or a group, and a DMA window's faults to an IRQ object; unmask a line or an MSI while no delivery of it waits or is owed |
-| `POWER` | end the machine: power it off or reset it; pet the watchdog |
+| `POWER` | end the machine: power it off or reset it; pet the watchdog; watch a CPU's work, and set the power its time is charged at and its wake limit |
 | `TRACE` | read the kernel's trace rings and its log |
 | `ENTROPY` | credit bytes added to the entropy generator |
 
@@ -2063,6 +2063,19 @@ the CPU itself writes its record, except the request queue, to which other
 CPUs append with release stores, and `sync_seen`. The panic path finds its
 record from the CPU's hardware identifier through a table written at boot
 and trusts no pointer.
+
+**Idle and power.** The idle thread chooses how deeply its CPU waits.
+Before it waits it asks `erx_idle_pick`, a pure function, for the
+deepest idle state of the platform's record that wakes within the CPU's
+wake limit and pays within the time the CPU expects to be idle, and it
+arms the CPU's wake early by that state's wake time, so no deadline is
+late for the depth. The CPU's record also counts its background time
+and keeps the fill of a watch, both written by the charge function, and
+holds the two figures `erx_cpu_configure` sets: the power its running
+time is charged at and its wake limit. The states, the watch and the
+figures are
+[design-frequency.md](design-frequency.md#what-the-kernel-measures)'s.
+The kernel chooses no CPU's level.
 
 ## Algorithms and behavior
 
@@ -7862,7 +7875,7 @@ errors). Calls that may wait are marked with the executor rule.
 | resources and DMA | `erx_resource_carve(budget (ALLOC), resource (CARVE), kind, selector)`, `erx_dma_create(resource (CARVE), budget (ALLOC))`, `erx_dma_map(window (MAP), iova, size, mem (MAP), offset, prot)`, `erx_dma_unmap(window (MAP), iova, size)`, `erx_dma_bind(window (BIND), irq (TRIGGER))` | none waits |
 | log and trace | `erx_debug_log(len)`, its text in the caller's UTCB, `erx_log_read(res (TRACE), cursor, window)`, `erx_log_take(res (TRACE), window)`, `erx_trace_read(res (TRACE), cpu, cursor, window)` | none waits; each reader writes whole records into its window and returns the next cursor and the count of records lost ([Console, log and panic](#console-log-and-panic), [Trace ring](#trace-ring)) |
 | time and entropy | `erx_time_set_offset(time_page (WRITE), offset_ns)`, `erx_entropy_read(len)`, `erx_entropy_add(res (CARVE), len, flags)`, their bytes in the caller's UTCB | crediting needs `ENTROPY` |
-| machine | `erx_machine_end(res (POWER), how)`, `erx_watchdog_pet(res (POWER))`, `erx_firmware_request(resource (CARVE), index)` (executor: refuse) | a firmware request sends one row of the platform record and waits at most 1 s ([Firmware requests](#firmware-requests)); `how` is `ERX_END_OFF`, `ERX_END_RESET`, `ERX_END_PANIC` or `ERX_END_TRIAL`; the end returns only to fail `ERX_END_TRIAL` with `ERX_ENOTSUP`; a pet never waits and moves the deadline `D` seconds ahead ([The watchdog](#the-watchdog)) |
+| machine | `erx_machine_end(res (POWER), how)`, `erx_watchdog_pet(res (POWER))`, `erx_firmware_request(resource (CARVE), index)` (executor: refuse), `erx_cpu_watch(res (POWER), cpus, irq (TRIGGER) or ERX_CAP_NULL, rate, depth_ns)`, `erx_cpu_configure(res (POWER), cpus, power_uw, wake_ns)` | a firmware request sends one row of the platform record and waits at most 1 s ([Firmware requests](#firmware-requests)); `how` is `ERX_END_OFF`, `ERX_END_RESET`, `ERX_END_PANIC` or `ERX_END_TRIAL`; the end returns only to fail `ERX_END_TRIAL` with `ERX_ENOTSUP`; a pet never waits and moves the deadline `D` seconds ahead ([The watchdog](#the-watchdog)); a CPU watch triggers its IRQ object once, when a CPU of `cpus` has run foreground work for `depth_ns` longer than `rate` thousandths of a stretch, and `erx_cpu_configure` sets the power each CPU's running time is charged at and the wake limit of its idle states ([design-frequency.md](design-frequency.md#what-the-kernel-measures)) |
 
 ### The ABI file
 
@@ -8111,7 +8124,7 @@ domain read:
 | --- | --- | --- |
 | `ERX_INFO_BASIC` | any capability, without `INSPECT` | the object's type and the capability's rights |
 | `ERX_INFO_MACHINE` | the root resource | the machine's attributes: CPUs online, memory total and free, uptime, and the machine page's facts |
-| `ERX_INFO_CPU` | the root resource; `index` a CPU, and a CPU not online is `ERX_ERANGE` | the CPU's running thread, idle time, ready threads per urgency, interrupts taken and throttled groups |
+| `ERX_INFO_CPU` | the root resource; `index` a CPU, and a CPU not online is `ERX_ERANGE` | the CPU's running thread, idle time, background time, the time in and the entries to each idle state, ready threads per urgency, interrupts taken and throttled groups |
 | `ERX_INFO_GROUP` | a group | the report `erx_group_info` writes, `erx_info_group` ([design-scheduler.md](design-scheduler.md)) |
 | `ERX_INFO_BUDGET` | a budget | the fields of **Inspecting** in [Budgets](#budgets) |
 | `ERX_INFO_THREAD` | a space; `index` counts its threads, and one past the last is `ERX_ERANGE` | the thread's object id, state and wait kind |
@@ -8793,6 +8806,7 @@ Fiasco* (erXos takes Fiasco's way), or *decided*. No departure rests on taste al
 | The ABI | hand-written `l4sys` headers | every call, right, status and layout generated from `abi/erx_abi.txt` into the build tree ([The ABI file](#the-abi-file)) | one source for the kernel, `liberx`, the runtimes and Erlang | headers that drift from the kernel | needed by erXos |
 | Code mappings | a flexpage may carry read, write and execute together, so a pager may map a page writable and executable | no mapping is writable and executable, and no page is executable while another mapping or a confined device can write it (K8): code lives in the boot image's slices and in sealed paged objects, and a JIT object is writable at one address and executable at another of its one space, which no other space and no device can map, its runtime publishing code by an explicit step | no code is writable where it runs, or anywhere else | a pager could map writable code, and a writable alias could change code a mapping executes | needed by erXos |
 | Kernel debugger | JDB, an in-kernel debugger: a prompt on the console that reads and writes kernel memory, entered at a panic, by a key or from user mode | none, on either kernel. A fatal error takes the stop: every CPU it reaches parks in one of a closed set of stop states, the crash record is written and the machine ends, never resuming, and a development kernel whose boot asked for it first holds, answering requests to read RAM on its console: the host tool's frames, and a closed set of read-only commands typed at its prompt. Every other command, and every layout and view those commands are generated from, is the host's, in `tools/erx debug`, over a crash record, a memory image, a held board, a stub or a recorded run, and JDB with its GPL-2.0 kernel object is out of the Fiasco fork ([design-debugger.md](design-debugger.md)). It gives up JDB's prompt on a running machine, its writes to memory, a resume after a stop, and breakpoints set from inside the machine, which QEMU's stub and a probe set from outside | less code and less to attack in kernel mode; one command set and one schema for a running machine and a stopped one; kernel mode reads input in one state of a development kernel alone | a console that reaches kernel memory after any panic, a debugger and trace buffer that are more than a quarter of the kernel's lines ([research](research-hierarchical-scheduling.md#fiasco-sizes)), and views of the kernel's state that exist only while someone sits at that console | defensible |
+| Idle and power | the idle thread stops the CPU until its next interrupt, which a platform may replace with a state of its own; no count of a CPU's work by class, and none of energy | the idle thread picks the deepest idle state of the platform's record within the CPU's wake limit and the time it expects to be idle; the charge function counts a CPU's background time, fills a CPU watch and charges each group the energy its time drew; the choice of a CPU's level stays outside the kernel, in a service ([design-frequency.md](design-frequency.md#the-scheduler)) | a battery-powered board needs deep idle with a bounded wake, a load signal that costs no sampling, and energy attributed to the group that drew it | every clock held at its sustained level and every idle CPU in the plain wait, as on Fiasco (FD35) | *needed by erXos* |
 
 Notes:
 

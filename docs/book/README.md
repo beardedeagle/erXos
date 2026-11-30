@@ -1445,7 +1445,8 @@ sets the processor's clock.
    the pin driver, the 40-pin header (GPIO, I2C,
    SPI, PWM), the firmware's sensor readings at `/proc/sensors` and the
    processor's clock, set through the firmware by a service that holds
-   floors and caps, as examples of small drivers under the same rules.
+   floors and caps and runs each clock at the cheapest level that is
+   fast enough, as examples of small drivers under the same rules.
    *Draws on:* [design-pinctrl.md](../design-pinctrl.md),
    [design-header-io.md](../design-header-io.md),
    [design-board-sensors.md](../design-board-sensors.md),

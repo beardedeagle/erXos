@@ -89,6 +89,7 @@ firmware's.
 | Timer | the EL1 virtual timer and `CNTVCT_EL0`, read between two `ISB`s, or `CNTVCTSS_EL0` followed by one where the CPU has `ECV` |
 | Interrupt controller and MSIs | GICv3 with the GICv2m frame, or a GICv2; SGIs for the inter-processor interrupts |
 | CPU start and machine end | PSCI through one SMCCC routine: `CPU_ON`, `SYSTEM_OFF`, `SYSTEM_RESET` |
+| Idle states | `wfi`, the plain wait; a deeper state of the platform's record through PSCI `CPU_SUSPEND`, by the same routine |
 | IOMMU | the SMMUv3 |
 | FP and SIMD state | `-mgeneral-regs-only`; `CPACR_EL1` enables FP and SIMD at EL0 and traps SVE and SME |
 | Cache maintenance | `DC`, `IC` and `CTR_EL0`; `UCI` and `UCT` for EL0 |
@@ -453,7 +454,9 @@ The monotonic clock is the virtual counter `CNTVCT_EL0`, at the frequency
 `CNTKCTL_EL1.EL0VCTEN` lets EL0 read the counter, and every other EL0
 timer access stays trapped. Each CPU programs the EL1 virtual timer, INTID
 27 (PPI 11) on QEMU `virt`, one-shot from its timer wheel. An idle CPU
-waits in `wfi`. A read of `CNTVCT_EL0` sits between two `ISB`s: the first
+waits in `wfi`, or in a deeper state with its timer programmed early by
+the state's wake time ([Idle states](#idle-states)). A read of
+`CNTVCT_EL0` sits between two `ISB`s: the first
 keeps the CPU from taking it before the code that precedes it, and the
 second from taking it after the code that follows it, since neither a
 memory barrier nor an acquire load orders a counter read. `CNTVCTSS_EL0`,
@@ -649,6 +652,38 @@ routine, after the other CPUs are stopped with `ERX_IPI_STOP` and the
 crash record is written; the boards' hardware watchdog is a platform
 device, not the architecture's
 ([design-platforms.md](design-platforms.md#the-watchdog)).
+
+### Idle states
+
+An idle CPU waits in `wfi`, the plain wait of
+[design-frequency.md](design-frequency.md#idle-states), which keeps all
+its state and ends at the next interrupt. A deeper state that the
+platform's record lists is entered through PSCI's `CPU_SUSPEND`, by the
+SMCCC routine of [CPU start and machine end](#cpu-start-and-machine-end),
+with the record's `enter` word as the call's power-state parameter. The
+parameter may name a state for the CPU and for each power-domain level
+above it, and the firmware enters a shared level only as deep as the
+shallowest state that the CPUs sharing it asked for (Trusted Firmware-A
+`v2.12.0`, `docs/porting-guide.rst:2641-2648, 2722-2731`). erXos leaves
+that coordination to the firmware, so the kernel keeps no account of
+which CPUs of a cluster are idle.
+
+A state of the standby kind keeps the CPU's registers, and the call
+returns at the wake (`porting-guide.rst:2781-2789`). A state the record
+marks `loses_state` powers the CPU down. The call carries an entry
+point, as the call that starts a CPU does
+(`porting-guide.rst:2987-2994`), and this design takes it that a
+powered-down CPU starts there at its wake; the path from it restores
+what the secondary boot path sets up and returns to the idle thread as
+if the call had returned.
+
+Three facts are not settled by a source read for this design, since
+Arm's own PSCI specification was not read: the layout of the
+power-state parameter, which the record's `enter` word carries whole;
+that a powered-down CPU resumes at the call's entry point; and whether
+a CPU's own timer wakes it from a state that powers it down. The first
+board whose record lists an idle state settles the three, from the
+specification and a probe on the board, before its record is written.
 
 ### IOMMU
 
