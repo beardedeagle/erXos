@@ -52,7 +52,7 @@ the_data_child_mints_only_the_declared_trees_test() ->
 
 %% A storage row that declares data and packages but not home: the ready report of the
 %% mints the data child starts for that declaration is accepted whole, where one that also
-%% names a home mint, as a child that started it before reading the declaration would, is refused
+%% names a home mint started before the declaration was read is refused
 %% whole as oversized, its data and packages mints with it.
 a_storage_row_lacking_home_keeps_its_other_providers_test() ->
     Declaration = [{<<"data">>, ?ERX_SERVICE_FILES}, {<<"packages">>, ?ERX_SERVICE_FILES}],

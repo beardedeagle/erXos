@@ -169,7 +169,7 @@ module Erx
     WRITE_ARGUMENTS = ['-pa', GUEST_PATH, '-run', GUEST_MODULE, 'data_write'].freeze
     READ_ARGUMENTS = ['-pa', GUEST_PATH, '-run', GUEST_MODULE, 'data_read'].freeze
     # The length of each power-cut file: more than two 4 KiB blocks, so the synced file's
-    # data lives in blocks of its own, past any inline data.
+    # data spans several blocks.
     DATA_BYTES = 10_000
     # The second boot's report on the unsynced file: any outcome but bytes nobody wrote
     # passes (header).

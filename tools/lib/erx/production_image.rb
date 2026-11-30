@@ -83,7 +83,9 @@ module Erx
                 **ReleaseFiles::IMPORTS }.freeze
 
     # The emulator's archive, which in the BeamAsm flavour holds asmjit's objects
-    # beside ERTS's own, so its attribution there carries asmjit's notice too.
+    # beside ERTS's own, so its attribution there carries asmjit's notice too. It
+    # also holds imports' objects whose notices it does not carry yet
+    # (docs/todo-storage.md, the production image's attribution item).
     EMULATOR_ARCHIVE = 'libbeam.a'
     # Every other OTP archive's attribution: OTP's own license and status.
     OTP_ATTRIBUTION = { license: 'Apache-2.0', notices: ['otp/LICENSE.txt'].freeze, status: DependencyStatus::PERMANENT }.freeze

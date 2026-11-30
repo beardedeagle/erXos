@@ -101,7 +101,7 @@ class MediumImageTest < Minitest::Test
                  lines.grep(/sectors \d+\z/).map { |line| line.sub(/ \d+\z/, '') }
     vault = Medium.windows.find { |window| window.role == :vault }
     assert_includes lines, "blk: window vault sector #{vault.sectors - 1} holds host #{vault.last}"
-    # The data window's first block holds /data's volume, whose sectors the harness does not name.
+    # The data window's first block holds the packer's stamp, which the first boot formats over (BlockDevice::STAMPED).
     assert_empty lines.grep(/\Ablk: window data sector 0 /)
     # The test module's lines reach the serial line as debug log records of the system domain.
     record = ->(line) { "#1 1.000000 debug space 0: #{line}\r\n" }

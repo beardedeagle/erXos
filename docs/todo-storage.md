@@ -178,7 +178,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Stopgap replacements
 
-* [Medium] production image, `tools/lib/erx/production_image.rb`: OTP's and musl's archives are attributed whole, though `libz`, `libzstd`, `libepcre` and `libryu` carry their own licenses. `libbeam.a`'s asmjit objects, in the BeamAsm flavour, are the one exception, by a hand-written case in `emulator_attribution` (`EMULATOR_ARCHIVE`) that nothing checks against the build; and the objects of the imports `libbeam.a` holds beside ERTS's (ctaes, Monocypher and libmemdraw, in `otp/erts/emulator/Makefile.in`'s `OS_OBJS`) carry no notice of their own in its attribution. Replace the case with one table of the imports each archive holds, take each import's grant and notice from `config/provenance/import-notices.json`, and check the archive's members at pack time, as `CoreArchive::Built.objects` does for the boot cores.
+* [Medium] production image, `tools/lib/erx/production_image.rb`: OTP's and musl's archives are attributed whole, though `libz`, `libzstd`, `libepcre` and `libryu` carry their own licenses. `libbeam.a`'s asmjit objects, in the BeamAsm flavour, are the one exception, by a hand-written case in `emulator_attribution` (`EMULATOR_ARCHIVE`) that nothing checks against the build; and the objects of the imports `libbeam.a` holds beside ERTS's (ctaes, Monocypher, libmemdraw and FreeBSD's `sha256c`, in `otp/erts/emulator/Makefile.in`'s `OS_OBJS`) carry no notice of their own in its attribution. Replace the case with one table of the imports each archive holds, take each import's grant and notice from `config/provenance/import-notices.json`, and check the archive's members at pack time, as `CoreArchive::Built.objects` does for the boot cores.
 * [Low] production image, `ProductionImage#catalog`: the build record lists Fiasco's QEMU virt
   bootstrap even when the image's first stage is the board's (`Fiasco#first_stage_path`), and a build
   packs whatever board bootstrap is on disk.
@@ -736,7 +736,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   times in ten minutes keeps the domain down too.
 * [Medium] Storage domain, file data in crash dumps (`erx_blk_window.erl`, `erx_blk.erl`,
   the `erx_fs` grant): a volume failure halts the storage node, whose crash dump goes to
-  the domain's crash area (design-runtime.md). The windows,
+  the domain's crash area (design-runtime.md). No process there is `sensitive`: the volume
+  process (`erx_f2fs_volume`, whose metadata cache holds names and inodes), the windows,
   the block driver and the grant are not, and their heaps and queues can hold sectors of
   `/data`. Mark them sensitive, or keep file data out of the crash area, and test that a
   dump after a write holds none of its bytes.
