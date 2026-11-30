@@ -1978,7 +1978,7 @@ put_ring_register(const queue_record_t *record, erx_dma_register_write_t write)
 /*
  * A sequence applied in erx_device_sequencer.h's order: the zeros, the readable pieces' bytes
  * (`pieces[i]` fills sequence->fills[i], through `requested[i]`'s fill when it has one), the
-* stores, the clean of every range passing to the
+ * stores, the clean of every range passing to the
  * device and the publish barrier; then an install's registers after the queue's select, which
  * the core leaves to this layer because virtio-mmio banks them by it (Virtio 1.2, section 4.2.2),
  * and its ready bit; or a run's available index, the clean of its line, a publish barrier and
@@ -3003,6 +3003,11 @@ register_ring_post(queue_record_t *record, const erx_device_request_t *requested
 
 	if (requested->count == 0 || requested->count > ERX_DEVICE_CHAIN_MAX)
 		return (ERX_EINVAL);
+	/* A frame's fill is a split ring's alone (TODO.md, GENET's transmit burst). */
+	for (uint32_t step = 0; step < requested->count; step++) {
+		if (requested->pieces[step].fill != NULL)
+			return (ERX_EINVAL);
+	}
 	form_pieces(requested->pieces, requested->count, pieces);
 	request.tag = requested->tag;
 	request.count = requested->count;

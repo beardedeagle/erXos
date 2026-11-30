@@ -271,7 +271,8 @@ transmit(Frames, #t{dev = Dev, tx = Tx, tag = Tag} = T) ->
     Plans = [plan(Frame, T) || Frame <- Frames],
     {Entries, _} = lists:mapfoldl(fun({post, Units, Frame}, Before) ->
                                           {{(Tag + Before) band 16#ffffffffffffffff, Frame}, Before + Units}
-                                  end, 0, [Plan || {post, _, _} = Plan <- Plans]),
+                                  end, 0, lists:sublist([Plan || {post, _, _} = Plan <- Plans],
+                                                        ?ERX_DEVICE_POST_RECORDS)),
     case posted(Dev, Tx, Entries) of
         full -> {taken(Plans, 0, 0, []), T#t{tx_full = true}};
         Posted -> {taken(Plans, Posted, 0, []), advance(T, Posted)}
@@ -280,17 +281,32 @@ transmit(Frames, #t{dev = Dev, tx = Tx, tag = Tag} = T) ->
 %% A frame as the entry it posts, with its units, or the reason it is dropped.
 plan({_Zone, _Packet}, _T) ->
     {drop, malformed, 1};
-plan({csum, _Start, _Field, Iodata} = Frame, T) ->
+plan({csum, Start, Field, Iodata} = Frame, T) ->
     Size = iolist_size(Iodata),
     case erx_net_frame:finishable(Frame, Size) of
-        true -> sized(Size, Frame, 1, T);
+        true -> sized(Size, {csum, Start, Field, flat(Iodata)}, 1, T);
         false -> {drop, malformed, 1}
     end;
 plan(#run{link = Link, template = Template, seg = Seg, payload = Payload} = Run, T) ->
     First = byte_size(Link) + byte_size(Template) + min(Seg, iolist_size(Payload)),
     sized(First, Run, erx_net_frame:frames(Run), T);
 plan(Frame, T) ->
-    sized(iolist_size(Frame), Frame, 1, T).
+    sized(iolist_size(Frame), flat(Frame), 1, T).
+
+%% A frame's iodata as the device NIF walks it within its bounds: its binaries as one flat
+%% list when there are at most RUN_PIECES of them, the bound a frame shares with a run's
+%% payload (erx_net_frame.hrl), else joined into one, as a frame of many small sends makes.
+flat(Iodata) ->
+    case leaves(Iodata, []) of
+        Leaves when length(Leaves) =< ?RUN_PIECES -> lists:reverse(Leaves);
+        _ -> iolist_to_binary(Iodata)
+    end.
+
+%% The binaries of an iodata term, last first, a byte of a list as a binary of its own.
+leaves(B, Acc) when is_binary(B) -> [B | Acc];
+leaves(Byte, Acc) when is_integer(Byte) -> [<<Byte>> | Acc];
+leaves([], Acc) -> Acc;
+leaves([Head | Tail], Acc) -> leaves(Tail, leaves(Head, Acc)).
 
 %% A frame of Size bytes, or a run whose first, longest, frame has them, against the MTU.
 sized(Size, _Frame, Units, #t{mtu = Mtu}) when Size > Mtu + ?ETHER_HDR_LEN -> {drop, too_long, Units};
