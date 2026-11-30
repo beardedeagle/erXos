@@ -78,7 +78,7 @@ supervised() ->
 
 %% Whether the boot page carries the data partition's recovery, erx.data=format on the
 %% kernel command line, which every domain inherits. Only the data partition's mount step
-%% acts on it: a mount that fails then formats the partition (docs/design-storage.md, "The
+%% acts on it: a mount whose volume its checks refuse then formats the partition (docs/design-storage.md, "The
 %% first boot"). A BIF of ERTS (erx_lane_drv.c).
 -spec data_format() -> boolean().
 data_format() ->

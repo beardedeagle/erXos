@@ -14,6 +14,7 @@ class ErxStorageDataTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   LAYOUT = 'erlang/apps/erx_storage/src/erx_storage_data.erl'
   F2FS = 'erlang/apps/erx_f2fs/src/erx_f2fs.erl'
+  VOLUME = 'erlang/apps/erx_f2fs/src/erx_f2fs_volume.erl'
   GRANTS = 'erlang/apps/erx_files/src/erx_fs_grants.erl'
   CASES = 'test/erlang/erx_storage_data_tests.erl'
   # erx_f2fs_volume_tests starts the volumes, and needs the modules its helpers call.
@@ -86,6 +87,13 @@ class ErxStorageDataTest < Minitest::Test
     Seed.new(fault: 'a failed clear leaving the volume running', source: LAYOUT,
              anchor: "    unlink(Volume),\n    exit(Volume, kill),\n", replacement: "    unlink(Volume),\n",
              caught_by: 'a_failed_clear_ends_the_volume_test'),
+    Seed.new(fault: 'the recovery formatting a volume whose reads failed', source: LAYOUT,
+             anchor: '        {{error, eintegrity}, format} ->', replacement: '        {{error, _}, format} ->',
+             caught_by: 'a_mount_that_fails_its_reads_is_not_formatted_under_the_option_test'),
+    Seed.new(fault: "an orphan's failed read taken for a failed check", source: VOLUME,
+             anchor: '{ok, S1#{stuck := Stuck#{Ino => Failed}}};',
+             replacement: '{ok, S1#{stuck := Stuck#{Ino => eintegrity}}};',
+             caught_by: 'an_orphan_whose_freeing_fails_a_read_is_not_formatted_under_the_option_test'),
     Seed.new(fault: "the format's phases written without their flushes", source: F2FS,
              anchor: "runs_written([], Window) ->\n    case erx_blk_window:flush(Window) of",
              replacement: "runs_written([], _Window) ->\n    case ok of",

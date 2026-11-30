@@ -96,7 +96,9 @@ rules, reached by one module-private throw caught at mount/3. A rule that
 names bits names each by its [F 10] or [F 25] name, or as the bit's value
 when the record names none. {allowance, {sit, Bytes}} is the one failure
 of memory rather than of the medium: the SIT of Bytes would pass the
-allowance, and the caller answers it enomem. The orphan list, at most a
+allowance, and the caller answers it enomem. It is decided from the
+superblock's counts before the SIT is read or checked, so it never says
+that the volume failed a check. The orphan list, at most a
 pack's blocks of 1020 numbers each, is bounded by the format and not
 admitted.
 """.

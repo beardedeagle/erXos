@@ -44,8 +44,8 @@ no longer the stamp. Any other window is mounted and never formatted: blocks
 that hold no volume, or a volume that fails its checks, fail the mount with
 `eintegrity` and stay as they are. The one exception is the recovery option,
 `erx.data=format` (docs/design-storage.md, "The recovery option"): a boot that
-carries it formats the data window whose mount fails, after a warning line,
-and mounts the new volume, growing nothing and clearing no flag. Only this
+carries it formats the data window whose volume the checks refuse, eintegrity,
+after a warning line, and mounts the new volume, growing nothing and clearing no flag. Only this
 module reads the option, once, in start_volume/0, and the mount step applies it
 to the data window alone. The volume mounts read-write, but read-only
 on a trial boot (mode/1), whose mount writes nothing: a trial meets a fresh
@@ -170,10 +170,11 @@ The mount step on Window in Mode under Recovery: {ok, Volume}, the volume
 process mounted on it, linked to the caller, or {error, Reason}, with no
 volume left running: the window's eio, the format's refusal or eio, the
 volume's (eintegrity for blocks that hold no volume or fail a check, enomem,
-eio, einval) or the clear's. A fresh window is formatted, mounted and then
+enospc, eio, einval) or the clear's. A fresh window is formatted, mounted and then
 cleared; any other is mounted alone, except that under Recovery `format`,
-the recovery option, a read-write mount of a data window that fails is
-followed by one warning line, a format and a mount, which clear no flag
+the recovery option, a read-write mount of a data window that answers
+eintegrity is followed by one warning line, a format and a mount, which clear
+no flag; every other failure is answered as without it
 (docs/design-storage.md, "The recovery option"). start_volume/0 reads the
 option and hands it here, the one place that reads it.
 """.
@@ -205,19 +206,22 @@ first_mount(Window, Sectors) ->
     ok = cleared(erx_blk_window:clear_fresh(Window), Volume),
     Volume.
 
-%% A window that is not fresh, mounted; under Recovery format a mount that
-%% fails, for any reason, formats the window after the warning line, which is
-%% logged before the format's first write, and mounts the new volume.
+%% A window that is not fresh, mounted. Under Recovery format a volume whose
+%% checks refuse what was read, eintegrity, is formatted after the warning
+%% line, which is logged before the format's first write, and the new volume
+%% mounted; every other failure, a read's, the allowance's or one unforeseen,
+%% fails the mount as without the option, and the domain's paced restart
+%% asks again (docs/design-storage.md, "The recovery option").
 mount_or_recover(Window, Mode, Sectors, Recovery) ->
     case {started(Window, Mode), Recovery} of
         {{ok, Volume}, _} ->
             Volume;
-        {{error, Reason}, format} ->
-            logger:warning("storage: data partition does not mount (~0p); erx.data=format: formatting it, "
-                           "~b MiB, its files are lost", [Reason, Sectors div ?MIB_SECTORS]),
+        {{error, eintegrity}, format} ->
+            logger:warning("storage: data partition does not mount (eintegrity); erx.data=format: formatting it, "
+                           "~b MiB, its files are lost", [Sectors div ?MIB_SECTORS]),
             ok = formatted(Window),
             step(started(Window, Mode));
-        {Failed, none} ->
+        {Failed, _} ->
             step(Failed)
     end.
 

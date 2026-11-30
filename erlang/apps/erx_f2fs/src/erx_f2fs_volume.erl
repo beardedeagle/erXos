@@ -87,8 +87,9 @@ request, release and end, each orphan no grant holds is freed by reap
 steps, each stored as a change is, so a checkpoint may fall between
 them and list the orphan; one whose freeing fails a check stays an
 orphan, logged, for the next mount. The mount frees every orphan its
-checkpoint lists before the mount checkpoint, and refuses the volume,
-eintegrity, when one fails ("Orphan cleanup"). A move of several moves,
+checkpoint lists before the mount checkpoint, and refuses the volume
+when one fails ("Orphan cleanup"): eintegrity when its blocks failed a
+check, eio when a block read failed. A move of several moves,
 {and_then, First, Next}, runs First and, unless it answered an error,
 Next; {steps, Change, Next} makes Change while it answers more, each
 step stored, then runs Next.
@@ -134,10 +135,13 @@ counter that can draw no more fails the mount, or refuses the step, eio.
 -doc """
 The volume over Window, an erx_blk_window, linked to the caller, mounting
 with at most Allowance bytes of tables: {ok, Pid}, or {error, Reason},
-eintegrity for an image that fails a check or holds a chain to replay,
-enomem for one whose tables pass the allowance, eio for a block read,
-write or flush that failed or a window whose info fails, and einval for a
-window whose requests cannot carry a block. Mode, read_only unless given,
+eintegrity for an image whose read blocks fail a check, its orphans' or its
+mount checkpoint's included, or that holds a chain to replay; enomem for one
+whose tables pass the allowance; enospc for a mount checkpoint that finds no
+room; eio for a block read, write or flush that failed, a window whose info
+fails or a file version counter that is exhausted; and einval for a window
+whose requests cannot carry a block. Only eintegrity speaks of what the
+medium holds. Mode, read_only unless given,
 asks for a read-write mount; period, in milliseconds, is its checkpoint
 timer's, 30 s unless given.
 """.
@@ -187,7 +191,7 @@ init({Window, Allowance, Mode, Period}) ->
             _ = monitor(process, Window),
             Effects = #{window => Window, max_blocks => MaxSectors div ?SECTORS_PER_BLOCK,
                         cache => #{blocks => #{}, order => queue:new(), limit => ?CACHE_BLOCKS},
-                        monitors => #{}, stuck => [], period => Period},
+                        monitors => #{}, stuck => #{}, period => Period},
             Partition = Sectors div ?SECTORS_PER_BLOCK,
             Mount = fun(Blocks) -> erx_f2fs_mount:mount(Partition, Allowance, Blocks) end,
             case need_loop(Mount, #{}, [], Effects) of
@@ -235,20 +239,18 @@ mounted(#{volume := Volume} = State, true, Blocks) ->
     case need_loop(fun(Given) -> erx_f2fs_core:state(Volume, Given) end, Blocks, [], State) of
         {{ok, Core}, _Blocks, _Read} ->
             case reaped(State#{core => Core}) of
-                {ok, #{stuck := [], core := Reaped} = Freed} ->
+                {ok, #{stuck := Stuck, core := Reaped} = Freed} when map_size(Stuck) =:= 0 ->
                     case erx_f2fs_core:unheld_orphans(Reaped) of
                         [] ->
-                            case commit(Freed, ordinary) of
-                                {ok, Committed} -> {ok, Committed};
-                                {error, eio} -> {error, eio}
-                            end;
+                            commit(Freed, ordinary);
                         Left ->
                             read_only_because({orphans_without_room, Left}),
                             left_read_only(State, Freed)
                     end;
                 {ok, #{stuck := Stuck}} ->
-                    logger:error("f2fs: the checkpoint's orphans ~w failed their freeing", [Stuck]),
-                    {error, eintegrity};
+                    logger:error("f2fs: the checkpoint's orphans failed their freeing, {orphan, cause} each: ~w",
+                                 [maps:to_list(Stuck)]),
+                    {error, unfreed(maps:values(Stuck))};
                 {ended, _State} ->
                     {error, eio}
             end;
@@ -257,6 +259,15 @@ mounted(#{volume := Volume} = State, true, Blocks) ->
             {ok, State};
         {Failed, _Blocks, _Read} ->
             {error, refused(Failed)}
+    end.
+
+%% Why the mount refuses a volume whose orphans it could not free, from each
+%% one's cause: eio when a block read failed for any, as what that block
+%% holds is unknown, else eintegrity, their blocks having failed a check.
+unfreed(Causes) ->
+    case lists:member(eio, Causes) of
+        true -> eio;
+        false -> eintegrity
     end.
 
 %% The read-only volume of a mount that found no room to free its orphans,
@@ -306,27 +317,33 @@ refused({error, Failure}) ->
 handle_call(unmount, _From, #{core := _} = State) ->
     case frozen(State) of
         {ok, Frozen} -> {stop, normal, ok, Frozen};
-        {error, eio} -> {stop, eio, {error, eio}, State}
+        {error, _} -> {stop, eio, {error, eio}, State}
     end;
 handle_call(unmount, _From, State) ->
     {stop, normal, ok, State};
 handle_call({checkpoint, Freeze}, _From, #{core := _} = State) ->
     case checkpointed(Freeze, State) of
         {ok, State1} -> {reply, ok, State1};
-        {error, eio} -> {stop, eio, {error, eio}, State}
+        {error, _} -> {stop, eio, {error, eio}, State}
     end;
 handle_call({checkpoint, _Freeze}, _From, State) ->
     {reply, ok, State};
 handle_call(Request, {Grant, _Tag}, State) ->
     case moved(erx_f2fs_request:start(Request, reader(State)), State) of
         {ended, Reply, State1} ->
-            {stop, eio, Reply, State1};
+            {stop, eio, answered(Reply), State1};
         {Reply, State1} ->
             case reaped(held(placed(Request, Reply), Grant, State1)) of
-                {ok, State2} -> {reply, Reply, cleaning(State2)};
-                {ended, State2} -> {stop, eio, Reply, State2}
+                {ok, State2} -> {reply, answered(Reply), cleaning(State2)};
+                {ended, State2} -> {stop, eio, answered(Reply), State2}
             end
     end.
+
+%% A request's answer as its client takes it: a step that failed a check of
+%% the medium, eintegrity within the volume, answers eio, as one whose block
+%% read failed does.
+answered({error, eintegrity}) -> {error, eio};
+answered(Reply) -> Reply.
 
 %% The holds a request's answer places, {Node, walk | open} each: a walk's
 %% and a make's node, an open's and a file make's handle.
@@ -437,7 +454,7 @@ handle_cast(_Request, State) ->
 handle_info({timeout, Tick, checkpoint}, #{tick := Tick} = State) ->
     case tick_taken(State) of
         {ok, Committed} -> {noreply, Committed};
-        {error, eio} -> {stop, eio, State}
+        {error, _} -> {stop, eio, State}
     end;
 handle_info(clean, #{core := _} = State) ->
     case due_step(State) of
@@ -484,7 +501,8 @@ tick_taken(State) -> committed(ticked(State)).
 
 %% Every orphan no grant holds freed by reap steps: {ok, State}, or {ended,
 %% State} when a checkpoint between the steps failed. An orphan whose
-%% freeing failed a check or a read, eio, joins the stuck ones, logged,
+%% freeing failed a check, eintegrity, or a read, eio, joins the stuck
+%% ones with its cause, logged,
 %% which no request tries again; one the room rule refuses, enospc, stays
 %% unheld and is tried again after the next request.
 reaped(#{core := Core} = State) ->
@@ -492,9 +510,9 @@ reaped(#{core := Core} = State) ->
                         case moved({steps, {reap, Ino}, {reply, ok}}, S) of
                             {ok, #{versions := Versions} = S1} ->
                                 {ok, S1#{versions := freed(Versions, Ino)}};
-                            {{error, eio}, S1} ->
-                                logger:error("f2fs: orphan ~b stays one: its freeing failed", [Ino]),
-                                {ok, S1#{stuck := [Ino | Stuck]}};
+                            {{error, Failed}, S1} when Failed =:= eio; Failed =:= eintegrity ->
+                                logger:error("f2fs: orphan ~b stays one: its freeing failed (~0p)", [Ino, Failed]),
+                                {ok, S1#{stuck := Stuck#{Ino => Failed}}};
                             {{error, _Refused}, S1} ->
                                 {ok, S1};
                             {ended, _Reply, S1} ->
@@ -502,7 +520,7 @@ reaped(#{core := Core} = State) ->
                         end;
                    (_Ino, Ended) ->
                         Ended
-                end, {ok, State}, erx_f2fs_core:unheld_orphans(Core) -- maps:get(stuck, State));
+                end, {ok, State}, erx_f2fs_core:unheld_orphans(Core) -- maps:keys(maps:get(stuck, State)));
 reaped(State) ->
     {ok, State}.
 
@@ -512,11 +530,11 @@ moved({reply, Reply}, State) ->
     {Reply, State};
 moved({failed, Nid, Failure}, State) ->
     logger:error("f2fs: node ~b failed a check: ~0p", [Nid, Failure]),
-    {{error, eio}, State};
+    {{error, eintegrity}, State};
 moved(checkpoint, State) ->
     case committed(State) of
         {ok, Committed} -> {ok, Committed};
-        {error, eio} -> {ended, {error, eio}, State}
+        {error, _} -> {ended, {error, eio}, State}
     end;
 moved({write, _Ino, _Placed, _Size, _Reply} = Write, State) ->
     stored(fun(S) -> tried(Write, S) end, State);
@@ -572,8 +590,8 @@ frozen(#{core := _} = State) ->
             _ = [demonitor(Monitor, [flush]) || Monitor <- maps:values(Monitors)],
             {ok, (maps:without([core, tick], Committed))#{volume := erx_f2fs_core:frozen_view(Core),
                                                          monitors := #{}}};
-        {error, eio} ->
-            {error, eio}
+        {error, _} = Failed ->
+            Failed
     end.
 
 %% A write or a change tried on the state by Attempt: a write's blocks
@@ -598,7 +616,7 @@ stored(Attempt, #{tick := Tick} = State) ->
         false ->
             case tick_taken(State) of
                 {ok, Committed} -> attempted(Attempt, Committed, rounds(Committed));
-                {error, eio} -> {ended, {error, eio}, State}
+                {error, _} -> {ended, {error, eio}, State}
             end;
         _Left ->
             attempted(Attempt, State, rounds(State))
@@ -663,7 +681,7 @@ committed_round(#{core := Core} = State) ->
     case erx_f2fs_core:changed(Core) andalso commit(State, ordinary) of
         false -> {stuck, State};
         {ok, Committed} -> {made, Committed};
-        {error, eio} -> {ended, State}
+        {error, _} -> {ended, State}
     end.
 
 %% One cleaning step over State while the cleaner is due, else false: the
@@ -692,7 +710,7 @@ cleaned(#{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
         {ok, checkpoint} ->
             case commit(State1, ordinary) of
                 {ok, Committed} -> {cleaned, Committed};
-                {error, eio} -> {ended, State1}
+                {error, _} -> {ended, State1}
             end;
         {ok, _NoMove} ->
             {stuck, State1};
@@ -724,7 +742,7 @@ tried({write, Ino, Placed, Size, Reply}, #{core := Core, cache := #{blocks := Ca
                 {unread, _Runs} -> {{error, eio}, State1};
                 {error, Failure} ->
                     logger:error("f2fs: setting a write's slots failed: ~0p", [Failure]),
-                    {{error, eio}, State1}
+                    {{error, eintegrity}, State1}
             end;
         {error, enospc} ->
             {no_room, State}
@@ -732,7 +750,7 @@ tried({write, Ino, Placed, Size, Reply}, #{core := Core, cache := #{blocks := Ca
 
 %% A change made on the core's state: the state it leaves, the files it
 %% changed and its answer, with no block to write; a refusal answers its
-%% errno, and a failed check or read eio.
+%% errno, a failed check eintegrity and a failed read eio.
 applied(Change, #{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
     Time = erlang:system_time(nanosecond),
     {Result, Read, Order} = need_loop(fun(Given) -> erx_f2fs_core:change(Core, Change, Time, Given) end,
@@ -744,7 +762,7 @@ applied(Change, #{core := Core, cache := #{blocks := Cached} = Cache} = State) -
         {unread, _Runs} -> {{error, eio}, State1};
         {error, Failure} ->
             logger:error("f2fs: a change failed a check: ~0p", [Failure]),
-            {{error, eio}, State1}
+            {{error, eintegrity}, State1}
     end.
 
 %% A step's state adopted: a version drawn for Files, the files it changed,
@@ -768,7 +786,9 @@ written_and_adopted(Core, Writes, Reply, State) ->
 
 %% The checkpoint of Kind of State's core (erx_f2fs_plan:kind()): the plan,
 %% each phase written and then flushed, and the committed state adopted
-%% after the last flush.
+%% after the last flush: {ok, State}, or {error, Reason}, eio for a block
+%% read, write or flush that failed, enospc for a plan that finds no room,
+%% and eintegrity for any other failure of the plan.
 commit(#{core := Core, cache := #{blocks := Cached} = Cache} = State, Kind) ->
     {Answer, Blocks, Read} = need_loop(fun(Given) -> erx_f2fs_plan:checkpoint(Core, Kind, Given) end,
                                        Cached, [], State),
@@ -783,9 +803,12 @@ commit(#{core := Core, cache := #{blocks := Cached} = Cache} = State, Kind) ->
             end;
         {unread, _Runs} ->
             {error, eio};
+        {error, {space, _} = Failure} ->
+            logger:error("f2fs: a checkpoint's plan found no room: ~0p", [Failure]),
+            {error, enospc};
         {error, Failure} ->
-            logger:error("f2fs: a checkpoint's plan failed: ~0p", [Failure]),
-            {error, eio}
+            logger:error("f2fs: a checkpoint's plan failed a check: ~0p", [Failure]),
+            {error, eintegrity}
     end.
 
 %% Writes, {Address, Block} each, sent to the window, each run of

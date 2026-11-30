@@ -171,6 +171,63 @@ the_option_formats_only_the_data_window_read_write_test() ->
          ?assertEqual([], journal(Window))
      end || {Role, Mode} <- [{vault, read_write}, {data, read_only}]].
 
+%% Under the option a volume whose checkpoint its checks refuse, a superblock
+%% that holds a volume and both packs zeros, is formatted as one whose
+%% superblock they refuse is.
+a_volume_whose_checkpoint_is_refused_is_formatted_under_the_option_test() ->
+    {Partition, Blocks} = unmounted(),
+    {ok, #{cp_blkaddr := Pack}} = erx_f2fs_codec:superblock(maps:get(0, Blocks)),
+    Zero = <<0:(?BLOCK * 8)>>,
+    Window = window({Partition, Blocks#{Pack => Zero, Pack + 512 => Zero}}, #{flag => false, failing => false}),
+    {ok, Volume} = logged(Window, fun() -> erx_storage_data:mount(Window, read_write, format) end),
+    ok = erx_f2fs_volume:unmount(Volume),
+    ?assertMatch([{logged, "storage: data partition does not mount (eintegrity)" ++ _}, {write, _, _} | _],
+                 journal(Window)).
+
+%% Under the option a mount that fails for any cause but a volume its checks
+%% refuse answers that cause as without the option, with no write and no
+%% warning, and the domain's paced restart asks again: a window whose every
+%% read fails, eio; a read-write mount whose orphan's freeing reads a block
+%% the window refuses, eio. (A volume whose SIT passes the allowance answers
+%% enomem, erx_f2fs_volume_tests' the_mount_refuses_what_it_cannot_serve_test.)
+%% A window failing reread refuses no block the
+%% mount reads, as its need loops read each block once, but each the
+%% orphan's freeing reads again, as the mount caches none.
+a_mount_that_fails_its_reads_is_not_formatted_under_the_option_test() ->
+    unformatted(eio, unmounted(), #{failing => read}).
+
+an_orphan_whose_freeing_fails_a_read_is_not_formatted_under_the_option_test() ->
+    unformatted(eio, orphaned(), #{failing => reread}).
+
+%% A read-write mount of Medium under the option, over a data window failing
+%% as Options says, answers Reason and writes and logs nothing.
+unformatted(Reason, Medium, Options) ->
+    Window = window(Medium, Options#{flag => false}),
+    ?assertEqual({error, Reason}, logged(Window, fun() -> erx_storage_data:mount(Window, read_write, format) end)),
+    ?assertEqual([], journal(Window)).
+
+%% The medium a fresh partition's first mount and its unmount leave.
+unmounted() ->
+    Stamp = binary:copy(?ERX_MEDIUM_PARTITION_STAMP_BYTES, ?BLOCK div ?ERX_MEDIUM_PARTITION_STAMP_SIZE),
+    Window = window({partition(), #{0 => Stamp, 1 => Stamp}}, #{flag => true, failing => false}),
+    {ok, Volume} = erx_storage_data:mount(Window, read_write, none),
+    ok = erx_f2fs_volume:unmount(Volume),
+    medium(Window).
+
+%% The medium a volume leaves that ended after an ordinary checkpoint listing
+%% an orphan, a file unlinked while it is open.
+orphaned() ->
+    Window = window(unmounted(), #{flag => false, failing => false}),
+    {ok, Volume} = erx_storage_data:mount(Window, read_write, none),
+    {ok, Fs} = erx_f2fs:init({Volume, <<"/">>, #{}}),
+    {ok, _, Root, _} = erx_f2fs:root(Fs),
+    {ok, _Node, _Qid, _Handle} = erx_f2fs:make(Root, <<"orphan">>, ?RDWR, Fs),
+    ok = erx_f2fs:unlink(Root, <<"orphan">>, file, Fs),
+    ok = erx_f2fs_volume:checkpoint(Volume, #{freeze => false}),
+    unlink(Volume),
+    exit(Volume, kill),
+    medium(Window).
+
 %% The qid path of each directory the layout makes, by its path.
 layout_qids(Volume) ->
     {ok, Fs} = erx_f2fs:init({Volume, <<"/">>, #{}}),
@@ -197,12 +254,26 @@ partition() -> ?ERX_MEDIUM_DATA_SECTORS_MIN * ?SECTOR div ?BLOCK.
 %% while its flag is set and its block 0 is the stamp, read anew at each info,
 %% as the partition process decides, and whose clear_fresh clears the flag.
 %% Failing true, it answers every write, flush and clear eio; failing clear,
-%% only every clear. It journals, in order, every write and flush asked for,
-%% a write by its first block, every clear it answered ok and every warning
-%% logged/2 hands it.
+%% only every clear; failing read, every read and clear; failing reread,
+%% every read of a block it was asked for before, as a medium does that
+%% fails once read, and every clear. It journals, in order, every write and
+%% flush asked for, a write by its first block, every clear it answered ok
+%% and every warning logged/2 hands it.
 window(Medium, #{flag := Flag, failing := Failing} = Options) ->
     Role = maps:get(role, Options, data),
-    spawn_link(fun() -> window_loop(Medium, {Role, Flag}, Failing, []) end).
+    Mode = case Failing of
+               reread -> {reread, #{}};
+               _ -> Failing
+           end,
+    spawn_link(fun() -> window_loop(Medium, {Role, Flag}, Mode, []) end).
+
+%% A read of Addresses on a window failing reread, of Read the blocks read
+%% before.
+reread(Addresses, Read) ->
+    case [A || A <- Addresses, is_map_key(A, Read)] of
+        [] -> ok;
+        [_ | _] -> {error, eio}
+    end.
 
 window_loop({Partition, Blocks} = Medium, {Role, Flag}, Failing, Journal) ->
     Stamp = binary:copy(?ERX_MEDIUM_PARTITION_STAMP_BYTES, ?BLOCK div ?ERX_MEDIUM_PARTITION_STAMP_SIZE),
@@ -214,9 +285,22 @@ window_loop({Partition, Blocks} = Medium, {Role, Flag}, Failing, Journal) ->
             window_loop(Medium, {Role, Flag}, Failing, Journal);
         {'$gen_call', From, {read, Sector, Count}} ->
             First = Sector * ?SECTOR div ?BLOCK,
-            gen_server:reply(From, {ok, << <<(maps:get(A, Blocks, <<0:(?BLOCK * 8)>>))/binary>>
-                                           || A <- lists:seq(First, First + Count * ?SECTOR div ?BLOCK - 1) >>}),
-            window_loop(Medium, {Role, Flag}, Failing, Journal);
+            Addresses = lists:seq(First, First + Count * ?SECTOR div ?BLOCK - 1),
+            Answer = case Failing of
+                         read -> {error, eio};
+                         {reread, Read} -> reread(Addresses, Read);
+                         _ -> ok
+                     end,
+            gen_server:reply(From, case Answer of
+                                       ok -> {ok, << <<(maps:get(A, Blocks, <<0:(?BLOCK * 8)>>))/binary>>
+                                                     || A <- Addresses >>};
+                                       {error, eio} -> Answer
+                                   end),
+            Failing1 = case Failing of
+                           {reread, Before} -> {reread, maps:merge(Before, maps:from_keys(Addresses, true))};
+                           _ -> Failing
+                       end,
+            window_loop(Medium, {Role, Flag}, Failing1, Journal);
         {'$gen_call', From, {write, Sector, Bytes}} when Failing =:= true ->
             gen_server:reply(From, {error, eio}),
             window_loop(Medium, {Role, Flag}, Failing, [{write, Sector * ?SECTOR div ?BLOCK, Bytes} | Journal]);

@@ -244,6 +244,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Low] littlefs, the NIF's bounds copied by hand (`otp/erts/emulator/nifs/erxos/erx_littlefs.h`):
   `ERX_LFS_READDIR_MAX` and `ERX_LFS_IO_MAX` repeat `p9_dirents_max` and `p9_io_max`; a drift
   answers `eio` for every full page. Include `erx/abi.h` in the NIF's builds and derive them.
+* [Medium] F2FS failure classes (`erlang/apps/erx_f2fs/src/erx_f2fs_volume.erl`, `refused/1`, `commit/2`,
+  `applied/2`, `tried/2`, `moved/2`): each turns a failure of `erx_f2fs_core:failure()` into an errno
+  with a catch-all that answers `eintegrity`, the one answer under which `erx.data=format` formats the
+  data partition. An invariant failure of erXos's own writer in the mount checkpoint's plan, such as
+  `{sit, summary}` or `{data, block_addr}` on an address the allocator chose, would therefore format a
+  healthy volume. One total classifier over the closed failure type, with no wildcard and the unknown
+  answering `eio`, replaces the five copies.
 * [Medium] F2FS grants, one state shape (`erlang/apps/erx_f2fs/src/erx_f2fs.erl`, `volume/1`):
   a grant of `erx_f2fs` holds `{Volume, Root}`, but a bare volume pid is still taken as the
   volume's root, only because `test/erlang/erx_f2fs_volume_tests.erl` and
@@ -1140,7 +1147,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   partition process reads the sector and each flagged partition's block 0, names each window's `fresh` (flag
   and stamp), serves `clear_fresh` by the calling window's pid, and grows a fresh data partition to the grown
   end before admission (`erx_blk_table:grow/2`), and the storage domain's mount step formats a fresh window and,
-  under `erx.data=format`, a data window whose mount fails; what remains: (5) The mount step reads the boot
+  under `erx.data=format`, a data window whose volume its checks refuse; what remains: (5) The mount step reads the boot
   words for a trial (`erx_storage_data:mode/1`) beside `erx_blk_table:boot_slot/1`, which parses the same
   `boot VALUE SLOT` list; fold both into one parser in `erx_blk_table`. (6) The QEMU recovery test of
   [design-storage.md](design-storage.md#verification-and-testing). (7) Delete `Erx::DataVolume`'s littlefs format, `tools/host/lfs_format.c` and its `PackTools`
