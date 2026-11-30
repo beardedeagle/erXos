@@ -4,8 +4,8 @@
 %% The storage domain (docs/design-storage.md, "Read-write storage"): erXos's F2FS volume
 %% on the block driver's data window, erx_f2fs_volume, which erx_storage_data's mount step
 %% formats on the first boot and mounts, served at the domain's /data. erx_lfs and the NIF
-%% erx_littlefs stay built, and unstarted, until littlefs is deleted (docs/design-f2fs.md,
-%% "What the switch deletes"). Only the storage domain's boot
+%% erx_littlefs are built and never started (docs/design-f2fs.md, "What the switch
+%% deletes"). Only the storage domain's boot
 %% script boots it; its supervisor starts the block driver's, erx_blk_sup, first, whose
 %% windows it reads, erx_blk being a library application, as is erx_fat, whose read
 %% core reads the record volume. The system release does not

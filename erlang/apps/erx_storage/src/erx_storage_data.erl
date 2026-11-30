@@ -43,7 +43,10 @@ volume no client has written, which the next boot mounts since its block 0 is
 no longer the stamp. Any other window is mounted and never formatted: blocks
 that hold no volume, or a volume that fails its checks, fail the mount with
 `eintegrity` and stay as they are. The volume mounts read-write, but read-only
-on a trial boot (mode/1), whose mount writes nothing. After a read-write mount
+on a trial boot (mode/1), whose mount writes nothing: a trial meets a fresh
+window only if the medium was written again after its update, and refuses it
+with erofs before any write, so the trial is unhealthy and the committed slot
+formats it (docs/design-storage.md, "Trial boots and concurrency"). After a read-write mount
 the step makes each directory of made/0 the volume lacks, each after the one
 it lies within; one it cannot make is logged and costs only the grants rooted
 there, whose starts then fail at the file system's root/1, never the volume or
@@ -157,9 +160,11 @@ cleared; any other is mounted alone.
 mount(Window, Mode) ->
     try
         #{fresh := Fresh, sectors := Sectors} = step(erx_blk_window:info(Window)),
-        ok = case Fresh of
-                 true -> formatted(Window, Sectors);
-                 false -> ok
+        ok = case {Fresh, Mode} of
+                 {true, read_write} -> formatted(Window, Sectors);
+                 %% A trial writes nothing, so it formats nothing (design-storage's U4).
+                 {true, read_only} -> step({error, erofs});
+                 {false, _} -> ok
              end,
         Volume = step(erx_f2fs_volume:start_link(Window, #{allowance => ?ALLOWANCE, mode => Mode})),
         ok = case Fresh of

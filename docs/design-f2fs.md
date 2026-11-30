@@ -2015,8 +2015,8 @@ the first boot of an installation, and the data partition whose mount
 fails under the recovery option `erx.data=format`
 ([design-storage.md](design-storage.md#the-first-boot)).
 `erx_f2fs_format:plan(Geometry, Options)` answers the blocks of a new
-volume, every block that must hold given bytes, zeros included, in three
-phases each ending in a flush, and `format/2` of the callback module
+volume, every block that must hold given bytes, zeros included, in the
+phases of "Order" below, each ending in a flush, and `format/2` of the callback module
 writes them to the window, before any volume process runs on it. The geometry follows from
 the window's length, which on the data partition the block driver has
 already grown to the medium's end. Host tests run the same plan on the

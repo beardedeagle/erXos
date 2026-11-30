@@ -52,12 +52,23 @@ class ErxStorageDataTest < Minitest::Test
              replacement: '                 read_write when Fresh -> ok; read_write -> make_layout(?FS, Volume);',
              caught_by: 'a_fresh_partition_is_formatted_mounted_and_laid_out_once_test'),
     Seed.new(fault: 'the flag cleared before the mount', source: LAYOUT,
-             anchor: "        ok = case Fresh of\n                 true -> formatted(Window, Sectors);",
-             replacement: "        ok = case Fresh of\n                 true -> formatted(Window, Sectors), ok = erx_blk_window:clear_fresh(Window);",
+             anchor: "                 {true, read_write} -> formatted(Window, Sectors);",
+             replacement: "                 {true, read_write} -> formatted(Window, Sectors), ok = erx_blk_window:clear_fresh(Window);",
              caught_by: 'a_fresh_partition_is_formatted_mounted_and_laid_out_once_test'),
     Seed.new(fault: 'a trial boot mounting read-write', source: LAYOUT,
              anchor: '        [_ | _] -> read_only', replacement: '        [_ | _] -> read_write',
-             caught_by: 'a_trial_boot_mounts_read_only_test')
+             caught_by: 'a_trial_boot_mounts_read_only_test'),
+    Seed.new(fault: 'a trial formatting a fresh partition', source: LAYOUT,
+             anchor: '                 {true, read_only} -> step({error, erofs});',
+             replacement: '                 {true, read_only} -> formatted(Window, Sectors);',
+             caught_by: 'a_trial_boot_mounts_read_only_test'),
+    Seed.new(fault: 'a failed clear leaving the volume running', source: LAYOUT,
+             anchor: "    unlink(Volume),\n    exit(Volume, kill),\n", replacement: "    unlink(Volume),\n",
+             caught_by: 'a_failed_clear_ends_the_volume_test'),
+    Seed.new(fault: "the format's phases written without their flushes", source: F2FS,
+             anchor: "runs_written([], Window) ->\n    case erx_blk_window:flush(Window) of",
+             replacement: "runs_written([], _Window) ->\n    case ok of",
+             caught_by: 'a_fresh_partition_is_formatted_mounted_and_laid_out_once_test')
   ].freeze
 
   def test_eunit_cases_pass

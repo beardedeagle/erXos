@@ -2201,7 +2201,9 @@ data partition, the first's after its format, shows
 
 ```text
 storage: data partition mounted, f2fs, SIZE MiB
-``` A data partition
+```
+
+A data partition
 shorter than the grown end with no flag, such as a QEMU disk enlarged
 after its first boot, is left as it is.
 
