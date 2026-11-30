@@ -532,11 +532,13 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `erx_net_driver` already holds a link and `erx_xhci` holds its open, so that only a defect fails a start,
   and with their recovery tests: the test row design-recovery.md names for the SD card, and a failed start
   through each facet answered `eio` and followed by the domain's paced restart.
-* [Low] devices, `erx_devfs`: `/dev` shows only the block device. Its `status` has no
-  `path` line, because the catalogue that reaches Erlang has no device-tree path, and
-  its `driver` line is `[unknown]`, because no facet says which process drives a unit.
-  Show every catalogue entry, export the path from the boot view, and add a driver
-  query to the driver-control interface.
+* [Low] devices, `erx_devfs` `status` (`erlang/apps/erx_domain/src/erx_devfs_core.erl`, `status/1`): it has
+  no `path` line, because the catalogue that reaches Erlang has no device-tree path; its `driver` line is
+  `[unknown]`, because no facet says which process drives a unit; and a PCIe function's directory lacks the
+  place, identity, BARs, state, mode and route, and a bridge's `firmware lost`, that
+  [design-system.md](design-system.md#drivers), "The `/dev` tree", gives it, with `registers [unknown]`.
+  Export the path from the boot view, add a driver query to the driver-control interface, and read the
+  PCIe fields from the device service's PCIe records.
 * [Medium] `tools/lib/erx/native_irq.rb`, `DEVICE_NIF`: the device NIF's target sources are listed there and again in
   `otp/erts/emulator/Makefile.in`'s objects, and nothing keeps the two in step; a new NIF source added to the Makefile
   alone passes `make check` and breaks only the native_irq suite's link. Keep the list in one checked-in source that

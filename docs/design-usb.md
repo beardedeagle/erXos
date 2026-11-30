@@ -1517,8 +1517,8 @@ So the three words act on the bus group through the supervisor that
 holds it: `stop` is `erx_usb`'s `terminate_child` of the group, `start`
 its `restart_child`, and `reset` both, which is the facet's `restart`.
 Neither counts toward `erx_usb`'s intensity of 0, which counts only
-restarts the supervisor makes after an end, so no word written to `ctl`
-ends the domain.
+restarts the supervisor makes after an end, so a word written to `ctl`
+ends the domain only through a start that fails, below.
 
 **A start does nothing that can fail.** The bus group starts the same
 way at boot, after a crash and after a word: its three processes
@@ -1538,11 +1538,12 @@ asks again once per hold, and the controller is served again once the
 PCIe service answers; no failure of a peer or of the device leaves the
 group down. What can still fail inside the start is a process that
 cannot be started at all, a defect of the domain. The facet then
-answers `{error, failed}`, which the write shows as `eio`, and the
-group stays down until a `start`, a `reset` or the domain's restart
-([design-recovery.md](design-recovery.md#where-design-and-code-disagree)
-sets this against the climb to `domain_restart` that design-system.md
-gives a failed start).
+answers `{error, failed}`, which the write shows as `eio`, and ends
+the domain after its answer, as every holder's facet does
+([design-system.md](design-system.md#the-holders-driver-control-facet)):
+a start that fails climbs to `domain_restart`, whose fresh try the
+domain service paces
+([design-recovery.md](design-recovery.md#restarts-are-paced)).
 
 **A domain without a bus group.** A domain given no xHCI function
 record starts no group, and one whose `-eval` has not yet run has none
@@ -1601,8 +1602,8 @@ in-domain rung taken by an operator rather than climbed to
 in-process rungs below it, and it ends every ladder of the group, the
 controller's, each port's and each medium's, since each is a value of
 a process it ends; the new group's ladders and restart histories start
-at the bottom, as after an operator's stop and start. It climbs no
-higher: a start that fails leaves the group down, above. Its pace is
+at the bottom, as after an operator's stop and start. It climbs to
+`domain_restart` only through a start that fails, above. Its pace is
 the controller's hold, which bounds every
 end of the controller process, whatever causes it
 ([The process tree](#the-process-tree)): a reset sooner than
@@ -4207,7 +4208,7 @@ mounts, the same as if the medium had gone after the request.
 | a command naming a slot not answered in 5 s | the controller process's deadline | the command, aborted and answered `timeout`; the slot's device | the core tears the slot down and the bus core detaches the device, which its port enumerates again at its paced attempts; every other device on the controller carries on ([design-recovery.md](design-recovery.md#usb)) |
 | a command ring that does not stop within 5 s of an abort, a teardown's step that fails or passes its 5 s, an event that fails the form's checks, the controller's host system error, host controller error or halt while it runs, read from `USBSTS` on an interrupt or once a second, an all-ones read from a function that left the bus among them, a wait of the install past its deadline | the controller process | the controller process | the bus group restarts; `negotiate/2` resets the controller and returns every buffer; every device is enumerated again; places survive, so each input number carries `release` and each medium's windows end; the controller process lives at least its hold, `usb_controller_hold_ms`, so a controller that fails at every reset restarts at most once per hold, the places still served ([The process tree](#the-process-tree)) |
 | a stream, the input tree's mint or the places end | `erx_usb_places_sup`, then `erx_usb`'s top supervisor, each of intensity 0 | the places, the top supervisor, the permanent application and the domain | the domain service restarts the domain, which holds its units again and runs every controller afresh. The domain ends rather than restart its places within itself because the places serve its input files, whose grants the domain service mints only for a new incarnation of the domain ([design-system.md](design-system.md#facets-a-configured-domain-serves)): places made again in the same incarnation would serve no reader |
-| a `reset` or `stop` written to the controller's `ctl` under `/dev` | the device service, through `usb_ctl` | the bus group: the controller, the bus, every function and every medium on the controller, never the places or the domain | for `reset` the group starts again at once, as after the controller's own failure, at most once per hold; for `stop` it stays down until a `start`, a `reset` or the domain's restart; a group whose start fails stays down, the write answered `eio` ([Restarting a controller](#restarting-a-controller)) |
+| a `reset` or `stop` written to the controller's `ctl` under `/dev` | the device service, through `usb_ctl` | the bus group: the controller, the bus, every function and every medium on the controller, never the places or the domain | for `reset` the group starts again at once, as after the controller's own failure, at most once per hold; for `stop` it stays down until a `start`, a `reset` or the domain's restart; a group whose start fails answers the write `eio` and then ends the domain, whose paced restart is the fresh try ([Restarting a controller](#restarting-a-controller)) |
 | a register access that aborts (the controller fell off its bus) | the kernel, on erXos's kernel; on Fiasco an SError ends the task of the next thread to enter user mode on its CPU, which need not be the USB domain's, and the controller's next deadline fails it | the USB domain, by the fault, on erXos's kernel; the controller process on Fiasco | the domain service restarts the domain, which gets its unit again; the display's readers see their files end and start again when the tree is granted again, and each drive's facet is minted again for the media domain, as for a block drive's domain |
 | a configuration access below the root port with the link down | the bridge driver's link reads, before and after | the access, answered `link_down`; the function's position is reported gone | none of its own; an abort that does arrive ends the PCIe domain on erXos's kernel, as the next row |
 | the PCIe domain ends | the domain service | the enumerator and the bridge driver | the domain restarts; with the link up and the VL805's firmware present the bridge driver resets nothing and running functions are unchanged; otherwise it turns the link off cleanly, brings the bridge up again and asks for the firmware |
@@ -4308,7 +4309,7 @@ targeted traces carry the longer sequences.
 | the places, a property test over attach, detach, crash, a halted interrupt pipe and restart sequences | `release` skipped on a crash; the window process kept across media |
 | `usb_ctl` over `erx_usb` with stand-in controllers (`start_controllers/1`): `restart xhci` replaces the controller, the bus and every function, keeps the places' and the streams' pids, and leaves `release` in every occupied number; `stop` then `start` does the same with nothing running between; `start` of a running group answers `{error, running}`, unit `usb` `{error, badarg}` | the bus group's child id under `erx_usb` kept apart from its unit's name, `{controller, 0}`, which must make every request answer `{error, badarg}` and fail it |
 | `usb_ctl` over `erx_usb` with no bus group, before and after `start_controllers([])`: `stop`, `start` and `restart` of `xhci` each answer `{error, badarg}`, and `erx_usb`'s children run on untouched | `erx_driver_ctl` answering `restart_child`'s `{error, not_found}` as `{error, failed}`, which must fail it |
-| a `restart xhci` while the stand-in `pci` facet answers `{error, unavailable}`, as the device service does while the PCIe domain recovers, then `ok` from its fourth request on: the write answers `ok` at once, the controller asks once per `usb_controller_hold_ms`, the bus group restarts each time without exhausting `erx_usb_bus_sup`'s intensity, and the controller installs and its keyboard is enumerated once the facet answers | `open` moved back before the controller's start returns, which must make the write answer `{error, failed}` and leave the group down, and fail it |
+| a `restart xhci` while the stand-in `pci` facet answers `{error, unavailable}`, as the device service does while the PCIe domain recovers, then `ok` from its fourth request on: the write answers `ok` at once, the controller asks once per `usb_controller_hold_ms`, the bus group restarts each time without exhausting `erx_usb_bus_sup`'s intensity, and the controller installs and its keyboard is enumerated once the facet answers | `open` moved back before the controller's start returns, which must make the write answer `{error, failed}` and end the domain, and fail it |
 | a command naming a slot that the fake controller never completes, beside a second device whose transfers run: the core writes `CA`, answers the command `timeout` at `Command Ring Stopped`, tears down only that slot and restarts the ring with the next command, and the second device's transfers carry on; a ring that never reports `Command Ring Stopped` fails the controller 5 s after the abort | the timeout failing the controller at once, which must end the second device and fail it |
 | the hold across an operator's reset: a `restart xhci` sent at once after the controller's start returned answers no sooner than `usb_controller_hold_ms` after that start | the controller's `shutdown` set to `brutal_kill`, which must make the answer come sooner and fail it |
 | the BCM2711 bridge driver, against a model of its registers whose link can fall at any step and whose VL805 loses its firmware at every PERST# | the bus-0 rule removed; the link read after the access removed, so a value read across a fall is reported; the reset run on a link up with firmware present; the notification skipped after a reset; the 100 ms wait dropped; a bridge in reset taken as out of it, and a SerDes powered down taken as powered, so the model, which hangs on any other register of a bridge in those states, hangs |
