@@ -128,7 +128,7 @@ module Erx
 
     # ports_prefix is where FreeBSD's ports install (LOCALBASE). only names the
     # steps to run (BOOTSTRAP); nil runs them all.
-    def initialize(root:, runner: nil, cache: ENV.fetch('ERX_SOURCE_CACHE', nil), jobs: 4, env: ENV.to_h,
+    def initialize(root:, runner: nil, cache: Dependencies.source_cache, jobs: 4, env: ENV.to_h,
                    ports_prefix: '/usr/local', only: nil)
       @root = File.expand_path(root)
       @runner = runner || Runner.new(owner_root: @root, log_dir: File.join(@root, 'build/logs'))

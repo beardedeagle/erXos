@@ -145,6 +145,12 @@ module Erx
                                              .map(&:freeze)
     end
 
+    # The source cache a fetch or a setup reads: --cache's directory, else
+    # ERX_SOURCE_CACHE's, else none. The one reader of both, so they are one setting.
+    def self.source_cache(flag = nil, env: ENV)
+      [flag, env['ERX_SOURCE_CACHE']].find { |directory| !directory.to_s.empty? }
+    end
+
     # Fetches every source this host uses, or the sources source_ids names. A cache is
     # another checkout's build/downloads: the archives come from it, never
     # from the network, and each is verified against its pin. With a cache an
@@ -158,7 +164,7 @@ module Erx
       # Every id is resolved before anything is fetched, so an unknown one fetches nothing.
       selected = source_ids ? source_ids.map { |id| pinned(id) } : sources
       images = cache ? selected.select { |source| oci?(source) } : []
-      raise Error, 'OCI images use the Docker cache; fetch them explicitly without --cache' if source_ids && !images.empty?
+      raise Error, 'OCI images use the Docker cache; fetch them explicitly without --cache or ERX_SOURCE_CACHE' if source_ids && !images.empty?
 
       # Each source is fetched on its own, so one that fails leaves the others
       # fetched; the failures are reported together at the end, each after its id.

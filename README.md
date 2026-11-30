@@ -896,9 +896,10 @@ It never downloads. `ERX_SOURCE_CACHE` names another checkout's
 `build/downloads`; its archives are copied only after their SHA-256 matches
 `deps.lock`. Without it, the sources must already be there from `make fetch`.
 `tools/erx fetch --cache DIR` does the same for every source at once, with DIR the other checkout's
-`build/downloads`: it fills each source the cache holds, names each it does
+`build/downloads`; `ERX_SOURCE_CACHE` is the same setting for `tools/erx fetch` too, and `--cache` wins
+when both are given: it fills each source the cache holds, names each it does
 not, and leaves an OCI image (the Docker cache holds those) to
-`tools/erx fetch --source ID`. `--source ID` and `--packages NAME` (the
+`tools/erx fetch --source ID` (with `ERX_SOURCE_CACHE` set, run it as `ERX_SOURCE_CACHE= tools/erx fetch --source ID`). `--source ID` and `--packages NAME` (the
 npm package sets `web`, `book` and `site`) each repeat, and a fetch given
 either fetches only the sources and package sets it names, as the site
 workflow does. Setup does not fetch

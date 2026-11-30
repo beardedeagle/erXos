@@ -1176,12 +1176,12 @@ module Erx
       0
     end
 
-    # Every pinned source, LVGL and every package set; with --cache, every
-    # source the cache holds and nothing else. Given --source ID or --packages
+    # Every pinned source, LVGL and every package set; with --cache or
+    # ERX_SOURCE_CACHE (the flag wins), every source the cache holds and nothing else. Given --source ID or --packages
     # NAME (each repeatable), only the sources and package sets named. A
     # package set (package_sets) comes from the npm registry by its lockfile
     # (WebBuild.fetch), which a source cache does not hold.
-    def self.fetch(input_arguments, package_fetch: WebBuild.method(:fetch), dependencies_class: Dependencies)
+    def self.fetch(input_arguments, package_fetch: WebBuild.method(:fetch), dependencies_class: Dependencies, env: ENV)
       arguments = input_arguments.dup
       cache = nil
       source_ids = []
@@ -1191,7 +1191,7 @@ module Erx
       side = nil
       sets = package_sets
       parser = OptionParser.new do |options|
-        options.on('--cache DIRECTORY', "Use only another checkout's build/downloads (with --l4re, --linux, --f2fs-oracle or --genode, its build/l4re-sources/build/downloads, build/linux-sources/build/downloads, build/f2fs-oracle-sources/build/downloads or build/genode-sources/build/downloads) as the source cache") { |value| cache = value }
+        options.on('--cache DIRECTORY', "Use only another checkout's build/downloads (with --l4re, --linux, --f2fs-oracle or --genode, its build/l4re-sources/build/downloads, build/linux-sources/build/downloads, build/f2fs-oracle-sources/build/downloads or build/genode-sources/build/downloads) as the source cache; ERX_SOURCE_CACHE names the same for a source fetch") { |value| cache = value }
         options.on('--source ID', 'Fetch this pinned source; repeatable') { |value| source_ids << value }
         options.on('--packages NAME', "Install this package set (#{sets.keys.join(', ')}); repeatable") { |value| package_names << value }
         options.on('--docker-context NAME', 'Use this local Docker context for image fetch') { |value| docker_context = value }
@@ -1216,8 +1216,9 @@ module Erx
       return fetch_side(side, cache: cache, runner: runner) if side
 
       everything = source_ids.empty? && package_names.empty?
+      source_cache = Dependencies.source_cache(cache, env: env)
       if everything || !source_ids.empty?
-        fetch_sources(everything ? nil : source_ids, cache:,
+        fetch_sources(everything ? nil : source_ids, cache: source_cache,
                       dependencies: dependencies_class.new(root: ROOT, runner: runner, docker_context: docker_context))
       elsif cache || docker_context
         raise OptionParser::InvalidArgument, '--cache and --docker-context fetch sources, and --packages names none'
@@ -1226,7 +1227,7 @@ module Erx
       # commit; a cache holds only deps.lock's archives, so a fetch from one
       # leaves the submodule to `tools/erx setup`.
       require_relative 'lib/erx/lvgl'
-      complete = everything && cache.nil?
+      complete = everything && source_cache.nil?
       Terminal.puts(complete ? Lvgl.init(root: ROOT, runner: runner) : "LVGL: not fetched; run `#{Lvgl::INIT_COMMAND}`")
       installing = complete ? sets.keys : package_names
       sets.each_value do |packages|
@@ -1250,6 +1251,7 @@ module Erx
 
     # The pinned sources source_ids names, or every one when it is nil (Dependencies#fetch).
     def self.fetch_sources(source_ids, cache:, dependencies:)
+      Terminal.puts("source cache: #{cache}") if cache
       # A source cache holds no OCI image; say so before fetch, which may stop at a source the cache lacks.
       if cache && source_ids.nil?
         dependencies.images.each do |image|

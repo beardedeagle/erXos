@@ -341,8 +341,8 @@ trials are tried only with the card first in the boot order.
 A fresh checkout or git worktree builds nothing until its sources are
 fetched and its tools bootstrapped: `tools/erx fetch` (with `--cache DIR`
 it takes them from another checkout's `build/downloads` instead of the
-network; `ERX_SOURCE_CACHE=DIR` points the setup steps at the same
-directory), then `make oracle-bootstrap`.
+network; `ERX_SOURCE_CACHE=DIR` is the same setting for `tools/erx fetch` and the setup
+steps, and the flag wins when both are given), then `make oracle-bootstrap`.
 
 You need the board, adapter and written card above, an Ethernet cable from
 the Pi to the Mac (a USB Ethernet adapter on a Mac without a port) and

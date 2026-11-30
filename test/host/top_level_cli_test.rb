@@ -591,6 +591,7 @@ end
     def self.new(**) = super()
     def fetch(cache:, source_ids:) = self.class.fetched << [cache, source_ids]
     def elsewhere = []
+    def images = []
   end
 
   # A Dependencies no fetch may build.
@@ -630,6 +631,40 @@ end
     assert_equal 2, status
     assert_includes output, '--cache and --docker-context fetch sources, and --packages names none'
     assert_empty installed
+  end
+
+  # ERX_SOURCE_CACHE and --cache are one setting: either names the cache a source
+  # fetch reads, the flag wins when both are given, and a variable alone never
+  # turns a fetch of package sets alone into an error.
+  def test_fetch_reads_the_source_cache_from_the_flag_or_the_environment
+    other = File.join(@directory, 'other')
+    cases = [
+      [[], { 'ERX_SOURCE_CACHE' => @directory }, @directory],
+      [['--cache', other], { 'ERX_SOURCE_CACHE' => @directory }, other],
+      [['--cache', other], {}, other],
+      [[], { 'ERX_SOURCE_CACHE' => '' }, nil],
+      [[], {}, nil]
+    ]
+    cases.each do |flags, env, expected|
+      RecordingDependencies.fetched.clear
+      status, output = run_cli('fetch', '--source', 'v64', *flags, env: env, dependencies_class: RecordingDependencies,
+                                                                   package_fetch: recording_package_fetch([]))
+      assert_equal 0, status, output
+      assert_equal [[expected, %w[v64]]], RecordingDependencies.fetched, "#{flags} #{env}"
+    end
+    # A bare fetch from the cache downloads nothing else: not LVGL, not a package set.
+    RecordingDependencies.fetched.clear
+    installed = []
+    status, output = run_cli('fetch', env: { 'ERX_SOURCE_CACHE' => @directory }, package_fetch: recording_package_fetch(installed),
+                                      dependencies_class: RecordingDependencies)
+    assert_equal 0, status, output
+    assert_equal [[@directory, nil]], RecordingDependencies.fetched
+    assert_empty installed
+    assert_includes output, 'LVGL: not fetched'
+    status, output = run_cli('fetch', '--packages', 'book', env: { 'ERX_SOURCE_CACHE' => @directory },
+                                                            package_fetch: recording_package_fetch([]),
+                                                            dependencies_class: NoDependencies)
+    assert_equal 0, status, output
   end
 
   # Repeated --source names its sources to one fetch, and with --packages both are fetched.
