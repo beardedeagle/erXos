@@ -343,10 +343,96 @@ service_end_shuts_the_supervisor_down_test_() ->
             {"normal", fun(Service) -> sys:terminate(Service, normal) end}],
     [{Name, fun() -> service_end_shuts_down(End) end} || {Name, End} <- Ends].
 
-%% The supervisor starts the service over erx_domain_lib, whose NIFs stock's
-%% emulator does not have: a stand-in loaded here answers register/0 as the
-%% module does where no domain library was built, so the service runs with none.
 service_end_shuts_down(End) ->
+    {Why, Restarted} =
+        with_domain_sup(fun(Sup) ->
+            SupDown = monitor(process, Sup),
+            Service = whereis(erx_domain_srv),
+            ?assert(is_pid(Service)),
+            End(Service),
+            %% A restarted service would be registered again.
+            {supervisor_end(SupDown), whereis(erx_domain_srv)}
+        end),
+    ?assertEqual({shutdown, undefined}, {Why, Restarted}).
+
+%% The keeper of the CPU frequency service's table is a significant child too
+%% (docs/design-frequency.md, "Bounds"): its end, kill included, shuts the
+%% supervisor down, and no second keeper starts on an empty table.
+cpufreq_keeper_end_shuts_the_supervisor_down_test() ->
+    {Why, Keeper} =
+        with_domain_sup(fun(Sup) ->
+            SupDown = monitor(process, Sup),
+            exit(whereis(erx_cpufreq_keeper), kill),
+            {supervisor_end(SupDown), whereis(erx_cpufreq_keeper)}
+        end),
+    ?assertEqual({shutdown, undefined}, {Why, Keeper}).
+
+%% A crash of the CPU frequency service restarts the service alone, which takes
+%% the same table from the same keeper.
+cpufreq_service_crash_keeps_the_table_test() ->
+    with_domain_sup(fun(Sup) ->
+        Keeper = whereis(erx_cpufreq_keeper),
+        #{table := Table} = sys:get_state(erx_cpufreq),
+        {restarted, Service} = cpufreq_killed(monitor(process, Sup)),
+        ?assertEqual(Keeper, whereis(erx_cpufreq_keeper)),
+        ?assertMatch(#{table := Table}, sys:get_state(Service)),
+        ?assertEqual(Service, ets:info(Table, owner))
+    end).
+
+%% A CPU frequency service that cannot stay up exhausts the supervisor's
+%% restarts, which ends the supervisor as the domain service's end does. The
+%% keeper is never restarted on the way, so no service starts on an empty table
+%% and sets a clock without the caps held on it.
+cpufreq_service_crash_loop_shuts_the_supervisor_down_test_() ->
+    {timeout, 30, fun cpufreq_service_crash_loop_shuts_down/0}.
+
+cpufreq_service_crash_loop_shuts_down() ->
+    {Why, Keepers, Left} =
+        with_domain_sup(fun(Sup) ->
+            {Why, Seen} = cpufreq_crash_loop(monitor(process, Sup), 20, [whereis(erx_cpufreq_keeper)]),
+            {Why, lists:usort(Seen), whereis(erx_cpufreq_keeper)}
+        end),
+    ?assertEqual({shutdown, 1, undefined}, {Why, length(Keepers), Left}).
+
+%% Kills the CPU frequency service until the supervisor is down, at most Kills
+%% times: the supervisor's end, and the keepers registered after each restart.
+cpufreq_crash_loop(_SupDown, 0, Seen) ->
+    {still_up, Seen};
+cpufreq_crash_loop(SupDown, Kills, Seen) ->
+    case cpufreq_killed(SupDown) of
+        {down, Why} -> {Why, Seen};
+        {restarted, _Service} -> cpufreq_crash_loop(SupDown, Kills - 1, [whereis(erx_cpufreq_keeper) | Seen])
+    end.
+
+%% The CPU frequency service killed: its successor, or the supervisor's end.
+cpufreq_killed(SupDown) ->
+    Old = whereis(erx_cpufreq),
+    exit(Old, kill),
+    cpufreq_after(SupDown, Old, 200).
+
+cpufreq_after(SupDown, Old, Polls) when Polls > 0 ->
+    receive
+        {'DOWN', SupDown, process, _, Why} -> {down, Why}
+    after 10 ->
+        case whereis(erx_cpufreq) of
+            New when is_pid(New), New =/= Old -> {restarted, New};
+            _ -> cpufreq_after(SupDown, Old, Polls - 1)
+        end
+    end;
+cpufreq_after(_SupDown, Old, _Polls) ->
+    error({no_successor_of, Old}).
+
+supervisor_end(SupDown) ->
+    receive {'DOWN', SupDown, process, _, Reason} -> Reason after 2000 -> still_up end.
+
+%% Runs Case(Sup) on the domain service's supervisor, which starts the service
+%% over erx_domain_lib, whose NIFs stock's emulator does not have: a stand-in
+%% loaded here answers register/0 and cpu_clocks/0 as the module does where no
+%% domain library was built, so the service runs with none and the CPU frequency
+%% service with no clocks. The supervisor is shut down after, from its parent,
+%% which stops every child in order before it ends, so no child is still
+%% registered when the next case starts one; any child it left is killed.
+with_domain_sup(Case) ->
     load_no_library(),
     %% The namespace the machine tree mounts its own grant in.
     ok = erx_domain_fake_lib:start_ns(),
@@ -354,17 +440,16 @@ service_end_shuts_down(End) ->
     persistent_term:put(erx_serves, [{<<"machine">>, ?ERX_SERVICE_SVC}]),
     {ok, Sup} = erx_domain_sup:start_link(),
     unlink(Sup),
-    SupDown = monitor(process, Sup),
-    Service = whereis(erx_domain_srv),
-    ?assert(is_pid(Service)),
-    End(Service),
-    Why = receive {'DOWN', SupDown, process, Sup, Reason} -> Reason after 2000 -> still_up end,
-    %% A restarted service is registered again. Clean up before asserting.
-    Restarted = whereis(erx_domain_srv),
-    erx_domain_fake_lib:kill_and_await([Pid || Pid <- [Sup, Restarted], is_pid(Pid)]),
-    ok = erx_domain_fake_lib:stop_ns(),
-    persistent_term:erase(erx_serves),
-    ?assertEqual({shutdown, undefined}, {Why, Restarted}).
+    try Case(Sup)
+    after
+        SupDown = monitor(process, Sup),
+        exit(Sup, shutdown),
+        receive {'DOWN', SupDown, process, Sup, _} -> ok end,
+        Left = [whereis(Name) || Name <- [erx_domain_srv, erx_cpufreq_keeper, erx_cpufreq]],
+        erx_domain_fake_lib:kill_and_await([Pid || Pid <- Left, is_pid(Pid)]),
+        ok = erx_domain_fake_lib:stop_ns(),
+        persistent_term:erase(erx_serves)
+    end.
 
 load_no_library() ->
     code:is_loaded(erx_domain_lib) =:= false andalso load_no_library_module().
@@ -374,9 +459,9 @@ load_no_library_module() ->
                  {ok, Tokens, _} = erl_scan:string(Text),
                  {ok, Form} = erl_parse:parse_form(Tokens),
                  Form
-             end || Text <- ["-module(erx_domain_lib).", "-export([register/0, devices/0, pci_bridges/0]).",
+             end || Text <- ["-module(erx_domain_lib).", "-export([register/0, devices/0, pci_bridges/0, cpu_clocks/0]).",
                              "register() -> {error, enotsup}.", "devices() -> {error, enotsup}.",
-                             "pci_bridges() -> {error, enotsup}."]],
+                             "pci_bridges() -> {error, enotsup}.", "cpu_clocks() -> []."]],
     {ok, erx_domain_lib, Beam} = compile:forms(Forms),
     {module, erx_domain_lib} = code:load_binary(erx_domain_lib, "erx_domain_lib.erl", Beam).
 

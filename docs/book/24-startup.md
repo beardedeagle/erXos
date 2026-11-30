@@ -315,12 +315,14 @@ supervisor with
 `auto_shutdown => any_significant`
 (`erlang/apps/erx_domain/src/erx_domain_sup.erl`), and so is
 `erx_machine`, the process that coordinates the machine's end
-(section 24.6.2). The end of either, however it comes, shuts down the
-application, the runtime and the machine. The same supervisor allows
-within 5 s as many restarts, shared among them, as it has permanent
-children (the login service, `/dev`'s tree, the PCIe process and the
-machine tree's grants), so two of them crashing together each restart,
-and only a crash loop ends it. The domain service keeps
+(section 24.6.2), and so is the keeper of the CPU frequency service's
+table, which holds the table while that service restarts. The end of
+any of them, however it comes, shuts down the application, the runtime
+and the machine. The same supervisor allows within 5 s as many
+restarts, shared among them, as it has permanent children, so two of
+them crashing together each restart, and only a crash loop ends it. A
+keeper started again would hand its restarted service an empty table,
+and a cap someone holds would be gone without a word. The domain service keeps
 the record of every domain and connection in its own heap, and a
 clean reset is safer than a successor guessing at them.
 

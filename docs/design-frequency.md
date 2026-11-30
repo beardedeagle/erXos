@@ -536,8 +536,13 @@ pacing state ([Setting a level](#setting-a-level)), are kept in one table
 that `erx_cpufreq_keeper` holds whenever no service process does: the
 table's heir is the keeper, the service takes the table at its start and
 the keeper takes it back at the service's end. The keeper has no other
-job and reads no input, so nothing a platform, a session or a domain
-sends can end it. A restarted service finds every bound that was held,
+job and reads no input, so no call, cast or message that a platform, a
+session or a domain sends can end it. It is never restarted: it is a significant child of
+the system release's supervisor, as the domain service is
+([design-system.md](design-system.md#system-services)), so its end ends
+the runtime and the machine. A table lost under processes that go on
+running would be a cap its holder still believes held, and no holder is
+ever asked to hold again. A restarted service finds every bound that was held,
 monitors each process holder again, and drops the bound of a holder that
 ended meanwhile. So a cap someone holds to protect a supply or an
 enclosure is in force again with the service's first request, an
@@ -1417,8 +1422,9 @@ record and the surfaces do not change.
 
 * **One process owns the bounds.** `erx_cpufreq` is a `gen_server` in the
   system domain, started after the device service and after
-  `erx_cpufreq_keeper`, under one supervisor that restarts the service
-  alone when it ends and both when the keeper does. Every bound, every
+  `erx_cpufreq_keeper`. A crash of the service restarts the service
+  alone; the keeper is never restarted, and its end ends the machine
+  ([Bounds](#bounds)). Every bound, every
   decision and every set of a clock passes through the service, in the
   order its messages arrive.
 * **One request at a time at the firmware.** The device service's
@@ -1455,8 +1461,9 @@ record and the surfaces do not change.
   stays at the last request while it is down. The restarted service
   takes the table from the keeper, holds its own floor again, waits out
   what the channel is owed and sets the request the surviving bounds
-  give, so a cap is never lost. A service that cannot stay up ends its
-  supervisor, as any system service does; no platform can cause that,
+  give, so a cap is never lost. A service that cannot stay up ends the
+  system release's supervisor, and so the machine, as any system service
+  does. Its keeper is never restarted on the way. No platform can cause that,
   since every answer of one is a value to the core and no step of the
   start waits on one.
 * **A process of the system domain that ends** loses its bound at the
@@ -1676,6 +1683,9 @@ requires of every stack's stand-in:
 | a model that acknowledges with `ok`, reads back the old level until its transition time and the new one after, as SCMI may: 0 sets after the first, and `applied` reads `[unknown]` and then the range | the acknowledgement taken for the applied range: `applied` shows the request before the platform said so |
 | `limit arm 600` causes one set of the lowest level and `limit arm none` one of the sustained | `none` leaving the cap in place |
 | the service is killed while `limit arm 600` is held: the restarted one's first set is of 600, `cap` reads 600, and the set waits out what the channel is owed | the table owned by the service alone: the first set is of 1500 |
+| the keeper is killed: the system release's supervisor shuts down, and no second keeper starts | a keeper restarted as an ordinary child: its service starts on an empty table and sets a clock with no cap held |
+| the service is killed past its supervisor's restarts: the supervisor shuts down, and no second keeper starts on the way | the keeper and the service under a supervisor of their own, restarted with it on an empty table |
+| a call the keeper does not know: it answers `{error, refused}` and stays | the call unanswered by any clause: the keeper ends, and the machine with it |
 | a model that never answers: at the deadline the record reads `[timeout 5000]`, and the retry sends again | the deadline removed: no second set is seen |
 | a model that fails three sets and acknowledges the fourth: the sets are one retry period apart, and the log has one failure line and one recovery line | the retry sent on the failure: four sets inside one period |
 | a model that answers `unsupported`: no further set, and `limit` answers `enotsup` | the verdict not kept: a set at every check |

@@ -14,9 +14,13 @@ ends, however it ends.
 The keeper has no other job and reads no input: take/0 is answered only
 for the process registered as erx_cpufreq, so no other process of the
 system domain can take the table from the service or read it out of the
-keeper's hands, and the table is private, so none reads it in place. A take that comes while the table is still with an ended
-service's process, before the runtime handed it back, is answered when it
-comes back.
+keeper's hands, and the table is private, so none reads it in place. A
+take that comes while the table is still with an ended service's process,
+before the runtime handed it back, is answered when it comes back.
+
+The keeper is never restarted (erx_cpufreq:child_specs/1): its end ends
+the machine, so any other call is refused and any other message dropped,
+and no call, cast or message ends it.
 """.
 -behaviour(gen_server).
 
@@ -44,7 +48,9 @@ handle_call(take, {Pid, _Tag} = From, State) ->
     case whereis(erx_cpufreq) =:= Pid of
         false -> {reply, {error, refused}, State};
         true -> {noreply, given(State#{waiting := From})}
-    end.
+    end;
+handle_call(_Unknown, _From, State) ->
+    {reply, {error, refused}, State}.
 
 handle_cast(_Ignored, State) ->
     {noreply, State}.

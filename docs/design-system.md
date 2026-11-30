@@ -4625,7 +4625,7 @@ The table has no rows.
 ### System services
 
 The system release starts these services under its supervisors, and the
-domain service alone is a significant child: a `temporary`, `significant`
+domain service is a significant child: a `temporary`, `significant`
 child of a supervisor with `auto_shutdown => any_significant` at the top
 of a permanent application. Its end, however it comes, `kill` included,
 shuts that supervisor down and ends the application, and so the runtime,
@@ -4634,13 +4634,20 @@ and ends the machine (A6), as for any fault of the system domain. So the
 domain service is never restarted, and its records of every domain and
 connection live in its own heap, with no copy kept for a successor and no
 protocol to rebuild them. Its inputs from other domains are hardened as [Ending a domain](#ending-a-domain) says, so no
-domain can crash it. Any other service's crash restarts that service and
+domain can crash it. The keeper of the CPU frequency service's table,
+`erx_cpufreq_keeper`, is a significant child of the same supervisor. It
+holds its service's table while the service restarts and reads no input,
+and its end ends the machine as the domain service's does, since a table
+lost under services that go on running is a cap silently gone
+([design-frequency.md](design-frequency.md#bounds)).
+Any other service's crash restarts that service and
 nothing more. Under the domain service's supervisor that holds within
 an intensity of as many restarts within 5 s, shared among them, as it
 has permanent children, so a crash of each in one period restarts it
 alone, and a restart beyond that is a service that cannot
-stay up, which ends the supervisor as the domain service's end does. Besides the domain service's end only a fault of the
-runtime itself, or a missed watchdog deadline, ends the machine. One
+stay up, which ends the supervisor as the domain service's end does. Besides the end of a significant child of that supervisor, or a service
+that cannot stay up, only a fault of the runtime itself, or a missed
+watchdog deadline, ends the machine. One
 service of the table runs outside the system domain, in a domain the
 manifest lists: the vault.
 

@@ -411,7 +411,15 @@ class ErxDomainTest < Minitest::Test
               file: File.join(APPLICATION, 'erx_domain_core.erl'),
               from: 'ready(Id, _Inspect, #{ending := true} = State) ->',
               to: 'ready(Id, _Inspect, #{ending := never} = State) ->',
-              caught_by: 'a_report_once_ending_ends_the_domain_test_')
+              caught_by: 'a_report_once_ending_ends_the_domain_test_'),
+    # The CPU frequency service's keeper (docs/design-frequency.md, "Bounds"): one
+    # restarted as an ordinary child hands the next service an empty table, with no
+    # cap that was held in it.
+    Fault.new(name: 'the keeper restarted as an ordinary child',
+              file: File.join(APPLICATION, 'erx_cpufreq.erl'),
+              from: 'restart => temporary, significant => true, shutdown => 5000, type => worker,',
+              to: 'restart => permanent, shutdown => 5000, type => worker,',
+              caught_by: 'cpufreq_keeper_end_shuts_the_supervisor_down_test')
   ].freeze
   
   def test_the_cases_catch_each_seeded_fault

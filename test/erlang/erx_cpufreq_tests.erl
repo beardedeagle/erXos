@@ -4,16 +4,18 @@
 -module(erx_cpufreq_tests).
 -moduledoc """
 The hosted service's rows of docs/design-frequency.md's "Verification" and
-"Costs" that need no reading of a sensor: the service, its keeper and its
-supervisor run on a model driver, this module, which records every call
-and answers each set as the case scripts it: at once or after a delay,
+"Costs" that need no reading of a sensor: the service and its keeper, as
+erx_cpufreq:child_specs/1 gives them, run under a supervisor of this module
+on a model driver, this module too, which records every call and answers
+each set as the case scripts it: at once or after a delay,
 with or without an applied level, a failure, `unsupported`, or never.
 """.
 -behaviour(erx_cpufreq).
+-behaviour(supervisor).
 
 -include_lib("eunit/include/eunit.hrl").
 
--export([describe/1, set/3, read/1]).
+-export([describe/1, set/3, read/1, init/1]).
 
 -define(MODEL, erx_cpufreq_model).
 -define(ARM, #{name => <<"arm">>, cpus => 16#f, control => 3, levels => [600, 1500], sustained => 1500}).
@@ -189,6 +191,18 @@ refused_take_test() ->
         ?assertMatch(#{applied := {1500, 1500}}, record())
     end).
 
+%% A call or cast the keeper does not know is refused or dropped and does not end
+%% it, since its end ends the machine.
+stray_request_test() ->
+    with_service([{0, {ok, 1500}}], 5000, fun() ->
+        wait_for_applied({1500, 1500}),
+        Keeper = whereis(erx_cpufreq_keeper),
+        gen_server:cast(Keeper, stray),
+        ?assertEqual({error, refused}, try gen_server:call(Keeper, stray, 1000) catch exit:Why -> {exit, Why} end),
+        ?assertEqual(Keeper, whereis(erx_cpufreq_keeper)),
+        ?assertMatch(#{applied := {1500, 1500}}, record())
+    end).
+
 %% Two clocks whose sets share one channel are set one at a time, the second no sooner
 %% than nine times the first set's 20 ms after it ended.
 two_clocks_on_one_channel_test() ->
@@ -246,7 +260,8 @@ with_service(Answers, Deadline, Options, Case) ->
     true = ets:insert(?MODEL, [{answers, Answers}, {deadline, Deadline}, {calls, []},
                                {describe_delay, maps:get(describe_delay, Options, 0)},
                                {reading, #{applied => unknown, delivered => unknown, limited => unknown}}]),
-    {ok, Sup} = erx_cpufreq_sup:start_link(#{driver => ?MODULE, clocks => maps:get(clocks, Options, [?ARM])}),
+    Args = #{driver => ?MODULE, clocks => maps:get(clocks, Options, [?ARM])},
+    {ok, Sup} = supervisor:start_link(?MODULE, Args),
     unlink(Sup),
     try Case()
     after
@@ -255,6 +270,13 @@ with_service(Answers, Deadline, Options, Case) ->
         receive {'DOWN', Ref, process, Sup, _} -> ok end,
         ets:delete(?MODEL)
     end.
+
+%% The supervisor's callback: the children as erx_domain_sup has them. Its
+%% restart limit is its own, 10 in 5 s where erx_domain_sup's 5 are shared,
+%% enough for every case's kills.
+init(Args) ->
+    {ok, {#{strategy => one_for_one, auto_shutdown => any_significant, intensity => 10, period => 5},
+          erx_cpufreq:child_specs(Args)}}.
 
 log(Call) ->
     [{calls, Calls}] = ets:lookup(?MODEL, calls),

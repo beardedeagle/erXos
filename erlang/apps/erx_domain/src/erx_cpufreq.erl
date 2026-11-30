@@ -53,7 +53,7 @@ names; nothing a platform wrote as text is printed.
 """.
 -behaviour(gen_server).
 
--export([start_link/0, start_link/1, clocks/1]).
+-export([child_specs/1, start_link/0, start_link/1, clocks/1]).
 -export([init/1, handle_continue/2, handle_call/3, handle_cast/2, handle_info/2]).
 -export_type([clock/0, description/0, reading/0, clock_state/0]).
 
@@ -94,6 +94,23 @@ acknowledging it.
 %% unknown until the clock is described.
 -define(DESCRIBED, [scale, levels, sustained, selects, floor, cap, low, high, applied, delivered,
                     frequency, limited, available, set_duration]).
+
+-doc """
+The keeper of the service's table and the service on Args, as start_link/1
+takes them, in the order they start, for a supervisor with `auto_shutdown =>
+any_significant` (docs/design-frequency.md, "Bounds"). The keeper is
+temporary and significant: it is never restarted, and its end shuts the
+supervisor down, since a keeper started again would hand a restarted service
+an empty table, with no cap that was held in it. The service is permanent,
+and a restarted one takes the table the keeper kept.
+""".
+-spec child_specs(#{driver := module(), clocks => [map()]}) -> [supervisor:child_spec()].
+child_specs(Args) ->
+    [#{id => erx_cpufreq_keeper, start => {erx_cpufreq_keeper, start_link, []},
+       restart => temporary, significant => true, shutdown => 5000, type => worker,
+       modules => [erx_cpufreq_keeper]},
+     #{id => erx_cpufreq, start => {erx_cpufreq, start_link, [Args]},
+       restart => permanent, shutdown => 5000, type => worker, modules => [erx_cpufreq]}].
 
 -doc "Starts the service on the manifest's clocks with the Raspberry Pi's driver.".
 -spec start_link() -> {ok, pid()} | {error, term()}.
