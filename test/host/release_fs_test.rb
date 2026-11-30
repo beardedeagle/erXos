@@ -43,6 +43,8 @@ class ReleaseFsTest < Minitest::Test
   # accepted holds add_name's answer for each name given; the rest is the list's.
   Answer = Data.define(:accepted, :count, :names, :passed, :stop, :kind, :file, :listing)
   CORE = 'liberx/release_fs.c'
+  FS_FIXTURE = 'test/fixtures/release_fs_driver.c'
+  TABLE_FIXTURE = 'test/fixtures/release_table_driver.c'
 
   def setup
     @root = File.expand_path('../..', __dir__)
@@ -100,6 +102,35 @@ class ReleaseFsTest < Minitest::Test
     record = @runner.run([@driver, input], name: 'release-fs-fids', deadline: 60)
     assert_equal ['1 0', '1 1', '1 4294967294', '0 0', '1 0', '1 5', '0 0', '0 0'],
                  File.readlines(record.fetch('log'), chomp: true)
+  end
+
+  # The table is read in one pass: N + 1 reads of the source for N entries, the last
+  # the ERX_ERANGE that ends it, whatever the paths' lengths (design-runtime.md, Files).
+  def test_the_table_reads_each_entry_once
+    [[0, 8], [1, 8], [300, 40], [70, path_max]].each do |entries, length|
+      assert_equal table_answer(entries:, reads: entries + 1),
+                   table_line(table_driver, entries, length)
+    end
+  end
+
+  # A refused entry is no end of the table, and a failed build frees all it took.
+  def test_a_failed_table_frees_everything_and_names_its_cause
+    assert_equal 'status -15 reads 41 count 0 live 0 table ok', table_line(table_driver, 100, 8, refused: 40)
+    failed = (1..).lazy.map { |grow| table_line(table_driver, 1000, 40, failed_grow: grow) }
+                  .take_while { |line| !line.start_with?('status 0 ') }.to_a
+    assert_operator failed.size, :>=, 5, 'each array grows more than once'
+    failed.each { |line| assert_match(/\Astatus -6 reads \d+ count 0 live 0 table ok\z/, line) }
+  end
+
+  # A second read of each entry, the waste the one pass removes, fails the count, and
+  # a refusal taken for the table's end fails the refusal's case.
+  def test_mutants_of_the_table_fail
+    twice = build_mutant('(status = source->entry(count, entry)) == 0;',
+                         '(status = source->entry(count, entry)) == 0 && source->entry(count, entry) == 0;',
+                         name: 'table_read_twice', fixture: TABLE_FIXTURE)
+    refute_equal table_answer(entries: 300, reads: 301), table_line(twice, 300, 40)
+    truncated = build_mutant('if (status != ERX_ERANGE)', 'if (false)', name: 'table_refusal_ends', fixture: TABLE_FIXTURE)
+    refute_match(/\Astatus -15 /, table_line(truncated, 100, 8, refused: 40))
   end
 
   def test_mutants_of_the_core_fail
@@ -185,24 +216,35 @@ class ReleaseFsTest < Minitest::Test
 
   def compiler = ENV.fetch('ERX_CLANG', 'clang')
 
-  def build_driver(source, name:)
+  def build_driver(source, name:, fixture: FS_FIXTURE)
     sanitizers = ENV.fetch('ERX_SANITIZERS', '').split(',').reject(&:empty?)
     flags = sanitizers.empty? ? [] : ["-fsanitize=#{sanitizers.join(',')}", '-fno-omit-frame-pointer']
     output = File.join(@directory, name)
     @runner.run([compiler, '-std=c17', '-D_DARWIN_C_SOURCE', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror', '-pedantic', '-O1', '-g',
                  *flags, *Erx::Generated.include_flags(root: @root),
                  '-I', File.join(@root, 'include'), '-I', File.join(@root, 'otp/erts/emulator/nifs/erxos'), source,
-                 File.join(@root, 'test/fixtures/release_fs_driver.c'), '-o', output],
+                 File.join(@root, fixture), '-o', output],
                 name: "release-fs-#{name}", deadline: 120)
     output
   end
 
-  def build_mutant(from, to, name:)
+  def path_max = Erx::ABI::Codec.new(Erx::ABI::Generator.plan(root: @root).schema).constant('pack_path_max')
+
+  def table_driver = @table_driver ||= build_driver(File.join(@root, CORE), name: 'table', fixture: TABLE_FIXTURE)
+
+  def table_answer(entries:, reads:) = "status 0 reads #{reads} count #{entries} live 2 table ok"
+
+  def table_line(driver, entries, length, refused: -1, failed_grow: -1)
+    record = @runner.run([driver, entries, length, refused, failed_grow].map(&:to_s), name: 'release-table', deadline: 60)
+    File.read(record.fetch('log')).chomp
+  end
+
+  def build_mutant(from, to, name:, fixture: FS_FIXTURE)
     text = File.read(File.join(@root, CORE))
     assert_includes text, from, "the #{name} seed no longer applies"
     mutated = File.join(@directory, "#{name}.c")
     File.write(mutated, text.sub(from) { to })
-    build_driver(mutated, name: "mutant_#{name}")
+    build_driver(mutated, name: "mutant_#{name}", fixture: fixture)
   end
 
   def write_archive

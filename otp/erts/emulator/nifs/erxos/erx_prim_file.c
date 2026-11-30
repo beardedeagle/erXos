@@ -85,46 +85,32 @@ static posix_errno_t erx_check_file(uint32_t);
 static void erx_fill_info(erx_release_fs_kind_t, uint64_t, efile_fileinfo_t *);
 
 /*
- * The table of names, from the one reader of the index. A table that cannot be
- * allocated fails the NIF's load, which ends the start.
+ * The table of names, read once from the one reader of the index. A table that
+ * cannot be read or allocated fails the NIF's load, which ends the start.
  */
 static int
 erx_build_table(void)
 {
-	/* An entry holds a whole path, large for a stack, and the one call owns it. */
-	static erx_release_entry_t entry;
-	erx_release_fs_file_t *files;
+	static const erx_release_fs_source_t source = { .entry = erx_release_entry,
+	    .grow = enif_realloc, .release = enif_free };
 	erts_atomic32_t *checked;
-	uint8_t *strings;
-	uint64_t count, bytes, used;
+	int status;
 
-	count = 0;
-	bytes = 0;
-	while (erx_release_entry(count, &entry) == 0) {
-		bytes += entry.path_length;
-		count++;
-	}
-	files = enif_alloc((size_t)count * sizeof(*files));
-	strings = enif_alloc((size_t)bytes);
-	checked = enif_alloc((size_t)count * sizeof(*checked));
-	if (files == NULL || strings == NULL || checked == NULL) {
-		enif_fprintf(stderr, "prim_file: no memory for the release's %lu names\n",
-		    (unsigned long)count);
+	status = erx_release_fs_build(&release_fs, &source);
+	if (status != 0) {
+		enif_fprintf(stderr, "prim_file: the release's names are unreadable (%d)\n",
+		    status);
 		return (-1);
 	}
-	used = 0;
-	for (uint64_t index = 0; index < count; index++) {
-		if (erx_release_entry(index, &entry) != 0)
-			return (-1);
-		memcpy(strings + used, entry.path, entry.path_length);
-		files[index] = (erx_release_fs_file_t){ .path = strings + used,
-		    .length = entry.path_length, .size = entry.size,
-		    .offset = entry.offset, .directory = entry.kind == ERX_ENTRY_DIRECTORY };
-		erts_atomic32_init_nob(&checked[index], 0);
-		used += entry.path_length;
+	checked = enif_alloc((size_t)release_fs.count * sizeof(*checked));
+	if (checked == NULL) {
+		enif_fprintf(stderr, "prim_file: no memory for the release's %lu names\n",
+		    (unsigned long)release_fs.count);
+		return (-1);
 	}
+	for (uint32_t index = 0; index < release_fs.count; index++)
+		erts_atomic32_init_nob(&checked[index], 0);
 	file_checked = checked;
-	release_fs = (erx_release_fs_t){ .files = files, .count = (uint32_t)count };
 	return (0);
 }
 

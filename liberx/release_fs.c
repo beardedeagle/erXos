@@ -9,6 +9,15 @@
 
 #include "erx/release_fs.h"
 
+/* The first capacity of a table's arrays while it is built; each growth doubles it. */
+#define ERX_RELEASE_FS_FIRST_BYTES	4096
+
+/* An array erx_release_fs_build grows: its bytes and how many it has room for. */
+typedef struct erx_release_fs_array {
+	void	*bytes;
+	size_t	 capacity;
+} erx_release_fs_array_t;
+
 static int erx_release_fs_order(const erx_release_fs_file_t *, const uint8_t *,
     size_t, bool);
 static uint32_t erx_release_fs_first_at(const erx_release_fs_t *, const uint8_t *,
@@ -18,6 +27,8 @@ static bool erx_release_fs_find(const erx_release_fs_t *, const uint8_t *,
 static bool erx_release_fs_below(const erx_release_fs_file_t *, const uint8_t *,
     size_t);
 static bool erx_release_fs_utf8_valid(const uint8_t *, size_t);
+static bool erx_release_fs_reserve(const erx_release_fs_source_t *,
+    erx_release_fs_array_t *, size_t);
 
 /* A file's path against the key `key`, or `key/` when slash is set, by bytes. */
 static int
@@ -241,4 +252,91 @@ erx_release_fs_walk(const erx_release_fs_t *fs, const erx_release_fs_names_t *na
 	}
 	*stop = ERX_RELEASE_FS_DIRECTORY;
 	return (passed);
+}
+
+/*
+ * Grows the array to hold at least need bytes, doubling its capacity from
+ * ERX_RELEASE_FS_FIRST_BYTES; false, the array as it was, when it cannot.
+ */
+static bool
+erx_release_fs_reserve(const erx_release_fs_source_t *source,
+    erx_release_fs_array_t *array, size_t need)
+{
+	size_t wanted;
+	void *grown;
+
+	if (array->bytes != NULL && need <= array->capacity)
+		return (true);
+	wanted = array->capacity == 0 ? ERX_RELEASE_FS_FIRST_BYTES : array->capacity;
+	while (wanted < need) {
+		if (__builtin_mul_overflow(wanted, 2, &wanted))
+			return (false);
+	}
+	grown = source->grow(array->bytes, wanted);
+	if (grown == NULL)
+		return (false);
+	*array = (erx_release_fs_array_t){ .bytes = grown, .capacity = wanted };
+	return (true);
+}
+
+/*
+ * One pass over the source: each entry is read once, its file appended to files
+ * and its path to paths. The paths may move as they grow, so each file points
+ * into them only after the last entry.
+ */
+int
+erx_release_fs_build(erx_release_fs_t *fs, const erx_release_fs_source_t *source)
+{
+	erx_release_fs_array_t files = { 0 }, paths = { 0 };
+	erx_release_fs_file_t *table;
+	erx_release_entry_t *entry;
+	size_t used, need;
+	uint32_t count;
+	int status;
+
+	/* An entry holds a whole path, large for a stack. */
+	entry = source->grow(NULL, sizeof(*entry));
+	if (entry == NULL)
+		return (ERX_ENOMEM);
+	status = ERX_ENOMEM;
+	if (!erx_release_fs_reserve(source, &files, 0) ||
+	    !erx_release_fs_reserve(source, &paths, 0))
+		goto fail;
+	used = 0;
+	for (count = 0; (status = source->entry(count, entry)) == 0; count++) {
+		status = ERX_ENOMEM;
+		if (count == UINT32_MAX) {
+			status = ERX_ERANGE;
+			goto fail;
+		}
+		if (__builtin_mul_overflow((size_t)count + 1, sizeof(*table), &need) ||
+		    !erx_release_fs_reserve(source, &files, need) ||
+		    __builtin_add_overflow(used, entry->path_length, &need) ||
+		    !erx_release_fs_reserve(source, &paths, need))
+			goto fail;
+		__builtin_memcpy((uint8_t *)paths.bytes + used, entry->path, entry->path_length);
+		table = files.bytes;
+		table[count] = (erx_release_fs_file_t){ .length = entry->path_length,
+		    .size = entry->size, .offset = entry->offset,
+		    .directory = entry->kind == ERX_ENTRY_DIRECTORY };
+		used = need;
+	}
+	if (status != ERX_ERANGE)
+		goto fail;
+	source->release(entry);
+	table = files.bytes;
+	used = 0;
+	for (uint32_t index = 0; index < count; index++) {
+		table[index].path = (const uint8_t *)paths.bytes + used;
+		used += table[index].length;
+	}
+	*fs = (erx_release_fs_t){ .files = table, .count = count };
+	return (0);
+fail:
+	source->release(entry);
+	if (files.bytes != NULL)
+		source->release(files.bytes);
+	if (paths.bytes != NULL)
+		source->release(paths.bytes);
+	return (status);
 }

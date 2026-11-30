@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "erx/abi.h"
+#include "erx/release.h"
 
 /*
  * The release file system's pure core (design-runtime.md, Files): a view of a
@@ -53,6 +54,28 @@ typedef struct erx_release_fs_names {
 	uint8_t		 bytes[ERX_PATH_MAX];
 } erx_release_fs_names_t;
 
+/*
+ * Where a table is read from: entry answers as erx_release_entry does, the
+ * index-th entry or ERX_ERANGE past the last, and grow and release allocate as
+ * realloc and free do (enif_realloc and enif_free in ERTS).
+ */
+typedef struct erx_release_fs_source {
+	int	(*entry)(uint64_t, erx_release_entry_t *);
+	void	*(*grow)(void *, size_t);
+	void	(*release)(void *);
+} erx_release_fs_source_t;
+
+/*
+ * Builds the table from the source's entries, reading each entry once
+ * (design-runtime.md, Files): the files go into one array and their paths into
+ * another, each doubled as it fills, and every file points into the paths once
+ * the last entry is read. The table stays allocated for the caller's life.
+ * Returns 0, ERX_ENOMEM when an array cannot grow, ERX_ERANGE past 2^32 - 1
+ * entries, or the source's own refusal of an entry, which is never taken for
+ * the table's end; on a failure everything is released and *fs is unchanged.
+ */
+int		erx_release_fs_build(erx_release_fs_t *,
+		    const erx_release_fs_source_t *);
 /*
  * Adds a name to the list, or refuses it and leaves the list as it was: the
  * ERX_NS_NAMES_MAX + 1st name, a name that is not 1 to ERX_NAME_MAX bytes of

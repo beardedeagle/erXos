@@ -2650,9 +2650,16 @@ Those are the calls of `erl_prim_loader` (`read_file`, `list_dir`,
 archive branches run only for a path inside a `.ez` file, and stay dormant.
 `efile_data_t` here holds an entry and a position, and no file descriptor exists
 anywhere in the layer. The table of names is built once when the `prim_file` NIF
-loads, from `erx_release_entry(index, &entry)`, which alone reads the names,
-and is immutable afterwards, so readers take no lock. A table that cannot be
-allocated ends the start with a diagnostic. The first open of each file passes
+loads, by `erx_release_fs_build` from `erx_release_entry(index, &entry)`, which
+alone reads the names, and is immutable afterwards, so readers take no lock.
+The build is one pass: for a release of N entries it makes N + 1 calls of
+`erx_release_entry`, the last the `ERX_ERANGE` that ends the table, and copies
+each path once into an array that doubles as it fills. In a task each call is
+one request to the root per `utcb_bytes_max` bytes of the path, so a start costs
+at least N + 1 round trips; the least the table needs is one transfer of the
+release's names, or a mapping of them. Any other refusal of an entry is no end
+of the table: it, and a table that cannot be allocated, end the start with a
+diagnostic. The first open of each file passes
 `erx_release_check(index, &reason)`, which runs `erx_pack_file_check` over it; a
 flag per file beside the table, guarding no data, spares later opens the hash,
 and two opens that race hash twice.
