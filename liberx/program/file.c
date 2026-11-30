@@ -338,42 +338,95 @@ past_off_max(int64_t offset, size_t total)
 }
 
 /*
- * Request rq for len bytes, 1 to SSIZE_MAX, at buf, in parts through one
- * data slot, each part of a placed request at offset plus the bytes the
- * parts before it moved.  A read copies each part's bytes out of the slot
- * after its reply, a write copies them in before its request.  A part that
- * would start past OFF_MAX is not made: the parts before it moved at least
- * one byte, since offset itself is at most OFF_MAX.
+ * Where a transfer stands in the caller's vector: the entry it is at and the
+ * bytes of that entry already moved.
+ */
+typedef struct io_cursor {
+	const struct iovec	*iov;
+	int			 count;
+	int			 at;
+	size_t			 used;
+} io_cursor_t;
+
+/*
+ * Moves up to n bytes between the slot's bytes and the vector from the
+ * cursor on, out of the slot for a read and into it for a write, and moves
+ * the cursor past them.  Each entry's length is loaded once per step and the
+ * copy is bounded by n, so a length another thread changes after
+ * vector_check never moves a byte past the slot.  The bytes moved.
+ */
+static size_t
+cursor_move(io_cursor_t *c, uint8_t *bytes, size_t n, bool reading)
+{
+	size_t moved = 0;
+
+	while (moved < n && c->at < c->count) {
+		const struct iovec entry = c->iov[c->at];
+		const size_t room = entry.iov_len > c->used ? entry.iov_len - c->used : 0;
+		const size_t step = room < n - moved ? room : n - moved;
+
+		if (step != 0 && reading)
+			memcpy((uint8_t *)entry.iov_base + c->used, bytes + moved, step);
+		else if (step != 0)
+			memcpy(bytes + moved, (const uint8_t *)entry.iov_base + c->used, step);
+		moved += step;
+		c->used += step;
+		if (c->used >= entry.iov_len) {
+			c->at++;
+			c->used = 0;
+		}
+	}
+	return (moved);
+}
+
+/*
+ * Request rq for len bytes, 1 to SSIZE_MAX, of the vector iov, in parts
+ * through one data slot, each part of a placed request at offset plus the
+ * bytes the parts before it moved.  A write gathers each part into the slot
+ * before its request, across as many entries as it spans; a read scatters
+ * each part's bytes out of the slot after its reply.  A part that would
+ * start past OFF_MAX is not made: the parts before it moved at least one
+ * byte, since offset itself is at most OFF_MAX.
  */
 static ssize_t
-transfer(erx_prog_file_t *file, const io_request_t *rq, uint8_t *buf, size_t len, int64_t offset)
+transfer(erx_prog_file_t *file, const io_request_t *rq, const struct iovec *iov, int count, size_t len,
+    int64_t offset)
 {
 	const uint32_t slot = erx_prog_data_take();
 	uint8_t *const bytes = erx_prog_data_bytes(slot);
+	io_cursor_t cursor = { .iov = iov, .count = count };
 	ssize_t result = 0;
 	size_t total = 0;
 
 	while (total < len && !(rq->placed && past_off_max(offset, total))) {
-		const uint32_t part = len - total < ERX_PROG_DATA_SLOT_BYTES ? (uint32_t)(len - total) :
+		uint32_t part = len - total < ERX_PROG_DATA_SLOT_BYTES ? (uint32_t)(len - total) :
 		    ERX_PROG_DATA_SLOT_BYTES;
 		const int64_t part_offset = rq->placed ? offset + (int64_t)total : 0;
 		uint32_t done;
 		int status;
 
-		if (!rq->reading)
-			memcpy(bytes, buf + total, part);
+		if (!rq->reading && (part = (uint32_t)cursor_move(&cursor, bytes, part, false)) == 0)
+			break;
 		if ((status = io(rq, file->open, part_offset, part, slot, &done)) != 0) {
 			result = status;
 			break;
 		}
 		if (rq->reading)
-			memcpy(buf + total, bytes, done);
+			(void)cursor_move(&cursor, bytes, done, true);
 		total += done;
 		if (done < part)
 			break;
 	}
 	erx_prog_data_give(slot);
 	return (total > 0 ? (ssize_t)total : result);
+}
+
+/* The one entry of a read or write of len bytes at buf. */
+static struct iovec
+one_entry(const void *buf, size_t len)
+{
+	/* transfer only reads the entry's bytes for a write. */
+	return ((struct iovec){ .iov_base = (void *)(uintptr_t)buf, .iov_len = len });
 }
 
 erx_prog_file_t *
@@ -383,29 +436,31 @@ erx_prog_file_of(erx_prog_obj_t *obj)
 }
 
 ssize_t
-erx_prog_file_read(erx_prog_file_t *file, void *buf, size_t len)
+erx_prog_file_readv(erx_prog_file_t *file, const struct iovec *iov, int count, size_t len)
 {
-	return (transfer(file, &io_read, buf, len, 0));
+	return (transfer(file, &io_read, iov, count, len, 0));
 }
 
 ssize_t
-erx_prog_file_write(erx_prog_file_t *file, const void *buf, size_t len)
+erx_prog_file_writev(erx_prog_file_t *file, const struct iovec *iov, int count, size_t len)
 {
-	/* transfer only reads buf for a write. */
-	return (transfer(file, &io_write, (uint8_t *)(uintptr_t)buf, len, 0));
+	return (transfer(file, &io_write, iov, count, len, 0));
 }
 
 ssize_t
 erx_prog_file_pread(erx_prog_file_t *file, void *buf, size_t len, off_t offset)
 {
-	return (transfer(file, &io_pread, buf, len, offset));
+	const struct iovec entry = one_entry(buf, len);
+
+	return (transfer(file, &io_pread, &entry, 1, len, offset));
 }
 
 ssize_t
 erx_prog_file_pwrite(erx_prog_file_t *file, const void *buf, size_t len, off_t offset)
 {
-	/* transfer only reads buf for a write. */
-	return (transfer(file, &io_pwrite, (uint8_t *)(uintptr_t)buf, len, offset));
+	const struct iovec entry = one_entry(buf, len);
+
+	return (transfer(file, &io_pwrite, &entry, 1, len, offset));
 }
 
 /* The protocol's name of an lseek whence: bof, cur or eof, or NULL for any other. */

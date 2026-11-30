@@ -32,9 +32,10 @@
 %% An open file is OTP's #file_descriptor{} with this module as its module, so file
 %% dispatches its operations here. Its data holds the grant, the fid it owns, the
 %% opening process, which alone may use it, and an atomics array holding the offset and
-%% whether the file is closed. Each read or write is one request of at most 64 KiB, and
-%% a write's reply sets the offset by the rule of design-files.md's Open files and
-%% offsets (offset_after/4).
+%% whether the file is closed. Each read or write is one request of at most 64 KiB, a
+%% read's below the file's size sent in windows that wait once (reads/5), and a write's
+%% reply sets the offset by the rule of design-files.md's Open files and offsets
+%% (offset_after/4).
 %%
 %% Every request passes exchange/2, or send/2, its send half for one request, which
 %% makes the client's two refusals and no other check of the protocol: a walk that

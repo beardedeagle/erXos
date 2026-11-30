@@ -428,29 +428,45 @@ erx_prog_fd_close(int fd)
 	return (0);
 }
 
+/*
+ * A read of len bytes from obj, which the caller holds a counted reference
+ * to, into the entries of iov, whose lengths sum to len: the count or a
+ * negative errno.  count is at least 1.  A file scatters one transfer across
+ * them; a pipe, whose read answers what its ring holds, reads into the first
+ * entry of a length above 0 alone, or the last entry when none is.
+ */
+static ssize_t
+obj_read(erx_prog_obj_t *obj, const struct iovec *iov, int count, size_t len)
+{
+	int at = 0;
+
+	switch (obj->kind) {
+	case ERX_PROG_OBJ_NULL:
+		return (0);
+	case ERX_PROG_OBJ_PIPE:
+		while (at < count - 1 && iov[at].iov_len == 0)
+			at++;
+		return (erx_pipe_read(erx_pipe_end_of(obj), iov[at].iov_base, iov[at].iov_len));
+	case ERX_PROG_OBJ_MEM:
+		return (-ESPIPE);
+	case ERX_PROG_OBJ_FILE:
+		return (len == 0 ? 0 : erx_prog_file_readv(erx_prog_file_of(obj), iov, count, len));
+	}
+	return (-ESPIPE);
+}
+
 ssize_t
 erx_prog_fd_read(int fd, void *buf, size_t len)
 {
+	const struct iovec entry = { .iov_base = buf, .iov_len = len };
 	erx_prog_obj_t *obj;
-	ssize_t result = 0;
+	ssize_t result;
 
 	if (len > SSIZE_MAX)
 		return (-EINVAL);
 	if ((obj = erx_prog_fd_get(fd)) == NULL)
 		return (-EBADF);
-	switch (obj->kind) {
-	case ERX_PROG_OBJ_NULL:
-		break;
-	case ERX_PROG_OBJ_PIPE:
-		result = erx_pipe_read(erx_pipe_end_of(obj), buf, len);
-		break;
-	case ERX_PROG_OBJ_MEM:
-		result = -ESPIPE;
-		break;
-	case ERX_PROG_OBJ_FILE:
-		result = len == 0 ? 0 : erx_prog_file_read(erx_prog_file_of(obj), buf, len);
-		break;
-	}
+	result = obj_read(obj, &entry, 1, len);
 	erx_prog_obj_put(obj);
 	return (result);
 }
@@ -459,6 +475,9 @@ erx_prog_fd_read(int fd, void *buf, size_t len)
 static ssize_t
 obj_write(erx_prog_obj_t *obj, const void *buf, size_t len)
 {
+	/* A file's transfer only reads the entry's bytes for a write. */
+	const struct iovec entry = { .iov_base = (void *)(uintptr_t)buf, .iov_len = len };
+
 	switch (obj->kind) {
 	case ERX_PROG_OBJ_NULL:
 		return ((ssize_t)len);
@@ -467,7 +486,7 @@ obj_write(erx_prog_obj_t *obj, const void *buf, size_t len)
 	case ERX_PROG_OBJ_MEM:
 		return (-ESPIPE);
 	case ERX_PROG_OBJ_FILE:
-		return (len == 0 ? 0 : erx_prog_file_write(erx_prog_file_of(obj), buf, len));
+		return (len == 0 ? 0 : erx_prog_file_writev(erx_prog_file_of(obj), &entry, 1, len));
 	}
 	return (-ESPIPE);
 }
@@ -533,20 +552,25 @@ erx_prog_fd_held_or(int fd, long what)
 	return (what);
 }
 
-/* The first entry of a length above 0 is the one read: its bytes, the end of the stream or its error answer. */
+/*
+ * A file's vector is one transfer (obj_read); a pipe's first entry of a
+ * length above 0 is the one read, and a vector of no bytes reads nothing.
+ */
 ssize_t
 erx_prog_fd_readv(int fd, const struct iovec *iov, int count)
 {
+	erx_prog_obj_t *obj;
+	ssize_t result;
 	size_t sum;
 	int status;
 
 	if ((status = vector_check(iov, count, &sum)) != 0)
 		return (status);
-	for (int at = 0; at < count; at++) {
-		if (iov[at].iov_len != 0)
-			return (erx_prog_fd_read(fd, iov[at].iov_base, iov[at].iov_len));
-	}
-	return (erx_prog_fd_held_or(fd, 0));
+	if ((obj = erx_prog_fd_get(fd)) == NULL)
+		return (-EBADF);
+	result = sum == 0 ? 0 : obj_read(obj, iov, count, sum);
+	erx_prog_obj_put(obj);
+	return (result);
 }
 
 /*
@@ -608,7 +632,10 @@ erx_prog_fd_writev(int fd, const struct iovec *iov, int count)
 		return (status);
 	if ((obj = erx_prog_fd_get(fd)) == NULL)
 		return (-EBADF);
-	if (sum <= sizeof(gathered))
+	/* A file's vector is one transfer; a pipe's of up to PIPE_BUF is one atomic write. */
+	if (obj->kind == ERX_PROG_OBJ_FILE)
+		result = sum == 0 ? 0 : erx_prog_file_writev(erx_prog_file_of(obj), iov, count, sum);
+	else if (sum <= sizeof(gathered))
 		result = obj_write(obj, gathered, vector_gather(iov, count, gathered));
 	else
 		result = vector_write(obj, iov, count);

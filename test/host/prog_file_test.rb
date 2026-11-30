@@ -43,6 +43,7 @@ class ProgFileTest < Minitest::Test
       .to_h { |name| [name, -Errno.const_get(name)::Errno] }.freeze
 
   FLAGS_CASE = 'O_DIRECTORY and O_NOFOLLOW as 9P2000.L values, whatever O_CREAT, and O_NONBLOCK as nothing'
+  VECTOR_CASE = 'readv and writev of a file are one request for each slot of the vector'
 
   CASES = {
     'an open, a write, a read back and a close' => [
@@ -111,6 +112,22 @@ class ProgFileTest < Minitest::Test
       ['readn 1 3 10', '0 same'],
       ['log', 'lcreate:/big:0x2:0600 write:0:65536:0 write:0:65536:0 write:0:18928:0 lopen:/big:0 ' \
               'read:1:65536:0 read:1:65536:0 read:1:65536:0 read:1:10:0']
+    ],
+    # readv and writev move a vector as one transfer: each part of a slot gathers or
+    # scatters across the entries, so musl's fread, which reads the caller's bytes and its
+    # buffer's refill in one readv, is one request, and a writev past PIPE_BUF is one per
+    # slot rather than one per entry; a short part still ends the call.
+    VECTOR_CASE => [
+      ['slots 1', 'ok'],
+      ['open cwd /v rdwr|creat 0600', '0'],
+      ['writev 0 4 3000,0,3000,3000', '9000'],
+      ['open cwd /v rdonly 0', '1'],
+      ['readv 1 4 0 0,4095,0,1024', '5119 same'],
+      ['readv 1 4 5119 4000,100000', '3881 same'],
+      ['readv 1 4 9000 10,10', '0 same'],
+      ['writev 0 5 40000,40000', '80000'],
+      ['log', 'lcreate:/v:0x2:0600 write:0:9000:0 lopen:/v:0 read:1:5119:0 read:1:65536:0 read:1:20:0 ' \
+              'write:0:65536:0 write:0:14464:0']
     ],
     'no request for a transfer of no bytes' => [
       ['slots 1', 'ok'],
@@ -221,6 +238,8 @@ class ProgFileTest < Minitest::Test
       ['a read answer past its count is EIO', FILE_C, "if (answer->u.ok.io_done > count)\n", "if (false)\n"],
     'the umask is not applied' =>
       ['flags as 9P2000.L values and the mode less the umask', FILE_C, 'mode & ~(mode_t)umask & 07777', 'mode & ~(mode_t)(umask & 0) & 07777'],
+    'a part moves one entry of a vector, a request for each' =>
+      [VECTOR_CASE, FILE_C, "\twhile (moved < n && c->at < c->count) {\n", "\twhile (moved == 0 && c->at < c->count) {\n"],
     'a short part does not end the transfer' =>
       ['reads and writes past a slot go in parts', FILE_C, "\t\tif (done < part)\n\t\t\tbreak;\n", ''],
     'a file is let go at its first close while a dup holds it' =>

@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include "erx/abi.h"
@@ -655,6 +656,78 @@ do_readn(int fd, unsigned seed, size_t n)
 	printf("%zd %s\n", got, same ? "same" : "differs");
 }
 
+/* The lengths of a vector written as "L1,L2,...": the count of entries, at most max. */
+static int
+lengths_of(char *list, size_t *lens, int max)
+{
+	char *word;
+	int count = 0;
+
+	while ((word = strsep(&list, ",")) != NULL) {
+		if (count == max)
+			fail("a vector too long for the driver");
+		lens[count++] = strtoul(word, NULL, 10);
+	}
+	return (count);
+}
+
+/* The entries of a vector of the lengths in list, each in a buffer of its own. */
+static int
+vector_make(char *list, struct iovec *iov, int max)
+{
+	size_t lens[16];
+	const int count = lengths_of(list, lens, max < 16 ? max : 16);
+
+	for (int at = 0; at < count; at++)
+		iov[at] = (struct iovec){ .iov_base = malloc(lens[at] + 1), .iov_len = lens[at] };
+	return (count);
+}
+
+static void
+vector_free(struct iovec *iov, int count)
+{
+	for (int at = 0; at < count; at++)
+		free(iov[at].iov_base);
+}
+
+/* readv FD SEED START L1,L2,...: the count and whether the bytes are seed's pattern from START. */
+static void
+do_readv(int fd, unsigned seed, size_t start, char *list)
+{
+	struct iovec iov[16];
+	const int count = vector_make(list, iov, 16);
+	const ssize_t got = erx_prog_fd_readv(fd, iov, count);
+	size_t at = 0;
+	bool same = true;
+
+	for (int entry = 0; entry < count && got > 0 && at < (size_t)got; entry++) {
+		const uint8_t *const bytes = iov[entry].iov_base;
+
+		for (size_t in = 0; in < iov[entry].iov_len && at < (size_t)got; in++, at++)
+			same = same && bytes[in] == pattern(seed, start + at);
+	}
+	vector_free(iov, count);
+	printf("%zd %s\n", got, same ? "same" : "differs");
+}
+
+/* writev FD SEED L1,L2,...: writes seed's pattern from 0 across the entries; the answer. */
+static void
+do_writev(int fd, unsigned seed, char *list)
+{
+	struct iovec iov[16];
+	const int count = vector_make(list, iov, 16);
+	size_t at = 0;
+
+	for (int entry = 0; entry < count; entry++) {
+		uint8_t *const bytes = iov[entry].iov_base;
+
+		for (size_t in = 0; in < iov[entry].iov_len; in++, at++)
+			bytes[in] = pattern(seed, at);
+	}
+	printf("%zd\n", erx_prog_fd_writev(fd, iov, count));
+	vector_free(iov, count);
+}
+
 /* Two threads, each reading its own file whole rounds times through one data area. */
 typedef struct racer {
 	const char	*path;
@@ -751,6 +824,10 @@ main(int argc, char **argv)
 			printf("%zd\n", write_pattern(fd, (unsigned)a, (size_t)b));
 		} else if (strcmp(word, "readn") == 0 && sscanf(line, "%*s %d %llu %llu", &fd, &a, &b) == 3) {
 			do_readn(fd, (unsigned)a, (size_t)b);
+		} else if (strcmp(word, "readv") == 0 && sscanf(line, "%*s %d %llu %llu %255s", &fd, &a, &b, arg2) == 4) {
+			do_readv(fd, (unsigned)a, (size_t)b, arg2);
+		} else if (strcmp(word, "writev") == 0 && sscanf(line, "%*s %d %llu %255s", &fd, &a, arg2) == 3) {
+			do_writev(fd, (unsigned)a, arg2);
 		} else if (strcmp(word, "close") == 0 && sscanf(line, "%*s %d", &fd) == 1) {
 			printf("%d\n", erx_prog_fd_close(fd));
 		} else if (strcmp(word, "dup") == 0 && sscanf(line, "%*s %d", &fd) == 1) {

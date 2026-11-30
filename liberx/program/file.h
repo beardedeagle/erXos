@@ -30,6 +30,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 
 #include "liberx/program/fd.h"
 
@@ -66,14 +67,16 @@ erx_prog_file_t	*erx_prog_file_of(erx_prog_obj_t *obj);
 int	erx_prog_file_openat(int dirfd, const char *path, int flags, mode_t mode);
 
 /*
- * read and write of len bytes, 1 to SSIZE_MAX, at the description's
- * offset: one data slot for the call and a request for each part of at
- * most ERX_PROG_DATA_SLOT_BYTES, until a part moves fewer bytes than it
- * asked for.  The bytes moved, or the first part's negative errno when none
- * moved.
+ * readv and writev of len bytes, 1 to SSIZE_MAX, the sum of the count
+ * entries' lengths, at the description's offset: one data slot for the call
+ * and a request for each part of at most ERX_PROG_DATA_SLOT_BYTES, each part
+ * gathered from or scattered across as many entries as it spans, until a
+ * part moves fewer bytes than it asked for.  So a read or write is one entry,
+ * and a vector costs the requests of one buffer of its length.  The bytes
+ * moved, or the first part's negative errno when none moved.
  */
-ssize_t	erx_prog_file_read(erx_prog_file_t *file, void *buf, size_t len);
-ssize_t	erx_prog_file_write(erx_prog_file_t *file, const void *buf, size_t len);
+ssize_t	erx_prog_file_readv(erx_prog_file_t *file, const struct iovec *iov, int count, size_t len);
+ssize_t	erx_prog_file_writev(erx_prog_file_t *file, const struct iovec *iov, int count, size_t len);
 /*
  * pread and pwrite: as read and write, at offset, 0 to OFF_MAX, and each
  * part after the bytes the parts before it moved, leaving the description's
