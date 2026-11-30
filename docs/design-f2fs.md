@@ -2554,7 +2554,7 @@ also at the sizes on either side of the main-area bound (44, 49 and
 50 MiB).
 
 Profiles weight the generator: general; one file, its bytes checked after
-every operation (the method of `fsx`, [POSIX suites](#posix-suites));
+every operation (the method of `fsx`, [File-system test tool](#file-system-test-tool));
 boundaries of the node tree ([Inodes](#inodes)); one dentry-hash bucket,
 with names up to 255 bytes; near full, so the cleaner meets fragmented
 segments and `enospc` its bound; and chains of `fsync`s between
@@ -2965,20 +2965,17 @@ slice, and reaches, in an image Linux wrote, inline data, a large
 directory with and without its removed entries, xattrs and the double
 indirect node.
 
-### POSIX suites
+### File-system test tool
 
-pjdfstest (BSD-2-Clause, in FreeBSD's `contrib/pjdfstest` at commit
-`b352368bfbe85aa73840c4b8d161bcffbc242ca3`) checks file-system semantics
-through system calls, against FreeBSD's expected results written in each
-test. It runs inside erXos, under
-QEMU, through the POSIX layer, over `/data` on F2FS and on littlefs, so
-its results are part of F2-R7's parity: a failure on both belongs to the
-POSIX layer or `erx_fs`, one on F2FS alone to F2FS. It does not run on the
-host, which has no mount of erXos's F2FS (see
-[Alternatives considered](#alternatives-considered)). `fsx` is not used:
-FreeBSD's copy is under the Apple Public Source License 2.0, not BSD, and
-its method is the one-file profile. xfstests and LTP are GPL and would
-test only Linux's F2FS.
+erXos's own file-system test tool checks file-system semantics through
+system calls, running inside erXos under QEMU, through the POSIX layer,
+over `/data` on F2FS and on littlefs, so its results are part of F2-R7's
+parity: a failure on both belongs to the POSIX layer or `erx_fs`, one on
+F2FS alone to F2FS. It does not run on the host, which has no mount of
+erXos's F2FS (see [Alternatives considered](#alternatives-considered)).
+`fsx` is not used: FreeBSD's copy is under the Apple Public Source
+License 2.0, not BSD, and its method is the one-file profile. xfstests
+and LTP are GPL and would test only Linux's F2FS.
 
 ### Power cuts under QEMU
 
@@ -3010,7 +3007,7 @@ budget.
 | the guest's probes | a difference from v7.3.4 in a fact the design rests on | `make check-oracle`, and on demand | 1 h | its probes, each failing when its fact changes |
 | the fixed corpora in a hostile-image guest | an erXos verdict or listing the rules of [Corpora](#corpora) refuse | `make check-oracle` | 30 min | an erXos error on one entry allowed to excuse a difference on another |
 | Linux's own cuts | a Linux crash state erXos reads otherwise | on demand | 1 h | the walk dropping a chain's last record |
-| pjdfstest over F2FS and littlefs | POSIX semantics broken on F2FS alone | the QEMU suite, on demand and at the milestone gate | 20 min | an unlink that leaves the inode's link count unchanged |
+| the file-system test tool over F2FS and littlefs | POSIX semantics broken on F2FS alone | the QEMU suite, on demand and at the milestone gate | 20 min | an unlink that leaves the inode's link count unchanged |
 | power cuts under QEMU | the block path's ordering | the QEMU suite | as the suite | the block device suite's own |
 
 ### Unit and property tests
@@ -3218,8 +3215,8 @@ watch list ([todo-performance.md](todo-performance.md)):
   QEMU runner already gives disks, snapshots, deadlines and no network
   device; the probe used Lima only to learn what the image holds.
 * **A bridge from the host's kernel to erXos's F2FS**, a FUSE layer on
-  macOS, so POSIX suites run on the host. A new mechanism whose consumer
-  is pjdfstest alone, which runs inside erXos instead; the interpreter
+  macOS, so file-system test suites run on the host. A new mechanism whose consumer
+  is the file-system test tool alone, which runs inside erXos instead; the interpreter
   reaches `erx_fs` without one, and the Mac's FUSE layer is a separate
   item of [TODO.md](../TODO.md) for the namespace mount.
 * **A reader of `log-writes`' log format**, so the harness enumerates
@@ -3278,8 +3275,7 @@ watch list ([todo-performance.md](todo-performance.md)):
 * syzkaller, commit `819ebe34df0f1cb61a2c97ced41d03285824b6c1`:
   `sys/linux/test/syz_mount_image_f2fs_*`, `fscrypt_f2fs`, `LICENSE`.
 * FreeBSD, commit `b352368bfbe85aa73840c4b8d161bcffbc242ca3`:
-  `contrib/pjdfstest/LICENSE` and the header of
-  `tools/regression/fsx/fsx.c`.
+  the header of `tools/regression/fsx/fsx.c`.
 * Lee, Sim, Hwang, Cho, "F2FS: A New File System for Flash Storage",
   FAST '15, the model the format serves; its sections 2.4 and 3.2.3 on
   the number of logs. Read as

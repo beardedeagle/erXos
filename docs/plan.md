@@ -3534,7 +3534,7 @@ checkpoint and power cuts: every crash state erXos's writes leave
 without records (C1 to C6, C13 to C18), in erXos and in the guest.
 (14) The cleaner, under churn to high utilisation at every format
 size. (15) Integration: the callbacks under `erx_fs`, the QEMU suites,
-pjdfstest and the file-semantics corpus against littlefs. (16) Parity
+erXos's file-system test tool and the file-semantics corpus against littlefs. (16) Parity
 and the switch: gate G13, then the seam's change with the first boot
 and littlefs's deletion
 ([design-f2fs.md](design-f2fs.md#replacing-littlefs)). (17) After 0.2,

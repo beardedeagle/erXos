@@ -1109,9 +1109,6 @@ design does not have, to be deleted so no side-by-side table can show it under s
   formula and Apple's container kernel has no F2FS, which the design states as unverified; and xfstests'
   `replay-log`: its pinned commit, and that it builds in the guest and replays a `log-writes` log onto a
   snapshot up to a chosen entry.
-* [Low] test, pjdfstest over erXos's file systems: pjdfstest (FreeBSD `contrib/pjdfstest`, BSD-2-Clause)
-  built for erXos's POSIX layer and run under QEMU over `/data` on F2FS and littlefs
-  ([design-f2fs.md](design-f2fs.md#posix-suites)); whether the POSIX layer offers every call it
   makes is unverified.
 * [Low] test, `test/integration/runtime_prim_file_test.rb`, `test_seeded_walk_in_place_removes_the_victim`:
   the `walk` seed rewrites every walk to act on its own fid, but the client walks from `NOFID`, which no
