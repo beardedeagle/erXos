@@ -41,8 +41,9 @@
 %% whose volumes this installation has not made yet. A read of the sector that fails
 %% names no partition, as a malformed sector does, a block 0 that does not read or differs
 %% from the stamp makes its partition not fresh, and the table is admitted as at every
-%% boot. When the data partition is fresh, the process first grows it to the medium's end
-%% (grown/3, "The table's rewrite"), so its window is born at its final length. The flags and the fresh partitions are this process's own state, the one place
+%% boot. When the data partition is fresh, the process first sets it to the medium's
+%% grown end (grown/3, "The table's rewrite"), so its window is born at its final length.
+%% The flags and the fresh partitions are this process's own state, the one place
 %% they are held: a window answers its info's fresh from here, and its clear_fresh/1 asks
 %% this process to clear its flag. Both are asked of the window by its pid, which the
 %% process looks up among the windows it started, so a process that is not the vault's or
@@ -99,8 +100,9 @@ window(Role) ->
     end.
 
 %% How long admission takes at most: the capacity, the fresh sector, each block 0 a sector
-%% a request, the records read, at most one write of each, a flush and the records read
-%% again, every request bounded by erx_blk's own call timeout, and a margin.
+%% a request, the records read, at most one write of each (only three are ever written), a
+%% flush and the records read again, every request bounded by erx_blk's own call timeout,
+%% and a margin.
 call_timeout() ->
     Blocks = lists:sum([Sectors || Role <- [vault, data], {_Start, Sectors} <- [erx_blk_table:block_zero(Role)]]),
     (3 + 3 * length(erx_blk_table:records()) + Blocks) * ?ERX_BLK_CALL_TIMEOUT_MS + 30000.
@@ -181,43 +183,57 @@ admit() ->
         {ok, #{capacity := Capacity, max_sectors := MaxSectors}} ?= device(catch_exit(fun erx_blk:info/0)),
         ok ?= erx_blk_table:check_capacity(Capacity),
         Flags = read_flags(),
-        Found = erx_blk_table:fresh(Flags, read_blocks(Flags)),
+        FoundFresh = erx_blk_table:fresh(Flags, read_blocks(Flags)),
         {ok, Read} ?= read_records(erx_blk_table:records(), []),
-        {ok, Records, Fresh} ?= grown(Capacity, Read, Found),
+        {ok, Records, Fresh} ?= grown(Capacity, Read, FoundFresh),
         {ok, Windows} ?= erx_blk_table:admit(Capacity, Records),
         {ok, Windows, MaxSectors, {Flags, Fresh}}
     end.
 
 %% The table's rewrite (docs/design-storage.md, "The table's rewrite"): the records to
-%% admit and the fresh partitions. Only a fresh data partition grows, never one whose flag
-%% alone is set: the records erx_blk_table:grow/2 derives for the grown end are written,
-%% flushed once, and the five records are read again, so admission takes what the medium
-%% holds after the flush, not what was meant to be written. The rewrite writes neither the
-%% fresh sector nor block 0, so a cut during it leaves the partition fresh for the next
-%% boot, whose rewrite mends whatever mix of records the cut left. A write or flush that
-%% fails, as the write path refuses every write on a trial boot, leaves the data partition
-%% not fresh at this boot, so no volume is made shorter than its partition, and the table
-%% is admitted as the medium then holds it; the flag stays for the next boot.
+%% admit and the fresh partitions. Only a fresh data partition is rewritten, never one
+%% whose flag alone is set: the records erx_blk_table:grow/2 derives for the grown end are
+%% written, flushed once, and the five records are read again, so admission takes what the
+%% medium holds after the flush, not what was meant to be written. The rewrite writes
+%% neither the fresh sector nor block 0, so a cut during it leaves the partition fresh for
+%% the next boot, whose rewrite mends whatever mix of records the cut left.
+%%
+%% A fresh data window always ends at the grown end: after a rewrite the partition stays
+%% fresh only when every write and the flush answered ok and the records read back need no
+%% further rewrite. Anything else, a write the trial rule (U4) refuses, a failed flush or
+%% writes the device acknowledged and lost, leaves it not fresh at this boot, so no volume
+%% is made shorter than the medium allows; the flag stays for the next boot. The records
+%% read back are admitted as they are: the table as found when nothing was written, and a
+%% refused mix, which serves none of the medium at this boot, when a write failed after
+%% another was taken.
 grown(Capacity, Read, Fresh) ->
     case lists:member(data, Fresh) andalso erx_blk_table:grow(Capacity, Read) of
-        false -> {ok, Read, Fresh};
-        {ok, _DataSectors, []} -> {ok, Read, Fresh};
-        {ok, DataSectors, Writes} -> rewritten(write_records(Writes), DataSectors, Fresh);
-        {error, _Reason} = Refused -> Refused
+        false ->
+            {ok, Read, Fresh};
+        {ok, _DataSectors, []} ->
+            {ok, Read, Fresh};
+        {ok, DataSectors, Writes} ->
+            Written = write_records(Writes),
+            maybe
+                {ok, Records} ?= read_records(erx_blk_table:records(), []),
+                Settled = {Written, erx_blk_table:grow(Capacity, Records)},
+                {ok, Records, settled(Settled, DataSectors, Fresh)}
+            end;
+        {error, _Reason} = Refused ->
+            Refused
     end.
 
-rewritten(ok, DataSectors, Fresh) ->
-    log("data partition grown to ~b MiB, the medium's end", [DataSectors div ?ERX_MEDIUM_ERASE_SECTORS]),
-    reread(Fresh);
-rewritten({error, Reason}, _DataSectors, Fresh) ->
-    log("data partition not grown (~w); it is not fresh", [Reason]),
-    reread(Fresh -- [data]).
+%% The fresh partitions after a rewrite, from its answer and the rewrite the records read
+%% back would still need.
+settled({ok, {ok, _DataSectors, []}}, DataSectors, Fresh) ->
+    log("data partition set to ~b MiB, the medium's grown end", [DataSectors div ?ERX_MEDIUM_ERASE_SECTORS]),
+    Fresh;
+settled({Written, _Again}, _DataSectors, Fresh) ->
+    log("data partition not set to the medium's grown end (~w); it is not fresh", [not_settled(Written)]),
+    Fresh -- [data].
 
-reread(Fresh) ->
-    maybe
-        {ok, Records} ?= read_records(erx_blk_table:records(), []),
-        {ok, Records, Fresh}
-    end.
+not_settled(ok) -> lost;
+not_settled({error, Reason}) -> Reason.
 
 %% Writes each record, a sector a request, then flushes, stopping at the first failure.
 write_records([]) ->

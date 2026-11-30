@@ -2189,7 +2189,7 @@ order would leave a volume shorter than its partition, which F2FS could
 not use beyond its own end. On the first boot the console shows
 
 ```text
-erx_blk_service: data partition grown to SIZE MiB, the medium's end
+erx_blk_service: data partition set to SIZE MiB, the medium's grown end
 storage: vault partition fresh; formatting f2fs, 64 MiB
 storage: data partition fresh; formatting f2fs, SIZE MiB
 storage: data partition formatted in SECONDS s
@@ -2224,13 +2224,22 @@ whatever differs before admission reads the table, which it then admits
 at the grown end. A boot after such a cut whose read of the fresh sector
 or of block 0 fails grows nothing, admits no mix and serves none of the
 medium; the boot after it reads them again. Admission reads the records
-back after the flush, never the bytes meant to be written, so a write
-the device acknowledged but lost is a refused table, not a grown one. A
-write or flush of the rewrite that fails makes that boot treat the data
-partition as not fresh, as a block 0 that does not read does: the
-process reads the records again and admits what the medium holds, the
-table as found when nothing was written, so no volume is made shorter
-than its partition, and the flag stays for the next boot. The one state no rewrite can mend is a master
+back after the flush, never the bytes meant to be written, and admits
+them as they are. A fresh data window always ends at the grown end:
+after a rewrite the data partition stays fresh only when every write
+and the flush answered and the records read back need no further
+rewrite. A write the write path refuses, a failed flush, or writes the
+device acknowledged and lost make that boot treat the data partition as
+not fresh, as a block 0 that does not read does, and the flag stays for
+the next boot, so no volume is ever made shorter than the medium
+allows. What is then admitted is what the medium holds: the table as
+found when nothing reached it, whose data partition mounts or fails on
+its stamp, and a mix, refused, when a write failed after another was
+taken or the device lost some of them, which serves none of the medium
+at that boot, as after a cut. The rewrite fits the data partition to
+the grown end in either direction: a packed partition that ends past it,
+an image written to a smaller medium, is shortened to it, which no
+volume yet occupies. The one state no rewrite can mend is a master
 boot record torn so that the firmware no longer boots the card, since
 erXos never runs; the image written again from a host recovers it, and
 what the Raspberry Pi 4's firmware does with a damaged extended entry or
@@ -2275,9 +2284,11 @@ The partition process alone writes the fresh sector, holds the flags it
 read in its own state and clears them one request at a time, so the
 vault's and the data partition's clears cannot undo each other. On a
 trial boot the write path refuses the table's writes, the format and the
-clear alike (U4): the data partition is then not fresh at that boot and
-its mount fails on the stamp, the vault's format fails, the trial is
-unhealthy, and the committed slot boots, grows and formats. A trial meets a fresh partition only
+clear alike (U4): a data partition the table must be rewritten for is
+then not fresh at that boot and its mount fails on the stamp, and one
+already at the grown end fails its format, as the vault's does; the
+trial is unhealthy, and the committed slot boots, grows and formats. A
+trial meets a fresh partition only
 if the medium was written again after its update was.
 
 **What a crafted medium can make the system do.** The partition process
@@ -3827,7 +3838,10 @@ paired with the seeded fault it must catch.
   (arbitrary bytes) among the three records is rewritten, flushed once,
   read back and admitted at the grown end; with the flag clear, nothing
   is written and a mixed table is refused whole; on a trial boot the
-  write path's refusal leaves the table served as found; `clear_fresh`
+  write path's refusal leaves the table served as found and the data
+  partition not fresh, as do a failed flush and three writes the device
+  lost, and a write failing after another leaves a refused mix;
+  `clear_fresh`
   on the data window clears the data flag alone and answers after the
   read-back, the vault's then leaves zeros, and on any other window it is
   refused; a clear whose read-back differs answers an error and leaves
@@ -3846,7 +3860,9 @@ paired with the seeded fault it must catch.
   rewrite admitted without its flush; the records meant to be written
   admitted in place of those read back, which admits a write the device
   lost; a refused rewrite that keeps the data partition fresh, which
-  formats a volume shorter than its partition; a clear that writes
+  formats a volume shorter than its partition; a rewrite whose flush
+  failed, or whose records the device lost whole, taken as done, which
+  formats at the packed length; a clear that writes
   the sector from the flags read at the start instead of its own current
   state, which sets the data flag again when the vault's is cleared; a
   clear that drops the flag before its read-back, which leaves the

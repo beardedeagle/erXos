@@ -220,13 +220,13 @@ an_extended_or_link_entry_past_the_data_partition_is_refused_test() ->
     ?assertEqual({error, {mbr, 4, sectors}}, admit(Capacity, Mixed(data_ebr))).
 
 %% grow/2 over the packed table on media of every size the design names, the minimum, one
-%% sector and one MiB more, an unaligned end, 64 GB and past 2 TiB: the records it
+%% sector and one MiB more, an unaligned end, 64 GB and past 2 TiB and far past the cap: the records it
 %% derives, written over those read, admit a data window that ends at the grown end, and
 %% a second grow/2 over them writes nothing.
 the_grown_records_admit_the_grown_end_test_() ->
     Minimum = erx_blk_table:minimum_sectors(),
     [{integer_to_list(Capacity), fun() -> grows_to_its_end(Capacity) end}
-     || Capacity <- [Minimum, Minimum + 1, Minimum + 2048, ?CAPACITY + 1000, 125000000, (1 bsl 32) + 12345]].
+     || Capacity <- [Minimum, Minimum + 1, Minimum + 2048, ?CAPACITY + 1000, 125000000, (1 bsl 32) + 12345, 1 bsl 40]].
 
 grows_to_its_end(Capacity) ->
     Packed = [Bytes || {_Name, Bytes} <- records(?ERX_MEDIUM_DATA_SECTORS_MIN)],

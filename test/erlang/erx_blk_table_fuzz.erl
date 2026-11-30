@@ -44,7 +44,8 @@ run([Seed]) ->
 round_of() ->
     check_place(),
     Capacity = pick([?MIN_MEDIUM - 1, ?MIN_MEDIUM, ?MIN_MEDIUM + rand:uniform(1 bsl 20),
-                     (1 bsl 32) + rand:uniform(1 bsl 20), rand:uniform(?MIN_MEDIUM)]),
+                     (1 bsl 32) + rand:uniform(1 bsl 20), (1 bsl 40) + rand:uniform(1 bsl 20),
+                     rand:uniform(?MIN_MEDIUM)]),
     Room = max(Capacity - ?ERX_MEDIUM_DATA_START, 1),
     Grown = max(grown_end(Capacity) - ?ERX_MEDIUM_DATA_START, 1),
     Data = pick([?MIN_DATA, ?MIN_DATA - 1, Room, Room + 1, min(Room, (1 bsl 32) - 1), Grown, Grown + 1,
@@ -246,11 +247,11 @@ check_grow(Capacity, Records) ->
     [Mbr | _] = Records,
     Small = not is_integer(Capacity) orelse Capacity < ?MIN_MEDIUM,
     Sized = is_binary(Mbr) andalso byte_size(Mbr) =:= 512,
-    Data = Small orelse grown_end(Capacity) - ?ERX_MEDIUM_DATA_START,
     case {erx_blk_table:grow(Capacity, Records), Small, Sized} of
         {{error, {capacity, Capacity}}, true, _} -> ok;
         {{error, {mbr, size}}, false, false} -> ok;
         {{ok, Data, Writes}, false, true} ->
+            Data = grown_end(Capacity) - ?ERX_MEDIUM_DATA_START,
             [] = [Place || {Place, _} <- Writes, not lists:member(Place, [0, ?ERX_MEDIUM_VAULT_EBR, ?ERX_MEDIUM_DATA_EBR])],
             [] = [Place || {0 = Place, Bytes} <- Writes, binary:part(Bytes, 0, 446) =/= binary:part(Mbr, 0, 446)],
             Places = [Place || {_Name, Place} <- erx_blk_table:records()],

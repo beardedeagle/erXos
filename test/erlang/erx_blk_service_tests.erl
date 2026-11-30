@@ -85,7 +85,10 @@ service_test_() ->
       fun without_the_data_flag_nothing_grows_and_a_mixed_table_is_refused/0,
       fun a_data_flag_over_a_partition_that_is_not_fresh_grows_nothing/0,
       fun a_refused_rewrite_serves_the_table_as_found_and_formats_nothing/0,
-      fun a_rewrite_the_medium_lost_is_refused_not_admitted/0]}.
+      fun a_rewrite_the_medium_lost_is_refused_not_admitted/0,
+      fun a_rewrite_whose_flush_fails_formats_nothing/0,
+      fun a_rewrite_failing_after_a_write_serves_nothing/0,
+      fun a_rewrite_the_medium_lost_whole_leaves_the_partition_not_fresh/0]}.
 
 a_packed_medium_names_both_windows_fresh() ->
     start(sector(?BOTH), #{}),
@@ -255,7 +258,7 @@ every_cut_rewrite_is_mended_and_admitted_at_the_grown_end() ->
                           ?assertEqual({Mix, {ok, ?GROWN}}, {Mix, sectors(maps:get(data, windows()))}),
                           Flushes = length([flush || flush <- ops()]),
                           ?assertEqual({Mix, min(1, length(writes()))}, {Mix, Flushes}),
-                          ?assertEqual({Mix, New}, {Mix, maps:from_list([{S, medium_sector(S)} || S <- ?LENGTH_RECORDS])}),
+                          ?assertEqual({Mix, entries(New)}, {Mix, entries(maps:from_list([{S, medium_sector(S)} || S <- ?LENGTH_RECORDS]))}),
                           stop()
                   end, mixes(New)).
 
@@ -292,12 +295,40 @@ a_refused_rewrite_serves_the_table_as_found_and_formats_nothing() ->
     ?assertEqual(sector(?BOTH), medium_sector(?FRESH)),
     ?assertEqual([old(Sector) || Sector <- ?LENGTH_RECORDS], [medium_sector(Sector) || Sector <- ?LENGTH_RECORDS]).
 
+%% A flush that fails after every write was taken leaves the data partition not fresh at
+%% this boot, though the records read back are the grown ones: what is not flushed may not
+%% be on the medium, so no format runs over it; the flag stays.
+a_rewrite_whose_flush_fails_formats_nothing() ->
+    start(sector(?BOTH), #{flush => {error, eio}}, #{}, ?LONG),
+    #{data := Data} = windows(),
+    ?assertEqual({{ok, ?GROWN}, false}, {sectors(Data), fresh(Data)}),
+    ?assertEqual(sector(?BOTH), medium_sector(?FRESH)).
+
+%% A write that fails after an earlier one was taken leaves a mix, the master boot record
+%% grown and the vault's record not, which is refused: this boot serves none of the medium,
+%% as after a cut, and the fresh sector is untouched, so the next boot mends it.
+a_rewrite_failing_after_a_write_serves_nothing() ->
+    start(sector(?BOTH), #{{write, ?ERX_MEDIUM_VAULT_EBR} => {error, eio}}, #{}, ?LONG),
+    ?assertMatch({error, {refused, {mbr, 4, sectors}}}, erx_blk_service:window(data)),
+    ?assertEqual(sector(?BOTH), medium_sector(?FRESH)).
+
 %% Admission reads the records back after the flush rather than trusting what was written:
 %% a device that acknowledges the data partition's record but returns the old one leaves a
 %% mixed table, which is refused, not admitted at the grown end.
 a_rewrite_the_medium_lost_is_refused_not_admitted() ->
     start(sector(?BOTH), #{{read_back, ?ERX_MEDIUM_DATA_EBR} => old(?ERX_MEDIUM_DATA_EBR)}, #{}, ?LONG),
     ?assertMatch({error, {refused, {mbr, 4, sectors}}}, erx_blk_service:window(data)).
+
+%% A device that acknowledges all three writes and the flush but returns the old records
+%% leaves a whole table at the packed length, which is admitted, but the data partition is
+%% not fresh at this boot: a fresh data window always ends at the grown end, so no volume
+%% is made at the packed length and the next boot grows the partition again.
+a_rewrite_the_medium_lost_whole_leaves_the_partition_not_fresh() ->
+    Lost = maps:from_list([{{read_back, Sector}, old(Sector)} || Sector <- ?LENGTH_RECORDS]),
+    start(sector(?BOTH), Lost, #{}, ?LONG),
+    #{data := Data} = windows(),
+    ?assertEqual({{ok, ?DATA}, false}, {sectors(Data), fresh(Data)}),
+    ?assertEqual(sector(?BOTH), medium_sector(?FRESH)).
 
 %% The three length records as the packer wrote them, at the packed length.
 old(Sector) ->
@@ -311,12 +342,18 @@ new_records() ->
     maps:from_list(Writes).
 
 %% Every mix of old, new and torn among the three records, each as the sectors to place;
-%% a torn record is the new one with its signature's last byte changed, which no
-%% admission reads as a record.
+%% a torn record is the new one's first 300 bytes and arbitrary bytes after them, so its
+%% entries and signature are no record's.
 mixes(New) ->
     States = fun(Sector) -> [{Sector, old(Sector)}, {Sector, maps:get(Sector, New)},
-                             {Sector, flip(maps:get(Sector, New), ?SECTOR - 1)}] end,
+                             {Sector, torn(maps:get(Sector, New))}] end,
     [[Mbr, Vault, Data] || Mbr <- States(0), Vault <- States(?ERX_MEDIUM_VAULT_EBR), Data <- States(?ERX_MEDIUM_DATA_EBR)].
+
+torn(Record) -> <<(binary:part(Record, 0, 300))/binary, (binary:copy(<<16#5a>>, ?SECTOR - 300))/binary>>.
+
+%% The length records as a rewrite decides them: the master boot record from its entries
+%% on, since the rewrite keeps whatever bytes precede them, and the others whole.
+entries(Records) -> Records#{0 := binary:part(maps:get(0, Records), 446, ?SECTOR - 446)}.
 
 sectors(Window) ->
     {ok, #{sectors := Sectors}} = erx_blk_window:info(Window),
@@ -375,7 +412,8 @@ control(Request) ->
 
 %% The stand-in: info, reads, writes and flushes over the medium, each logged in ops; a
 %% fault {read, Sector} answers its value instead to any read that covers Sector, a fault
-%% write or flush to every write or flush, and {read_back, Sector} answers its bytes to a
+%% write or flush to every write or flush, a fault {write, Sector} to a write of Sector, and
+%% {read_back, Sector} answers its bytes to a
 %% read of Sector once that sector has been written.
 device(State = #{medium := Medium, ops := Ops}) ->
     receive
@@ -420,6 +458,7 @@ answer({read, Sector, Count}, State = #{medium := Medium, faults := Faults}) ->
 answer({write, Sector, Bytes}, State = #{medium := Medium, faults := Faults}) ->
     case Faults of
         #{write := Failed} -> {Failed, State};
+        #{{write, Sector} := Failed} -> {Failed, State};
         #{} -> {ok, State#{medium := Medium#{Sector => Bytes}, written => true}}
     end;
 answer(flush, State = #{faults := Faults}) ->
