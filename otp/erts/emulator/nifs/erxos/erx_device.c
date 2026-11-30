@@ -3037,7 +3037,7 @@ split_ring_post_many(queue_record_t *record, const erx_device_request_t *request
 {
 	static erx_dma_piece_t pieces[ERX_DEVICE_POST_RECORDS * ERX_DEVICE_CHAIN_MAX];
 	erx_split_ring_t *const ring = &record->split.ring;
-	const uint64_t buffer = erx_dma_ledger_layout(erx_split_ring_ledger(ring))->pools[0].size;
+	const uint64_t buffer_size = erx_dma_ledger_layout(erx_split_ring_ledger(ring))->pools[0].size;
 	erx_dma_activation_t activation = { 0 };
 	uint32_t records = 0, within = 0, done = 0;
 	uint64_t bytes = 0;
@@ -3051,7 +3051,7 @@ split_ring_post_many(queue_record_t *record, const erx_device_request_t *request
 			return (ERX_EINVAL);
 		/* At most 64 requests of at most four pieces each: no sum here can wrap. */
 		records += requests[at].count;
-		bytes += buffer;
+		bytes += buffer_size;
 		/* The requests posted are those whose records and bytes fit, the first whatever its size. */
 		if (at == 0 || (records <= ERX_DEVICE_POST_RECORDS && bytes <= ERX_DEVICE_POST_BYTES && within == at))
 			within = at + 1;
@@ -3086,7 +3086,7 @@ erx_device_post_many(const erx_device_t *device, uint32_t queue, const erx_devic
 		return (ERX_EINVAL);
 	if (record->form == QUEUE_SPLIT_RING)
 		return (split_ring_post_many(record, requests, count, posted));
-	/* A register ring takes one request a call until its burst is built: erx_device_post's. */
+	/* A register ring takes one request a call, erx_device_post's (TODO.md, GENET's transmit burst). */
 	if (count != 1)
 		return (ERX_EINVAL);
 	status = erx_device_post(device, queue, requests[0].tag, requests[0].pieces, requests[0].count);

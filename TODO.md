@@ -12,6 +12,7 @@ goes to the document of the subsystem its component pointer names.
 
 ## Major initiatives
 
+* [Medium] device NIF, `erx_device:post/3` (`otp/erts/emulator/nifs/erxos/erx_device.c`, `erx_device_post_many`): a GENET queue takes a list of one request only, so its transmit burst (32 frames as 32 status stores and one producer index write, docs/design-device-dma.md, Verification) is not built, and `post_frame/4,5` do not exist yet, so virtio-net's and GENET's transmit still post a frame a call and `transmit/2` still takes one frame (docs/design-network-stack.md, "The driver"). The split ring's `post/4` and `post/3` are two paths whose refusals differ in order (a not-ready queue is `{error, broken}` from `post/4` and badarg from `post/3` for a malformed list); `post/4` should be `post/3` of one request, and the design's one whole-plan decision is made request by request.
 * [Runtime](docs/todo-runtime.md#major-initiatives): ERTS and OTP, musl and the C library seam, the device NIF, time, tracing, crypto and the runtime build.
   1 item (1 Medium).
 * [erXos's kernel](docs/todo-kernel.md#major-initiatives): erXos's own kernel (Phase 2, Track K): the C17 cores, the chokepoint checks, the scheduler and the kernel ABI generator.

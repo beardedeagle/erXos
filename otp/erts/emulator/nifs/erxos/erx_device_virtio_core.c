@@ -174,9 +174,7 @@ erx_split_ring_post(erx_split_ring_t *ring, const erx_dma_piece_t *pieces, uint3
 	uint32_t buffer, offset = 0;
 
 	/* The refusals in the order the header gives, which erx_device_post's callers see. */
-	if (count == 0 || count > ERX_DEVICE_CHAIN_MAX ||
-	    !pieces_fit(pieces, count, erx_dma_ledger_layout(&ring->ledger)->pools[0].size) ||
-	    !pieces_virtio_valid(pieces, count))
+	if (erx_split_ring_check(ring, pieces, count) != ERX_OK)
 		return (ERX_EINVAL);
 	if (ring->broken)
 		return (ERX_ECORRUPT);

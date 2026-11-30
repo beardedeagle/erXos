@@ -83,6 +83,8 @@
 #define ERX_DMA_OCCUPANCY_WORD_BITS	64u
 #define ERX_DMA_BUFFER_WORDS		(ERX_DMA_BUFFERS_MAX / ERX_DMA_OCCUPANCY_WORD_BITS)
 #define ERX_DMA_RECORD_WORDS		(ERX_DMA_TABLE_RECORDS_MAX / ERX_DMA_OCCUPANCY_WORD_BITS)
+_Static_assert(ERX_DMA_BUFFERS_MAX % ERX_DMA_OCCUPANCY_WORD_BITS == 0 &&
+    ERX_DMA_TABLE_RECORDS_MAX % ERX_DMA_OCCUPANCY_WORD_BITS == 0, "the occupancy is whole words");
 
 /*
  * How the sequencer places a table's records, as the form's table says (docs/design-device-dma.md,
