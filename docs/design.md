@@ -480,7 +480,7 @@ column names.
 | **The system configuration is one manifest, proved at build time.** Every consumer reads the same packed manifest; `system_reserve` leaves configuration headroom, which is not a temporal guarantee. | Security configuration has one checked source; temporal liveness stays a separate verification obligation. | [design-system.md](design-system.md#the-manifest), [Chokepoint checks](#chokepoint-checks) |
 | **A device goes where its capabilities are installed, and that is configuration.** Each device goes to exactly one domain the manifest names; PCIe configuration space goes only to the PCIe domain; in a release, each unconfined DMA device's unit gets a domain of its own. | Drivers being Erlang makes placement one rule of configuration and no new mechanism; a domain that parses hostile input must never hold a device whose DMA is the whole machine. | [design-system.md](design-system.md#devices), [design-header-io.md](design-header-io.md#the-pin-controller-and-the-console) |
 | **Storage and networking are services in Erlang domains of their own**, each parser in a supervised process. | A crafted medium or packet fails within one process inside one domain. | [design-storage.md](design-storage.md), [Networking](#networking) |
-| **Storage keeps proven formats**: EROFS under a hash tree for read-only images, erXos's own F2FS in Erlang for read-write storage (littlefs its stopgap), and on any drive whatever FAT16, FAT32, EROFS or F2FS volume it carries, each read where its failure ends only its own medium's mounts ([design-drives.md](design-drives.md)). | Each format has an independent implementation to check against: fsimg for EROFS and FAT, Linux for F2FS ([design-f2fs.md](design-f2fs.md)). | [design-storage.md](design-storage.md#data-model) |
+| **Storage keeps proven formats**: EROFS under a hash tree for read-only images, erXos's own F2FS in Erlang for read-write storage, and on any drive whatever FAT16, FAT32, EROFS or F2FS volume it carries, each read where its failure ends only its own medium's mounts ([design-drives.md](design-drives.md)). | Each format has an independent implementation to check against: fsimg for EROFS and FAT, Linux for F2FS ([design-f2fs.md](design-f2fs.md)). | [design-storage.md](design-storage.md#data-model) |
 | **The system updates through two slots and a supervised trial boot, and the boot-selection record is its whole state.** A spare is bootable only if it verifies against its update manifest at boot. | A power cut at any point leaves a bootable system, and no progress needs recording beyond the two states the firmware keeps. | [design-storage.md](design-storage.md#system-updates) |
 | **The network stack is erXos's own, in Erlang, translated from FreeBSD's default TCP stack, pinned at a FreeBSD 16 commit, with no stopgap before it; loss detection and congestion control are seams. It is an ordinary OTP application, usable outside erXos.** | "take freebsd stack as a reference and translate logic to erlang ... so we don't discover problems from scratch", and a stack "that can be used independently from erXos"; FreeBSD's test suite and test host are ready oracles. Whether TCP's fast path needs native code is measured on erXos's kernel. | [Networking](#networking), [design-network-stack.md](design-network-stack.md) |
 | **A domain that other machines reach is a distribution node there too**, under its own node name; a release build allows only OTP's TLS carrier. | Stock distribution semantics hold per domain and no term is re-encoded in the network domain. It costs one connection per exposed domain per remote node, remote nodes see the machine's domain structure, and a domain not exposed looks unreachable; the plain carrier authenticates by MD5 over a cookie and encrypts nothing. | [design-network-stack.md](design-network-stack.md#distribution-to-other-machines) |
@@ -700,10 +700,8 @@ owning design states its rules with their mechanism. The index:
   devices wrote in Erlang processes with `max_heap_size` set, so a parser
   that meets a crafted input ends that process alone; their parsers loop
   over a format's structures and recurse only to bounds the format
-  states. The C that remains in them, littlefs behind its NIF
-  and any native shim the driver table lists, runs under the same cycle
-  check: littlefs states that it has no unbounded recursion, and a
-  recursion the check finds in imported code is bounded or removed at
+  states. The C that remains in them, any native shim the driver table
+  lists, runs under the same cycle check, and a recursion the check finds in imported code is bounded or removed at
   import.
 * **Runtimes** run in user mode with guard pages below every stack, so an
   overflow ends only that domain. ERTS's own recursions are guarded by its
@@ -967,8 +965,7 @@ another domain.
   in a process of its own under a memory bound. A crafted volume can
   fail its mount, serve wrong data from itself, damage itself or end
   its medium's mounts, which mount again at the next walk, and a
-  crafted table can refuse its medium. No drive serves littlefs
-  ([design-drives.md](design-drives.md#security)). A
+  crafted table can refuse its medium. A
   drive's EROFS image is read with no hash tree: E1 binds the system's
   own images, not a stranger's
   ([design-storage.md](design-storage.md#invariants)).
@@ -1182,18 +1179,6 @@ another domain.
   at that first moment, or that can also rewrite the vault's partition,
   sees the authorization values and secrets of the slots opened through
   it ([design-system.md](design-system.md#the-vault)).
-* **littlefs serves the vault's partition** in development builds until
-  erXos's F2FS, which replaces it before 0.2, as it serves the data
-  partition, a stopgap: a crafted partition can end the
-  vault's storage domain, which leaves the vault `unavailable`, and a
-  defect in littlefs can lose a key file. A crafted partition that only
-  damages files reveals no key, since every file is sealed under keys
-  that storage domain never holds
-  ([design-storage.md](design-storage.md#read-write-storage)). Its NIF
-  form runs littlefs's C code in a storage domain that holds an
-  unconfined DMA-capable block device, so a memory defect in littlefs
-  reaches the whole machine; no release ships it
-  ([design-stopgap.md](design-stopgap.md#no-release-ships-littlefs)).
 * **Offline guessing of passphrases.** Each principal's file, which is
   also the vault's only check of its passphrase, lives on the vault's
   partition, which only the vault's storage domain serves and nothing
@@ -1603,7 +1588,7 @@ not offered, since a socket acts for its grant's domain alone
 | Image manifests | 1 | [design-kernel.md](design-kernel.md#image-manifests) | the kernel's image checks and the domain library's plan |
 | The system manifest: every configured domain with its principal, image, budget, grant, devices, facets and introductions | 1 | [design-system.md](design-system.md#the-manifest) | the manifest check at build time, for the properties the security argument rests on; then, in the system domain, the manifest reader, bounded and fuzzed |
 | Read-only images: the EROFS on-disk format, under a dm-verity hash tree | the format's feature bits; dm-verity's format version 1 | [design-storage.md](design-storage.md#data-model) | the EROFS reader in the consuming domain's runtime, on blocks that passed the hash tree |
-| Read-write storage: the F2FS on-disk format, and littlefs's, its stopgap | the superblock's feature bits | [design-f2fs.md](design-f2fs.md#scope-features-and-forms) | erXos's F2FS, which mounts read-write only the features it maintains, read-only those it can read, and refuses the rest, the encryption, compression and atomic-write feature flags among them |
+| Read-write storage: the F2FS on-disk format | the superblock's feature bits | [design-f2fs.md](design-f2fs.md#scope-features-and-forms) | erXos's F2FS, which mounts read-write only the features it maintains, read-only those it can read, and refuses the rest, the encryption, compression and atomic-write feature flags among them |
 | A drive's tables and volumes: an MBR, a GPT or none; FAT16 and FAT32 with long names, uncompressed EROFS and F2FS | FAT32's file-system version, 0.0; EROFS's feature bits; F2FS's own | [design-drives.md](design-drives.md#reading-a-medium) | the media domain's table reader and probe, which refuse a table whole or name a format they do not serve, FAT12 among them, and each format's mount, the FAT server refusing another version |
 | Slot images and update manifests | 1 | [design-storage.md](design-storage.md#system-updates) | the update service, after the manifest's signature, which a development build checks against the development key it embeds |
 | The local start table, `/etc/start.conf`, in rc.conf(5)'s assignment syntax: the literal subset of [The file's syntax](design-apps.md#the-start-table), nothing executed | 1 | [design-apps.md](design-apps.md#the-start-table) | `erx_start_conf:read/1` and the settings judgement, `erx_start_settings:judge/2`, bounded and fuzzed, which skip and report each line that is a problem, at every read |
@@ -1674,7 +1659,6 @@ erlang/apps/      erx and the system services, the drivers (one
                   domain's erx_media with the FAT server
                   and the network stack (erx_net, with NOTICE-freebsd)
 toybox/           toybox 0.8.15 and wak as erXos's code (toybox/ORIGIN.md)
-storage/          littlefs's NIF glue, C17, a stopgap
 tools/            Ruby: erx (build, pack, qemu, bench, console, inspect,
                   watch), generators, the stack, chokepoint and manifest
                   checks, test runners
@@ -1871,11 +1855,10 @@ its own earlier forms until a release promises it. A change replaces the
 old form outright, with no conversion, migration, shim or reader for old
 versions: an installation re-creates what an earlier build wrote, and
 state that does not parse is refused with a diagnostic, never misread. So
-the data partition and the vault's partition, which littlefs serves until
-erXos's F2FS, are created afresh by the installation that brings erXos's
-F2FS, or by one boot with `erx.data=format`; the mount refuses a littlefs
-partition as one that holds no volume
-([design-f2fs.md](design-f2fs.md#replacing-littlefs)). An update whose release reads another storage format than the
+a data partition or a vault's partition that an earlier build wrote in
+another format is created afresh by an installation, or by one boot with
+`erx.data=format`; the mount refuses it as one that holds no volume
+([design-storage.md](design-storage.md#the-first-boot)). An update whose release reads another storage format than the
 running system's is refused, since its trial could not read the partitions
 ([design-storage.md](design-storage.md#system-updates)). Two rules that
 look alike are not compatibility and stay: the update path refuses a
@@ -1987,7 +1970,6 @@ built out of tree, its own build scripts not run unless the row says so.
 | F2FS corpora: syzkaller's seeds, Fuchsia's test image, syzbot's images | hostile images for the F2FS readers and fuzz targets ([design-f2fs.md](design-f2fs.md#corpora)) | Apache-2.0; BSD-2-Clause; syzbot's unknown, never redistributed | test data, never committed | `deps.lock` |
 | `msantos/pkt` | the differential oracle for the stack's codecs | BSD-3-Clause | test tool | `deps.lock` |
 | fsimg | writes and verifies every EROFS image; writes the FAT server's test images beside `newfs_msdos`'s and is the oracle of both ([design-newfs-msdos.md](design-newfs-msdos.md#test-images-two-formatters)) | BSD-2-Clause | permanent host tool | `deps.lock`; built by `tools/erx build fsimg`, run as a subprocess |
-| littlefs | the read-write file system of the data and vault partitions in development builds until erXos's F2FS, a NIF | BSD-3-Clause | **stopgap**, in no release: erXos's F2FS replaces it before 0.2, and no drive serves it ([design-stopgap.md](design-stopgap.md#no-release-ships-littlefs)) | [littlefs/ORIGIN.md](../littlefs/ORIGIN.md) |
 | OpenSSL 3.5 | OTP's `crypto`, `ssl` and `ssh`, never in the system domain's image ([design-crypto.md](design-crypto.md)); the vault's Argon2id, HKDF and AES-GCM | Apache-2.0 | permanent; a long-term-support series ([research](research-boards-storage.md#cryptography-libraries)) | [openssl/ORIGIN.md](../openssl/ORIGIN.md) |
 | Text::Template | the template engine OpenSSL's `Configure` loads ([design-crypto.md](design-crypto.md#building-openssl)) | the terms of Perl 5 | permanent host tool | `deps.lock` |
 | toybox, with `wak` as its awk | the UNIX commands of the shell and of programs | 0BSD | permanent | imported into `toybox/` as erXos's code, with an `ORIGIN.md` |

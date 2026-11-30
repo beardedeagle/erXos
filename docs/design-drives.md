@@ -157,8 +157,7 @@ refused table, where FreeBSD's automounter probes the disk itself
 whatever its table, so no two volumes share a sector and a refused table
 serves nothing.
 
-littlefs's specification, v2.11.3, the tree's copy
-(`littlefs/ORIGIN.md`), puts the superblock first in the metadata pair
+littlefs's specification, v2.11.3 ([References](#references)), puts the superblock first in the metadata pair
 of blocks 0 and 1 and its name tag first in the pair, so the string
 `littlefs` lies at byte 8 of a valid superblock block (`SPEC.md:444-447`).
 The probe uses it to name a littlefs volume and refuse it.
@@ -2673,8 +2672,6 @@ open:
   `msdosfs` files the FAT server follows).
 * ERTS's garbage collector and heap limits, in the tree:
   `otp/erts/emulator/beam/erl_gc.c`, `erl_gc.h` and `erl_vm.h`.
-* littlefs v2.11.3, `littlefs/lfs.c` in the tree
-  ([littlefs/ORIGIN.md](../littlefs/ORIGIN.md)), and its `SPEC.md` at
-  the same commit, `6cb4e86540eca0d9ba62500a298385c9d863c8be`, fetched
+* littlefs v2.11.3's `SPEC.md` at commit `6cb4e86540eca0d9ba62500a298385c9d863c8be`, fetched
   from `https://raw.githubusercontent.com/littlefs-project/littlefs/`,
   SHA-256 `6dd74dfc58ac93589f8e002bb73c0830a59206912cfe8c951c07eb2bd5fccad0`.
