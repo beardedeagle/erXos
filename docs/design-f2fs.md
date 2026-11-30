@@ -671,15 +671,21 @@ The state is one record that `erx_f2fs_core` alone constructs:
   the scan fills it with every free nid of the NAT block at its cursor
   and moves the cursor to the next block, and the NAT's end answers
   `enospc`. **The scan is a step of the volume's own**, never part of
-  the step that needs a nid: that step answers that the pool is empty,
-  and the volume runs the scan, as it runs a checkpoint or cleaning
-  between a request's steps, one run of at most 32 NAT blocks a step.
+  the step that needs a nid. A step takes the pool's nids lowest first
+  as it makes nodes, and one that finds the pool short answers `{nids,
+  N}`, N one more than the pool held when it started, the least it can
+  need; the volume runs the scan, as it runs a checkpoint or cleaning
+  between a request's steps, one run of at most 32 NAT blocks a step,
+  until the pool holds N nids or the scan has reached the NAT's end, and
+  then runs the step again. The step takes more nids on every run than
+  on the one before, and a step makes a bounded number of nodes, so it
+  runs again a bounded number of times; it answers `enospc` only when the
+  pool is short and the scan has reached the NAT's end.
   Each scan step keeps its progress, the cursor and the pool, in the
   state when it answers, and the cache trims after it, so a scan past
   many full blocks holds at most one run of the NAT at a time, reads
   each NAT block once, and never starts again from where an earlier run
-  began; the step that needed a nid runs again once the pool holds one,
-  and answers `enospc` once the scan has reached the NAT's end. Moving
+  began. Moving
   the cursor early changes nothing a commit writes: the pool is a list
   of nids the committed NAT already records free and no step has
   taken. **A freed nid is pending until the commit that
@@ -3216,8 +3222,10 @@ must fail it:
 
 * 100 opens, stats, reads and lookups of one file of a warm volume: one
   decode of its inode, of its directory's buckets and of nothing else,
-  no NAT block decoded whole, and no window request after the first.
-  Seeded with a cache that keeps only bytes and decodes at each use.
+  no NAT block decoded whole, and no window request for metadata after
+  the first; the reads ask the window for their data blocks each time,
+  one request a run, counted apart. Seeded with a cache that keeps only
+  bytes and decodes at each use.
 * A write of 64 adjacent blocks inside one direct node, cold and warm:
   one walk of the node tree for the range, counted by call counts on the
   core's walk, at most one decode of the node and of each summary block
@@ -3243,6 +3251,13 @@ must fail it:
   never passes the share and one run of 32 NAT blocks, and the second
   answers `enospc`. Seeded with the scan run inside the step that needs
   the nid, whose blocks then stay until it answers.
+* A sparse write that makes three nodes, on a volume whose free nids lie
+  one each in NAT blocks 0, 40 and 80, and on one with only the first
+  two: the first write completes after two more scans, reading each NAT
+  block once and running its step at most four times; the second
+  answers `enospc` once the scan reaches the NAT's end, having changed
+  nothing. Seeded with the step run again as soon as the pool holds one
+  nid, which the bound on its runs fails.
 * A warm cache meets an alias: a NAT entry, clean and dirty, placing one
   inode's node at the address of another inode's cached node. The
   lookup is refused by the footer's comparison with the expected nid,

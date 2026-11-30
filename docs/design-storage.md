@@ -2675,6 +2675,10 @@ must fail it:
   least-recently-used order.
 * A data block a step read is gone after the step's trim, and a hit on
   it in the next step is a miss. Seeded with data kept as metadata.
+* A hit's own cost: 1,000 hits on cached forms make one ETS read of the
+  entry and one move in its segment's order each, counted by call counts
+  on the `ets` functions the module uses. Seeded with a hit that reads
+  the entry again to move it.
 * A table made by one process and read by another fails with `badarg`.
   Seeded with the table made `public`.
 
@@ -4621,11 +4625,11 @@ sector ([The metadata cache](#the-metadata-cache)):
 
 | Operation | Without the cache | With it | Least |
 | --- | --- | --- | --- |
-| a lookup in a directory the cache still holds | D, one sector a request | 0 | 0 |
+| a lookup in a directory whose sectors and chain's FAT sectors the cache still holds | D, one sector a request | 0 | 0 |
 | a lookup in a directory the cache does not hold, or holds in part | D directory requests | for its directory sectors, one request for each stretch of them the cache lacks that lies in a row, at most R sectors each, so ceil(D/R) for a directory in a row the cache does not hold; for its chain, as for a link below | the same |
 | a link the walk's last run does not hold | one request of min(R, the FAT's rest) sectors | one request of the FAT sectors its remaining links fill that the cache lacks, at most R; none when it holds them | the same |
 | a file overwritten in order, one cluster a request | N(N+1)/2 links followed in all | N | N |
-| q reads of one file from before its position | q walks from the first cluster, each reading its FAT runs | q walks, reading no FAT sector after the first | one walk |
+| q reads of one file from before its position | q walks from the first cluster, each reading its FAT runs | q walks, reading no FAT sector after the first while the cache holds the chain's FAT sectors, and each evicted one again otherwise | one walk |
 
 The links a walk follows in the cache, and the names a lookup decodes
 and folds from cached sectors, are work in the volume's process alone;
