@@ -5,15 +5,15 @@
 -moduledoc """
 Each request of the read-only volume as steps over erx_f2fs_core
 (docs/design-f2fs.md, "The interface" and "Read-only mounts"), pure: the
-steps a request takes, the answer each gives and every errno but the
-medium's eio. The volume process, erx_f2fs_volume, does the effects: it
+steps a request takes, the answer each gives and every errno but those of
+the medium. The volume process, erx_f2fs_volume, does the effects: it
 runs each step through its need loop over the window and its cache,
-answers a failed check or read eio, and logs it.
+answers a failed check its errno and a refused read eio, and logs it.
 
 A request's first move is start/2's. A move is {reply, Reply}, the
 request's answer; {then, Step}, a step to run; or {failed, Nid, Failure},
 a rule that node Nid's step broke, which the volume answers its errno,
-a client seeing eio for a failed check (erx_f2fs_volume:errno/1).
+eintegrity for a check of the medium (erx_f2fs_volume:errno/1).
 A step is a function of the volume and the metadata cache that answers
 a move or {need, Needs}, after which the volume reads those blocks into
 the cache, each as the kind it is needed as, and runs it again from the

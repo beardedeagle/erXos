@@ -167,9 +167,7 @@ gives the question the document settles.
 *Table B.1. The design documents, grouped by subject, drawn from
 [design.md, Document map](../design.md#document-map).*
 
-Sizes vary by a factor of sixty, from under 150 lines for littlefs to
-over nine thousand for design-kernel.md; in a long one, read the table
-of contents first.
+In a long document, read the table of contents first.
 
 ## B.4 The common layout
 

@@ -403,7 +403,8 @@ A read-only volume's requests write nothing, so each is a sequence of
 such steps with read phases only: `erx_f2fs_request` answers a request as
 moves, `{reply, Reply}`, `{then, Step}`, a next step that is a pure
 function of the volume's metadata cache, or `{failed, Nid, Failure}`, a check
-of the medium node `Nid` broke, which the volume answers `eio`. A request
+of node `Nid` broke, which the volume answers its errno, `eintegrity`
+for a check of the medium ([Failure handling](#failure-handling)). A request
 that crosses several nodes, as a readdir reads each entry's inode, takes
 one step per node, so a step holds one node's blocks at a time.
 
@@ -2000,8 +2001,9 @@ F2FS serves its trees through `erx_fs` grants, and its callback module,
   `erofs` on a read-only or frozen volume, `estale` for a node or handle
   whose file was freed ([Nodes and identity](#the-interface)), `eperm`
   for a device node,
-  `enotsup` as above, and `eio` for a block read that failed or a
-  structure that failed its checks, with a log line naming the block.
+  `enotsup` as above, `eio` for a block read that failed and
+  `eintegrity` for a structure that failed its checks, each with a log
+  line naming the node and the rule, or the blocks.
 * **The durability facet.** The storage service's handler of
   `checkpoint` and `freeze`
   ([design-storage.md](design-storage.md#interfaces)) calls the volume's
@@ -2406,7 +2408,7 @@ card is among them.
 | power cut at any point | the next mount | the durable view, whole | the mount's replay and mount checkpoint | every acknowledged `fsync` and checkpoint |
 | a block write or flush fails | the window's answer | the durable view; claims and dirty state die with the process | the volume ends, the storage domain with it; the domain service restarts it and the mount recovers | `eio` on pending requests; the domain's death record |
 | a block read fails | the window's answer | everything | none | `eio` for the operation; a log line |
-| a structure fails its checks while serving | the codec | the volume; the operation changed nothing | none; `FSCK` is set in later checkpoints | `eio` for the operation; a log line naming the block |
+| a structure fails its checks while serving | the codec | the volume; the operation changed nothing | none; `FSCK` is set in later checkpoints | `eintegrity` for the operation; a log line naming the node and the rule |
 | the mount's checks or replay fail | `erx_f2fs_mount` | the medium as it was; nothing written | none on erXos; the partition is repaired with `fsck.f2fs`, or mounted once by Linux, elsewhere | `eintegrity`; the storage domain is started again at its paced rate, and the volume formatted only under `erx.data=format` |
 | an orphan's freeing or the mount checkpoint fails a check after the reader accepted the medium | `erx_f2fs_core` and `erx_f2fs_plan`, in the volume's start | the medium as the last checkpoint between the reap steps left it | none on erXos; the partition is mounted read-only to copy its files, or repaired elsewhere | `eintegrity`; the storage domain is started again at its paced rate, and the volume is never formatted, `erx.data=format` or not, since the check ran over state erXos's own writer had changed |
 | the SIT, the footprint or replay passes the mount's allowance | the mount's admission | the medium as it was; nothing written | none on erXos; the chain is replayed by Linux elsewhere, or the grant is resized | `enomem` and a log line naming the allowance; the storage domain is started again at its paced rate, and the volume never formatted, `erx.data=format` included |

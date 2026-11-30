@@ -7,7 +7,7 @@ The data partition (docs/design-storage.md, "Interfaces"): its layout, which
 the storage domain decides and no file system knows, and the supervisor that
 serves it. The file system is erXos's F2FS, one `erx_fs` callback module,
 `erx_f2fs`, and its volume process, `erx_f2fs_volume`, on the block service's
-data window (docs/design-f2fs.md, "The switch").
+data window (docs/design-f2fs.md, "The layout and the mount").
 
 **The layout.** The partition holds the trees the storage domain serves,
 each a files service of its name (trees/0): `data`, the whole volume;

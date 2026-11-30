@@ -27,9 +27,9 @@ map of the mount's own and never cached: the mount's state holds what it
 decoded; the cache is made once the superblock is known, for the root's
 read and every step after it.
 
-A step that fails a check of the medium, or a block read the window
-refuses, answers eio and logs one line naming the node and the rule, or
-the blocks; the volume goes on.
+A step that fails a check of the medium answers eintegrity (errno/1)
+and a block read the window refuses answers eio, each logging one line
+naming the node and the rule, or the blocks; the volume goes on.
 
 A volume started with mode read_write mounts read-write when its window's
 role is writable and the mount answers read_write, and read-only

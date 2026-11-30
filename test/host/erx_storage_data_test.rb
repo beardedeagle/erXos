@@ -6,7 +6,7 @@ require 'minitest/autorun'
 require 'tmpdir'
 require_relative '../fixtures/erlang_build'
 
-# The data partition's layout, erx_storage_data (docs/design-f2fs.md, "The switch"), over
+# The data partition's layout, erx_storage_data (docs/design-f2fs.md, "The layout and the mount"), over
 # erXos's F2FS on a RAM window: its EUnit cases on stock's emulator (ERX_ERL and ERX_ERLC),
 # then each seeded fault, running only the case that guards it, which must fail.
 class ErxStorageDataTest < Minitest::Test

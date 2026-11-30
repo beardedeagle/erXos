@@ -17,7 +17,7 @@ open ("Holds"), after the grant's earlier calls.
 
 A grant's arguments are the volume, the path of the grant's root within it
 and the subtree rules the storage domain hands it (erx_storage_data:args/3,
-docs/design-f2fs.md, "The switch"): a map from a facet row's `tree` to a
+docs/design-f2fs.md, "The layout and the mount"): a map from a facet row's `tree` to a
 function of the grantee that answers the path a grant roots at, or einval.
 subtree/3 applies the map and roots a grant nowhere else, and the rooted
 grant carries no rules, so a volume whose arguments carry none, a drive's,

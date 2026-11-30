@@ -9,7 +9,7 @@ require_relative 'platform'
 module Erx
   # The drivers' domains on QEMU virt: what ends a domain that holds a device, and how it
   # comes back. The storage domain holds the block unit and runs the block driver and
-  # /data's F2FS volume (docs/design-f2fs.md, "The switch"); a failure of the volume ends
+  # /data's F2FS volume (docs/design-f2fs.md, "The layout and the mount"); a failure of the volume ends
   # that domain, whose restart gives it the device again and mounts /data afresh.
   #
   # The volume restart boots the block device suite's test image (block_device.rb, which

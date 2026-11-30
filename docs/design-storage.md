@@ -1928,7 +1928,7 @@ manifest configures it as a service domain holding the `block` unit, and
 it runs `erx_blk` and `erx_storage`: `erx_storage_sup` starts the block
 driver's supervisor, `erx_blk_sup`, first, and then `erx_storage_data`,
 which owns the partition's layout, its trees and its mount step
-([design-f2fs.md](design-f2fs.md#the-switch)). The system release ships
+([design-f2fs.md](design-f2fs.md#the-layout-and-the-mount)). The system release ships
 neither application, so a manifest that leaves the `block` unit with the
 system domain runs no block driver and serves no `/data`.
 `erx_storage_data` starts one volume process, `erx_f2fs_volume`, on the

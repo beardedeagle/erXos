@@ -907,10 +907,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   (`musl/src/internal/erxos/syscall.c:290`), so an abort reads as a fault rather than as an abort.
   The system_domain suite's re-grant boot kills the system domain with `erlang:halt(abort)` and holds
   its crash record to that write to address 0 (`Regrant.judge`), so a fix here changes that judge too.
-* [Low] Fiasco build, `fiasco/bootstrap/server/src/Make.rules:1` and `fiasco/kernel/src/Makeconf:395`: their
-  comments cite `docs/design-stopgap.md`'s "Boot handoff" and "Interfaces", sections that live in
-  `docs/design-fiasco.md`. Both files are recipes pinned by hash in `config/provenance/fiasco-generation.json`, so
-  correct the citations when the recipes are next re-pinned.
 * [Medium] Fiasco build, `tools/lib/erx/fiasco_inputs.rb`: every file under `liberx/` is an input of the user
   build, so an edit to any native-root source (`liberx/backend/fiasco/console.c`, which the user build does not
   compile) discards `build/fiasco/users` and rebuilds it from scratch, about 75 s of a 300 s `medium_boot` run on a

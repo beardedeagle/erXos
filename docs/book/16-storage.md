@@ -1110,7 +1110,8 @@ process of its own, designed.
   driver, the EROFS reader, the `system` tree, FAT, the SD controller
   and updates, with every invariant and its test.
 * [Read-write storage](../design-storage.md#read-write-storage):
-  the owner and worker, the failure path and the tests.
+  the storage domain's volume, its failure path and `/data` for other
+  domains.
 * [design-f2fs.md](../design-f2fs.md): erXos's F2FS, its construction,
   crash states and power-cut harness.
 * [design-platforms.md, Slots and the boot-selection record](../design-platforms.md#slots-and-the-boot-selection-record):

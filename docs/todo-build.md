@@ -518,8 +518,7 @@ design does not have, to be deleted so no side-by-side table can show it under s
   `linked` schema (`exact_keys`), or bind the place as a link input.
 * [Medium] build, document links: no `make check` step resolves the `file.md#anchor` links of the design
   documents, `TODO.md`, `README.md`, `CLAUDE.md` and the comments of `tools/`, `test/` and the sources, so
-  a section that moves or is renamed leaves dangling anchors that nothing reports (five into
-  `design-stopgap.md` and one into `design-files.md` were found by hand). Add a check that reads each
+  a section that moves or is renamed leaves dangling anchors that nothing reports. Add a check that reads each
   document's headings, forms each anchor as the viewer does, and fails on a link whose file or anchor does not
   exist, with a seeded dangling anchor; a rule that links go through a constant, as `chokepoint_rules.rb`'s
   `design:` fields do, needs the same check over the interpolated strings.
