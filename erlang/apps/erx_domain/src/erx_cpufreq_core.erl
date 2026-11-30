@@ -60,13 +60,10 @@ their generated names.
 -export_type([level/0, levels/0, bound/0, range/0, controls/0, chooser/0, config/0, channel/0,
               pacing/0, event/0, result/0, ended/0, set/0, check/0, reading/0, verdict/0]).
 
-%% abi/formats/cpufreq.txt: the least time between two sets on a channel, the time
-%% after a failed set before it is tried again, and the percentage a delivered level
-%% may differ from the settled one (design-frequency.md, "Setting a level" and "What
-%% the platform delivers").
--define(ERX_CPUFREQ_SET_GAP_MS, 10).
--define(ERX_CPUFREQ_RETRY_MS, 5000).
--define(ERX_CPUFREQ_TOLERANCE, 2).
+%% The constants are abi/formats/cpufreq.txt's: cpufreq_set_gap_ms, cpufreq_retry_ms and
+%% cpufreq_tolerance (design-frequency.md, "Setting a level" and "What the platform
+%% delivers").
+-include("generated/erx_abi.hrl").
 
 %% A value of the platform's, as against a status (unknown, unsupported, {timeout, Ms}
 %% or {error, _}): a range of two levels.
