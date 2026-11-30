@@ -80,12 +80,12 @@ class GateDiscoveryTest < Minitest::Test
   end
 
   def test_a_group_without_a_rule_states_why
-    %w[admit pack rng tlb_plan watchdog].each do |core|
+    %w[admit rng tlb_plan watchdog].each do |core|
       group = Rules::GROUPS.fetch(core)
       assert_empty group.rules
       refute_empty group.none
     end
-    assert_nil Rules::GROUPS.fetch('cap').none
+    %w[cap pack].each { |core| assert_nil Rules::GROUPS.fetch(core).none }
   end
 
   # The group files share one module, so one that assigned another's constant
