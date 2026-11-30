@@ -515,8 +515,7 @@ each layer answers before its caller gives up: `erx_blk`'s calls wait
 `erx_blk_window.erl`), a media domain volume's request through its window
 proxy 40 s (`WINDOW_TIMEOUT` in `erx_media_medium.erl`), since the
 proxy is another domain's process and may drop a request unanswered,
-and littlefs's owner 60 s (`DEADLINE_MS` in `erx_lfs.erl`), the last
-three derived from the first. A media domain's request past its
+the last two derived from the first. A media domain's request past its
 deadline ends the process that sent it rather than answering it `eio`,
 since the request may still reach the medium after an answer the sender
 would carry on from; a writer's end ends its medium's mounts
@@ -817,7 +816,7 @@ drive whatever its maker wrote:
   authority and nobody else's.
 * The **vault's partition** holds the vault's files, each principal's
   sealed keys and credential slots and the machine's keys, in erXos's
-  F2FS, with littlefs as its stopgap as on the data partition, through a
+  F2FS, through a
   storage domain whose only client is the vault
   ([design-system.md](design-system.md#the-vault)).
 * **A drive's volumes** hold files to exchange with other machines, FAT,
@@ -2419,8 +2418,8 @@ names.
 session, which fills its own object with ordinary reads and writes it
 back with ordinary writes
 ([design-files.md](design-files.md#shared-mappings)), so a storage service
-sees a mapped file only as reads and writes, and erXos's F2FS, littlefs
-and FAT need nothing of their own for it. A write-back is an ordinary
+sees a mapped file only as reads and writes, and erXos's F2FS and FAT
+need nothing of their own for it. A write-back is an ordinary
 write, so the power-cut harness's rule covers it: an `fsync` or `msync`
 that returned is recovered.
 
@@ -2454,12 +2453,12 @@ tree beneath an entry"). The path depends on what the format offers:
 * **EROFS**, served through a domain's export: the inode's number; an
   image never changes, so a file's version changes only when the export
   first meets it.
-* **littlefs and FAT**, which keep no stable file numbers: a path drawn,
+* **FAT**, which keeps no stable file numbers: a path drawn,
   the first time the server meets a file, from a counter of the domain's
   runtime, kept across the server's restarts as the version counter is,
   so no path is drawn twice while the domain lives. The server keeps the
-  path in a table keyed by where the file's entry lies (littlefs's
-  metadata pair and id, FAT's directory cluster and index), which a
+  path in a table keyed by where the file's entry lies (its directory
+  cluster and index), which a
   rename or a move of the entry updates, for as long as any fid names
   the file, and so as long as any session maps it, since a mapping's
   open holds fids ([design-files.md](design-files.md#shared-mappings)).
@@ -3659,8 +3658,7 @@ trial boot the block driver's write path refuses every write except to
 the record's window and the reset count's, and every file system mounts
 read-only and writes nothing: F2FS replaying its roll-forward records in
 memory alone ([design-f2fs.md](design-f2fs.md#read-only-mounts)), which
-after the freezing checkpoint find none, littlefs and FAT without
-writes. Writers get `{error, erofs}`, which a release's health
+after the freezing checkpoint find none, and FAT without writes. Writers get `{error, erofs}`, which a release's health
 checks tolerate. The block driver reads the boot value from the machine
 page through its runtime, so the rule holds whatever the storage services
 and the system domain do. A failed trial therefore leaves the data
@@ -3775,13 +3773,12 @@ machine, and the committed system's first normal boot mounts the data
 partition read-write.
 
 **No conversion.** Nothing erXos stores is
-converted, and no release reads an earlier release's storage format. The
-data partition and the vault's partition hold littlefs until erXos's
-F2FS, and erXos's F2FS arrives by an installation, which writes the medium
-afresh, both fresh flags set and both stamps written, so that its first boot formats both
-partitions ([The first boot](#the-first-boot)); nothing littlefs wrote is
-carried across ([plan.md](plan.md#m13-erxoss-f2fs)). An update cannot
-bring it: its trial boots a release that cannot read the partitions, so
+converted, and no release reads an earlier release's storage format. A
+new format of the data partition and the vault's partition arrives by an
+installation, which writes the medium afresh, both fresh flags set and
+both stamps written, so that its first boot formats both partitions
+([The first boot](#the-first-boot)); nothing the earlier format wrote is
+carried across. An update cannot bring it: its trial boots a release that cannot read the partitions, so
 its health checks fail and it commits nothing, and the update service
 refuses such an update before writing it, from its manifest's storage
 formats. A fresh installation on a machine that had one has
@@ -3949,9 +3946,7 @@ reported as a durable checkpoint.
   directory already absent; the system domain's package process alone
   sends it, for an administrator's purge of an app's data
   ([design-packaging.md](design-packaging.md#where-an-apps-files-lie)).
-  Under littlefs a
-  checkpoint syncs every file open in the volume, then has the block
-  driver flush the medium, and answers only then. Before a freezing
+  Before a freezing
   checkpoint reaches that module, `erx_fs` closes mutation admission at
   every grant, and each grant finishes the writes it admitted;
   the module's checkpoint and the block flush follow those completions,
@@ -4026,7 +4021,7 @@ from it, that document is the design.
 | Power cut while the first boot rewrites the table, formats a volume or clears a flag | the next boot: the partition process's read of the fresh sector | before the format's last write, the flag still set over the stamp; after it, the flag over the new volume, which names nothing; during the clear, before its flush, the sector old, new or malformed; any mix of old, new and torn table records; a partial volume, which no client ever wrote | over the stamp, the next boot rewrites the table, formats and clears again; over the new volume, it mounts it; a sector the clear left new mounts the new volume, and one it left malformed is the row below ([The first boot](#the-first-boot), "Retrying") | a longer first boot, or the row below |
 | A clear of a fresh flag fails | the partition process's write, flush or read-back, answered as an error to the mount step | the flag still set in the partition process's state, the sector old, new or malformed, the new volume unserved | the storage domain ends before it serves a request, and its restart reads block 0 anew and mounts the volume the format made; the next boot reads the sector as the failed write left it, as after a cut during the clear | the domain's death record, then a working partition |
 | The fresh sector reads as no encoding, or its read fails, before the first boot has cleared every flag, as a cut of a clear can leave it, or a fault of the device | the partition process's comparison or its read, which then names no partition | each partition whose flag was set: its stamp, a partial volume, or its new volume, never an earlier installation's volume ([The first boot](#the-first-boot), the stamps); a table a cut left mixed; the data partition at its packed length when the data flag was lost before it grew | nothing on erXos writes; a mixed table is refused whole, and a partition that holds no volume fails its mount; after a failed read the next boot reads the sector again, and a flag it reads whole formats as on any first boot | `eintegrity`; the data partition recovers under `erx.data=format`, at its packed length, the vault's only by the next boot's read or by the image written again |
-| littlefs's C code crashes (development builds) | the storage domain's runtime ends | the partition as littlefs left it; an unacknowledged operation has an unknown outcome | the domain service restarts the storage domain within its row's intensity, and the mount finds the volume afresh | affected operations fail with `eio`; the partition unavailable until the restart |
+| the data volume ends: a write or flush fails, or its process crashes | its supervisor | the durable view; an unacknowledged operation has an unknown outcome | the domain service restarts the storage domain within its row's intensity, and the mount recovers the volume ([design-f2fs.md](design-f2fs.md#failure-handling)) | affected operations fail with `eio`; the partition unavailable until the restart |
 | The block device reports an error, or the controller stops answering | the device process's completions and its deadline | the request's buffer, quarantined until the device is reset ([design-runtime.md](design-runtime.md#the-device-nif)) | the device process reports to the device service, which resets the device by starting a new device process; a window is bound to the life of the device process it first reached and answers `{error, eio}` once that process has ended, since a reset may drop writes the device's volatile cache held and had answered `ok`, so a reset by any route breaks the volumes over the device, which remount through their own restart | `{error, eio}` on the request, and on every later request of a volume mounted before the reset; the inspector's device record |
 | The SD card or its controller reports an error, or misses a deadline | the device process's interrupt decode, the card's R1 status, Auto CMD12's R1, and the request's answer bound or the start step's deadline ([The SD host controller](#the-sd-host-controller)) | the failed write's sectors unknown; no buffer, since programmed I/O lends the controller no memory | the device process ends, which ends the storage domain, since `erx_blk_sup` restarts nothing; the domain service restarts the domain, whose device process's start waits for a card still programming, resets the controller and returns the card to idle with CMD0 | `{error, eio}` on the request in flight and on the backlog; one log line naming the step and the status bits |
 | The domain that runs the block driver ends | the domain service | every window dead; every client's reads and writes fail | the domain service starts the domain again from its specification, whose creation gives it the device again, the device service names its windows, and each client receives its window anew as a grant | `eio` on every file of every storage service until the windows return; the domain's death record |
@@ -4057,8 +4052,8 @@ driver's Erlang partition process the same way, and a drive's by the
 media domain's reader. The parsers and the driver are Erlang, whose code
 cannot write outside its own heap, so a parsing bug fails a process
 instead of corrupting memory; the C that remains is the device shim
-beneath the driver, which parses nothing, the per-byte primitives, and
-littlefs, the stopgap, a NIF in development builds that run only trusted code, each small and each with a fuzz target. The first boot grows only the data partition and formats only a partition the medium names fresh, or the data partition under `erx.data=format`, each from values the layout and the device give, never from the medium's structures ([The first boot](#the-first-boot)), so a crafted medium can at most have its vault or data partition formatted, which writing the medium does anyway. An update's
+beneath the driver, which parses nothing, and the per-byte primitives,
+each small and each with a fuzz target. The first boot grows only the data partition and formats only a partition the medium names fresh, or the data partition under `erx.data=format`, each from values the layout and the device give, never from the medium's structures ([The first boot](#the-first-boot)), so a crafted medium can at most have its vault or data partition formatted, which writing the medium does anyway. An update's
 signature is checked over the manifest's raw bytes before decoding,
 against the key the running boot image carries, and a release system
 refuses development images and lower security versions. Only the slot
@@ -4109,7 +4104,7 @@ caller took, that virtio-blk decides its deadlines before it takes a
 call and that the Bulk-Only engine sends no command again past its
 issue limit, each seeded by removing the rule; and a check that
 `blk_answer_ms` stays below `erx_blk`'s timeout, from which the
-window's and littlefs's owner's are derived. A QEMU test
+window's is derived. A QEMU test
 that a trial boot's driver refuses every write but the record's (U4). The
 same storage service passes unchanged against a local window and one
 exported from a driver domain of its own. A controller that returns a
@@ -4157,13 +4152,6 @@ On the board, by hand: the card identifies at default speed, `/data`
 mounts, the power-cut checklist of
 [plan.md](plan.md#1b-i-the-raspberry-pi-4-on-fiasco) passes, and the
 [board probe](#the-board-probe) records its items.
-
-**littlefs.** A crash injected mid-write ends the storage domain, whose
-restart finds, by littlefs's mount check, a consistent volume whose last
-acknowledged `fsync` is present; a NIF call that stops answering, ended at
-the deadline of the process that owns it, has the same outcome.
-A write acknowledged through a file still open, a checkpoint and a power
-cut leave the write on the medium.
 
 **Updates.** An independent TLA+ model checked with TLC covers the update
 protocol and the slot writer's rules, with explicit scopes, targeted
@@ -4646,7 +4634,7 @@ guests and by its power-cut harness
 ([design-f2fs.md](design-f2fs.md#verification)).
 
 **Fuzz targets** cover the partition table with its four extended boot
-records, EROFS, F2FS, FAT and littlefs images, the hash-checking reader,
+records, EROFS, F2FS and FAT images, the hash-checking reader,
 the driver's completion decoder, the SD controller's response,
 register-set and `interrupt` decoders (each returning a value or a
 refusal for every input, the CSD and OCR target checking the admission's
@@ -4816,8 +4804,8 @@ C beside it ([design-runtime.md](design-runtime.md#per-byte-primitives)).
 ## Dependencies
 
 No dependency beyond those in the dependency table of
-[design.md](design.md#dependencies): littlefs as the stopgap for
-read-write storage, the Raspberry Pi firmware, and the small verifier of
+[design.md](design.md#dependencies): the Raspberry Pi firmware, and the
+small verifier of
 update signatures; fsimg, which writes and verifies the EROFS images and is
 the FAT server's oracle, and the Linux oracle guest's F2FS tools, as host
 tools invoked as subprocesses and never part of an image; LZ4's decompressor is the option if the media lack room for
@@ -4843,17 +4831,8 @@ tracer show, and it needs no native runtime of its own. A domain of its
 own for the device remains the configuration for a board whose controller
 is unconfined, with the same driver.
 
-**littlefs in a sub-space port of the storage domain.** The port would
-confine littlefs's C to a channel and a data area, so that a crash ends one
-volume's port and a memory bug in it cannot reach the block driver, the
-device and every window on the medium, which the default configuration
-puts in the same runtime. It loses: the channel, the owner's block-request
-checks and the port's budget would be a mechanism with no consumer
-beyond a stopgap that F2FS replaces before 0.2 and that development
-builds, which run only trusted code, run as a NIF until then.
-
-**Converting the partitions.** A conversion from littlefs to F2FS, in
-place or by an update whose release reads both, would keep files and
+**Converting the partitions.** A conversion of a partition to a new
+format, in place or by an update whose release reads both, would keep files and
 keys across the change. Rejected: a conversion needs a proof
 of its own, and no release owes compatibility to an earlier one's
 storage while erXos is in development, so an installation creates both
@@ -4935,8 +4914,7 @@ later or against bit rot, which the tree catches at read time as `eio`.
 volume at the packed size, so a card written with `dd` or Raspberry Pi
 Imager keeps a 128 MiB data partition, every card from one image shares
 its volume's UUID, and the host carries a second path to a volume beside
-the guest's. littlefs, the stopgap, works this way until F2FS replaces
-it; formatting in the guest serves every writer with one path, and the
+the guest's. Formatting in the guest serves every writer with one path, and the
 host writes the image and nothing else.
 
 **Formatting whenever a mount fails.** Simpler, and it turns every
@@ -5173,8 +5151,8 @@ is the one route. Rejected.
 | Open: whether `erx_verity`'s cache of checked blocks takes the metadata cache's segmented order, so one module holds the replacement policy of both ([research-fs-caching.md](research-fs-caching.md#questions-erxoss-design-must-answer), 8) | open | two replacement policies for blocks of the same kind of work | recommendation: keep them apart: `erx_verity` runs in every reading process and keeps its blocks in the process dictionary, while the metadata cache is one volume's private table; revisit when the evictable file object's design decides where checked package blocks live |
 | Open: the SD card's cache ([Why the cache stays off](#the-sd-host-controller)) | open | A2 cards' small-write figures out of reach | recommendation: keep it off until the card profile shows a gain with one request at a time; turning it on changes the start and the flush alone |
 | The Erlang block driver misses the controller's timing or costs too much of its throughput | medium | slow storage on the boards | `tools/erx bench blk` at gate G9 per controller; completion batching; a per-byte C primitive for the ring work as a measured exception row in the driver table ([design-system.md](design-system.md#the-driver-table)) |
-| The default configuration puts the block device and the data partition's file system in one domain | low | a logic bug in the Erlang file system that reaches the device NIF, or a storage-domain restart that drops every window on the medium | the build check that only the driver's modules reference the NIF; Erlang's memory safety; the native stopgap in a sub-space port; the configuration that gives the device a domain of its own, required where the controller is unconfined and available elsewhere |
-| Erlang file systems are slower than the boards need, on the Raspberry Pi 4 above all, which has no SHA-256 instructions | medium | medium | `tools/erx bench fs` on both boards; metadata caching in the reader; the per-byte work already in C; G12 and G13 measure before littlefs is replaced |
+| The default configuration puts the block device and the data partition's file system in one domain | low | a logic bug in the Erlang file system that reaches the device NIF, or a storage-domain restart that drops every window on the medium | the build check that only the driver's modules reference the NIF; Erlang's memory safety; the configuration that gives the device a domain of its own, required where the controller is unconfined and available elsewhere |
+| Erlang file systems are slower than the boards need, on the Raspberry Pi 4 above all, which has no SHA-256 instructions | medium | medium | `tools/erx bench fs` on both boards; metadata caching in the reader; the per-byte work already in C |
 | A parser bug in the EROFS reader | low | low | on the boot medium and in packages it parses only blocks that passed a hash tree whose root the boot image pins, through a package's header or the system partition's root hash, so a crafted file or partition reaches no parser; a drive's image, which it parses unauthenticated, reaches it only in that volume's process of the media domain; a malformed structure fails the operation with `eio`; its fuzz target; fsimg's images as its oracle |
 | The kiosk and every app depend on the storage domain that serves `system`, which in the default configuration also serves the data partition | medium | medium | the same dependency every installed package and principal's file already has; every domain's release lies in the boot image, so the console's login and the update path run without it; a configuration may give the `system` window to a storage domain of its own; the boot-to-first-frame measurement of [todo-performance.md](todo-performance.md) |
 | A FAT volume removed or cut off while written loses files or clusters | high, for removable media | low | the dirty flag set and flushed before the first change; an ownership check before a volume mounts writable; batches of five flushed steps, new chains allocated and written before they are linked, sizes grown after their chains and shrunk before them, and chains cut before they are freed; each FAT sector of a step keeping the FAT's rule on its own, a link across sectors written after its target is allocated and a chain freed across sectors in rounds; clusters freed in a batch allocated only in a following one; FAT12 refused; a harness that reorders writes between flushes; a dirty volume mounts read-only; repair on another machine |
