@@ -199,6 +199,24 @@ a_mount_that_fails_its_reads_is_not_formatted_under_the_option_test() ->
 an_orphan_whose_freeing_fails_a_read_is_not_formatted_under_the_option_test() ->
     unformatted(eio, orphaned(), #{failing => reread}).
 
+%% A rule of erXos's own writer that its mount checkpoint's plan breaks, here
+%% {sit, summary}, says nothing of the medium: under the option the mount
+%% answers eio, as without it, with no write and no warning. No medium leads
+%% a correct plan there, so the volume's test hook answers it for the plan.
+a_writer_rule_the_mount_checkpoint_breaks_is_not_formatted_under_the_option_test() ->
+    Medium = unmounted(),
+    persistent_term:put({erx_f2fs_volume, plan}, fun(_Core, _Kind, _Blocks) -> {error, {sit, summary}} end),
+    try unformatted(eio, Medium, #{failing => false})
+    after persistent_term:erase({erx_f2fs_volume, plan})
+    end.
+
+%% A window shorter than the volume its superblocks describe is a question of
+%% the partition table, not proof that the medium is corrupt: under the
+%% option the mount answers eio, with no write and no warning.
+a_window_shorter_than_its_volume_is_not_formatted_under_the_option_test() ->
+    {Partition, Blocks} = unmounted(),
+    unformatted(eio, {Partition div 2, Blocks}, #{failing => false}).
+
 %% A read-write mount of Medium under the option, over a data window failing
 %% as Options says, answers Reason and writes and logs nothing.
 unformatted(Reason, Medium, Options) ->

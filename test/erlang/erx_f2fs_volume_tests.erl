@@ -1058,6 +1058,56 @@ on_medium(Medium, Step, Given) ->
             Answer
     end.
 
+%% The volume's classifier, erx_f2fs_volume:errno/1, answers every failure
+%% the mount's and a request's failure types name, one of each constructor
+%% read from the types' own definitions in the modules' abstract code, so a
+%% constructor added to a type without a clause fails here; a rule of
+%% erXos's own writer and the window's answer eio, never formatting under
+%% the recovery option; and a failure outside the types has no clause, so
+%% it ends the volume rather than answering eintegrity.
+every_failure_has_an_errno_test() ->
+    Failures = lists:usort(values(erx_f2fs_mount, {user_type, 0, failure, []}) ++
+                               values(erx_f2fs_request, {user_type, 0, failure, []})),
+    ?assert(length(Failures) > 60),
+    Errnos = maps:from_list([{Failure, erx_f2fs_volume:errno(Failure)} || Failure <- Failures]),
+    ?assertEqual([], [F || F := E <- Errnos, not lists:member(E, [eintegrity, eio, enospc, enomem,
+                                                                   emlink, enametoolong])]),
+    ?assertEqual(#{}, maps:filter(fun(F, E) -> E =/= eio andalso lists:member(F, writer_rules()) end, Errnos)),
+    ?assertEqual(eio, maps:get({partition, short}, Errnos)),
+    ?assertEqual(eintegrity, maps:get({sit, log_next_block}, Errnos)),
+    ?assertError(function_clause, erx_f2fs_volume:errno({unforeseen, rule})).
+
+%% The rules of erXos's own writer and its callers that erx_f2fs_core:failure()'s
+%% doc names.
+writer_rules() ->
+    [{nat, epoch_nid}, {sit, valid_bit}, {sit, summary}, {sit, block_addr}, {file, inline}, {file, unmapped},
+     {dir, entry}, {mode, read_only}].
+
+%% One value of each constructor of Type, a type form of Module: each atom
+%% of a union, each tuple of its elements' values, a sample for an integer,
+%% an atom or a list. A form it does not know fails the test, so a type
+%% that grows one is not read short.
+values(Module, {type, _, union, Types}) -> lists:flatmap(fun(Type) -> values(Module, Type) end, Types);
+values(Module, {type, _, tuple, Types}) ->
+    [list_to_tuple(Elements) || Elements <- product([values(Module, Type) || Type <- Types])];
+values(_Module, {atom, _, Atom}) -> [Atom];
+values(_Module, {type, _, non_neg_integer, []}) -> [0];
+values(_Module, {type, _, atom, []}) -> [rule];
+values(Module, {type, _, list, [Type]}) -> [[Value] || Value <- values(Module, Type)];
+values(Module, {user_type, _, Name, []}) -> values(Module, definition(Module, Name));
+values(_Module, {remote_type, _, [{atom, _, Module}, {atom, _, Name}, []]}) ->
+    values(Module, definition(Module, Name)).
+
+product([]) -> [[]];
+product([Values | Rest]) -> [[Value | Tail] || Value <- Values, Tail <- product(Rest)].
+
+definition(Module, Name) ->
+    {ok, {Module, [{abstract_code, {raw_abstract_v1, Forms}}]}} =
+        beam_lib:chunks(code:which(Module), [abstract_code]),
+    [Type] = [Type || {attribute, _, Kind, {N, Type, []}} <- Forms, Kind =:= type orelse Kind =:= opaque,
+                      N =:= Name],
+    Type.
+
 %% A read-write mount whose orphans cleaning left no room to free mounts
 %% read-only (docs/design-f2fs.md, "Orphan cleanup"), from the state
 %% erx_f2fs_volume:read_only_from/2 chooses. Once that cleaning committed a

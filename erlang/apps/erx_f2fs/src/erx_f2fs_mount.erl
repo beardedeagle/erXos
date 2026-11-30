@@ -183,9 +183,25 @@ root inode, and the mode: erx_f2fs_core's volume.
                      nat := erx_f2fs_core:nat(),
                      root := erx_f2fs_codec:inode(),
                      mode := mode()}.
--doc "The structure the mount read and the first rule it broke.".
--type failure() :: {superblock | checkpoint | sit | nat | root | walk | allowance,
-                    term()} |
+-doc """
+The structure the mount read and the first rule it broke: one of this
+module's rules, each named here, or the core's or the codec's. {partition,
+short} is the window's: it holds fewer blocks than the two superblocks, or
+than the volume a superblock describes.
+""".
+-type failure() :: {partition, short} |
+                   {superblock, checkpoint_area | device_list | main_area | ssa_area |
+                                {features | needs_extra_attr, [atom() | non_neg_integer()]}} |
+                   {checkpoint, alloc_type | bitmap_size | log_position | log_segments |
+                                metadata_segments | nat_bits_room | pack_layout | reserved_segments |
+                                sit_bitmap_bits | start_sum | user_blocks | valid_blocks | valid_nodes |
+                                {flags, [atom() | non_neg_integer()]} |
+                                {no_valid_pack, [atom() | {copy, atom()}]}} |
+                   {sit, journal_duplicate | journal_segno | log_next_block | log_type | valid_blocks |
+                         valid_nodes} |
+                   {root, no_links | no_size | not_directory} |
+                   {walk, loop | valid | long | {chain, non_neg_integer(), non_neg_integer()}} |
+                   {allowance, {sit, non_neg_integer()}} |
                    erx_f2fs_core:failure() | erx_f2fs_codec:failure().
 
 -doc """
@@ -219,7 +235,7 @@ mount(Partition, Allowance, Blocks) ->
 %%% The superblock
 
 superblock(Partition, Blocks) ->
-    require(Partition >= length(?SUPER_COPIES), {superblock, partition}),
+    require(Partition >= length(?SUPER_COPIES), {partition, short}),
     Copies = lists:zip(?SUPER_COPIES,
                        [superblock_copy(Partition, Block)
                         || Block <- read(Blocks, ?SUPER_COPIES)]),
@@ -230,8 +246,17 @@ superblock(Partition, Blocks) ->
             check_device_list(Super),
             {Super, BadCopies};
         [] ->
-            [{_Copy, First} | _] = BadCopies,
-            fail(First)
+            fail(unchosen([Failure || {_Copy, Failure} <- BadCopies]))
+    end.
+
+%% Why neither copy is valid: the window's, when a copy describes a volume
+%% longer than the window it was read from, which is a question of the
+%% partition table and not proof that the medium is corrupt; else the
+%% first copy's.
+unchosen(Failures) ->
+    case lists:member({partition, short}, Failures) of
+        true -> {partition, short};
+        false -> hd(Failures)
     end.
 
 %% A copy is valid or fails on its own, so each is checked under a catch of
@@ -249,9 +274,11 @@ superblock_copy(Partition, Block) ->
         throw:{?MODULE, failure, Failure} -> {error, Failure}
     end.
 
+%% The main area ends within the volume the superblock describes, a rule of
+%% its own fields; that volume fits the window, the window's rule.
 check_partition(Partition, #{block_count := Blocks} = Super) ->
-    require(Blocks =< Partition andalso erx_f2fs_codec:main_end(Super) =< Partition,
-            {superblock, partition}).
+    require(erx_f2fs_codec:main_end(Super) =< Blocks, {superblock, main_area}),
+    require(Blocks =< Partition, {partition, short}).
 
 %% Every bit in R, and the features that extend an inode with EXTRA_ATTR
 %% ([F 41]), so no inode read meets a layout the superblock cannot place.

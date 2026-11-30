@@ -281,7 +281,7 @@ the_ssa_holds_one_summary_per_main_segment_test_() ->
      ?_assertEqual({error, {superblock, ssa_area}}, Fit(513))].
 
 a_partition_without_both_copies_fails_before_any_read_test() ->
-    ?assertEqual({error, {superblock, partition}}, erx_f2fs_mount:mount(1, ?ALLOWANCE, #{})).
+    ?assertEqual({error, {partition, short}}, erx_f2fs_mount:mount(1, ?ALLOWANCE, #{})).
 
 %% The fixture's areas moved a segment on, so its main area ends a segment
 %% past block_count and the partition, under a valid segment_count.
@@ -314,8 +314,8 @@ device_list() ->
 superblock_cases() ->
     Super = super(),
     Feature = maps:get(feature, Super),
-    [{partition, mount(?PARTITION - 1, volume(Super))},
-     {partition, mount(volume(main_area_past_the_partition()))},
+    [{{partition, short}, mount(?PARTITION - 1, volume(Super))},
+     {main_area, mount(volume(main_area_past_the_partition()))},
      {{features, [encrypt, verity]},
       mount(volume(Super#{feature := Feature bor ?ERX_F2FS_FEATURE_ENCRYPT bor
                                          ?ERX_F2FS_FEATURE_VERITY}))},
@@ -328,8 +328,13 @@ superblock_cases() ->
      {ssa_area, mount(volume(ssa_area_short_of_the_main_area()))}].
 
 each_superblock_rule_fails_with_its_name_test_() ->
-    [{lists:flatten(io_lib:format("~p", [Rule])), ?_assertEqual({error, {superblock, Rule}}, Got)}
+    [{lists:flatten(io_lib:format("~p", [Rule])), ?_assertEqual({error, superblock_failure(Rule)}, Got)}
      || {Rule, Got} <- superblock_cases()].
+
+%% A superblock case's failure: the window's, {partition, short}, as it is,
+%% else the superblock's rule.
+superblock_failure({partition, short} = Window) -> Window;
+superblock_failure(Rule) -> {superblock, Rule}.
 
 %%% The mount's mode (docs/design-f2fs.md, "Scope: features and forms")
 

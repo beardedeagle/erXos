@@ -81,7 +81,7 @@ class ErxStorageDataTest < Minitest::Test
              anchor: '        [_ | _] -> read_only', replacement: '        [_ | _] -> read_write',
              caught_by: 'a_trial_boot_mounts_read_only_test'),
     Seed.new(fault: 'a trial formatting a fresh partition', source: LAYOUT,
-             anchor: '                 {true, read_only} -> step({error, erofs});',
+             anchor: '                 {true, read_only} -> refused(erofs);',
              replacement: '                 {true, read_only} -> first_mount(Window, Sectors);',
              caught_by: 'a_trial_boot_mounts_read_only_test'),
     Seed.new(fault: 'a failed clear leaving the volume running', source: LAYOUT,
@@ -94,6 +94,12 @@ class ErxStorageDataTest < Minitest::Test
              anchor: '{ok, S1#{stuck := Stuck#{Ino => Failed}}};',
              replacement: '{ok, S1#{stuck := Stuck#{Ino => eintegrity}}};',
              caught_by: 'an_orphan_whose_freeing_fails_a_read_is_not_formatted_under_the_option_test'),
+    Seed.new(fault: "a writer's rule classified as a failed check", source: VOLUME,
+             anchor: "errno({sit, summary}) -> eio;", replacement: "errno({sit, summary}) -> eintegrity;",
+             caught_by: 'a_writer_rule_the_mount_checkpoint_breaks_is_not_formatted_under_the_option_test'),
+    Seed.new(fault: "a window shorter than its volume taken for a failed check", source: VOLUME,
+             anchor: "errno({partition, short}) -> eio;", replacement: "errno({partition, short}) -> eintegrity;",
+             caught_by: 'a_window_shorter_than_its_volume_is_not_formatted_under_the_option_test'),
     Seed.new(fault: "the format's phases written without their flushes", source: F2FS,
              anchor: "runs_written([], Window) ->\n    case erx_blk_window:flush(Window) of",
              replacement: "runs_written([], _Window) ->\n    case ok of",
@@ -119,10 +125,13 @@ class ErxStorageDataTest < Minitest::Test
 
   # Runs the layout's cases, or only the one named only, with the given sources replaced;
   # the output and status, under a 120 s deadline.
+  # The volume is always compiled again with TEST, whose test hook lets a case answer the
+  # mount checkpoint's plan; replaced may seed it.
   def eunit(replaced, only: nil)
     Dir.mktmpdir('erx-storage-data-test') do |work|
       ErlangBuild.compile(work, applications: %w[erx erx_files erx_blk erx_f2fs erx_storage], tests: TESTS,
-                                replaced: replaced)
+                                replaced: { VOLUME => File.read(File.join(ROOT, VOLUME)) }.merge(replaced),
+                                defines: %w[TEST])
       ErlangBuild.capture_eunit({ 'ERX_DEPS_LOCK' => LOCK }, 'gtimeout', '-k', '10', '120',
                                 ENV.fetch('ERX_ERL'), '-noshell', '-pa', work,
                                 '-eval', ErlangBuild.eunit_eval(ErlangBuild.eunit_spec([CASES], only)),

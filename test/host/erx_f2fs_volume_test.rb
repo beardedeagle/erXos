@@ -256,7 +256,14 @@ class ErxF2fsVolumeTest < Minitest::Test
              caught_by: 'read_only_from_freezes_once_the_header_moved_test'),
     Seed.new(fault: "the volume's window monitor removed", source: VOLUME,
              anchor: "            _ = monitor(process, Window),\n", replacement: '',
-             caught_by: 'an_ended_window_ends_the_volume_test')
+             caught_by: 'an_ended_window_ends_the_volume_test'),
+    Seed.new(fault: "a failure constructor the classifier has no clause for", source: VOLUME,
+             anchor: "errno({dir, parent}) -> eintegrity;\n", replacement: "",
+             caught_by: 'every_failure_has_an_errno_test'),
+    Seed.new(fault: "the classifier's wildcard back, answering eintegrity", source: VOLUME,
+             anchor: "errno({refused, enametoolong}) -> enametoolong.",
+             replacement: "errno({refused, enametoolong}) -> enametoolong;\nerrno(_) -> eintegrity.",
+             caught_by: 'every_failure_has_an_errno_test')
   ].freeze
 
   def test_eunit_cases_pass
@@ -280,8 +287,8 @@ class ErxF2fsVolumeTest < Minitest::Test
   # erx_blk and erx_f2fs with the given sources replaced; the output and status. The 300 s
   # deadline is the bound on one run, below the longer timeouts some cases give EUnit, so a
   # hung case is killed without its verdict and fails the assertion on the output.
-  # The volume is always compiled again with TEST, which exports read_only_from/2 to the
-  # cases; replaced may seed it. That copy takes the replaced modules' flags, without
+  # The volume is always compiled again with TEST, which exports read_only_from/2 and errno/1
+  # to the cases; replaced may seed it. That copy takes the replaced modules' flags, without
   # -Werror, while the applications' own build of the same file keeps -Werror.
   def eunit(replaced, only: nil)
     Dir.mktmpdir('erx-f2fs-volume-test') do |work|

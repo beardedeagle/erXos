@@ -185,7 +185,7 @@ mount(Window, Mode, Recovery) ->
         Volume = case {Fresh, Mode} of
                      {true, read_write} -> first_mount(Window, Sectors);
                      %% A trial writes nothing, so it formats nothing (design-storage's U4).
-                     {true, read_only} -> step({error, erofs});
+                     {true, read_only} -> refused(erofs);
                      {false, _} -> mount_or_recover(Window, Mode, Sectors, recovery(Role, Mode, Recovery))
                  end,
         logger:notice("storage: data partition mounted, f2fs, ~b MiB", [Sectors div ?MIB_SECTORS]),
@@ -221,8 +221,8 @@ mount_or_recover(Window, Mode, Sectors, Recovery) ->
                            "~b MiB, its files are lost", [Sectors div ?MIB_SECTORS]),
             ok = formatted(Window),
             step(started(Window, Mode));
-        {Failed, _} ->
-            step(Failed)
+        {{error, Reason}, _} ->
+            refused(Reason)
     end.
 
 %% The recovery option reaches a read-write mount of the data window alone: a
@@ -248,15 +248,19 @@ formatted(Window) ->
 %% volume, whose window stays fresh, so the domain's restart asks again.
 cleared(ok, _Volume) ->
     ok;
-cleared({error, _} = Failed, Volume) ->
+cleared({error, Reason}, Volume) ->
     unlink(Volume),
     exit(Volume, kill),
-    step(Failed).
+    refused(Reason).
 
 %% A step's answer, or the mount step's failure.
 step(ok) -> ok;
 step({ok, Value}) -> Value;
-step({error, Reason}) -> throw({?MODULE, Reason}).
+step({error, Reason}) -> refused(Reason).
+
+%% The mount step's failure, Reason, which mount/3 answers.
+-spec refused(term()) -> no_return().
+refused(Reason) -> throw({?MODULE, Reason}).
 
 -doc """
 The mode the data volume mounts in on a boot of Records, the domain library's

@@ -12,7 +12,8 @@ answers a failed check or read eio, and logs it.
 
 A request's first move is start/2's. A move is {reply, Reply}, the
 request's answer; {then, Step}, a step to run; or {failed, Nid, Failure},
-a check of the medium that node Nid broke, which the volume answers eio.
+a rule that node Nid's step broke, which the volume answers its errno,
+a client seeing eio for a failed check (erx_f2fs_volume:errno/1).
 A step is a function of the volume and the blocks read so far that
 answers a move or {need, Addresses}, after which the volume reads those
 blocks and runs it again from the start. Each step reads one inode and

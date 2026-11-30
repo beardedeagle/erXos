@@ -166,11 +166,21 @@ the block's index times 214 plus the slot, or its inline slot ([F 59]).
 """.
 -type dentry() :: #{name := binary(), ino := non_neg_integer(), file_type := byte(),
                     hash_code := non_neg_integer(), position := non_neg_integer()}.
--doc "The table a read broke a rule of, and the rule, or a codec failure.".
--type failure() :: {nat, nid | free | owner | block_addr | journal_nid | journal_duplicate} |
+-doc """
+The table a read broke a rule of, and the rule, or a codec failure; or a
+rule of erXos's own writer and of its callers, which says nothing
+certain of what the medium holds: {nat, epoch_nid}, a node of the epoch
+past the NAT; {sit, valid_bit | summary | block_addr}, a valid bit set twice or
+cleared when clear, a segment with no summary or an address outside the
+main area; {file, inline | unmapped}, an inline file asked for a slot or
+written without its block 0, a block past the largest a file addresses;
+{dir, entry}, an entry the request found gone; {mode, read_only}, a
+read-write state asked of a read-only mount. erx_f2fs_volume answers each kind its errno.
+""".
+-type failure() :: {nat, nid | free | owner | block_addr | journal_nid | journal_duplicate | epoch_nid} |
                    {data, block_addr | owner} | {file, inline | size | type} | {dir, dot} |
                    {space, no_free_section | full} | {mode, read_only} |
-                   {sit, valid_bit | summary} | {file, unmapped} | {dir, entry} |
+                   {sit, valid_bit | summary | block_addr} | {file, unmapped} | {dir, entry} |
                    {refused, enospc | emlink | enametoolong} | {orphan, links} | {node, offset} |
                    erx_f2fs_codec:failure().
 -type blocks() :: #{non_neg_integer() => binary()}.
@@ -1152,7 +1162,7 @@ set_slot(#state{nodes = Nodes} = State, Owner, Index, Address, Blocks) ->
                                            {I, lists:nth(Index + 1, As),
                                             {direct, replace(As, Index, Address), Footer}}
                                    end,
-                #{version := Version} = nat_entry(State, Owner, Blocks),
+                #{version := Version} = epoch_nat_entry(State, Owner, Blocks),
                 Summary = #{nid => Owner, version => Version, ofs_in_node => Index},
                 %% The old address the slot gives up: a block its summary does
                 %% not confirm stays its owner's, so the slot clears nothing.
@@ -1180,7 +1190,7 @@ i_blocks changes must be dirty.
           result(state()).
 set_node(State, Nid, Ino, Address, Blocks) ->
     run(fun() ->
-                #{block_addr := Old, version := Version} = Entry = nat_entry(State, Nid, Blocks),
+                #{block_addr := Old, version := Version} = Entry = epoch_nat_entry(State, Nid, Blocks),
                 Delta = weight(Address) - weight(Old),
                 {Bumped, Pending} = case Delta of
                                         -1 -> {(Version + 1) band 16#ff, gb_sets:add(Nid, State#state.pending)};
@@ -1220,6 +1230,13 @@ forget(#state{nodes = Nodes, dentries = Dentries} = State, Nid) ->
     State#state{nodes = maps:remove(Nid, Nodes),
                 dentries = maps:filter(fun({Owner, _}, _) -> Owner =/= Nid end, Dentries)}.
 
+%% The NAT entry of Nid, a node the writer's epoch holds, each of which a
+%% read checked or the free nids gave: past the NAT it breaks a rule of
+%% the writer, {nat, epoch_nid}, not of the medium.
+epoch_nat_entry(#state{volume = #{superblock := Super}} = State, Nid, Blocks) ->
+    require(Nid < erx_f2fs_codec:nat_capacity(Super), {nat, epoch_nid}),
+    nat_entry(State, Nid, Blocks).
+
 %% A node's NAT entry as it stands: the epoch's or the journal's, else its
 %% block's in the selected copy.
 nat_entry(#state{volume = #{superblock := Super, checkpoint := Header, nat := Nat}}, Nid, Blocks) ->
@@ -1254,7 +1271,7 @@ mark(State, Address, Summary) ->
 
 valid_bit(#state{volume = #{superblock := #{main_blkaddr := Main} = Super, sit := Sit} = Volume,
                  sit_dirty = Dirty, summaries = Summaries} = State, Address, Bit, Summary) ->
-    require(Address >= Main andalso Address < erx_f2fs_codec:main_end(Super), {data, block_addr}),
+    require(Address >= Main andalso Address < erx_f2fs_codec:main_end(Super), {sit, block_addr}),
     Segno = (Address - Main) div ?BLOCKS_PER_SEG,
     Offset = (Address - Main) rem ?BLOCKS_PER_SEG,
     #{valid_map := Map, valid_blocks := Count} = Entry = element(Segno + 1, Sit),

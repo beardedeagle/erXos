@@ -105,7 +105,7 @@ Addresses} naming the NAT and SSA blocks it needs, or {error, Failure}.
 """.
 -spec checkpoint(erx_f2fs_core:state(), kind(), erx_f2fs_core:blocks()) ->
           {ok, plan(), erx_f2fs_core:state()} | {need, [non_neg_integer()]} |
-          {error, term()}.
+          {error, erx_f2fs_core:failure()}.
 checkpoint(State0, Kind, Blocks) ->
     try
         #{dentries := Dentries, nodes := Dirty} = erx_f2fs_core:epoch(State0),
@@ -292,5 +292,5 @@ result({error, Failure}) -> fail(Failure).
 decoded({ok, Value}) -> Value;
 decoded({error, Failure}) -> fail(Failure).
 
--spec fail(term()) -> no_return().
+-spec fail(erx_f2fs_core:failure()) -> no_return().
 fail(Failure) -> throw({?MODULE, failure, Failure}).

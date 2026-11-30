@@ -244,13 +244,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Low] littlefs, the NIF's bounds copied by hand (`otp/erts/emulator/nifs/erxos/erx_littlefs.h`):
   `ERX_LFS_READDIR_MAX` and `ERX_LFS_IO_MAX` repeat `p9_dirents_max` and `p9_io_max`; a drift
   answers `eio` for every full page. Include `erx/abi.h` in the NIF's builds and derive them.
-* [Medium] F2FS failure classes (`erlang/apps/erx_f2fs/src/erx_f2fs_volume.erl`, `refused/1`, `commit/2`,
-  `applied/2`, `tried/2`, `moved/2`): each turns a failure of `erx_f2fs_core:failure()` into an errno
-  with a catch-all that answers `eintegrity`, the one answer under which `erx.data=format` formats the
-  data partition. An invariant failure of erXos's own writer in the mount checkpoint's plan, such as
-  `{sit, summary}` or `{data, block_addr}` on an address the allocator chose, would therefore format a
-  healthy volume. One total classifier over the closed failure type, with no wildcard and the unknown
-  answering `eio`, replaces the five copies.
+* [Medium] F2FS failure class by origin (`erlang/apps/erx_f2fs/src/erx_f2fs_volume.erl`, `errno/1`): the
+  class follows the failure's constructor, not where the checked data came from. A check named for the
+  medium (`{data, block_addr}`, `{nat, owner}`, `{dir, dot}`) that runs over state the writer already
+  changed, as the mount's orphan reaping does, answers `eintegrity` on a writer bug, which formats under
+  `erx.data=format`; a medium fault met first by a writer rule (two NAT entries naming one block, seen as
+  `{sit, valid_bit}`) answers `eio`, which the option cannot recover. Tagging the class where a failure is
+  raised (a writer's own failure type), or formatting only on failures of `erx_f2fs_mount:mount/3`, which
+  reads only the medium, would make it hold by construction; the choice is a design decision.
 * [Medium] F2FS grants, one state shape (`erlang/apps/erx_f2fs/src/erx_f2fs.erl`, `volume/1`):
   a grant of `erx_f2fs` holds `{Volume, Root}`, but a bare volume pid is still taken as the
   volume's root, only because `test/erlang/erx_f2fs_volume_tests.erl` and

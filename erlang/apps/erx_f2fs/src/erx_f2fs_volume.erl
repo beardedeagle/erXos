@@ -110,7 +110,7 @@ counter that can draw no more fails the mount, or refuses the step, eio.
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -ifdef(TEST).
--export([read_only_from/2]).
+-export([read_only_from/2, errno/1]).
 -endif.
 
 -include("generated/erx_abi.hrl").
@@ -139,7 +139,9 @@ eintegrity for an image whose read blocks fail a check, its orphans' or its
 mount checkpoint's included, or that holds a chain to replay; enomem for one
 whose tables pass the allowance; enospc for a mount checkpoint that finds no
 room; eio for a block read, write or flush that failed, a window whose info
-fails or a file version counter that is exhausted; and einval for a window
+fails, a file version counter that is exhausted, a rule of erXos's own
+writer that a step broke or a window shorter than the volume its
+superblocks describe; and einval for a window
 whose requests cannot carry a block. Only eintegrity speaks of what the
 medium holds. Mode, read_only unless given,
 asks for a read-write mount; period, in milliseconds, is its checkpoint
@@ -263,7 +265,8 @@ mounted(#{volume := Volume} = State, true, Blocks) ->
 
 %% Why the mount refuses a volume whose orphans it could not free, from each
 %% one's cause: eio when a block read failed for any, as what that block
-%% holds is unknown, else eintegrity, their blocks having failed a check.
+%% holds is unknown, or a rule of erXos's own writer broke, which says
+%% nothing of it, else eintegrity, their blocks having failed a check.
 unfreed(Causes) ->
     case lists:member(eio, Causes) of
         true -> eio;
@@ -292,24 +295,117 @@ read_only_from(#{volume := #{checkpoint := Mounted}} = State, #{core := Core} = 
         #{} -> {freeze, Freed}
     end.
 
-%% Why a mount failed, logged once.
+%% Why a mount failed, its errno (errno/1), logged once.
 refused({error, {allowance, _} = Failure}) ->
     logger:error("f2fs: the mount's tables pass its allowance: ~0p", [Failure]),
-    enomem;
-refused({error, {walk, {chain, Start, Ino}}}) ->
+    errno(Failure);
+refused({error, {walk, {chain, Start, Ino}} = Failure}) ->
     logger:error("f2fs: the volume holds a roll-forward chain from block ~b, its first fsynced "
                  "node inode ~b's, which erXos does not replay; mount it once in Linux, which "
                  "replays the chain and writes a checkpoint", [Start, Ino]),
-    eintegrity;
-refused({error, {walk, long}}) ->
+    errno(Failure);
+refused({error, {walk, long} = Failure}) ->
     logger:error("f2fs: the volume holds more than ~b matching node blocks after its checkpoint; mount it once "
                  "in Linux, which replays the chain and writes a checkpoint", [erx_f2fs_mount:walk_blocks()]),
-    eintegrity;
+    errno(Failure);
 refused({unread, _Runs}) ->
     eio;
 refused({error, Failure}) ->
-    logger:error("f2fs: the mount failed: ~0p", [Failure]),
-    eintegrity.
+    failed("the mount", Failure).
+
+%% The errno of Failure, logged with What, the work that failed, when it
+%% is eintegrity or eio; a refusal and a lack of room are a request's
+%% ordinary answers.
+failed(What, Failure) ->
+    case errno(Failure) of
+        Errno when Errno =:= eintegrity; Errno =:= eio ->
+            logger:error("f2fs: ~s failed (~s): ~0p", [What, Errno, Failure]),
+            Errno;
+        Errno ->
+            Errno
+    end.
+
+%% The errno a failure of the mount, the core, the codec or a request
+%% answers, the one place the volume decides it; the recovery option
+%% formats only on eintegrity (docs/design-storage.md, "The recovery
+%% option"), so a failure is eintegrity only when it is a check of blocks
+%% read from the medium:
+%%
+%% * eintegrity: a rule the medium's blocks broke, a decoder's (every
+%%   {Structure, Rule} of erx_f2fs_codec:failure(), whose rules are its
+%%   own) or one of the mount's, the core's or a request's checks;
+%% * eio: a rule of erXos's own writer and its callers, which says nothing
+%%   certain of the medium (erx_f2fs_core:failure()), and a window shorter
+%%   than its volume, a question of the partition table;
+%% * enospc: no room; enomem: tables past the allowance;
+%% * a refusal's own errno.
+%%
+%% Every constructor of those types has a clause and no clause matches an
+%% unknown structure, so a failure added to a type with no clause here
+%% fails erx_f2fs_volume_tests' every_failure_has_an_errno_test, and one
+%% that escapes the types ends the volume, which a mount never formats.
+-spec errno(erx_f2fs_mount:failure() | erx_f2fs_request:failure()) ->
+          eintegrity | eio | enospc | enomem | emlink | enametoolong.
+%% The medium's blocks: the decoders' structures. A superblock's or a
+%% checkpoint's rule is the codec's or the mount's check of that block.
+errno({superblock, _Rule}) -> eintegrity;
+errno({checkpoint, _Rule}) -> eintegrity;
+errno({Structure, Rule}) when is_atom(Rule),
+                              (Structure =:= orphan_block orelse Structure =:= nat_block orelse
+                               Structure =:= nat_journal orelse Structure =:= sit_block orelse
+                               Structure =:= sit_journal orelse Structure =:= summary_block orelse
+                               Structure =:= compact_summary orelse Structure =:= inode orelse
+                               Structure =:= direct_node orelse Structure =:= indirect_node orelse
+                               Structure =:= dentry_block orelse Structure =:= inline_dentries orelse
+                               Structure =:= node_footer) -> eintegrity;
+%% The medium's blocks: the mount's checks of the SIT, the root and the walk.
+errno({sit, journal_duplicate}) -> eintegrity;
+errno({sit, journal_segno}) -> eintegrity;
+errno({sit, log_next_block}) -> eintegrity;
+errno({sit, log_type}) -> eintegrity;
+errno({sit, valid_blocks}) -> eintegrity;
+errno({sit, valid_nodes}) -> eintegrity;
+errno({root, no_links}) -> eintegrity;
+errno({root, no_size}) -> eintegrity;
+errno({root, not_directory}) -> eintegrity;
+errno({walk, loop}) -> eintegrity;
+errno({walk, valid}) -> eintegrity;
+errno({walk, long}) -> eintegrity;
+errno({walk, {chain, _Start, _Ino}}) -> eintegrity;
+%% The medium's blocks: the core's and a request's checks of what they read.
+errno({nat, nid}) -> eintegrity;
+errno({nat, free}) -> eintegrity;
+errno({nat, owner}) -> eintegrity;
+errno({nat, block_addr}) -> eintegrity;
+errno({nat, journal_nid}) -> eintegrity;
+errno({nat, journal_duplicate}) -> eintegrity;
+errno({data, block_addr}) -> eintegrity;
+errno({data, owner}) -> eintegrity;
+errno({file, size}) -> eintegrity;
+errno({file, type}) -> eintegrity;
+errno({dir, dot}) -> eintegrity;
+errno({dir, blocks}) -> eintegrity;
+errno({dir, parent}) -> eintegrity;
+errno({orphan, links}) -> eintegrity;
+errno({node, offset}) -> eintegrity;
+%% erXos's own writer and its callers.
+errno({nat, epoch_nid}) -> eio;
+errno({sit, valid_bit}) -> eio;
+errno({sit, summary}) -> eio;
+errno({sit, block_addr}) -> eio;
+errno({file, inline}) -> eio;
+errno({file, unmapped}) -> eio;
+errno({dir, entry}) -> eio;
+errno({mode, read_only}) -> eio;
+%% The window.
+errno({partition, short}) -> eio;
+%% Room, memory and refusals.
+errno({space, no_free_section}) -> enospc;
+errno({space, full}) -> enospc;
+errno({allowance, {sit, _Bytes}}) -> enomem;
+errno({refused, enospc}) -> enospc;
+errno({refused, emlink}) -> emlink;
+errno({refused, enametoolong}) -> enametoolong.
 
 %%% Requests
 
@@ -501,7 +597,8 @@ tick_taken(State) -> committed(ticked(State)).
 
 %% Every orphan no grant holds freed by reap steps: {ok, State}, or {ended,
 %% State} when a checkpoint between the steps failed. An orphan whose
-%% freeing failed a check, eintegrity, or a read, eio, joins the stuck
+%% freeing failed a check, eintegrity, or a read or a writer's rule, eio
+%% (errno/1), joins the stuck
 %% ones with its cause, logged,
 %% which no request tries again; one the room rule refuses, enospc, stays
 %% unheld and is tried again after the next request.
@@ -529,8 +626,7 @@ reaped(State) ->
 moved({reply, Reply}, State) ->
     {Reply, State};
 moved({failed, Nid, Failure}, State) ->
-    logger:error("f2fs: node ~b failed a check: ~0p", [Nid, Failure]),
-    {{error, eintegrity}, State};
+    {{error, failed(io_lib:format("a request on node ~b", [Nid]), Failure)}, State};
 moved(checkpoint, State) ->
     case committed(State) of
         {ok, Committed} -> {ok, Committed};
@@ -737,20 +833,16 @@ tried({write, Ino, Placed, Size, Reply}, #{core := Core, cache := #{blocks := Ca
             State1 = State#{cache := trimmed(Cache#{blocks := Read}, Order)},
             case Answer of
                 {ok, {Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), Files, Reply, State1};
-                {error, {space, full}} -> {{error, enospc}, State1};
-                {error, {refused, Errno}} -> {{error, Errno}, State1};
                 {unread, _Runs} -> {{error, eio}, State1};
-                {error, Failure} ->
-                    logger:error("f2fs: setting a write's slots failed: ~0p", [Failure]),
-                    {{error, eintegrity}, State1}
+                {error, Failure} -> {{error, failed("setting a write's slots", Failure)}, State1}
             end;
         {error, enospc} ->
             {no_room, State}
     end.
 
 %% A change made on the core's state: the state it leaves, the files it
-%% changed and its answer, with no block to write; a refusal answers its
-%% errno, a failed check eintegrity and a failed read eio.
+%% changed and its answer, with no block to write; a failure answers its
+%% errno (errno/1) and a failed read eio.
 applied(Change, #{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
     Time = erlang:system_time(nanosecond),
     {Result, Read, Order} = need_loop(fun(Given) -> erx_f2fs_core:change(Core, Change, Time, Given) end,
@@ -758,11 +850,8 @@ applied(Change, #{core := Core, cache := #{blocks := Cached} = Cache} = State) -
     State1 = State#{cache := trimmed(Cache#{blocks := Read}, Order)},
     case Result of
         {ok, {Made, Files, Changed}} -> {ok, Changed, [], Files, Made, State1};
-        {error, {refused, Errno}} -> {{error, Errno}, State1};
         {unread, _Runs} -> {{error, eio}, State1};
-        {error, Failure} ->
-            logger:error("f2fs: a change failed a check: ~0p", [Failure]),
-            {{error, eintegrity}, State1}
+        {error, Failure} -> {{error, failed("a change", Failure)}, State1}
     end.
 
 %% A step's state adopted: a version drawn for Files, the files it changed,
@@ -787,10 +876,10 @@ written_and_adopted(Core, Writes, Reply, State) ->
 %% The checkpoint of Kind of State's core (erx_f2fs_plan:kind()): the plan,
 %% each phase written and then flushed, and the committed state adopted
 %% after the last flush: {ok, State}, or {error, Reason}, eio for a block
-%% read, write or flush that failed, enospc for a plan that finds no room,
-%% and eintegrity for any other failure of the plan.
+%% read, write or flush that failed, else the errno of the plan's failure
+%% (errno/1).
 commit(#{core := Core, cache := #{blocks := Cached} = Cache} = State, Kind) ->
-    {Answer, Blocks, Read} = need_loop(fun(Given) -> erx_f2fs_plan:checkpoint(Core, Kind, Given) end,
+    {Answer, Blocks, Read} = need_loop(fun(Given) -> planned(Core, Kind, Given) end,
                                        Cached, [], State),
     State1 = State#{cache := trimmed(Cache#{blocks := Blocks}, Read)},
     case Answer of
@@ -803,13 +892,19 @@ commit(#{core := Core, cache := #{blocks := Cached} = Cache} = State, Kind) ->
             end;
         {unread, _Runs} ->
             {error, eio};
-        {error, {space, _} = Failure} ->
-            logger:error("f2fs: a checkpoint's plan found no room: ~0p", [Failure]),
-            {error, enospc};
         {error, Failure} ->
-            logger:error("f2fs: a checkpoint's plan failed a check: ~0p", [Failure]),
-            {error, eintegrity}
+            {error, failed("a checkpoint's plan", Failure)}
     end.
+
+-ifdef(TEST).
+%% The checkpoint plan of Core, which a host test may replace by a fun of
+%% three arguments in persistent term {erx_f2fs_volume, plan}, to answer a
+%% failure no medium leads the plan to, such as a rule of its own writer.
+planned(Core, Kind, Blocks) ->
+    (persistent_term:get({?MODULE, plan}, fun erx_f2fs_plan:checkpoint/3))(Core, Kind, Blocks).
+-else.
+planned(Core, Kind, Blocks) -> erx_f2fs_plan:checkpoint(Core, Kind, Blocks).
+-endif.
 
 %% Writes, {Address, Block} each, sent to the window, each run of
 %% contiguous blocks as requests of at most max_blocks, all before the

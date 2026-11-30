@@ -60,7 +60,7 @@ module ErxF2fsFuzz
              failure: 'size'),
     Seed.new(fault: "the SIT count's comparison with the map's set bits dropped",
              anchor: "    require(Valid =:= set_bits(Map), valid_map),\n",
-             replacement: '', failure: 'round_trip'),
+             replacement: '', failure: %w[valid_map round_trip]),
     Seed.new(fault: "a directory's hash depth read past 63",
              anchor: '    Inode#{i_current_depth := min(Depth, ?ERX_F2FS_DIR_HASH_DEPTH_MAX)};',
              replacement: '    Inode#{i_current_depth := Depth};', failure: 'current_depth'),
@@ -140,7 +140,8 @@ module ErxF2fsFuzz
     SEEDS.each do |fault|
       faulty = sources.merge(fault.target => sources.fetch(fault.target).sub(fault.anchor, fault.replacement))
       output, status = fuzz(faulty, seed: seed, cases: cases)
-      abort("#{fault.fault} passed:\n#{output}") if status.success? || !output.include?("fuzz failure: #{fault.failure}")
+      caught = Array(fault.failure).any? { |failure| output.include?("fuzz failure: #{failure}") }
+      abort("#{fault.fault} passed:\n#{output}") if status.success? || !caught
     end
     puts "erx_f2fs_codec, erx_f2fs_mount, erx_f2fs_core and erx_f2fs_plan fail every mutated record, volume, " \
          "file and commit " \

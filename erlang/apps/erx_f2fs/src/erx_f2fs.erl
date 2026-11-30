@@ -68,7 +68,7 @@ or a flush failed, which stops the format there.
 format(Window, #{start := Start} = Options) ->
     case erx_blk_window:info(Window) of
         {ok, #{sectors := Sectors, max_sectors := Max}} when is_integer(Max), Max >= ?SECTORS_PER_BLOCK ->
-            case erx_f2fs_format:plan(#{start => Start, sectors => Sectors}, Options) of
+            case erx_f2fs_format:plan(#{start => Start, sectors => Sectors}, maps:remove(start, Options)) of
                 {ok, Phases} -> phases_written(Phases, Window, Max div ?SECTORS_PER_BLOCK);
                 {error, _} = Refused -> Refused
             end;
