@@ -81,8 +81,10 @@ module Erx
 #   the data area; it then reads the file back with fstat, lseek, read and pread, checking
 #   its size and bytes, and it ends with 0.
 # * pathcalls runs test/guest/programs/pathcalls.c over the session's /tmp: its mkdir,
-#   stat, lstat, rename, unlink, rmdir and remove are path requests the handler resolves
-#   over the program's namespace, each answered as FreeBSD answers it, and it ends with 0.
+#   stat, lstat, rename, unlink, rmdir, remove, access, chmod and truncate are path
+#   requests the handler resolves over the program's namespace, and its fsync, fdatasync,
+#   ftruncate and fchmod requests on an open, each answered as FreeBSD answers it, and it
+#   ends with 0.
   # The shell then answers node() again.
   #
   # The programs are file entries, so the backend copies their segments into the space
