@@ -1770,8 +1770,12 @@ core:
 **What changes.** A normal Pi 4 card should run CPU-bound work 2.5 times
 faster from its second minute on: the probe's hash in 31.2 ms where it
 takes 78.2 ms. The probes give that figure with the firmware holding the
-clock; the board pass's first step measures it with the service holding
-it, and that number is recorded with the first package. No recorded
+clock; the board pass's first step measured it with the service holding
+it, on the lab's Pi 4 (bootloader `13c4219f`, HTTP boot, cpufreq-1 at
+26b7405c4, root's session, one scheduler): a median of 31.1 ms at 56 s of
+uptime, 31.05 ms at 65 s and 31.04 ms at 174 s, idle, with `applied` at
+1500 and one set, against 78.2 ms on a card with no service
+([References](#references), the board pass record). No recorded
 benchmark moves, because every bench set holds 1500 MHz in its
 `config.txt`.
 
@@ -2017,6 +2021,10 @@ Decided, and applied above:
   `c51ef1d04805efaaa3993a3e1a17c253ed82c1b9e9a4558c6e8e617bb59e762f`,
   `turbo/s5v.log`
   `7446131a9dd2084f8d9d678c64443b5713fe80b5736df8c574238f214386e707`.
+* Probe F1 and the board pass of the first package: the record
+  `measurements/cpufreq-pi4-2026-11-29/` of the history repository
+  (`~/erxos-history`) at commit `ae6893f`: `f1-probe.md` with its raw
+  logs `f1/`, and `README.md` with `board-pass/`.
 * Raspberry Pi firmware wiki, "Mailbox property interface", the copy
   [design-board-sensors.md](design-board-sensors.md#references) pins,
   SHA-256

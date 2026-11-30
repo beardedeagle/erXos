@@ -138,9 +138,9 @@ module Erx
     # * init_uart_clock: the PL011s' clock from the record, for UART3, the host link.
     # * core_freq, core_freq_fixed: the header map's core clock, which the I2C and SPI
     #   controllers divide, fixed so the rate their drivers divide holds (core_lines).
-    # * arm_freq, force_turbo: card's ARM clock, held, on a bench set only (card_settings):
-    #   no system run on the board asks the firmware for a clock, and without force_turbo
-    #   the firmware's own scaling would choose one. A card keeps that dynamic clocking.
+    # * arm_freq, force_turbo: card's ARM clock, held, on a bench set only (card_settings),
+    #   so a bench row does not rest on the frequency service. A card leaves the clock to
+    #   that service, which sets it at boot (docs/design-frequency.md).
     # * total_mem, gpu_mem: card's memory, the record's RAM (total_mem_mib), and the
     #   VideoCore's share of it.
     # * framebuffer_depth, framebuffer_ignore_alpha, max_framebuffers: one 32-bit
@@ -516,8 +516,8 @@ module Erx
 
     # What platform's config.txt sets that a board run's record keeps (CardSettings::Card):
     # total_mem, and on a bench set the platform's ARM clock, when its record names one. A
-    # card leaves the clock to the firmware's dynamic clocking (docs/design-bench.md, "The
-    # board's ARM clock").
+    # card leaves the clock to the frequency service (docs/design-frequency.md; docs/design-bench.md,
+    # "The board's ARM clock").
     def card_settings(platform, bench:)
       CardSettings::Card.new(arm_clock_hz: (platform.arm_clock_hz if bench), memory_mib: total_mem_mib(platform))
     end

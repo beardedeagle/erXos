@@ -382,18 +382,11 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
-* [High] Raspberry Pi 4, the ARM clock ([design-frequency.md](design-frequency.md#order-of-work)): a normal card
-  runs the cores at 600 MHz from 60 s after boot, 2.5 times slower than in its first minute, because nothing asks the
-  firmware for a clock: a 4 MiB SHA-256 takes 31 ms in the first minute and 78 ms after
-  ([design-frequency.md](design-frequency.md#the-slowdown-this-design-removes)). The fix is the design's first
-  package, the standing floor: the `set_clock_rate` tag and `fw_cpu_clock` in `abi/formats/vc_property.txt` with a
-  three-word row, `cpu_clocks` in `config/platforms/raspi4b.json` in place of `arm_clock_hz`, the manifest's clock and
-  level tables and the derived rows, a domain library firmware entry that returns its row's answer,
-  `erx_devices:cpu_clock/2`, `erx_cpufreq` with its pure core (`resolve/2`, `step/3` with its gap between sets,
-  `verdict/2`), `erx_cpufreq_keeper`, the driver seam with `erx_cpufreq_vc`, and `/proc/cpufreq`. Probes F1 (the board's answers to
-  the tag) and F2 (QEMU's model) come first, and the board pass's first step is the regression test: the same hash in
-  the first minute and past 150 s of uptime, within 5 percent. The comments at `tools/lib/erx/boot_partition.rb:142-144` and
-  `:521-524`, which say a card keeps the firmware's dynamic clocking, change with it.
+* [Low] CPU frequency, the board pass under load ([design-frequency.md](design-frequency.md#verification), the board
+  pass's first step): its loaded hash ran with three busy loops in root's session, which runs one scheduler, so it
+  measured the session's share (172.7 ms), not the clock; the loops must run on the other cores, in another domain
+  or a session with four schedulers. Probe F1 found a 1500 MHz set holds under three busy cores, and the idle hash
+  held 31.0 ms past 60 s and 150 s.
 * [Medium] CPU frequency, the cost of a `/proc/cpufreq/CLOCK/status` read
   ([design-frequency.md](design-frequency.md#costs)): the Costs table states one call to the service and no request or
   kernel call, but no counting test holds it, and by the code a read takes at least two: the walk's `exists` question
