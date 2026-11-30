@@ -148,8 +148,8 @@ module Erx
     # a device makes elsewhere.
     COPY_SITES = {
       'erx_tcp_conn' => %w[compact], 'erx_tcp_reass' => %w[hold], 'erx_net_pipe' => %w[send],
-      'erx_net_frame' => %w[finish], 'erx_virtio_net' => %w[segments], 'erx_genet_core' => %w[pieces],
-      'erx_gen_tcp' => %w[send], 'erx_gen_tcp_core' => %w[join], 'erx_net_loop' => %w[transmit]
+      'erx_net_frame' => %w[finish], 'erx_virtio_net' => %w[flat], 'erx_genet_core' => %w[pieces],
+      'erx_gen_tcp' => %w[send], 'erx_gen_tcp_core' => %w[join], 'erx_net_loop' => %w[transmit_frame]
     }.freeze
     # The head of a function clause, which starts its line.
     CLAUSE_HEAD = /\A([a-z][A-Za-z0-9_@]*)\(/
