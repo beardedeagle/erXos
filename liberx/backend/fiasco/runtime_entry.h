@@ -16,7 +16,6 @@
 #include "liberx/backend/fiasco/libc_start.h"
 #include "liberx/backend/fiasco/pm_wdt.h"
 
-
 /*
  * Accepts the firmware's device tree into *tree, once, before the root's service and
  * generator are up (docs/design-device-tree.md, "Facts into records"), and fills *seeds

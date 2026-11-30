@@ -37,12 +37,16 @@ has no such file, such as a hosted one, has
 -export([id/0, id/1]).
 -export([facts/0, parse_facts/1]).
 -export([development/0, development/1, development_flag/1, development_facts/1]).
--export([shell_principals/0, shell_principals/1, principals/0, principals/1, system_manifest/0]).
+-export([system_facts/0, system_facts/1, principals/1, system_manifest/0]).
 
--export_type([facts/0, principals/0]).
+-export_type([facts/0, principals/0, system_facts/0]).
 
-%% The system manifest's principals (principals/0).
+%% The system manifest's principals (principals/1).
 -type principals() :: #{system := pos_integer(), names := #{pos_integer() => binary()}}.
+
+%% What the domain service starts from (system_facts/0).
+-type system_facts() :: #{roots := [pos_integer()], development := boolean(),
+                          principals := {ok, principals()} | {error, file:posix() | badarg | malformed}}.
 
 -doc "The facts of the build, each `unknown` where the build could not determine it.".
 -type facts() :: #{revision := binary() | unknown,
@@ -117,57 +121,75 @@ system_manifest() ->
     file:read_file(<<"/", Path/binary>>).
 
 -doc """
-The system manifest's system-shell principals, by principal number, the
-manifest's principal index plus one (liberx/system/dom_boot_view.c), read as
-development/0 reads the manifest, so only the system domain's answer is
-the build's: the principals erx_domain_core:inspect_scope/3 takes as
-root. None when the manifest cannot be read or does not parse, so a
-reader that cannot tell names no principal root.
+The system manifest's facts the domain service starts from, from one read
+of it, as development/0 reads it, so only the system domain's answer is the
+build's, and one parse (system_facts/1).
 """.
--spec shell_principals() -> [pos_integer()].
-shell_principals() ->
-    shell_principals(system_manifest()).
+-spec system_facts() -> system_facts().
+system_facts() ->
+    system_facts(system_manifest()).
 
 -doc """
-The system-shell principals of the system manifest `file:read_file/1`
-returned, none for one it could not read or parse. Pure, for its tests.
+The facts of the system manifest `file:read_file/1` returned, from one parse
+of it:
+
+* roots, its system-shell principals by principal number, the principals
+  erx_domain_core:inspect_scope/3 takes as root;
+* development, its development flag (development/1);
+* principals, its system principal's number and each principal's name by
+  number (principals/1), which erx_domain_core:session_prefix/3 names a
+  session from.
+
+A principal's number is its index in the manifest plus one
+(liberx/system/dom_boot_view.c). A manifest that cannot be read or does not
+parse names no root and is not a development build's, so a reader that
+cannot tell takes the release build's answer; its principals are the read's
+{error, Reason}, or {error, malformed} for one that does not parse or has a
+name it cannot read. Pure, for its tests.
 """.
--spec shell_principals({ok, binary()} | {error, term()}) -> [pos_integer()].
-shell_principals({ok, Manifest}) ->
-    maybe
-        {ok, View} ?= erx_manifest:open(Manifest),
-        {ok, Principals} ?= erx_manifest:fold(View, shell_principals,
-                                              fun(#{principal := Index}, Acc) -> [Index + 1 | Acc] end, []),
-        lists:sort(Principals)
-    else
-        _ -> []
+-spec system_facts({ok, binary()} | {error, Reason}) ->
+          #{roots := [pos_integer()], development := boolean(),
+            principals := {ok, principals()} | {error, Reason | malformed}}.
+system_facts({ok, Manifest}) ->
+    case erx_manifest:open(Manifest) of
+        {ok, View} ->
+            #{roots => roots(View), development => view_development(View), principals => view_principals(View)};
+        _ ->
+            #{roots => [], development => false, principals => {error, malformed}}
     end;
-shell_principals({error, _}) ->
-    [].
+system_facts({error, _} = Unread) ->
+    #{roots => [], development => false, principals => Unread}.
 
 -doc """
-The system manifest's principals, read as development/0 reads the
-manifest: system, the system principal's number, and names, each
-principal's name by number, a principal's number being its index in the
-manifest plus one (liberx/system/dom_boot_view.c). They are what
-erx_domain_core:session_prefix/3 names a session from. {error, Reason}
-when the manifest cannot be read, Reason file:read_file/1's, or
-{error, malformed} when it does not parse.
-""".
--spec principals() -> {ok, principals()} | {error, file:posix() | badarg | malformed}.
-principals() ->
-    principals(system_manifest()).
-
--doc """
-The principals of the system manifest `file:read_file/1` returned: the
-read's {error, Reason} for one it could not read, and {error, malformed}
-for one it cannot parse or with a name it cannot read.
-Pure, for its tests.
+The principals of the system manifest `file:read_file/1` returned, as
+system_facts/1 gives them. Pure, for its tests.
 """.
 -spec principals({ok, binary()} | {error, Reason}) -> {ok, principals()} | {error, Reason | malformed}.
-principals({ok, Manifest}) ->
+principals(Read) ->
+    maps:get(principals, system_facts(Read)).
+
+-doc """
+The development flag of the system manifest `file:read_file/1` returned,
+false for one it could not read or parse. Pure, for its tests.
+""".
+-spec development({ok, binary()} | {error, term()}) -> boolean().
+development(Read) ->
+    maps:get(development, system_facts(Read)).
+
+roots(View) ->
+    case erx_manifest:fold(View, shell_principals, fun(#{principal := Index}, Acc) -> [Index + 1 | Acc] end, []) of
+        {ok, Principals} -> lists:sort(Principals);
+        _ -> []
+    end.
+
+view_development(View) ->
+    case erx_manifest:header(View) of
+        {ok, #{flags := Flags}} -> development_flag(Flags);
+        _ -> false
+    end.
+
+view_principals(View) ->
     maybe
-        {ok, View} ?= erx_manifest:open(Manifest),
         {ok, #{system_principal := System}} ?= erx_manifest:header(View),
         {ok, Refs} ?= erx_manifest:fold(View, principals, fun(#{name := Ref}, Acc) -> [Ref | Acc] end, []),
         Read = [erx_manifest:string(View, Ref) || Ref <- lists:reverse(Refs)],
@@ -175,25 +197,7 @@ principals({ok, Manifest}) ->
         {ok, #{system => System + 1, names => maps:from_list(lists:enumerate([Name || {ok, Name} <- Read]))}}
     else
         _ -> {error, malformed}
-    end;
-principals({error, _} = Unread) ->
-    Unread.
-
--doc """
-The development flag of the system manifest `file:read_file/1` returned,
-false for one it could not read or parse. Pure, for its tests.
-""".
--spec development({ok, binary()} | {error, term()}) -> boolean().
-development({ok, Manifest}) ->
-    maybe
-        {ok, View} ?= erx_manifest:open(Manifest),
-        {ok, #{flags := Flags}} ?= erx_manifest:header(View),
-        development_flag(Flags)
-    else
-        _ -> false
-    end;
-development({error, _}) ->
-    false.
+    end.
 
 -doc """
 Whether a manifest's Flags mark a development build, a partial boot's

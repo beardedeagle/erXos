@@ -2754,6 +2754,13 @@ from a requester-selected parent. Each spends only the memory and CPU
 its own parent grants
 ([design-system.md](design-system.md#resource-policy)).
 
+The service takes the manifest's principals, and the system-shell
+principals and the development flag its inspect facets' scope is decided
+from, from one read and one parse of the system manifest as it starts
+(`erx_build:system_facts/0`): one read and one parse is the least three
+facts of one file need. `test/host/erx_build_facts_count_test.rb` counts
+the reads and parses of that call.
+
 A domain's limits, fixed at creation within its principal's ceilings:
 
 | Limit | Meaning | Enforced by | Default |

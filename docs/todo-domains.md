@@ -191,12 +191,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   with a small parser of their own rather than `Erx::ABI::Syntax.parse`. Read it with the manifest's own
   syntax so the table and the image's manifest cannot disagree on a service's name.
 * [Medium] domains, the inspect facet's scope wiring (`erlang/apps/erx_domain/src/erx_domain_srv.erl`,
-  `system_facet/4`; `erlang/apps/erx/src/erx_build.erl`, `shell_principals/1`): no test checks the scope a
+  `system_facet/4`; `erlang/apps/erx/src/erx_build.erl`, `system_facts/1`): no test checks the scope a
   session's minted inspect facet holds, so a `system_facet/4` that mints `all` for every grantee passes, and
-  `shell_principals/1` is tested on no manifest that names a system-shell principal. The service tests' export
+  `system_facts/1` is tested on no manifest that names a system-shell principal. The service tests' export
   stand-in has no `owner/1`, so a request cannot go through a facet the service minted. Give it one, mint with
   `inspect_policy => #{roots => [1], development => false}` for principal 1, expect `{error, scope}` for
-  `[kernel, log]`, and seed `inspect_scope/3` replaced by `all`; test `shell_principals/1` on a packed manifest.
+  `[kernel, log]`, and seed `inspect_scope/3` replaced by `all`; test `system_facts/1` on a packed manifest.
 * [Low] facets, a request past `max_request` (`erlang/apps/erx/src/erx_inspector.erl`, `route/4`): the facet
   drops it unanswered, so the inspector waits `inspect_query_max` and a margin before `{error, failed}`. It can
   refuse such a request at once from the grant's `max_request` (`erx_facet:info/1`).

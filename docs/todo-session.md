@@ -72,7 +72,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [Medium] session, `erx_session_sup:export_args/3`: the login name `/etc/passwd` shows is read back
   from the session's node name, the prefix before `_N`, so the format erx_domain_core:session_name/3
   makes is known in two modules, and a change to it gives a wrong name or a session that fails to
-  start. Have one function, beside erx_build:principals/0, give a principal's session prefix to both,
+  start. Have one function, beside erx_build:system_facts/0, give a principal's session prefix to both,
   once it is settled that a session may read the system manifest.
 * [Low] session, `erx_session_sup`: the export's two grants each build the fixed tree, so `/dev`
   and `/etc` reached through the `rx` grant, and `/bin` through the `rw` one, have other qid paths

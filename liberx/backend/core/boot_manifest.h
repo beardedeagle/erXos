@@ -103,11 +103,12 @@ typedef struct erx_boot_manifest {
 } erx_boot_manifest_t;
 
 /*
- * Fills *result, or returns false and names the check that refused the bytes in *reason.
- * hostlink is whether the boot asks for the host link; without it the host link's UART gives
- * no device record.
+ * Fills *result from *view, the reader's view of a manifest that erx_manifest_open accepted
+ * (at boot, the one erx_pack_manifest's check of the manifest's file opened), or returns
+ * false and names the check that refused it in *reason. hostlink is whether the boot asks for the host link; without it the
+ * host link's UART gives no device record.
  */
-bool	erx_boot_manifest_read(const uint8_t *bytes, size_t length, bool hostlink, erx_boot_manifest_t *result,
+bool	erx_boot_manifest_read(const erx_manifest_view_t *view, bool hostlink, erx_boot_manifest_t *result,
 	    const char **reason);
 
 /*

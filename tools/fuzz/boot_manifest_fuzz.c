@@ -4,7 +4,7 @@
  */
 
 /*
- * erx_boot_manifest_read over raw bytes, in a buffer of exactly their size. A refusal names
+ * erx_boot_manifest_read over the reader's view of raw bytes, in a buffer of exactly their size. A refusal names
  * its reason. What it accepts names a system node and arguments inside the buffer, and goes
  * on as an entry takes it: into a page from erx_boot_info_build, which the reader must
  * accept and which must say the same. Read again without the host link, the same bytes give
@@ -65,13 +65,13 @@ same_device(const erx_boot_device_t *a, const erx_boot_device_t *b)
 
 /* Without the host link the reader accepts what it accepted with it, and gives its records less the host link's. */
 static void
-check_without_the_hostlink(const uint8_t *bytes, size_t length, const erx_boot_manifest_t *with)
+check_without_the_hostlink(const erx_manifest_view_t *view, const erx_boot_manifest_t *with)
 {
 	erx_boot_manifest_t without;
 	const char *reason = NULL;
 	size_t kept = 0;
 
-	if (!erx_boot_manifest_read(bytes, length, false, &without, &reason))
+	if (!erx_boot_manifest_read(view, false, &without, &reason))
 		abort();
 	for (size_t at = 0; at < with->device_count; at++) {
 		/* A framebuffer row has no role: it is never the host link's. */
@@ -164,10 +164,14 @@ LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t length)
 	const uint8_t *args;
 	uint64_t dma_total;
 
+	if (!erx_manifest_open(bytes, length, &view, &error)) {
+		if (error.reason == NULL || error.reason[0] == '\0')
+			abort();
+		return (0);
+	}
 	/* The root's contiguous pool total walks the whole device table of any manifest that opens. */
-	if (erx_manifest_open(bytes, length, &view, &error))
-		(void)erx_boot_manifest_dma_total(&view, &dma_total);
-	if (!erx_boot_manifest_read(bytes, length, true, &manifest, &reason)) {
+	(void)erx_boot_manifest_dma_total(&view, &dma_total);
+	if (!erx_boot_manifest_read(&view, true, &manifest, &reason)) {
 		if (reason == NULL || reason[0] == '\0')
 			abort();
 		return (0);
@@ -183,7 +187,7 @@ LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t length)
 			abort();
 	}
 	check_the_page_says_the_same(&manifest);
-	check_without_the_hostlink(bytes, length, &manifest);
+	check_without_the_hostlink(&view, &manifest);
 	check_the_words_fit(&manifest);
 	return (0);
 }

@@ -193,9 +193,10 @@ init(Opts) ->
     ok = erx_facet:serve(pci_bus, self()),
     ok = erx_facet:serve(pci, self()),
     ok = watch_release(),
-    case principals(Lib, Opts) of
+    Facts = system_facts(Opts),
+    case principals(Lib, Opts, Facts) of
         {ok, Principals} ->
-            State = state(Lib, Principals, Opts),
+            State = state(Lib, Principals, inspect_policy(Opts, Facts), Opts),
             ok = become_installer(State),
             {ok, booted(State), {continue, boot}};
         {error, Reason} ->
@@ -217,7 +218,7 @@ become_installer(#{agent := Agent}) ->
     end.
 
 %% The service's state as it starts, with Lib its library and Principals the manifest's.
-state(Lib, Principals, Opts) ->
+state(Lib, Principals, InspectPolicy, Opts) ->
     Agent = maps:get(agent, Opts, erx_connections),
     Exports = maps:get(exports, Opts, erx_dist),
     AppEntries = app_entries(Lib),
@@ -260,7 +261,7 @@ state(Lib, Principals, Opts) ->
       mint_timers => #{}, mint_counts => #{}, mint_log => {erlang:monotonic_time(millisecond), 0, 0},
       served => #{},
       facet_names => maps:get(facet_names, Opts, ?ERX_FACET_NAMES),
-      inspect_policy => inspect_policy(Opts), principals => Principals,
+      inspect_policy => InspectPolicy, principals => Principals,
       facet_rows => [], trees => [], interfaces => #{}, app_entries => AppEntries,
       apps => erx_principal:new(apps_max(AppEntries))}.
 
@@ -278,19 +279,26 @@ app_entries(Lib) ->
 apps_max(#{max := Max}) -> Max;
 apps_max(none) -> 0.
 
+%% The system manifest's facts this service starts from, read and parsed once, as it
+%% starts, from the system domain's own copy of the manifest (erx_build:system_facts/0);
+%% none when a host test names both the inspect policy and the principals itself.
+system_facts(#{inspect_policy := _, principals := _}) ->
+    none;
+system_facts(_Opts) ->
+    erx_build:system_facts().
+
 %% What every inspect facet's scope is decided from (erx_domain_core:inspect_scope/3): the
-%% system manifest's system-shell principals and its development flag, read once, as the
-%% service starts, from the system domain's own copy of the manifest (erx_build); a host
-%% test names its own.
-inspect_policy(#{inspect_policy := #{roots := Roots, development := Development} = Policy})
+%% system manifest's system-shell principals and its development flag, from its Facts; a
+%% host test names its own.
+inspect_policy(#{inspect_policy := #{roots := Roots, development := Development} = Policy}, _Facts)
   when is_list(Roots), is_boolean(Development) ->
     Policy;
-inspect_policy(_Opts) ->
-    #{roots => erx_build:shell_principals(), development => erx_build:development()}.
+inspect_policy(_Opts, #{roots := Roots, development := Development}) ->
+    #{roots => Roots, development => Development}.
 
 %% The system manifest's system principal and principal names, which name each
-%% principal's sessions (erx_domain_core:session_prefix/3), read once, as the service
-%% starts, as inspect_policy/1 reads its policy. The system principal is the one the
+%% principal's sessions (erx_domain_core:session_prefix/3), from its Facts, as
+%% inspect_policy/2 takes its policy. The system principal is the one the
 %% service charges its own creates to and the console logs in at the system domain's line
 %% (erx_domain:system_principal/0): the packer numbers principals in name order, so it is
 %% whichever the manifest's root.system_principal names, not principal 1.
@@ -300,13 +308,13 @@ inspect_policy(_Opts) ->
 %% principal (none). With the library loaded the manifest must be read, since the library
 %% booted from it: one the service cannot read means the system domain is broken, and the
 %% read's error fails the service's start (init/1).
-principals(_Lib, #{principals := #{system := System, names := Names} = Principals})
+principals(_Lib, #{principals := #{system := System, names := Names} = Principals}, _Facts)
   when is_integer(System), is_map(Names) ->
     {ok, Principals};
-principals(none, _Opts) ->
+principals(none, _Opts, _Facts) ->
     {ok, #{system => none, names => #{}}};
-principals(_Lib, _Opts) ->
-    erx_build:principals().
+principals(_Lib, _Opts, #{principals := Principals}) ->
+    Principals.
 
 %% The library, registered with this process as the one that hears of every end, or none
 %% where the system domain has none. A module that does not load is not a missing

@@ -69,6 +69,8 @@ main(int argc, char **argv)
 {
 	static uint8_t bytes[1024 * 1024];
 	erx_boot_manifest_t manifest;
+	erx_manifest_view_t manifest_view;
+	erx_abi_error_t manifest_error = { 0 };
 	const char *reason;
 	bool hostlink;
 	FILE *file;
@@ -186,7 +188,11 @@ main(int argc, char **argv)
 	hostlink = argc == 4;
 	length = fread(bytes, 1, sizeof(bytes), file);
 	fclose(file);
-	if (!erx_boot_manifest_read(bytes, length, hostlink, &manifest, &reason)) {
+	if (!erx_manifest_open(bytes, length, &manifest_view, &manifest_error)) {
+		printf("refused %s\n", manifest_error.reason);
+		return (1);
+	}
+	if (!erx_boot_manifest_read(&manifest_view, hostlink, &manifest, &reason)) {
 		printf("refused %s\n", reason);
 		return (1);
 	}

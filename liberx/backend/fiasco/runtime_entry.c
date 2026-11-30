@@ -46,7 +46,7 @@
 
 int	main(int, char **, char **);
 
-static const char	*release_read(const erx_boot_handoff_view_t *, bool, erx_boot_manifest_t *);
+static const char	*release_read(const erx_manifest_view_t *, const erx_pack_view_t *, bool, erx_boot_manifest_t *);
 static const char	*gather_args(const erx_boot_handoff_view_t *, const erx_boot_manifest_t *, size_t *);
 static const char	*library_view(const erx_manifest_view_t *, const erx_pack_view_t *);
 static const char	*library_up(const erx_boot_handoff_view_t *);
@@ -140,7 +140,7 @@ erx_fiasco_program_start(const erx_boot_handoff_view_t *handoff, const erx_manif
 	uint64_t cpuset;
 	size_t nargs = 0;
 
-	reason = release_read(handoff, boot_args->hostlink, &manifest);
+	reason = release_read(view, pack, boot_args->hostlink, &manifest);
 	if (reason != NULL)
 		return (reason);
 	if (!erx_boot_console_matches(&manifest, handoff->stdout_path, handoff->stdout_path_len))
@@ -233,21 +233,20 @@ line_append(char *line, size_t used, erx_boot_words_t words)
 }
 
 /*
- * Binds the boot archive as the release, then reads its manifest into *manifest. The
- * archive is the one sigma0 mapped one to one for the root's life. The host link's record is
- * there only under erx.hostlink=1 (hostlink). Returns NULL, or the reason the archive or its
- * manifest was refused.
+ * Binds the boot archive as the release, then reads its manifest into *manifest, from the
+ * views the root's one check of each handed on (erx_fiasco_root_open,
+ * erx_fiasco_root_read_manifest): neither is opened or hashed again. The archive is the one
+ * sigma0 mapped one to one for the root's life. The host link's record is there only under
+ * erx.hostlink=1 (hostlink). Returns NULL, or the reason the release or its manifest was
+ * refused.
  */
 static const char *
-release_read(const erx_boot_handoff_view_t *handoff, bool hostlink, erx_boot_manifest_t *manifest)
+release_read(const erx_manifest_view_t *view, const erx_pack_view_t *pack, bool hostlink,
+    erx_boot_manifest_t *manifest)
 {
-	const uint8_t *bytes;
 	const char *reason;
-	size_t length;
 
-	if (erx_release_bind((const uint8_t *)(uintptr_t)handoff->image.start, (size_t)handoff->image.size, &reason) != 0 ||
-	    erx_release_manifest(&bytes, &length, &reason) != 0 ||
-	    !erx_boot_manifest_read(bytes, length, hostlink, manifest, &reason))
+	if (erx_release_bind(pack, &reason) != 0 || !erx_boot_manifest_read(view, hostlink, manifest, &reason))
 		return (reason);
 	return (NULL);
 }

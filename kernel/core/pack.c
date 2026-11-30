@@ -54,8 +54,10 @@ static bool erx_is_manifest_path(const uint8_t *, size_t);
 static bool erx_image_valid(const uint8_t *, size_t, bool,
     erx_pack_error_t *, uint32_t);
 static bool erx_phdr_covered(const erx_elf_plan_t *, uint64_t, uint32_t);
+static bool erx_pack_file_run(const erx_pack_view_t *, uint32_t,
+    erx_blake3_ctx_t *, erx_pack_error_t *, erx_manifest_view_t *);
 static bool erx_pack_manifest_valid(const uint8_t *, size_t, uint32_t,
-    erx_pack_error_t *, uint32_t);
+    erx_pack_error_t *, uint32_t, erx_manifest_view_t *);
 static bool erx_entry_decode(const uint8_t *, size_t,
     const erx_pack_header_t *, uint32_t, erx_pack_entry_t *);
 static bool erx_index_check(const uint8_t *, size_t, erx_blake3_ctx_t *,
@@ -338,17 +340,17 @@ erx_image_valid(const uint8_t *bytes, size_t length, bool root,
 
 static bool
 erx_pack_manifest_valid(const uint8_t *bytes, size_t length,
-    uint32_t pack_flags, erx_pack_error_t *error, uint32_t entry)
+    uint32_t pack_flags, erx_pack_error_t *error, uint32_t entry,
+    erx_manifest_view_t *manifest)
 {
-	erx_manifest_view_t manifest;
 	erx_abi_error_t manifest_error;
 	bool pack_development, manifest_development;
 
-	if (!erx_manifest_open(bytes, length, &manifest, &manifest_error))
+	if (!erx_manifest_open(bytes, length, manifest, &manifest_error))
 		return (erx_pack_fail(error, entry, "system_manifest"));
 	pack_development = (pack_flags & ERX_PACK_DEVELOPMENT) != 0;
 	manifest_development =
-	    (manifest.header.flags & ERX_MANIFEST_DEVELOPMENT) != 0;
+	    (manifest->header.flags & ERX_MANIFEST_DEVELOPMENT) != 0;
 	if (pack_development != manifest_development)
 		return (erx_pack_fail(error, entry, "manifest_flags"));
 	return (true);
@@ -581,6 +583,43 @@ bool
 erx_pack_file_check(const erx_pack_view_t *view, uint32_t index,
     erx_blake3_ctx_t *hasher, erx_pack_error_t *error)
 {
+	erx_manifest_view_t manifest;
+
+	return (erx_pack_file_run(view, index, hasher, error, &manifest));
+}
+
+/*
+ * The system manifest's file, found by its path and checked as
+ * erx_pack_file_check checks it. The reader's view that check opened is
+ * *manifest's, so a caller that reads the manifest never opens it again.
+ */
+bool
+erx_pack_manifest(const erx_pack_view_t *view, erx_blake3_ctx_t *hasher,
+    erx_manifest_view_t *manifest, erx_pack_error_t *error)
+{
+	const uint8_t *path;
+	size_t path_length;
+
+	if (view == NULL)
+		return (erx_pack_fail(error, UINT32_MAX, "system_manifest_missing"));
+	for (uint32_t index = 0; index < view->header.nentries; index++) {
+		if (erx_pack_path_at(view, index, &path, &path_length) &&
+		    erx_is_manifest_path(path, path_length))
+			return (erx_pack_file_run(view, index, hasher, error,
+			    manifest));
+	}
+	return (erx_pack_fail(error, UINT32_MAX, "system_manifest_missing"));
+}
+
+/*
+ * erx_pack_file_check's checks of one file. A manifest's reader view lands
+ * in *manifest, which no other file touches.
+ */
+static bool
+erx_pack_file_run(const erx_pack_view_t *view, uint32_t index,
+    erx_blake3_ctx_t *hasher, erx_pack_error_t *error,
+    erx_manifest_view_t *manifest)
+{
 	erx_pack_entry_t entry;
 	const uint8_t *data, *path;
 	uint8_t digest[ERX_PACK_HASH_SIZE];
@@ -608,7 +647,7 @@ erx_pack_file_check(const erx_pack_view_t *view, uint32_t index,
 		return (false);
 	if (erx_is_manifest_path(path, path_length) &&
 	    !erx_pack_manifest_valid(data, (size_t)entry.data_size,
-	    view->header.flags, error, index))
+	    view->header.flags, error, index, manifest))
 		return (false);
 	return (true);
 }

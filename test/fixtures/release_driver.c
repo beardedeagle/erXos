@@ -12,12 +12,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "blake3/blake3.h"
+#include "erx/pack.h"
 #include "erx/release.h"
 
 int
 main(int argc, char **argv)
 {
 	static erx_release_entry_t entry;
+	static erx_pack_scratch_t scratch;
+	static erx_blake3_ctx_t hasher;
+	erx_pack_error_t error = { .reason = "archive", .entry = UINT32_MAX };
+	erx_pack_view_t view;
 	const char *reason;
 	uint8_t *bytes;
 	long length;
@@ -32,7 +38,12 @@ main(int argc, char **argv)
 		return (2);
 	fclose(input);
 	reason = "none";
-	if (erx_release_bind(bytes, (size_t)length, &reason) != 0) {
+	if (!erx_pack_open(bytes, (size_t)length, &scratch, &hasher, &view, &error)) {
+		printf("refused %s\n", error.reason);
+		free(bytes);
+		return (0);
+	}
+	if (erx_release_bind(&view, &reason) != 0) {
 		printf("refused %s\n", reason);
 		free(bytes);
 		return (0);

@@ -2100,14 +2100,26 @@ they come from, as Fiasco's are.
 **The boot.** The root reports the build identifier, index hash and entry count; then, as numbers
 only, `root_memory`, `system_baseline`, the unit count and the pool's free pages; then
 `erx: root task: watchdog P,D,B` with the numbers it runs on, or `off` under `erx.det=1`; then it
-binds the archive as the release, `erx_release_bind` over the handoff's archive, whose
-files under `system/` are what `prim_file` serves, and `erx_release_manifest` and
-`erx_boot_manifest_read` give the page the manifest's `system_args`; and it enters musl's start
+binds the archive as the release, `erx_release_bind` over the view of the handoff's archive
+that its start accepted, whose files under `system/` are what `prim_file` serves, and
+`erx_boot_manifest_read` gives the page the manifest's `system_args` from the reader's view
+its check of the manifest's file opened; and it enters musl's start
 path. ERTS's first line says `erx: erts: erl_start runs, N arguments`, under the native build's
 `ERX_TRACE_START`: the program's name, the node flag with its name, the manifest's words and each
 `erx.arg` word. On a machine smaller than `root_memory` the same image ends at the refusal of step 5,
 and a command line with a refused `erx.` word at the refusal of step 4. The boot suite's root, built from `NativeRoot::NO_PROGRAM`, says it holds no
 program and ends the machine with `ERX_END_OFF`.
+
+**What accepting the archive costs.** The root verifies the archive and its manifest once
+each, at its start, and hands the readers' views on, since neither changes for the root's
+life: one hash and one validation of the index (`erx_pack_open`, then the handoff's index
+hash compared), one hash of the last file's run, which shows the whole archive reached the
+task, and one hash of the manifest's run with one open of its reader, which also checks the
+build kind it carries (`erx_pack_manifest`). Binding the release and reading the manifest
+into the page take those views and verify nothing again. The hosted entry runs the same
+steps less the handoff's comparison and the last file's check, which only the handoff needs. That is the least the boundary needs: each of these checks runs once, and
+the manifest is parsed once. `test/host/root_start_count_test.rb` counts each step's hashing
+and reader opens over an archive `Erx::PackWire` wrote, and seeded second checks fail it.
 
 The same flag makes `erts_start_schedulers` wait for every normal and dirty CPU scheduler to hold its slot and say `erx: erts: N schedulers and M dirty CPU schedulers hold executor slots`, before any scheduler runs Erlang code, so the line's place in the transcript is fixed.
 

@@ -19,7 +19,6 @@
 #include "liberx/backend/fiasco/band.h"
 #include "liberx/backend/fiasco/service_wire.h"
 
-
 /*
  * The service's table of tasks (docs/design-fiasco.md, "Task exit", "Capabilities in
  * Fiasco's object space"): each task's capabilities in the root, its threads' states,

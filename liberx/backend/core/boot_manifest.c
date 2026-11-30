@@ -331,39 +331,33 @@ erx_boot_pin_rows(const erx_manifest_view_t *view, uint32_t device, uint32_t fir
 }
 
 bool
-erx_boot_manifest_read(const uint8_t *bytes, size_t length, bool hostlink, erx_boot_manifest_t *result,
+erx_boot_manifest_read(const erx_manifest_view_t *view, bool hostlink, erx_boot_manifest_t *result,
     const char **reason)
 {
-	erx_manifest_view_t view;
 	uint32_t line_uart;
-	erx_abi_error_t error;
 	erx_mf_runtime_limits_t limits;
 	const uint8_t *host;
 
-	if (!erx_manifest_open(bytes, length, &view, &error)) {
-		*reason = error.reason;
-		return (false);
-	}
-	if (view.header.host.length > ERX_BOOT_NODE_MAX - NODE_PREFIX_LENGTH) {
+	if (view->header.host.length > ERX_BOOT_NODE_MAX - NODE_PREFIX_LENGTH) {
 		*reason = "host";
 		return (false);
 	}
-	if (!erx_manifest_runtime_limits_at(&view, view.header.system_runtime_limits, &limits)) {
+	if (!erx_manifest_runtime_limits_at(view, view->header.system_runtime_limits, &limits)) {
 		*reason = "system_runtime_limits";
 		return (false);
 	}
-	if (!words_are_printable(string_at(&view, &view.header.system_args), view.header.system_args.length)) {
+	if (!words_are_printable(string_at(view, &view->header.system_args), view->header.system_args.length)) {
 		*reason = "system_args_text";
 		return (false);
 	}
-	host = string_at(&view, &view.header.host);
+	host = string_at(view, &view->header.host);
 	for (size_t at = 0; at < NODE_PREFIX_LENGTH; at++)
 		result->node[at] = NODE_PREFIX[at];
-	for (size_t at = 0; at < view.header.host.length; at++)
+	for (size_t at = 0; at < view->header.host.length; at++)
 		result->node[NODE_PREFIX_LENGTH + at] = (char)host[at];
-	result->node_len = NODE_PREFIX_LENGTH + view.header.host.length;
+	result->node_len = NODE_PREFIX_LENGTH + view->header.host.length;
 	result->system_args = (erx_boot_words_t){
-		(const char *)string_at(&view, &view.header.system_args), view.header.system_args.length
+		(const char *)string_at(view, &view->header.system_args), view->header.system_args.length
 	};
 	result->limits = (erx_runtime_limits_t){
 		.max_frame = limits.max_frame,
@@ -376,12 +370,12 @@ erx_boot_manifest_read(const uint8_t *bytes, size_t length, bool hostlink, erx_b
 		.foreign_atoms = limits.foreign_atoms,
 		.processes = limits.processes,
 	};
-	if ((*reason = line_uart_read(&view, &line_uart)) != NULL ||
-	    (*reason = devices_read(&view, hostlink, line_uart, result)) != NULL)
+	if ((*reason = line_uart_read(view, &line_uart)) != NULL ||
+	    (*reason = devices_read(view, hostlink, line_uart, result)) != NULL)
 		return (false);
-	result->console = console_read(&view);
+	result->console = console_read(view);
 	result->console_path = (erx_boot_words_t){
-		(const char *)string_at(&view, &view.header.console), view.header.console.length
+		(const char *)string_at(view, &view->header.console), view->header.console.length
 	};
 	return (true);
 }

@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "erx/abi.h"
+#include "erx/abi_reader.h"
 #include "erx/core/boot_range.h"
 
 /*
@@ -23,7 +24,9 @@
  *     no file data;
  * erx_pack_file_check checks one file's run, its hash, its padding and the
  *     manifest an executable image or the system configuration carries,
- *     over a view erx_pack_open accepted.
+ *     over a view erx_pack_open accepted;
+ * erx_pack_manifest checks the system manifest's file as
+ *     erx_pack_file_check does and hands on the reader's view of it.
  *
  * Each reads only the bytes it is given and returns a verdict; none
  * allocates or keeps state between calls. A refused erx_pack_open leaves
@@ -86,6 +89,8 @@ bool erx_pack_open(const uint8_t *, size_t, erx_pack_scratch_t *,
     erx_blake3_ctx_t *, erx_pack_view_t *, erx_pack_error_t *);
 bool erx_pack_file_check(const erx_pack_view_t *, uint32_t,
     erx_blake3_ctx_t *, erx_pack_error_t *);
+bool erx_pack_manifest(const erx_pack_view_t *, erx_blake3_ctx_t *,
+    erx_manifest_view_t *, erx_pack_error_t *);
 bool erx_pack_entry_at(const erx_pack_view_t *, uint32_t,
     erx_pack_entry_t *);
 bool erx_pack_path_at(const erx_pack_view_t *, uint32_t,

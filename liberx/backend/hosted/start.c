@@ -14,6 +14,8 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 
+#include "blake3/blake3.h"
+#include "erx/pack.h"
 #include "erx/release.h"
 #include "liberx/backend/api.h"
 #include "liberx/backend/core/boot_info.h"
@@ -137,12 +139,21 @@ keep_report_words(void)
 }
 
 /*
- * Maps the archive read-only for the process's life and makes it the release. A file
- * truncated during the run faults, as the host's does.
+ * The archive and its manifest, each checked once, here, and handed on as their readers'
+ * views: the release binds the archive's, and the boot page reads the manifest's.
+ */
+static erx_pack_scratch_t release_scratch;
+static erx_blake3_ctx_t release_hasher;
+static erx_pack_view_t release_pack;
+
+/*
+ * Maps the archive read-only for the process's life, checks it and makes it the release. A
+ * file truncated during the run faults, as the host's does.
  */
 static void
 release_map(const char *path)
 {
+	erx_pack_error_t error = { .reason = "archive", .entry = UINT32_MAX };
 	struct stat status;
 	const char *reason;
 	void *bytes;
@@ -155,23 +166,26 @@ release_map(const char *path)
 	close(descriptor);
 	if (bytes == MAP_FAILED)
 		refuse_archive("unreadable");
-	if (erx_release_bind(bytes, (size_t)status.st_size, &reason) != 0)
+	if (!erx_pack_open(bytes, (size_t)status.st_size, &release_scratch, &release_hasher, &release_pack, &error))
+		refuse_archive(error.reason);
+	if (erx_release_bind(&release_pack, &reason) != 0)
 		refuse_archive(reason);
 }
 
 /*
- * The release's manifest, checked against its hash, then by its reader. The hosted entry hands
- * ERTS no device record, so it asks for no host link.
+ * The release's manifest, its file checked once (erx_pack_manifest), then read from the view
+ * that check opened. The hosted entry hands ERTS no device record, so it asks for no host link.
  */
 static void
 manifest_read(erx_boot_manifest_t *manifest)
 {
-	const uint8_t *bytes;
+	erx_pack_error_t error = { .reason = "manifest", .entry = UINT32_MAX };
+	erx_manifest_view_t view;
 	const char *reason;
-	size_t length;
 
-	if (erx_release_manifest(&bytes, &length, &reason) != 0 ||
-	    !erx_boot_manifest_read(bytes, length, false, manifest, &reason))
+	if (!erx_pack_manifest(&release_pack, &release_hasher, &view, &error))
+		refuse_archive(error.reason);
+	if (!erx_boot_manifest_read(&view, false, manifest, &reason))
 		refuse_archive(reason);
 }
 int

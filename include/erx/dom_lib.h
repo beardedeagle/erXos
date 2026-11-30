@@ -17,7 +17,6 @@
 #include "erx/dom.h"
 #include "erx/pack.h"
 
-
 /*
  * The domain library's run-time half (docs/design-system.md, "The domain
  * library", "Creating a domain" and "Ending a domain"): it applies the pure

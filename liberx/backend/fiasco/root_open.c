@@ -13,7 +13,6 @@
 #include "erx/pack.h"
 #include "liberx/backend/api.h"
 #include "kernel/crypto/blake3/blake3.h"
-#include "liberx/backend/fiasco/launcher.h"
 #include "liberx/backend/fiasco/root_handoff.h"
 #include "liberx/backend/fiasco/root_open.h"
 #include "liberx/backend/fiasco/service_task.h"
@@ -96,17 +95,8 @@ const char *
 erx_fiasco_root_read_manifest(const erx_pack_view_t *pack, erx_manifest_view_t *manifest)
 {
 	erx_pack_error_t pack_error = { 0 };
-	erx_abi_error_t error = { 0 };
-	erx_pack_entry_t entry;
-	uint32_t index;
 
-	if (erx_fiasco_launcher_find(pack, ERX_SYSTEM_MANIFEST_PATH_STRING, &index) != ERX_OK ||
-	    !erx_pack_entry_at(pack, index, &entry))
-		return ("manifest: the archive holds none");
-	if (!erx_pack_file_check(pack, index, &root_hasher, &pack_error))
+	if (!erx_pack_manifest(pack, &root_hasher, manifest, &pack_error))
 		return (pack_error.reason);
-	if (!erx_manifest_open(pack->bytes + (size_t)entry.data_off, (size_t)entry.data_size,
-	    manifest, &error))
-		return (error.reason);
 	return (NULL);
 }

@@ -11,7 +11,7 @@
  * release NIFs' decoder cannot drift apart. An empty directory holds
  * nothing, and over the run's first entries the release file system finds
  * each file as itself and each empty directory as a directory with nothing
- * in it. A refused archive names its check and lists nothing.
+ * in it. A refused archive names its check; one the release refuses lists nothing.
  */
 
 #include <stddef.h>
@@ -128,6 +128,10 @@ int
 LLVMFuzzerTestOneInput(const uint8_t *input, size_t size)
 {
 	static _Thread_local erx_release_entry_t entry;
+	static _Thread_local erx_pack_scratch_t scratch;
+	erx_pack_error_t error = { .reason = NULL, .entry = UINT32_MAX };
+	erx_blake3_ctx_t hasher;
+	erx_pack_view_t view;
 	const char *reason;
 	uint8_t *bytes;
 	size_t length;
@@ -143,7 +147,10 @@ LLVMFuzzerTestOneInput(const uint8_t *input, size_t size)
 	if ((input[0] & 1) != 0)
 		fix_index(bytes, length);
 	reason = NULL;
-	if (erx_release_bind(bytes, length, &reason) != 0) {
+	if (!erx_pack_open(bytes, length, &scratch, &hasher, &view, &error)) {
+		if (error.reason == NULL)
+			abort();
+	} else if (erx_release_bind(&view, &reason) != 0) {
 		if (reason == NULL || erx_release_entry(0, &entry) != ERX_ERANGE)
 			abort();
 	} else {
