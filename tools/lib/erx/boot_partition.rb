@@ -8,7 +8,6 @@ require 'json'
 require 'tmpdir'
 require_relative 'error'
 require_relative 'fsimg'
-require_relative 'data_volume'
 require_relative 'pi_medium'
 require_relative 'bl31'
 require_relative 'card_settings'
@@ -30,7 +29,7 @@ module Erx
   # partition's files and serves as the firmware's network boot (TFTP) root; sdcard.img
   # is the card, ready to write, laid out as abi/medium.txt's medium (PiMedium), whose
   # slot A holds the same files in its FAT32, the system release's EROFS image after
-  # them, and whose data partition holds a fresh littlefs volume; sdcard.img.xz is the
+  # them, and whose data partition holds the stamp the first boot formats over; sdcard.img.xz is the
   # card xz-compressed (compress), the form it is downloaded and written in; and
   # sdcard.img.receipt.json is their build record
   # (docs/design-fiasco.md, "The Raspberry Pi 4"; docs/design-platforms.md, "Firmware").
@@ -289,17 +288,16 @@ module Erx
     # ENTRIES: the files under boot/; the card (PiMedium), whose slot A's FAT32 holds them
     # with each root name that fits 8.3 stored as its own short name, which is all the
     # boot ROM reads, followed by erofs, the release's EROFS image (nothing when erofs is
-    # nil), and whose data partition holds volume, a fresh littlefs volume of
-    # MediumImage::PACKED_DATA_SECTORS sectors (DataVolume.format); the card compressed (compress);
-    # and record, the inputs' build record, with the SHA-256 of each file, the EROFS image,
-    # the volume and the card added.
-    def write(root:, directory:, plan:, record:, runner:, fsimg:, erofs:, volume:)
+    # nil), and whose data partition holds the partition stamp the first boot formats over;
+    # the card compressed (compress); and record, the inputs' build record, with the SHA-256
+    # of each file, the EROFS image and the card added.
+    def write(root:, directory:, plan:, record:, runner:, fsimg:, erofs:)
       directory = staged(root: root, directory: directory, plan: plan, bench: false, entries: ENTRIES,
                          record_name: RECORD) do |work, files, written, _card|
         image = PiMedium.write(directory: work, name: IMAGE, files: files, names: plan.keys.map { |name| name.split('/').first }.uniq,
-                               erofs: erofs, volume: volume, runner: runner, fsimg: fsimg)
+                               erofs: erofs, runner: runner, fsimg: fsimg)
         compress(image, to: File.join(work, COMPRESSED), runner: runner)
-        pieces = [erofs, volume.path].compact.to_h { |piece| [File.basename(piece), Digest::SHA256.file(piece).hexdigest] }
+        pieces = [erofs].compact.to_h { |piece| [File.basename(piece), Digest::SHA256.file(piece).hexdigest] }
         receipt(record, image: image, files: written, pieces: pieces)
       end
       Written.new(path: File.join(directory, IMAGE), compressed: File.join(directory, COMPRESSED),
@@ -371,8 +369,8 @@ module Erx
 
     # The card's receipt, in the shape of the image's own (ProductionImage's assembled
     # receipts): the card as its artifact (none for a set, whose image is nil), each file of the partition as a component by
-    # its name and SHA-256, then pieces, the card's other inputs (the EROFS image and the
-    # data volume) by their names beside the card, and record's inputs.
+    # its name and SHA-256, then pieces, the card's other input, the EROFS image, by its
+    # name beside the card, and record's inputs.
     def receipt(record, image:, files:, pieces:)
       { 'version' => 1, 'kind' => 'assembled',
         **(image ? { 'artifact' => { 'path' => IMAGE, 'sha256' => Digest::SHA256.file(image).hexdigest } } : {}),
@@ -488,7 +486,7 @@ module Erx
     end
 
     # Builds BL31 and the board's tree, takes the firmware as deps.lock pins it, verified
-    # against its pinned hashes, formats the data partition's volume, and writes the
+    # against its pinned hashes, and writes the
     # layout for bootable and erofs, the release's EROFS image or nil for an empty slot,
     # with its build record, into directory, the production image's or the header probe
     # card's. revision names the commit in the device tree's notice and the record, read
@@ -497,10 +495,8 @@ module Erx
                 revision: SourceRevision.read(root: root, runner: runner), bootable_record: nil)
       plan, record = layout(root: root, runner: runner, platform: platform, build_kind: build_kind, bootable: bootable,
                             compiler: compiler, linker: linker, revision: revision, bootable_record: bootable_record)
-      volume = DataVolume.format(root: root, runner: runner, compiler: compiler, directory: directory,
-                                 data_sectors: MediumImage::PACKED_DATA_SECTORS)
       write(root: root, directory: directory, plan: plan, record: record, runner: runner,
-            fsimg: Fsimg.checked(root: root, runner: runner), erofs: erofs, volume: volume)
+            fsimg: Fsimg.checked(root: root, runner: runner), erofs: erofs)
     end
 
     # Lays the partition's files for bootable out into directory with their build record,

@@ -4,7 +4,6 @@
 
 require 'tmpdir'
 require_relative 'bounded_file'
-require_relative 'data_volume'
 require_relative 'error'
 require_relative 'fat_short_names'
 require_relative 'fat_volume'
@@ -24,8 +23,9 @@ module Erx
   #   find it without parsing FAT;
   # * system A: the release's EROFS image and its tree, as ReleaseMedium places them;
   # * boot B and system B empty, the vault's partition its partition stamp and the record
-  #   partition its fresh sector (MediumImage), and the data partition a fresh littlefs
-  #   volume (DataVolume) of the layout's minimum length (MediumImage::PACKED_DATA_SECTORS).
+  #   partition its fresh sector (MediumImage), and the data partition, of the layout's
+  #   minimum length (MediumImage::PACKED_DATA_SECTORS), its stamp, which the first boot
+  #   grows and formats (docs/design-storage.md, "The first boot").
   #
   # The medium ends where the data partition ends, so writing the card copies only what its
   # partitions hold; QEMU's SD model alone wants a longer image, and the harness pads its own
@@ -68,10 +68,9 @@ module Erx
 
     # Writes the card as name in directory, a work directory the caller owns: the record
     # volume (RecordVolume.write); slot A's FAT of the files staged in files, whose root
-    # names are names; the release's EROFS image at erofs, or none when erofs is nil; the
-    # data partition's fresh volume, a MediumImage::FilePiece formatted for
-    # MediumImage::PACKED_DATA_SECTORS (DataVolume.format). Returns the card's path.
-    def write(directory:, name:, files:, names:, erofs:, volume:, runner:, fsimg:)
+    # names are names; and the release's EROFS image at erofs, or none when erofs is nil.
+    # Returns the card's path.
+    def write(directory:, name:, files:, names:, erofs:, runner:, fsimg:)
       Dir.mktmpdir('.pi-medium-', directory) do |work|
         record = RecordVolume.write(directory: work, runner: runner, fsimg: fsimg)
         slot = File.join(work, 'slot.fat')
@@ -79,7 +78,7 @@ module Erx
                                                                           deadline: VOLUME_DEADLINE)
         check_slot(slot, boot: BoundedFile.read(File.join(files, BOOT_FILE), maximum: SLOT_FAT_BYTES), names: names)
         MediumImage.create(directory: directory, name: name, data_sectors: MediumImage::PACKED_DATA_SECTORS,
-                           pieces: pieces(record: record, slot: slot, erofs: erofs, volume: volume))
+                           pieces: pieces(record: record, slot: slot, erofs: erofs))
       end
     end
 
@@ -96,14 +95,12 @@ module Erx
 
     # The card's pieces by sector: the record volume filling its partition, slot A's
     # volume filling boot A, the system partition of the EROFS image, if any, in system A
-    # as ReleaseMedium places it (ReleaseMedium.system_pieces), and the data volume's
-    # leading blocks.
-    def pieces(record:, slot:, erofs:, volume:)
+    # as ReleaseMedium places it (ReleaseMedium.system_pieces).
+    def pieces(record:, slot:, erofs:)
       system = erofs ? ReleaseMedium.system_pieces(erofs, start: MediumImage.constant('system_a_start')) : {}
       { **RecordVolume.pieces(record),
         MediumImage.constant('boot_a_start') => piece(slot),
-        **system,
-        **DataVolume.pieces(volume) }
+        **system }
     end
 
     def piece(path) = MediumImage::FilePiece.new(path: path, length: File.size(path))

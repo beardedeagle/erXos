@@ -97,13 +97,12 @@ ruby tools/build_site.rb --no-card [--image IMAGE] [--serve 8000]
   forge one.
 * The machine's disk is made by the build, not taken: a boot medium laid
   out by `abi/medium.txt` with the data partition at its minimum length
-  and every window blank but for the data partition, which holds a fresh
-  littlefs volume (`Erx::Site.fresh_medium`), attached where the QEMU
-  harness attaches its guest's disk. Making the disk is the page's
-  installation: the guest's mount never formats, so the build formats
-  `/data`'s volume with the host formatter (`Erx::DataVolume`). The medium
+  and every window blank but for the first boot's marks, the fresh sector
+  and the partition stamps (`Erx::Site.fresh_medium`), attached where the
+  QEMU harness attaches its guest's disk, so the guest's first boot formats
+  `/data`. The medium
   is 718 MiB, since the layout fixes where the data partition starts, but
-  only its partition table's five records and the volume's first blocks
+  only its partition table's five records and the marks
   hold bytes, so it is published as `disk-<digest>.bin`, those bytes, and
   `boot.json` lists the extents they fill.
 * `--card CARD` is the Raspberry Pi 4's card, by default

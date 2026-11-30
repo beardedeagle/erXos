@@ -1164,6 +1164,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   every littlefs-era medium's or one whose clear a cut stopped after the format, stays set and names nothing; it
   would format that partition again if its block 0 ever held the stamp again, which only the packer and a
   format's first phase write. Retire such a flag after the partition mounts, or keep this residual.
+* [Medium] storage, the mount's allowance (`erx_storage_data`, `?ALLOWANCE`): a fixed 8 MiB, which covers the SIT
+  of a partition up to about 100 GiB; once partition growth gives the data window a larger card's end, the first
+  boot formats it and every mount then fails with `enomem`, and the partition is no longer fresh. Derive the
+  allowance from the window's length, or refuse the geometry before the format's first write.
 * [Low] storage, the record window (`erx_blk_table:place_write/3`): the slot writer's window covers the whole
   record partition, and `place_write/3` refuses its writes in MiB 0; the manifest's `boot_selection` and
   `reset_count` windows, one unit each, would make that refusal unnecessary.

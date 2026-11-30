@@ -64,10 +64,10 @@ module Erx
   # process (erx_blk_sd, docs/design-storage.md, "The SD host controller") identifies the
   # card only through interrupts of its line, 158, so its line in the kernel log, which
   # names the card's sectors, shows the line fires and the card answered; the block
-  # service's partition table and littlefs's mount show reads of many blocks. Before
+  # service's partition table and the F2FS mount show reads of many blocks. Before
   # that, root's session writes DATA_FILE under /data, its data facet, and reads it back
   # (DATA_PROBE); after QEMU exits the harness finds the file's bytes in the card file's
-  # data partition (check_card_data!), so /data is the card's littlefs volume. The system
+  # data partition (check_card_data!), so /data is the card's F2FS volume. The system
   # domain's Erlang shell then probes the storage domain over erpc, as the harness and not
   # as a client (CARD_PROBE): it writes two blocks through erx_blk at PROBE_SECTOR, which
   # no partition holds, and reads them back; after QEMU exits the harness finds the same
@@ -116,7 +116,7 @@ module Erx
     # The file root's session writes on the card's volume, and its bytes, which nothing
     # else on the card holds.
     DATA_FILE = '/data/sd-probe'
-    DATA_BYTES = 'erXos /data probe: a file on the SD card\'s littlefs volume.'.b.freeze
+    DATA_BYTES = 'erXos /data probe: a file on the SD card\'s F2FS volume.'.b.freeze
     # Typed at root's Erlang shell in tcg-sd-card: writes DATA_FILE and reads it back,
     # {ok,true}. A session takes the console only once its files grants have settled
     # (docs/design-system.md, "A session takes the console"), so the first write should

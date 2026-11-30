@@ -31,9 +31,9 @@ module Erx
   # It also makes the disk the page attaches to the machine as its virtio
   # block device, on the virtio-mmio slot where the QEMU harness attaches
   # its guest's: a boot medium laid out by abi/medium.txt whose windows are
-  # blank but for the data partition's fresh littlefs volume (fresh_medium).
-  # The medium is 718 MiB, but only its partition table and the volume's
-  # first blocks hold bytes, so it is published as those bytes and the
+  # blank but for the first boot's marks (fresh_medium), so the guest's
+  # first boot formats /data. The medium is 718 MiB, but only its partition
+  # table and the marks hold bytes, so it is published as those bytes and the
   # extents they fill, and the page keeps it sparse.
   #
   # The image, the disk, terminal.js, v64's two files and xterm.js's two are
@@ -161,15 +161,11 @@ module Erx
 
     # The disk the page attaches: a boot medium of data_sectors whose windows
     # are blank but for the first boot's marks (MediumImage.fresh and
-    # MediumImage.stamps) and the data partition, which holds volume, the bytes
-    # of a fresh littlefs volume of that partition (DataVolume.format), in its
-    # stamp's place. Making the disk is the page's installation, the one step
-    # that formats /data, since the guest's mount never does. erx_blk_table
-    # admits it. Only the partition table's five records, the marks and the
-    # volume hold bytes.
-    def fresh_medium(volume:)
-      pieces = MediumImage.records(data_sectors:).merge(MediumImage.fresh, MediumImage.stamps,
-                                                        MediumImage.constant('data_start') => volume)
+    # MediumImage.stamps), so the guest's first boot formats the data partition
+    # (docs/design-storage.md, "The first boot"). erx_blk_table admits it. Only
+    # the partition table's five records and the marks hold bytes.
+    def fresh_medium
+      pieces = MediumImage.records(data_sectors:).merge(MediumImage.fresh, MediumImage.stamps)
       disk(pieces:, capacity: MediumImage.sectors(data_sectors:) * SECTOR_BYTES)
     end
 

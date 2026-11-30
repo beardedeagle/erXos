@@ -206,18 +206,18 @@ class BootPartitionTest < Minitest::Test
       tree = Erx::AppPackage.image_tree(EROFS).bytes
       assert_equal tree, File.binread(image, tree.bytesize, system_start + Erx::ReleaseMedium::SLOT_IMAGES_START + EROFS.bytesize),
                    'the tree follows the image'
-      assert_equal VOLUME, File.binread(image, VOLUME.bytesize, Erx::MediumImage.constant('data_start') * sector)
+      # No host step makes a volume: the data partition keeps the packer's stamp for the first boot.
+      assert_equal Erx::MediumImage::STAMP, File.binread(image, Erx::MediumImage::STAMP.bytesize, Erx::MediumImage.constant('data_start') * sector)
 
       # The record is an assembled receipt: the card, each file of the partition by its
       # digest, and what it was given.
       record = JSON.parse(File.read(written.record))
       assert_equal 'given', record.fetch('inputs')
       assert_equal({ 'path' => 'sdcard.img', 'sha256' => Digest::SHA256.file(image).hexdigest }, record.fetch('artifact'))
-      assert_equal [*names.sort.map { |name| "boot/#{name}" }, 'data.lfs', 'release.erofs'],
+      assert_equal [*names.sort.map { |name| "boot/#{name}" }, 'release.erofs'],
                    record.fetch('components').map { |part| part.fetch('path') }
       assert_includes record.fetch('components'), { 'path' => 'boot/kernel8.img', 'sha256' => Digest::SHA256.hexdigest('kernel') }
       assert_includes record.fetch('components'), { 'path' => 'release.erofs', 'sha256' => Digest::SHA256.hexdigest(EROFS) }
-      assert_includes record.fetch('components'), { 'path' => 'data.lfs', 'sha256' => Digest::SHA256.hexdigest(VOLUME) }
 
       # The same layout written again is the same bytes.
       again = File.join(root, 'again')
@@ -370,7 +370,6 @@ class BootPartitionTest < Minitest::Test
       empty = File.binread(written.path, EROFS.bytesize, system_start + Erx::ReleaseMedium::SLOT_IMAGES_START)
       assert_equal EROFS.bytesize, empty.count("\0")
       components = JSON.parse(File.read(written.record)).fetch('components').map { |part| part.fetch('path') }
-      assert_includes components, 'data.lfs'
       refute(components.any? { |name| name.end_with?('.erofs') })
     end
   end
@@ -484,18 +483,16 @@ end
 
   FSIMG = Erx::Fsimg.locate(root: ROOT)
 
-  # Stand-ins for the release's EROFS image and the data volume's leading blocks.
+  # A stand-in for the release's EROFS image.
   EROFS = ('erofs' * 1000).b.ljust(8192, "\0").freeze
-  VOLUME = ('littlefs' * 100).b.freeze
 
   def write(root, output, plan, erofs: true)
     runner = Erx::Runner.new(owner_root: root, log_dir: File.join(root, 'logs'))
     pieces = File.join(root, 'pieces')
     FileUtils.mkdir_p(pieces)
     erofs &&= File.join(pieces, 'release.erofs').tap { |path| File.binwrite(path, EROFS) }
-    volume = File.join(pieces, 'data.lfs').tap { |path| File.binwrite(path, VOLUME) }
     Erx::BootPartition.write(root: root, directory: output, plan: plan, record: { 'inputs' => 'given' }, runner: runner,
-                             fsimg: FSIMG, erofs: erofs, volume: Erx::MediumImage::FilePiece.new(path: volume, length: VOLUME.bytesize))
+                             fsimg: FSIMG, erofs: erofs)
   end
 
   # The bytes of image from offset, length long, written as name in root.

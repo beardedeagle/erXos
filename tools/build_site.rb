@@ -12,7 +12,6 @@ require 'optparse'
 require_relative 'lib/erx/runner'
 require_relative 'lib/erx/boot_partition'
 require 'tmpdir'
-require_relative 'lib/erx/data_volume'
 require_relative 'lib/erx/interactive_boot'
 require_relative 'lib/erx/output_directory'
 require_relative 'lib/erx/site'
@@ -77,11 +76,7 @@ begin
   ref = options[:source] || head
   source = Erx::Site.source(ref)
   v64 = options[:v64] || Erx::SiteV64.build(root:, runner:)
-  # The page's installation: a fresh data volume, formatted in a directory of its own.
-  disk = Dir.mktmpdir('site-volume-', Erx::OutputDirectory.prepare(root:, path: File.join(root, 'build/site-volume'))) do |directory|
-    volume = Erx::DataVolume.format(root:, runner:, directory:, data_sectors: Erx::Site.data_sectors)
-    Erx::Site.fresh_medium(volume: File.binread(volume.path))
-  end
+  disk = Erx::Site.fresh_medium
   card = options[:no_card] ? nil : options.fetch(:card)
   card_record = card && (options[:card_record] || "#{card}.receipt.json")
   image = options.fetch(:image)

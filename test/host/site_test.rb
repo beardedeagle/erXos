@@ -65,9 +65,6 @@ class SiteTest < Minitest::Test
     File.write(record, "#{Erx::WebBuild.package_digest(File.join(root, 'site'))}\n")
   end
 
-  # A stand-in for the data partition's fresh volume (DataVolume.format): whole sectors.
-  VOLUME = ('erXos littlefs volume' * 400).byteslice(0, 8192)
-
   # The shared stylesheets' published names, as Book.shared_files gives them.
   SHARED = { fonts_css: 'fonts-0123456789abcdef.css', tokens_css: 'tokens-0123456789abcdef.css' }.freeze
 
@@ -102,7 +99,7 @@ class SiteTest < Minitest::Test
   def inventory(root, image, ref: COMMIT, image_record: Erx::ImageRecord.path(image), card: File.join(root, 'sdcard.img'),
                 card_record: File.join(root, 'sdcard.img.receipt.json'))
     Erx::Site.inventory(root:, v64: File.join(root, 'v64'), image:, image_record:, card:, card_record:,
-                        source: Erx::Site.source(ref), disk: Erx::Site.fresh_medium(volume: VOLUME), shared_names: SHARED)
+                        source: Erx::Site.source(ref), disk: Erx::Site.fresh_medium, shared_names: SHARED)
   end
 
   # The image is published only with its build record, which the image build writes
@@ -405,7 +402,7 @@ end
       # The medium writer's own image holds the published bytes at each extent.
       Dir.mktmpdir('erx-medium-') do |directory|
         medium = Erx::MediumImage.create(directory:, name: 'medium.img', data_sectors:,
-                                         pieces: { Erx::MediumImage.constant('data_start') => VOLUME })
+                                         pieces: {})
         assert_equal disk.fetch(:capacity), File.size(medium)
         at = 0
         File.open(medium, 'rb') do |input|
@@ -420,7 +417,7 @@ end
       fresh = Erx::MediumImage.fresh.keys.first
       vault = Erx::MediumImage.constant('vault_start')
       assert_equal (records + [fresh]).sort.map { |sector| [sector * 512, 512] }.insert(-2, [vault * 512, 8192]) +
-                   [[Erx::MediumImage.constant('data_start') * 512, VOLUME.bytesize]],
+                   [[Erx::MediumImage.constant('data_start') * 512, Erx::MediumImage::STAMP.bytesize]],
                    disk.fetch(:extents)
     end
   end
