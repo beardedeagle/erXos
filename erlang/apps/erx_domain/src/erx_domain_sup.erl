@@ -4,7 +4,7 @@
 -module(erx_domain_sup).
 -moduledoc """
 The domain service's supervisor (docs/design-system.md, "System services").
-It has six children. The service is one, temporary and significant, so it
+It has seven children. The service is one, temporary and significant, so it
 is never restarted: its end, however it comes, kill included, shuts the supervisor
 down, which ends the permanent application and the system domain with it,
 outside an ordered end, as any fault of the system domain does. The
@@ -18,6 +18,10 @@ The device service's PCIe process, erx_devices_pci, is a permanent child
 started before the service, so it is registered before any PCIe domain or
 holder reports; a restarted one reads every setting and holder from the
 domain library again (docs/design-pcie.md, "Failure handling and restart").
+
+The CPU frequency service's supervisor, erx_cpufreq_sup, is a permanent
+child started after the device service, whose firmware worker carries its
+sets (docs/design-frequency.md, "Concurrency and failure").
 
 Beside them runs `/dev`'s control tree, erx_devfs, a permanent child that
 mounts itself at `/dev` in the system domain's namespace; it keeps no
@@ -64,13 +68,16 @@ init([]) ->
     Pci = #{id => erx_devices_pci, start => {erx_devices_pci, start_link, []},
             restart => permanent, shutdown => 5000, type => worker,
             modules => [erx_devices_pci]},
+    Cpufreq = #{id => erx_cpufreq_sup, start => {erx_cpufreq_sup, start_link, []},
+                restart => permanent, shutdown => infinity, type => supervisor,
+                modules => [erx_cpufreq_sup]},
     Dev = #{id => erx_devfs, start => {erx_devfs, start_link, []},
             restart => permanent, shutdown => brutal_kill, type => worker,
             modules => [erx_devfs]},
     Login = #{id => erx_login, start => {erx_login, start_link, []},
               restart => permanent, shutdown => 5000, type => worker,
               modules => [erx_login]},
-    Children = [Coordinator, Machine, Pci, Login, Service, Dev],
+    Children = [Coordinator, Machine, Pci, Cpufreq, Login, Service, Dev],
     Permanent = length([Child || Child <- Children, maps:get(restart, Child, permanent) =:= permanent]),
     {ok, {#{strategy => one_for_one, auto_shutdown => any_significant,
             intensity => Permanent, period => ?PERIOD_S},
