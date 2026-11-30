@@ -16,7 +16,7 @@ require_relative '../../tools/lib/erx/runner'
 class ErxF2fsFormatTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
   FORMAT = 'erlang/apps/erx_f2fs/src/erx_f2fs_format.erl'
-  TESTS = %w[test/erlang/erx_f2fs_format_tests.erl].freeze
+  TESTS = %w[test/erlang/erx_f2fs_cached.erl test/erlang/erx_f2fs_format_tests.erl].freeze
   CASE = 'each_plan_writes_a_valid_volume_inside_its_partition_test_'
   VALID = /failed/
 
@@ -106,7 +106,7 @@ class ErxF2fsFormatTest < Minitest::Test
   # output and status.
   def eunit(replaced, only: nil)
     Dir.mktmpdir('erx-f2fs-format-test') do |work|
-      ErlangBuild.compile(work, applications: %w[erx erx_f2fs], tests: TESTS, replaced: replaced)
+      ErlangBuild.compile(work, applications: %w[erx erx_blk erx_f2fs], tests: TESTS, replaced: replaced)
       ErlangBuild.capture_eunit('gtimeout', '-k', '10', '600', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
                                 ErlangBuild.eunit_eval(ErlangBuild.eunit_spec(TESTS, only)),
                                 chdir: work, stdin_data: '')

@@ -35,7 +35,7 @@ class ErxF2fsCorpusTest < Minitest::Test
     assert_empty unfetched, 'corpora not fetched, or fetched for another pin: remove build/third_party/ID ' \
                             'and run `ruby tools/erx fetch --source ID` for each'
     Dir.mktmpdir('erx-f2fs-corpus-test') do |work|
-      ErlangBuild.compile(work, applications: %w[erx erx_f2fs], tests: TESTS)
+      ErlangBuild.compile(work, applications: %w[erx erx_blk erx_f2fs], tests: TESTS)
       output, status =
         ErlangBuild.capture_eunit({ 'ERX_F2FS_CORPUS' => CORPUS, 'ERX_DEPS_LOCK' => LOCK }, 'gtimeout', '-k', '10', '900', ENV.fetch('ERX_ERL'),
                                   '-noshell', '-pa', work, '-eval',
@@ -49,7 +49,7 @@ class ErxF2fsCorpusTest < Minitest::Test
     text = File.read(File.join(ROOT, CORPUS_MODULE))
     assert_equal 1, text.scan(EXCUSE).size, 'the seed no longer applies: the excuse is not where it was'
     Dir.mktmpdir('erx-f2fs-corpus-seed') do |work|
-      ErlangBuild.compile(work, applications: %w[erx erx_f2fs], tests: TESTS, replaced: { CORPUS_MODULE => text.sub(EXCUSE, WIDENED) })
+      ErlangBuild.compile(work, applications: %w[erx erx_blk erx_f2fs], tests: TESTS, replaced: { CORPUS_MODULE => text.sub(EXCUSE, WIDENED) })
       output, status =
         ErlangBuild.capture_eunit('gtimeout', '-k', '10', '120', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
                                   ErlangBuild.eunit_eval(ErlangBuild.eunit_spec(TESTS, EXCUSE_CASE)),

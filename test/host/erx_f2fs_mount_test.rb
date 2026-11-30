@@ -19,7 +19,7 @@ class ErxF2fsMountTest < Minitest::Test
   CORE = 'erlang/apps/erx_f2fs/src/erx_f2fs_core.erl'
   CODEC = 'erlang/apps/erx_f2fs/src/erx_f2fs_codec.erl'
   TESTS = %w[test/erlang/erx_f2fs_codec_tests.erl test/erlang/erx_f2fs_corpus.erl
-             test/erlang/erx_f2fs_mount_tests.erl].freeze
+             test/erlang/erx_f2fs_cached.erl test/erlang/erx_f2fs_mount_tests.erl].freeze
   CORPUS = File.join(ROOT, 'build/third_party')
   LOCK = File.join(ROOT, 'deps.lock')
 
@@ -154,7 +154,7 @@ class ErxF2fsMountTest < Minitest::Test
   # output and status.
   def eunit(replaced)
     Dir.mktmpdir('erx-f2fs-mount-test') do |work|
-      ErlangBuild.compile(work, applications: %w[erx erx_f2fs], tests: TESTS, replaced: replaced)
+      ErlangBuild.compile(work, applications: %w[erx erx_blk erx_f2fs], tests: TESTS, replaced: replaced)
       ErlangBuild.capture_eunit({ 'ERX_F2FS_CORPUS' => CORPUS, 'ERX_DEPS_LOCK' => LOCK }, 'gtimeout', '-k', '10', '900',
                                 ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
                                 ErlangBuild.eunit_eval('erx_f2fs_mount_tests'),

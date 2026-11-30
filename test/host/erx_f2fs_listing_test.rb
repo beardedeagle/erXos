@@ -15,7 +15,7 @@ class ErxF2fsListingTest < Minitest::Test
 
   def test_eunit_cases_pass
     Dir.mktmpdir('erx-f2fs-listing-test') do |work|
-      ErlangBuild.compile(work, applications: %w[erx erx_f2fs], tests: TESTS)
+      ErlangBuild.compile(work, applications: %w[erx erx_blk erx_f2fs], tests: TESTS)
       dev_null = File.stat('/dev/null')
       env = { 'ERX_F2FS_DEV_NULL' => "#{dev_null.rdev_major} #{dev_null.rdev_minor}" }
       output, status =

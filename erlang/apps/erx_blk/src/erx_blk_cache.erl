@@ -149,8 +149,12 @@ discarded(#cache{entries = Entries} = Cache, First, Count) ->
                     true ->
                         lists:seq(First, First + Count - 1);
                     false ->
-                        %% Only the keys leave the table, never the entries.
-                        ets:select(Entries, [{#entry{address = '$1', _ = '_'},
+                        %% Only the keys leave the table, never the entries. The
+                        %% head is a match pattern, not an entry, so it is built
+                        %% as a tuple, not as an #entry{} its wildcards would break.
+                        Head = erlang:make_tuple(record_info(size, entry), '_',
+                                                 [{1, entry}, {#entry.address, '$1'}]),
+                        ets:select(Entries, [{Head,
                                               [{'>=', '$1', First}, {'<', '$1', First + Count}],
                                               ['$1']}])
                 end,

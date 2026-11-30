@@ -7,10 +7,10 @@ F2FS's mount (docs/design-f2fs.md, "Mount"): the rules that relate a
 volume's records to each other and to its partition, and erXos's own rules
 of what it mounts and how ("Scope: features and forms"), over the records
 erx_f2fs_codec reads. It chooses the superblock copy and the checkpoint
-pack, reads the pack's contents and the tables, checks the root inode,
-asks whether the checkpoint has a chain of node blocks to replay, and
-answers the volume's mode; [F n] cites fact n of the F2FS facts record,
-part 1.
+pack, reads the pack's contents and the tables, asks whether the
+checkpoint has a chain of node blocks to replay, and answers the volume's
+mode; root/2 then reads and checks the root inode through the volume's
+metadata cache. [F n] cites fact n of the F2FS facts record, part 1.
 
 A mount is a pure function of the partition's size in blocks, the mount's
 allowance in bytes, and the blocks read so far, a map from address to
@@ -103,7 +103,7 @@ pack's blocks of 1020 numbers each, is bounded by the format and not
 admitted.
 """.
 
--export([mount/3, walk_blocks/0, offered/1]).
+-export([mount/3, root/2, walk_blocks/0, offered/1]).
 -export_type([blocks/0, mounted/0, mode/0, failure/0]).
 
 -include("generated/erx_abi.hrl").
@@ -181,7 +181,7 @@ root inode, and the mode: erx_f2fs_core's volume.
                      logs := [{0..5, non_neg_integer(), non_neg_integer(), 0 | 1}],
                      footprint := [non_neg_integer()],
                      nat := erx_f2fs_core:nat(),
-                     root := erx_f2fs_codec:inode(),
+                     root => erx_f2fs_codec:inode(),
                      mode := mode()}.
 -doc """
 The structure the mount read and the first rule it broke: one of this
@@ -207,7 +207,9 @@ than the volume a superblock describes.
 -doc """
 The mount of a partition of Partition blocks, holding at most Allowance
 bytes of tables, from Blocks, the blocks read so far: {ok, Mounted},
-{need, Addresses} naming the blocks it needs next, or {error, Failure}.
+Mounted without its root, which root/2 reads once the volume's metadata
+cache is made, {need, Addresses} naming the blocks it needs next, or
+{error, Failure}.
 """.
 -spec mount(non_neg_integer(), non_neg_integer(), blocks()) ->
           {ok, mounted()} | {need, [non_neg_integer()]} | {error, failure()}.
@@ -224,9 +226,8 @@ mount(Partition, Allowance, Blocks) ->
                             #{superblock => Super, bad_copies => BadCopies, pack => Pack,
                               checkpoint => Checkpoint, logs => logs(Checkpoint),
                               sit => sit(Super, Checkpoint, Contents, Blocks)}),
-        Root = root(Volume, Blocks),
         Footprint = walk(Volume, walk_start(Super, Checkpoint), [], Blocks),
-        {ok, Volume#{root => Root, footprint => Footprint, mode => mode(Super)}}
+        {ok, Volume#{footprint => Footprint, mode => mode(Super)}}
     catch
         throw:{?MODULE, need, Addresses} -> {need, Addresses};
         throw:{?MODULE, failure, Failure} -> {error, Failure}
@@ -575,15 +576,27 @@ next_block_free(Sit, {_Type, Segment, Offset, Alloc}) ->
 
 %%% The root
 
-%% The root's inode, a directory with blocks, a size and links ([F 55]);
-%% the codec refuses every inode without blocks.
-root(#{superblock := #{root_ino := Root}} = Volume, Blocks) ->
-    #{i_mode := Mode, i_size := Size, i_links := Links} = Inode =
-        ok(erx_f2fs_core:inode(Volume, Root, Blocks)),
-    require(Mode band ?ERX_F2FS_MODE_TYPE_MASK =:= ?ERX_F2FS_MODE_DIR, {root, not_directory}),
-    require(Size =/= 0, {root, no_size}),
-    require(Links =/= 0, {root, no_links}),
-    Inode.
+-doc """
+Mounted, as mount/3 answers it, with its root's inode, read through
+Blocks, the volume's metadata cache of erx_f2fs_core:kinds/1: a
+directory with blocks, a size and links ([F 55]), the codec refusing
+every inode without blocks; or {need, Needs} naming the NAT and node
+blocks it needs, or {error, Failure}.
+""".
+-spec root(mounted(), erx_f2fs_core:blocks()) ->
+          {ok, mounted()} | {need, [erx_f2fs_core:need()]} | {error, failure()}.
+root(#{superblock := #{root_ino := Root}} = Mounted, Blocks) ->
+    try
+        #{i_mode := Mode, i_size := Size, i_links := Links} = Inode =
+            ok(erx_f2fs_core:inode(Mounted, Root, Blocks)),
+        require(Mode band ?ERX_F2FS_MODE_TYPE_MASK =:= ?ERX_F2FS_MODE_DIR, {root, not_directory}),
+        require(Size =/= 0, {root, no_size}),
+        require(Links =/= 0, {root, no_links}),
+        {ok, Mounted#{root => Inode}}
+    catch
+        throw:{?MODULE, need, Needs} -> {need, Needs};
+        throw:{?MODULE, failure, Failure} -> {error, Failure}
+    end.
 
 %%% The chain
 

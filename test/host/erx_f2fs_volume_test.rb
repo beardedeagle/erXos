@@ -22,7 +22,7 @@ class ErxF2fsVolumeTest < Minitest::Test
   CODEC = 'erlang/apps/erx_f2fs/src/erx_f2fs_codec.erl'
   VOLUME_TESTS = 'test/erlang/erx_f2fs_volume_tests.erl'
   TESTS = [*%w[test/erlang/erx_f2fs_codec_tests.erl test/erlang/erx_f2fs_corpus.erl
-               test/erlang/erx_f2fs_mount_tests.erl test/erlang/erx_f2fs_core_tests.erl
+               test/erlang/erx_f2fs_cached.erl test/erlang/erx_f2fs_mount_tests.erl test/erlang/erx_f2fs_core_tests.erl
                test/erlang/erx_f2fs_listing.erl], VOLUME_TESTS].freeze
   CORPUS = File.join(ROOT, 'build/third_party')
   LOCK = File.join(ROOT, 'deps.lock')
@@ -33,12 +33,12 @@ class ErxF2fsVolumeTest < Minitest::Test
 
   SEEDS = [
     Seed.new(fault: 'a write adopted without drawing its file a version', source: VOLUME,
-             anchor: '{ok, {Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), Files, Reply, State1};',
-             replacement: '{ok, {_Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), [], Reply, State1};',
+             anchor: '{ok, {Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), Files, Reply, State};',
+             replacement: '{ok, {_Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), [], Reply, State};',
              caught_by: 'a_files_version_follows_its_data_and_size_test'),
     Seed.new(fault: 'the cache never evicting', source: VOLUME,
-             anchor: 'when map_size(Blocks) > Limit ->',
-             replacement: 'when map_size(Blocks) < 0 ->',
+             anchor: "    Answer = cached(Step, Cache, Effects),\n    erx_blk_cache:trim(Cache),\n",
+             replacement: "    Answer = cached(Step, Cache, Effects),\n",
              caught_by: 'corpus_trees_list_through_the_volume_as_through_the_core_test_'),
     Seed.new(fault: 'an open for truncation admitted', source: REQUEST,
              anchor: '    Truncate = Flags band ?ERX_P9_O_TRUNC =/= 0,',
@@ -58,20 +58,20 @@ class ErxF2fsVolumeTest < Minitest::Test
              replacement: 'runs(First, Count, [Next | Rest], Max) when Next =:= First + Count, Count =< Max ->',
              caught_by: 'corpus_trees_list_through_the_volume_as_through_the_core_test_'),
     Seed.new(fault: 'a written block kept out of the cache', source: VOLUME,
-             anchor: 'Cached = lists:foldl(fun({Address, Block}, Acc) -> Acc#{Address => Block} end, Blocks, Writes),',
-             replacement: 'Cached = lists:foldl(fun({_Address, _Block}, Acc) -> Acc end, Blocks, Writes),',
+             anchor: '[erx_blk_cache:written(Cache, Address, Kinds(Address), Block)',
+             replacement: '[erx_blk_cache:discarded(Cache, Address, 0 * byte_size(Block))',
              caught_by: 'writes_read_back_across_checkpoints_test_'),
     Seed.new(fault: "a read judging an owner without the state's summaries", source: CORE,
              anchor: '    Volume#{dirty => Nodes, dirty_dentries => Dentries, held => Summaries, counts => Counts}.',
              replacement: '    Volume#{dirty => Nodes, dirty_dentries => Dentries, held => #{}, counts => Counts}.',
              caught_by: 'a_write_survives_fsync_unmount_and_every_cut_test_'),
     Seed.new(fault: "a read taking a dirty node's committed block", source: CORE,
-             anchor: 'node_block(#{superblock := Super, dirty := Dirty}, Nid, Ino, _Blocks) when is_map_key(Nid, Dirty) ->',
-             replacement: 'node_block(#{superblock := Super, dirty := Dirty}, Nid, Ino, _Blocks) when is_map_key(Nid, Dirty), false ->',
+             anchor: 'node_form(#{superblock := Super, dirty := Dirty}, Nid, Ino, _Blocks) when is_map_key(Nid, Dirty) ->',
+             replacement: 'node_form(#{superblock := Super, dirty := Dirty}, Nid, Ino, _Blocks) when is_map_key(Nid, Dirty), false ->',
              caught_by: 'a_write_survives_fsync_unmount_and_every_cut_test_'),
     Seed.new(fault: "a checkpoint's phases written without the flush between them", source: VOLUME,
-             anchor: 'fun(Phase, {ok, S}) -> flushed(written(Phase, S));',
-             replacement: 'fun(Phase, {ok, S}) -> written(Phase, S);',
+             anchor: 'fun(Phase, {ok, S}) -> flushed(written(Phase, Kinds, S));',
+             replacement: 'fun(Phase, {ok, S}) -> written(Phase, Kinds, S);',
              caught_by: 'a_write_survives_fsync_unmount_and_every_cut_test_'),
     Seed.new(fault: "a write's first block merged over zeros, not the old bytes", source: REQUEST,
              anchor: 'Merged = <<Head/binary, Bytes/binary, Tail/binary>>,',

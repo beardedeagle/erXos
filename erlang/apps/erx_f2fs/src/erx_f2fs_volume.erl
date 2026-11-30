@@ -12,14 +12,20 @@ callback one call to it.
 It mounts in init/1 (erx_f2fs_mount) and then serves one request at a
 time, in the order they arrive, so no two requests interleave. What a
 request does is erx_f2fs_request's, pure; this module does its effects.
-A step that answers {need, Addresses} has those blocks read, every
-contiguous run of them as one window request of at most the window's
-max_sectors, all sent at once and collected in order, and runs again
-from the start with them added. The blocks a step reads join the cache,
-which no eviction touches while the step runs, so every block a step was
-given stays until it answers; after it the cache drops its oldest blocks
-down to its limit, ?CACHE_BLOCKS. The mount's own blocks, the SIT among
-them, are not cached: the mount's state holds what it decoded.
+A step reads the volume's metadata cache, erx_blk_cache, of the kinds
+erx_f2fs_core:kinds/1 names. One that answers {need, Needs} has those
+blocks read, every contiguous run of them as one window request of at
+most the window's max_sectors, all sent at once and collected in order,
+each admitted as the kind it was needed as, and runs again from the
+start. The cache trims to its share, ?CACHE_SHARE, only after a step
+answers and after each written batch, so every block a step was given
+stays until it answers. A write the window answered ok replaces the
+entry at each of its blocks, as the kind erx_f2fs_core:written_kind/3
+names, and a run it refused leaves no entry, so no entry disagrees with
+the medium. The mount's own blocks, the SIT among them, are read into a
+map of the mount's own and never cached: the mount's state holds what it
+decoded; the cache is made once the superblock is known, for the root's
+read and every step after it.
 
 A step that fails a check of the medium, or a block read the window
 refuses, answers eio and logs one line naming the node and the rule, or
@@ -42,9 +48,9 @@ set in their slots in a state of its own, which is adopted only once the
 blocks are written, so a checkpoint's first flush covers them (ordering
 1); a state the room rule refuses is dropped while the volume cleans or
 checkpoints, and the step is tried again, and a write past the space the
-volume offers answers enospc having changed nothing. Every block written joins the cache over
-whatever it held at that address, so no read and no plan takes a block
-older than the medium's. A write or flush the window refuses ends the
+volume offers answers enospc having changed nothing. Every block written
+replaces the cache's entry at its address, so no read and no plan takes a
+block older than the medium's. A write or flush the window refuses ends the
 volume with eio: until the last flush, the medium holds the committed
 checkpoint whole, and the restart mounts it. A freeze leaves a read-only
 volume behind its unmount checkpoint ("Freezing"): it reads the committed
@@ -119,18 +125,14 @@ counter that can draw no more fails the mount, or refuses the step, eio.
 %% The window's sector.
 -define(SECTOR_SIZE, 512).
 -define(SECTORS_PER_BLOCK, (?BLOCK_SIZE div ?SECTOR_SIZE)).
-%% The blocks the cache keeps between steps, 4 MiB.
--define(CACHE_BLOCKS, 1024).
+%% The metadata cache's share, 4 MiB of blocks and their forms
+%% (docs/design-storage.md, "The metadata cache").
+-define(CACHE_SHARE, 4194304).
 %% The log a write's blocks are claimed in (docs/design-f2fs.md, "Scope: features and forms").
 -define(WARM_DATA, 1).
 %% The checkpoint timer's period unless start_link is given one, 30 s in
 %% milliseconds (docs/design-f2fs.md, "What is durable when").
 -define(TIMER_PERIOD, 30000).
-
-%% The blocks a request's steps may use: the cache's, by address, the
-%% order they joined it in, oldest first, and how many it keeps.
--type cache() :: #{blocks := #{non_neg_integer() => binary()}, order := queue:queue(),
-                   limit := pos_integer()}.
 
 -doc """
 The volume over Window, an erx_blk_window, linked to the caller, mounting
@@ -195,27 +197,26 @@ init({Window, Allowance, Mode, Period}) ->
             %% The window's end ends the volume (handle_info/2).
             _ = monitor(process, Window),
             Effects = #{window => Window, max_blocks => MaxSectors div ?SECTORS_PER_BLOCK,
-                        cache => #{blocks => #{}, order => queue:new(), limit => ?CACHE_BLOCKS},
                         monitors => #{}, stuck => #{}, period => Period},
             Partition = Sectors div ?SECTORS_PER_BLOCK,
             Mount = fun(Blocks) -> erx_f2fs_mount:mount(Partition, Allowance, Blocks) end,
-            case need_loop(Mount, #{}, [], Effects) of
-                {{ok, Volume}, Blocks, _Read} ->
+            case rooted(Mount, Effects) of
+                {{ok, Volume}, Cached} ->
                     case mount_versions() of
                         {ok, Versions} ->
-                            case mounted(Effects#{volume => Volume, versions => Versions},
-                                         writable(Mode, Role, Volume), Blocks) of
+                            case mounted(Cached#{volume => Volume, versions => Versions},
+                                         writable(Mode, Role, Volume)) of
                                 {ok, #{core := _} = Writable} -> {ok, ticked(Writable)};
                                 Mounted -> Mounted
                             end;
                         {error, eio} ->
                             {error, eio}
                     end;
-                {{error, _Failure} = Refused, _Blocks, _Read} ->
+                {{error, _Failure} = Refused, _Effects} ->
                     %% The mount reader's verdict, the one shape a start
                     %% answers for it (start_link/2).
                     {error, {refused, refused(Refused)}};
-                {{unread, _Runs} = Unread, _Blocks, _Read} ->
+                {{unread, _Runs} = Unread, _Effects} ->
                     {error, refused(Unread)}
             end;
         {ok, #{}} ->
@@ -240,13 +241,26 @@ read_only_because(Reason) ->
     logger:notice("f2fs: mounting read-only: ~0p", [Reason]),
     false.
 
-%% A mounted volume's state: a read-write one's core state, built from the
-%% mount's blocks, committed by the mount checkpoint.
-mounted(State, false, _Blocks) ->
+%% The mount over a map of its own blocks, then its root through the
+%% metadata cache, made once the mount knows the superblock: the answer and
+%% Effects with the cache, or the mount's failure and Effects.
+rooted(Mount, Effects) ->
+    case mapped(Mount, #{}, Effects) of
+        {ok, #{superblock := Super} = Unrooted} ->
+            Cache = erx_blk_cache:new(#{kinds => erx_f2fs_core:kinds(Super), share => ?CACHE_SHARE}),
+            Cached = Effects#{cache => Cache},
+            {stepped(fun(Given) -> erx_f2fs_mount:root(Unrooted, Given) end, Cached), Cached};
+        Failed ->
+            {Failed, Effects}
+    end.
+
+%% A mounted volume's state: a read-write one's core state, read through
+%% the cache, committed by the mount checkpoint.
+mounted(State, false) ->
     {ok, State};
-mounted(#{volume := Volume} = State, true, Blocks) ->
-    case need_loop(fun(Given) -> erx_f2fs_core:state(Volume, Given) end, Blocks, [], State) of
-        {{ok, Core}, _Blocks, _Read} ->
+mounted(#{volume := Volume} = State, true) ->
+    case stepped(fun(Given) -> erx_f2fs_core:state(Volume, Given) end, State) of
+        {ok, Core} ->
             case reaped(State#{core => Core}) of
                 {ok, #{stuck := Stuck, core := Reaped} = Freed} when map_size(Stuck) =:= 0 ->
                     case erx_f2fs_core:unheld_orphans(Reaped) of
@@ -263,10 +277,10 @@ mounted(#{volume := Volume} = State, true, Blocks) ->
                 {ended, _State} ->
                     {error, eio}
             end;
-        {{error, Failure}, _Blocks, _Read} ->
+        {error, Failure} ->
             read_only_because(Failure),
             {ok, State};
-        {Failed, _Blocks, _Read} ->
+        Failed ->
             {error, refused(Failed)}
     end.
 
@@ -661,13 +675,11 @@ moved({steps, Change, Next} = Steps, State) ->
         {done, State1} -> moved(Next, State1);
         Other -> Other
     end;
-moved({then, Step}, #{cache := #{blocks := Cached} = Cache} = State) ->
+moved({then, Step}, State) ->
     Reader = reader(State),
-    {Move, Blocks, Read} = need_loop(fun(Given) -> Step(Reader, Given) end, Cached, [], State),
-    State1 = State#{cache := trimmed(Cache#{blocks := Blocks}, Read)},
-    case Move of
-        {unread, _Runs} -> {{error, eio}, State1};
-        _ -> moved(Move, State1)
+    case stepped(fun(Given) -> Step(Reader, Given) end, State) of
+        {unread, _Runs} -> {{error, eio}, State};
+        Move -> moved(Move, State)
     end.
 
 %% A checkpoint when the epoch changed anything, else nothing to write.
@@ -802,35 +814,33 @@ due_step(#{core := Core} = State) ->
 %% free section for its moves or a state the rule does not admit for
 %% cleaning; {unread, State1} when the window refused a block read;
 %% {ended, State1} when a write or a flush failed.
-cleaned(#{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
-    {Answer, Blocks, Read} = need_loop(fun(Given) -> erx_f2fs_clean:step(Core, Given) end, Cached, [], State),
-    State1 = State#{cache := trimmed(Cache#{blocks := Blocks}, Read)},
-    case Answer of
+cleaned(#{core := Core} = State) ->
+    case stepped(fun(Given) -> erx_f2fs_clean:step(Core, Given) end, State) of
         {ok, {moved, Writes, Next}} ->
-            case erx_f2fs_core:room(Next, cleaning) andalso written(Writes, State1) of
-                false -> {stuck, State1};
+            case erx_f2fs_core:room(Next, cleaning) andalso written(Writes, kinds(Next, data), State) of
+                false -> {stuck, State};
                 {ok, Written} -> {cleaned, Written#{core := Next}};
-                {error, eio} -> {ended, State1}
+                {error, eio} -> {ended, State}
             end;
         {ok, checkpoint} ->
-            case commit(State1, ordinary) of
+            case commit(State, ordinary) of
                 {ok, Committed} -> {cleaned, Committed};
-                {error, _} -> {ended, State1}
+                {error, _} -> {ended, State}
             end;
         {ok, _NoMove} ->
-            {stuck, State1};
+            {stuck, State};
         {error, Failure, Passed} ->
             logger:error("f2fs: the cleaner passes over section ~w, which failed a check: ~0p",
                          [gb_sets:to_list(gb_sets:subtract(erx_f2fs_core:passed(Passed), erx_f2fs_core:passed(Core))),
                           Failure]),
-            {passed, State1#{core := Passed}};
+            {passed, State#{core := Passed}};
         {unread, _Runs} ->
-            {unread, State1}
+            {unread, State}
     end.
 
 %% The core's state after the write, and the blocks to write, {Address,
 %% Bytes} each; no_room when no free section takes the blocks.
-tried({write, Ino, Placed, Size, Reply}, #{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
+tried({write, Ino, Placed, Size, Reply}, #{core := Core} = State) ->
     {Blocks, Bytes} = lists:unzip(Placed),
     case erx_f2fs_core:allocate(Core, ?WARM_DATA, length(Placed)) of
         {ok, Addresses, Claimed} ->
@@ -838,12 +848,10 @@ tried({write, Ino, Placed, Size, Reply}, #{core := Core, cache := #{blocks := Ca
             Set = fun(Given) ->
                           erx_f2fs_core:write(Claimed, Ino, lists:zip(Blocks, Addresses), Size, Time, Given)
                   end,
-            {Answer, Read, Order} = need_loop(Set, Cached, [], State),
-            State1 = State#{cache := trimmed(Cache#{blocks := Read}, Order)},
-            case Answer of
-                {ok, {Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), Files, Reply, State1};
-                {unread, _Runs} -> {{error, eio}, State1};
-                {error, Failure} -> {{error, failed("setting a write's slots", Failure)}, State1}
+            case stepped(Set, State) of
+                {ok, {Files, Written}} -> {ok, Written, lists:zip(Addresses, Bytes), Files, Reply, State};
+                {unread, _Runs} -> {{error, eio}, State};
+                {error, Failure} -> {{error, failed("setting a write's slots", Failure)}, State}
             end;
         {error, enospc} ->
             {no_room, State}
@@ -852,15 +860,12 @@ tried({write, Ino, Placed, Size, Reply}, #{core := Core, cache := #{blocks := Ca
 %% A change made on the core's state: the state it leaves, the files it
 %% changed and its answer, with no block to write; a failure answers its
 %% errno (errno/1) and a failed read eio.
-applied(Change, #{core := Core, cache := #{blocks := Cached} = Cache} = State) ->
+applied(Change, #{core := Core} = State) ->
     Time = erlang:system_time(nanosecond),
-    {Result, Read, Order} = need_loop(fun(Given) -> erx_f2fs_core:change(Core, Change, Time, Given) end,
-                                      Cached, [], State),
-    State1 = State#{cache := trimmed(Cache#{blocks := Read}, Order)},
-    case Result of
-        {ok, {Made, Files, Changed}} -> {ok, Changed, [], Files, Made, State1};
-        {unread, _Runs} -> {{error, eio}, State1};
-        {error, Failure} -> {{error, failed("a change", Failure)}, State1}
+    case stepped(fun(Given) -> erx_f2fs_core:change(Core, Change, Time, Given) end, State) of
+        {ok, {Made, Files, Changed}} -> {ok, Changed, [], Files, Made, State};
+        {unread, _Runs} -> {{error, eio}, State};
+        {error, Failure} -> {{error, failed("a change", Failure)}, State}
     end.
 
 %% A step's state adopted: a version drawn for Files, the files it changed,
@@ -874,7 +879,7 @@ adopted(Core, Writes, Files, Reply, #{versions := Versions} = State) ->
 
 %% A step's blocks written, then its state adopted and its answer given.
 written_and_adopted(Core, Writes, Reply, State) ->
-    case written(Writes, State) of
+    case written(Writes, kinds(Core, data), State) of
         {ok, State1} -> {Reply, State1#{core := Core}};
         {error, eio} ->
             {ended, {error, eio}, State}
@@ -887,15 +892,13 @@ written_and_adopted(Core, Writes, Reply, State) ->
 %% after the last flush: {ok, State}, or {error, Reason}, eio for a block
 %% read, write or flush that failed, else the errno of the plan's failure
 %% (errno/1).
-commit(#{core := Core, cache := #{blocks := Cached} = Cache} = State, Kind) ->
-    {Answer, Blocks, Read} = need_loop(fun(Given) -> planned(Core, Kind, Given) end,
-                                       Cached, [], State),
-    State1 = State#{cache := trimmed(Cache#{blocks := Blocks}, Read)},
-    case Answer of
+commit(#{core := Core} = State, Kind) ->
+    case stepped(fun(Given) -> planned(Core, Kind, Given) end, State) of
         {ok, Plan, Committed} ->
-            case lists:foldl(fun(Phase, {ok, S}) -> flushed(written(Phase, S));
+            Kinds = kinds(Committed, dentry),
+            case lists:foldl(fun(Phase, {ok, S}) -> flushed(written(Phase, Kinds, S));
                                 (_Phase, Failed) -> Failed
-                             end, {ok, State1}, Plan) of
+                             end, {ok, State}, Plan) of
                 {ok, State2} -> {ok, State2#{core := Committed}};
                 Failed -> Failed
             end;
@@ -917,17 +920,25 @@ planned(Core, Kind, Blocks) -> erx_f2fs_plan:checkpoint(Core, Kind, Blocks).
 
 %% Writes, {Address, Block} each, sent to the window, each run of
 %% contiguous blocks as requests of at most max_blocks, all before the
-%% first answer is taken; every block joins the cache once all are answered.
-written(Writes, #{window := Window, max_blocks := MaxBlocks, cache := Cache} = State) ->
-    Requests = [{First, Count, gen_server:send_request(Window, {write, First * ?SECTORS_PER_BLOCK, Bytes})}
+%% first answer is taken. Each block of a run the window answered ok
+%% replaces the cache's entry there as the kind Kinds gives its address,
+%% each block of a refused run leaves no entry, and the cache trims after
+%% each run it admits, so a checkpoint's blocks never pass its share at once.
+written(Writes, Kinds, #{window := Window, max_blocks := MaxBlocks, cache := Cache} = State) ->
+    Requests = [{First, Count, Bytes, gen_server:send_request(Window, {write, First * ?SECTORS_PER_BLOCK, Bytes})}
                 || {First, Count, Bytes} <- write_runs(lists:keysort(1, Writes), MaxBlocks)],
-    Answers = [{First, Count, gen_server:receive_response(Id, infinity)} || {First, Count, Id} <- Requests],
-    case [{First, Count} || {First, Count, Answer} <- Answers, Answer =/= {reply, ok}] of
+    Answers = [{First, Count, Bytes, gen_server:receive_response(Id, infinity)}
+               || {First, Count, Bytes, Id} <- Requests],
+    lists:foreach(fun({First, _Count, Bytes, {reply, ok}}) ->
+                          [erx_blk_cache:written(Cache, Address, Kinds(Address), Block)
+                           || {Address, Block} <- split(First, Bytes)],
+                          erx_blk_cache:trim(Cache);
+                     ({First, Count, _Bytes, _Refused}) ->
+                          erx_blk_cache:discarded(Cache, First, Count)
+                  end, Answers),
+    case [{First, Count} || {First, Count, _Bytes, Answer} <- Answers, Answer =/= {reply, ok}] of
         [] ->
-            #{blocks := Blocks} = Cache,
-            Cached = lists:foldl(fun({Address, Block}, Acc) -> Acc#{Address => Block} end, Blocks, Writes),
-            Added = [A || {A, _} <- Writes, not is_map_key(A, Blocks)],
-            {ok, State#{cache := trimmed(Cache#{blocks := Cached}, Added)}};
+            {ok, State};
         Failed ->
             logger:error("f2fs: writing blocks failed, {first, count} each: ~0p", [Failed]),
             {error, eio}
@@ -956,25 +967,49 @@ write_runs(First, Count, Run, [{Next, Block} | Rest], Max) when Next =:= First +
 write_runs(First, Count, Run, Rest, Max) ->
     [{First, Count, iolist_to_binary(lists:reverse(Run))} | write_runs(Rest, Max)].
 
-%% Step run over Blocks until it answers, each need's blocks read and
-%% added: its answer, the blocks, and the addresses read, latest first. A
-%% read the window refuses ends the loop with {unread, Runs}, a tag no step
-%% answers.
-need_loop(Step, Blocks, Read, Effects) ->
+%% The mount's Step run over Blocks, a map of its own, until it answers,
+%% each need's blocks read and added. A read the window refuses ends the
+%% loop with {unread, Runs}, a tag no step answers.
+mapped(Step, Blocks, Effects) ->
     case Step(Blocks) of
         {need, Addresses} ->
-            Wanted = lists:usort(Addresses),
-            case read_blocks(Wanted, Effects) of
-                {ok, Got} ->
-                    Blocks1 = lists:foldl(fun({Address, Block}, Acc) -> Acc#{Address => Block} end,
-                                          Blocks, Got),
-                    need_loop(Step, Blocks1, lists:reverse(Wanted, Read), Effects);
-                {unread, _Runs} = Failed ->
-                    {Failed, Blocks, Read}
+            case read_blocks(lists:usort(Addresses), Effects) of
+                {ok, Got} -> mapped(Step, maps:merge(Blocks, maps:from_list(Got)), Effects);
+                {unread, _Runs} = Failed -> Failed
             end;
         Answer ->
-            {Answer, Blocks, Read}
+            Answer
     end.
+
+%% Step run against the cache until it answers, each need's blocks read and
+%% admitted as the kind it names, then the cache trimmed: its answer, or
+%% {unread, Runs} when the window refused a read. Every block a need names
+%% is one the cache holds no bytes of, since the step found none there.
+stepped(Step, #{cache := Cache} = Effects) ->
+    Answer = cached(Step, Cache, Effects),
+    erx_blk_cache:trim(Cache),
+    Answer.
+
+cached(Step, Cache, Effects) ->
+    case Step(Cache) of
+        {need, Needs} ->
+            case read_blocks(lists:usort([Address || {Address, _Kind} <- Needs]), Effects) of
+                {ok, Got} ->
+                    Read = maps:from_list(Got),
+                    lists:foreach(fun({Address, _Kind} = Need) ->
+                                          erx_blk_cache:admit(Cache, Need, maps:get(Address, Read))
+                                  end, Needs),
+                    cached(Step, Cache, Effects);
+                {unread, _Runs} = Failed ->
+                    Failed
+            end;
+        Answer ->
+            Answer
+    end.
+
+%% The kind each block a plan of Core writes enters the cache as, a data
+%% segment's Data.
+kinds(Core, Data) -> fun(Address) -> erx_f2fs_core:written_kind(Core, Address, Data) end.
 
 %% The blocks at Addresses, sorted, read through the window: each run of
 %% contiguous blocks as requests of at most MaxBlocks, all sent before the
@@ -1008,15 +1043,3 @@ runs(First, Count, [Next | Rest], Max) when Next =:= First + Count, Count < Max 
     runs(First, Count + 1, Rest, Max);
 runs(First, Count, Rest, Max) ->
     [{First, Count} | runs(Rest, Max)].
-
-%% The cache after a step that read Read, latest first: they join it last,
-%% and the oldest blocks leave until it holds at most its limit.
--spec trimmed(cache(), [non_neg_integer()]) -> cache().
-trimmed(#{order := Order} = Cache, Read) ->
-    evicted(Cache#{order := lists:foldr(fun queue:in/2, Order, Read)}).
-
-evicted(#{blocks := Blocks, order := Order, limit := Limit} = Cache) when map_size(Blocks) > Limit ->
-    {{value, Oldest}, Order1} = queue:out(Order),
-    evicted(Cache#{blocks := maps:remove(Oldest, Blocks), order := Order1});
-evicted(Cache) ->
-    Cache.

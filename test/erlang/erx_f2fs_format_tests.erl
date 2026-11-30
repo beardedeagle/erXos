@@ -38,18 +38,14 @@ written(Plan) ->
 %% Mounts the written blocks as the volume process does; a block the plan
 %% left unwritten holds an earlier volume's bytes, so the mount, readdir and
 %% lookup may ask only for written blocks, each once.
-mount(Partition, Blocks) -> need(fun(Given) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given) end,
-                                 Blocks).
+mount(Partition, Blocks) ->
+    erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given) end, written_only(Blocks)).
 
-need(Step, Blocks) -> need(Step, Blocks, #{}, 16).
-
-need(Step, Blocks, Given, Rounds) ->
-    case Step(Given) of
-        {need, Addresses} when Rounds > 0 ->
-            ?assertEqual([], [A || A <- Addresses, not is_map_key(A, Blocks) orelse is_map_key(A, Given)]),
-            need(Step, Blocks, maps:merge(Given, maps:with(Addresses, Blocks)), Rounds - 1);
-        Answer ->
-            Answer
+%% The medium of the written blocks, which a need may name only them of.
+written_only(Blocks) ->
+    fun(Addresses) ->
+            ?assertEqual([], [A || A <- Addresses, not is_map_key(A, Blocks)]),
+            maps:with(Addresses, Blocks)
     end.
 
 %% A fresh volume on the data partition mounts read-write, and its root
@@ -63,10 +59,11 @@ a_fresh_volume_mounts_read_write_with_an_empty_root_test() ->
     ?assertEqual([], Orphans),
     ?assertMatch({ok, {[#{name := <<".">>, ino := 3, position := 0},
                         #{name := <<"..">>, ino := 3, position := 1}], done}},
-                 need(fun(Given) -> erx_f2fs_core:readdir(Volume, Root, 0, Given) end, Blocks)),
+                 erx_f2fs_cached:answered(Volume, fun(Given) -> erx_f2fs_core:readdir(Volume, Root, 0, Given) end,
+                                          written_only(Blocks))),
     ?assertEqual({ok, none},
-                 need(fun(Given) -> erx_f2fs_core:lookup(Volume, Root, <<"absent">>, Given) end,
-                      Blocks)).
+                 erx_f2fs_cached:answered(Volume, fun(Given) -> erx_f2fs_core:lookup(Volume, Root, <<"absent">>, Given) end,
+                                          written_only(Blocks))).
 
 %% The data partition's segment 0 is 2 MiB in, at 592 MiB.
 the_data_partitions_segment0_is_at_592_mib_test() ->

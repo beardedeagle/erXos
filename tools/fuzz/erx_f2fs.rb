@@ -32,7 +32,8 @@ module ErxF2fsFuzz
               plan: File.join(ROOT, 'erlang/apps/erx_f2fs/src/erx_f2fs_plan.erl') }.freeze
   SOURCES = [File.join(Erx::Generated::OUTPUT, 'erlang/apps/erx/src/generated/erx_abi_packed.erl'),
              *%w[erx_f2fs_format].map { |name| File.join(ROOT, "erlang/apps/erx_f2fs/src/#{name}.erl") },
-             *%w[erx_f2fs_codec_tests erx_f2fs_mount_tests erx_f2fs_core_tests erx_f2fs_corpus
+             File.join(ROOT, 'erlang/apps/erx_blk/src/erx_blk_cache.erl'),
+             *%w[erx_f2fs_codec_tests erx_f2fs_cached erx_f2fs_mount_tests erx_f2fs_core_tests erx_f2fs_corpus
                  erx_f2fs_fuzz].map do |name|
                File.join(ROOT, "test/erlang/#{name}.erl")
              end].freeze

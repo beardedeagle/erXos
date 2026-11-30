@@ -19,7 +19,8 @@ class ErxF2fsCleanTest < Minitest::Test
   SUITES = %w[test/erlang/erx_f2fs_clean_tests.erl test/erlang/erx_f2fs_clean_volume_tests.erl].freeze
   # The volume cases start volumes through the volume tests' recording device.
   TESTS = [*SUITES, *%w[test/erlang/erx_f2fs_volume_tests.erl test/erlang/erx_f2fs_codec_tests.erl
-                        test/erlang/erx_f2fs_corpus.erl test/erlang/erx_f2fs_mount_tests.erl
+                        test/erlang/erx_f2fs_corpus.erl test/erlang/erx_f2fs_cached.erl
+                        test/erlang/erx_f2fs_mount_tests.erl
                         test/erlang/erx_f2fs_core_tests.erl test/erlang/erx_f2fs_listing.erl]].freeze
   LOCK = File.join(ROOT, 'deps.lock')
   CHURN = 'filling_and_churning_at_every_format_size_keeps_need_covered_test_'
@@ -52,7 +53,7 @@ class ErxF2fsCleanTest < Minitest::Test
              anchor: 'not gb_sets:is_element(Section, Passed)]', replacement: 'true]',
              caught_by: 'a_block_is_moved_only_while_its_summary_slot_holds_it_test'),
     Seed.new(fault: "a failed cleaning step's passing over not adopted", source: VOLUME,
-             anchor: '{passed, State1#{core := Passed}};', replacement: '{passed, State1};',
+             anchor: '{passed, State#{core := Passed}};', replacement: '{passed, State};',
              caught_by: 'a_failed_cleaning_step_passes_its_section_over_test_'),
     Seed.new(fault: 'no cleaning step, so foreground rounds only checkpoint', source: VOLUME,
              anchor: '    erx_f2fs_clean:due(Core) andalso cleaned(State).',

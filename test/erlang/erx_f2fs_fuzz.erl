@@ -205,7 +205,8 @@ corpus() -> persistent_term:get({?MODULE, corpus}).
 %% The mount seeds, each a partition and the blocks a mount of it reads.
 mounts() -> persistent_term:get({?MODULE, mounts}).
 
-%% The blocks a mount of Image reads, the mount's whole input, by address.
+%% The blocks a mount of Image and its root read, the mount's whole input,
+%% by address.
 mount_seed(Image) ->
     Partition = byte_size(Image) div ?BLOCK,
     Read = fun(Addresses) ->
@@ -216,8 +217,24 @@ mount_seed(Image) ->
 mount_reads(Partition, Read, Given) ->
     case erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given) of
         {need, Addresses} -> mount_reads(Partition, Read, maps:merge(Given, Read(Addresses)));
+        {ok, Unrooted} -> maps:merge(Given, root_reads(Unrooted, Read, cache(Unrooted)));
         _Answer -> Given
     end.
+
+root_reads(Unrooted, Read, Cache) ->
+    case erx_f2fs_mount:root(Unrooted, Cache) of
+        {need, Needs} ->
+            Got = Read([Address || {Address, _Kind} <- Needs]),
+            [erx_blk_cache:admit(Cache, Need, maps:get(Address, Got)) || {Address, _Kind} = Need <- Needs],
+            root_reads(Unrooted, Read, Cache);
+        _Answer ->
+            maps:from_list([{Address, Block} || {Address, Block, _Forms} <- erx_blk_cache:entries(Cache)])
+    end.
+
+%% A fresh metadata cache of Mounted's kinds, as erx_f2fs_volume makes it
+%% once the mount knows the superblock.
+cache(#{superblock := Super}) ->
+    erx_blk_cache:new(#{kinds => erx_f2fs_core:kinds(Super), share => 1 bsl 30}).
 
 check_seeds() ->
     Super = erx_f2fs_codec_tests:superblock_block(super_fields()),
@@ -640,34 +657,66 @@ mount_case() ->
     outcome(mount, mount_loop(Partition, Allowance, Mutated, #{}, ?MOUNT_ROUNDS)).
 
 %% The mount's need loop over Blocks, a block Blocks lacks reading as
-%% zeros: every address it asks for lies inside the partition and was not
-%% given before (`partition`, `repeat`), it ends within Rounds needs
-%% (`rounds`), and it answers {ok, Mounted} or {error, {Structure, Rule}}.
+%% zeros, and its root's over a fresh metadata cache, as erx_f2fs_volume
+%% runs them: every address either asks for lies inside the partition and
+%% was not given before (`partition`, `repeat`), each ends within Rounds
+%% needs (`rounds`), and it answers {ok, Mounted} or {error, {Structure,
+%% Rule}}.
 mount_loop(Partition, Allowance, Blocks, Given, Rounds) ->
-    {Answer, _Given} =
-        shaped(mount, need_loop(mount, fun(G) -> erx_f2fs_mount:mount(Partition, Allowance, G) end,
-                                Partition, Blocks, Given, Rounds)),
+    {Answer, _Cache} = mounted(mount, Partition, Allowance, Blocks, Given, Rounds),
     Answer.
 
+%% The mount's answer through Stage's need loops, with its root, and the
+%% cache the root was read through, or none when the mount failed.
+mounted(Stage, Partition, Allowance, Blocks, Given, Rounds) ->
+    case shaped(mount, need_loop(Stage, fun(G) -> erx_f2fs_mount:mount(Partition, Allowance, G) end,
+                                 Partition, Blocks, Given, Rounds)) of
+        {{ok, Unrooted}, _Given} ->
+            shaped(mount, need_loop(Stage, fun(C) -> erx_f2fs_mount:root(Unrooted, C) end,
+                                    Partition, Blocks, cache(Unrooted), Rounds));
+        {Failed, _Given} ->
+            {Failed, none}
+    end.
+
 %% Runs Step through its need loop over Blocks, a block Blocks lacks reading
-%% as zeros: every address it asks for lies inside the partition and was not
+%% as zeros, Given the mount's map of the blocks read so far or a metadata
+%% cache: every address it asks for lies inside the partition and was not
 %% given before (`partition`, `repeat`), and it ends within Rounds needs
-%% (`rounds`). It answers Step's answer and the blocks given, and a raise
+%% (`rounds`). It answers Step's answer and what it was given, and a raise
 %% fails `crash`, naming Stage.
 need_loop(Stage, Step, Partition, Blocks, Given, Rounds) ->
     try Step(Given) of
-        {need, [_ | _] = Addresses} when Rounds > 0 ->
+        {need, [_ | _] = Needs} when Rounds > 0 ->
+            Addresses = [address(Need) || Need <- Needs],
             [fail(partition, {Stage, Address, Partition})
              || Address <- Addresses, not is_integer(Address) orelse Address < 0 orelse
                                           Address >= Partition],
-            [fail(repeat, {Stage, Address}) || Address <- Addresses, is_map_key(Address, Given)],
+            [fail(repeat, {Stage, Address}) || Address <- Addresses, held(Address, Given)],
             Read = maps:from_list([{A, maps:get(A, Blocks, <<0:(?BLOCK * 8)>>)} || A <- Addresses]),
-            need_loop(Stage, Step, Partition, Blocks, maps:merge(Given, Read), Rounds - 1);
+            need_loop(Stage, Step, Partition, Blocks, given(Given, Needs, Read), Rounds - 1);
         {need, _} = Need -> fail(rounds, {Stage, Need});
         Answer -> {Answer, Given}
     catch
         Class:Reason:Stack -> fail(crash, {Stage, Class, Reason, hd(Stack)})
     end.
+
+%% A need's address: the mount's names a block, a cached step's a block and
+%% the kind it is needed as.
+address({Address, _Kind}) -> Address;
+address(Address) -> Address.
+
+held(Address, Given) when is_map(Given) -> is_map_key(Address, Given);
+held(Address, Cache) -> lists:keymember(Address, 1, erx_blk_cache:entries(Cache)).
+
+given(Given, _Needs, Read) when is_map(Given) ->
+    maps:merge(Given, Read);
+given(Cache, Needs, Read) ->
+    [erx_blk_cache:admit(Cache, Need, maps:get(Address, Read)) || {Address, _Kind} = Need <- Needs],
+    Cache.
+
+%% The addresses Given holds, a map's or a cache's.
+reads(Given) when is_map(Given) -> maps:keys(Given);
+reads(Cache) -> [Address || {Address, _Block, _Forms} <- erx_blk_cache:entries(Cache)].
 
 %% The read-write seeds, each a partition, its medium and the blocks a
 %% mount, the volume state and a checkpoint of it read.
@@ -726,30 +775,34 @@ unread_inodes(#{root := #{footer := Footer} = Root} = Mounted, State) ->
 %% A seed and the blocks its commit reads, which must commit.
 commit_seed({Partition, Medium}) ->
     case commit(Partition, Medium, fun clean/2) of
-        {ok, _Plan, _Committed, Mounted, Blocks} ->
-            {Partition, Medium, Mounted, lists:sort(maps:keys(Blocks))};
+        {ok, _Plan, _Committed, Mounted, Reads} ->
+            {Partition, Medium, Mounted, Reads};
         Failure ->
             fail(seed, {commit, Failure})
     end.
 
 %% A read-write mount of Medium, its state with Change applied and a
-%% checkpoint planned of it, each through the need loop, the blocks one
-%% stage was given carried into the next: {ok, Plan, Committed, Mounted,
-%% Blocks}, Committed the state the plan leaves, or the first answer that
-%% is not ok, its stage's shape checked (`shape`).
+%% checkpoint planned of it, each through the need loop, the metadata cache
+%% the root was read through carried into the next stage: {ok, Plan,
+%% Committed, Mounted, Reads}, Committed the state the plan leaves and Reads
+%% the addresses the mount and the cache read, or the first answer that is
+%% not ok, its stage's shape checked (`shape`).
 commit(Partition, Medium, Change) ->
     maybe
-        {{ok, #{} = Mounted}, Given1} ?=
+        {{ok, #{} = Unrooted}, Given} ?=
             shaped(mount, need_loop(mount, fun(G) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, G) end,
                                     Partition, Medium, #{}, ?MOUNT_ROUNDS)),
-        {{ok, State}, Given2} ?=
-            shaped(state, need_loop(state, fun(G) -> erx_f2fs_core:state(Mounted, G) end,
-                                    Partition, Medium, Given1, ?MOUNT_ROUNDS)),
-        {{ok, Plan, Committed}, Given3} ?=
+        {{ok, #{} = Mounted}, Cache} ?=
+            shaped(mount, need_loop(mount, fun(C) -> erx_f2fs_mount:root(Unrooted, C) end,
+                                    Partition, Medium, cache(Unrooted), ?MOUNT_ROUNDS)),
+        {{ok, State}, Cache} ?=
+            shaped(state, need_loop(state, fun(C) -> erx_f2fs_core:state(Mounted, C) end,
+                                    Partition, Medium, Cache, ?MOUNT_ROUNDS)),
+        {{ok, Plan, Committed}, Cache} ?=
             shaped(checkpoint, need_loop(checkpoint,
-                                         fun(G) -> erx_f2fs_plan:checkpoint(Change(Mounted, State), ordinary, G) end,
-                                         Partition, Medium, Given2, ?MOUNT_ROUNDS)),
-        {ok, Plan, Committed, Mounted, Given3}
+                                         fun(C) -> erx_f2fs_plan:checkpoint(Change(Mounted, State), ordinary, C) end,
+                                         Partition, Medium, Cache, ?MOUNT_ROUNDS)),
+        {ok, Plan, Committed, Mounted, lists:usort(reads(Given) ++ reads(Cache))}
     else
         {Answer, _Given} -> Answer
     end.
@@ -780,8 +833,7 @@ commit_case() ->
     case commit(Partition, Mutated, change(Change)) of
         {ok, Plan, _Committed, #{node_summaries := Node} = Mounted, _Blocks} ->
             check_plan(Partition, Mounted, Plan),
-            case need_loop(remount, fun(G) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, G) end,
-                           Partition, written(Mutated, Plan), #{}, ?MOUNT_ROUNDS) of
+            case mounted(remount, Partition, ?ALLOWANCE, written(Mutated, Plan), #{}, ?MOUNT_ROUNDS) of
                 {{ok, #{} = Remounted}, _} ->
                     check_remount(Change, Plan, Mounted, Remounted, Changes);
                 {Other, _} -> fail(remount, {Other, [Address || {Address, _} <- Changes]})
@@ -966,7 +1018,7 @@ walk_case() ->
                        Other -> Other
                    end
            end,
-    Result = walk_loop(Step, Mutated, #{}, ?WALK_ROUNDS),
+    Result = walk_loop(Step, Mutated, cache(Volume), ?WALK_ROUNDS),
     case Result of
         {ok, Bytes} when is_binary(Bytes), byte_size(Bytes) > max(Length, ?BLOCK) ->
             fail(size, byte_size(Bytes));
@@ -1076,7 +1128,7 @@ dir_case() ->
                        Other -> Other
                    end
            end,
-    Result = walk_loop(Step, Mutated, #{}, ?DIR_ROUNDS),
+    Result = walk_loop(Step, Mutated, cache(Volume), ?DIR_ROUNDS),
     case Result of
         {ok, {Entries, Next}} ->
             [fail(position, {Position, At}) || #{position := At} <- Entries, At < Position],
@@ -1115,13 +1167,14 @@ dir_offset() ->
 %% Rounds needs, which bounds a walk's work by the nodes on its paths.
 walk_loop(Step, Blocks, Given, Rounds) ->
     try Step(Given) of
-        {need, [_ | _] = Addresses} when Rounds > 0 ->
+        {need, [_ | _] = Needs} when Rounds > 0 ->
+            Addresses = [address(Need) || Need <- Needs],
             [fail(partition, {Address, ?FIXTURE_PARTITION})
              || Address <- Addresses, not is_integer(Address) orelse Address < ?FIXTURE_NAT orelse
                                           Address >= ?FIXTURE_PARTITION],
-            [fail(repeat, Address) || Address <- Addresses, is_map_key(Address, Given)],
+            [fail(repeat, Address) || Address <- Addresses, held(Address, Given)],
             Read = maps:from_list([{A, maps:get(A, Blocks, <<0:(?BLOCK * 8)>>)} || A <- Addresses]),
-            walk_loop(Step, Blocks, maps:merge(Given, Read), Rounds - 1);
+            walk_loop(Step, Blocks, given(Given, Needs, Read), Rounds - 1);
         {need, _} = Need -> fail(rounds, Need);
         {ok, _} = Result -> Result;
         {error, {_Structure, _Rule}} = Result -> Result;

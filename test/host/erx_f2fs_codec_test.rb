@@ -108,7 +108,7 @@ class ErxF2fsCodecTest < Minitest::Test
   # output and status.
   def eunit(replaced)
     Dir.mktmpdir('erx-f2fs-codec-test') do |work|
-      ErlangBuild.compile(work, applications: %w[erx erx_f2fs], tests: TESTS, replaced: replaced)
+      ErlangBuild.compile(work, applications: %w[erx erx_blk erx_f2fs], tests: TESTS, replaced: replaced)
       ErlangBuild.capture_eunit('gtimeout', '-k', '10', '300', ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
                                 ErlangBuild.eunit_eval('erx_f2fs_codec_tests'),
                                 chdir: work, stdin_data: '')

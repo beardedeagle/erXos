@@ -13,7 +13,7 @@ n of the F2FS facts record, part 1.
 
 The NAT is resolved only here: nat/2 checks the journal the mount read and
 answers it as an opaque value, and every node read goes through
-node_block/4, which refuses the reserved nids, looks the nid up, the
+node_form/4, which refuses the reserved nids, looks the nid up, the
 journal's entry over its NAT block's ([F 35]), and admits the entry only
 when it is used, owned by the inode the reader expects and places its node
 in the main area at a block the SIT marks valid in a node log's segment.
@@ -33,10 +33,12 @@ the state's for a segment it holds, names the slot.
 Every function takes two arguments besides its own. The first is the
 volume: the map erx_f2fs_mount answers, or at the mount the part of it
 that holds the superblock, the checkpoint, the SIT and the NAT. The other
-is the blocks read so far, a map from address to block, as the mount
-takes them. Each answers {ok, Value}, {need, Addresses} naming the blocks
-it needs next, every one inside the NAT, the SSA or the main area, or
-{error, Failure}. A walk to one file block reads at most one node a level,
+is the volume's metadata cache, of the kinds kinds/1 names, whose forms
+are read through fetch/3; a read may decode a form and move the entry in
+the cache's order, but no function here adds, replaces or removes one. Each answers {ok, Value},
+{need, Needs} naming the blocks it needs next, each an address inside the
+NAT, the SSA or the main area and the kind it is needed as, or {error,
+Failure}. A walk to one file block reads at most one node a level,
 three below the inode, and a read decodes each node it crosses once, so
 its work follows the blocks it covers and the nodes they lie under,
 whatever the image claims.
@@ -72,13 +74,13 @@ every change since the checkpoint and no summary a commit replaced. A
 frozen volume reads frozen_view/1, the same volume with nothing to change.
 """.
 
--export([nat/2, inode/3, file_ref/1, ref_nid/1, largest_ref/0, presented/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
+-export([kinds/1, forms/3, written_kind/3, nat/2, inode/3, file_ref/1, ref_nid/1, largest_ref/0, presented/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
 -export([state/2, allocate/3, set_slot/5, set_node/5, put_node/3, put_dentries/3, logs/1,
          free_sections/1, charge/1, charge_bound/0, room/2, cut_free/3, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
          change/4, max_size/1, hold/4, release/4, release_grant/2, walked/2, unheld_orphans/1]).
 -export([closed/1, segment/3, held_node/3, value_slot/2, victim/1, put_victim/2, passed/1, pass_over/2]).
 -export([frozen_view/1]).
--export_type([nat/0, node_ref/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, state/0, node_value/0,
+-export_type([nat/0, node_ref/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, need/0, state/0, node_value/0,
               epoch/0, change/0, setattr_changes/0]).
 
 -include("generated/erx_abi.hrl").
@@ -178,13 +180,16 @@ written without its block 0, a block past the largest a file addresses;
 read-write state asked of a read-only mount. erx_f2fs_volume answers each kind its errno.
 """.
 -type failure() :: {nat, nid | free | owner | block_addr | journal_nid | journal_duplicate | epoch_nid} |
-                   {data, block_addr | owner} | {file, inline | size | type} | {dir, dot} |
+                   {data, block_addr | owner | block_size} | {file, inline | size | type} | {dir, dot} |
                    {space, no_free_section | full} | {mode, read_only} |
                    {sit, valid_bit | summary | block_addr} | {file, unmapped} | {dir, entry} |
                    {refused, enospc | emlink | enametoolong} | {orphan, links} | {node, offset} |
                    erx_f2fs_codec:failure().
--type blocks() :: #{non_neg_integer() => binary()}.
--type result(Value) :: {ok, Value} | {need, [non_neg_integer()]} | {error, failure()}.
+-doc "The volume's metadata cache, of the kinds kinds/1 names.".
+-type blocks() :: erx_blk_cache:cache().
+-doc "A block a step needs: its address and the kind it is needed as.".
+-type need() :: {non_neg_integer(), erx_blk_cache:kind()}.
+-type result(Value) :: {ok, Value} | {need, [need()]} | {error, failure()}.
 
 -doc """
 The NAT of a volume whose superblock is Super and whose NAT journal holds
@@ -204,12 +209,65 @@ nat(Super, Entries) ->
         end).
 
 -doc """
+The kinds of the metadata cache of a volume whose superblock is Super
+(docs/design-f2fs.md, "Every fact is decoded once"): a node as
+erx_f2fs_codec:node/2 makes it, a dentry block's slots, a NAT or summary
+block's bytes, each kept, whose one entry a lookup reads at its offset,
+and a data block's bytes, kept for the step that read it alone.
+""".
+-spec kinds(erx_f2fs_codec:superblock()) -> erx_blk_cache:kinds().
+kinds(Super) ->
+    #{node => {metadata, fun(Block) -> erx_f2fs_codec:node(Super, Block) end},
+      dentry => {metadata, fun erx_f2fs_codec:dentry_block/1},
+      nat => {metadata, fun(Block) -> block(nat_block, Block) end},
+      summary => {metadata, fun(Block) -> block(summary_block, Block) end},
+      data => {step, fun(Block) -> block(data, Block) end}}.
+
+block(_Structure, Block) when byte_size(Block) =:= ?BLOCK_SIZE -> {ok, Block};
+block(Structure, _Block) -> {error, {Structure, block_size}}.
+
+-doc """
+The forms of kind Kind of the blocks at Addresses, in order: a need of
+every one Blocks lacks, or the failure of the first its decoder refused.
+""".
+-spec forms(blocks(), erx_blk_cache:kind(), [non_neg_integer()]) -> result([term()]).
+forms(Blocks, Kind, Addresses) ->
+    run(fun() -> fetch(Blocks, Kind, Addresses) end).
+
+-doc """
+The kind a block a plan of State writes at Address enters the cache as
+(docs/design-storage.md, "The metadata cache"): a NAT or SSA block's;
+in the main area a node segment's block a node, and a data segment's
+Data, dentry for a checkpoint's dentry blocks and data for a file's
+blocks or the cleaner's moves; data for any other, the checkpoint packs
+and the SIT, which no step reads through the cache.
+""".
+-spec written_kind(state(), non_neg_integer(), dentry | data) -> erx_blk_cache:kind().
+written_kind(#state{volume = #{superblock := Super, sit := Sit}}, Address, Data) ->
+    #{nat_blkaddr := Nat, segment_count_nat := NatSegments, ssa_blkaddr := Ssa,
+      segment_count_ssa := SsaSegments, main_blkaddr := Main} = Super,
+    Within = fun(First, Segments) -> Address >= First andalso Address < First + Segments * ?BLOCKS_PER_SEG end,
+    case Within(Nat, NatSegments) of
+        true -> nat;
+        false when Address >= Main ->
+            case element((Address - Main) div ?BLOCKS_PER_SEG + 1, Sit) of
+                #{type := Type} when Type >= ?ERX_F2FS_LOG_HOT_NODE -> node;
+                #{} -> Data
+            end;
+        false ->
+            case Within(Ssa, SsaSegments) of
+                true -> summary;
+                false -> data
+            end
+    end.
+
+-doc """
 Inode Ino, from the block its NAT entry places, under the codec's rules
 for an inode block ([F 41], [F 42]).
 """.
 -spec inode(volume(), non_neg_integer(), blocks()) -> result(erx_f2fs_codec:inode()).
-inode(#{superblock := Super} = Volume, Ino, Blocks) ->
-    run(fun() -> ok(erx_f2fs_codec:inode(Super, Ino, node_block(Volume, Ino, Ino, Blocks))) end).
+inode(Volume, Ino, Blocks) ->
+    run(fun() -> ok(erx_f2fs_codec:node_as(node_form(Volume, Ino, Ino, Blocks), inode, Ino, Ino, 0)) end).
 
 -doc "The file reference naming Inode: its nid and its generation.".
 -spec file_ref(erx_f2fs_codec:inode()) -> node_ref().
@@ -255,7 +313,7 @@ valid in a data log's segment, whose summary entry names the slot ([F 46]).
 -spec slot(volume(), erx_f2fs_codec:inode(), non_neg_integer(), blocks()) -> result(slot()).
 slot(Volume, Inode, Block, Blocks) ->
     run(fun() ->
-                {Slot, _Nodes} = find_slot(Volume, Inode, Block, Blocks, #{}),
+                Slot = find_slot(Volume, Inode, Block, Blocks),
                 owned(Volume, [Slot], Blocks),
                 Slot
         end).
@@ -314,18 +372,20 @@ readdir(Volume, Dir, Position, Blocks) ->
 
 %%% The NAT
 
-%% The block of node Nid of inode Ino. Nid names a node, past the reserved
+%% The form of node Nid of inode Ino, as erx_f2fs_codec:node/2 makes it: a
+%% dirty node's from the block the next checkpoint writes for it, else the
+%% cache's. Nid names a node, past the reserved
 %% nids, whose NAT entries place no node ([F 6]). Its NAT entry is the
 %% journal's or its block's in the copy
 %% the version bitmap selects ([F 34], [F 35]); the entry is used, owned by
 %% Ino and places the node at a valid block of a node log's segment. The
 %% owner is checked here as well as in the node's footer, so another file's
 %% node is refused before its block is asked for.
-node_block(#{superblock := Super, dirty := Dirty}, Nid, Ino, _Blocks) when is_map_key(Nid, Dirty) ->
+node_form(#{superblock := Super, dirty := Dirty}, Nid, Ino, _Blocks) when is_map_key(Nid, Dirty) ->
     Value = maps:get(Nid, Dirty),
     require(node_ino(Value) =:= Ino, {nat, owner}),
-    encode_node(Super, Value);
-node_block(#{superblock := Super, checkpoint := Header, nat := Journal} = Volume, Nid, Ino, Blocks) ->
+    ok(erx_f2fs_codec:node(Super, encode_node(Super, Value)));
+node_form(#{superblock := Super, checkpoint := Header, nat := Journal} = Volume, Nid, Ino, Blocks) ->
     require(erx_f2fs_codec:valid_nid(Super, Nid), {nat, nid}),
     #{block_addr := Address, ino := Owner} =
         case Journal of
@@ -333,15 +393,19 @@ node_block(#{superblock := Super, checkpoint := Header, nat := Journal} = Volume
                 Entry;
             #{} ->
                 PerBlock = ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK,
-                [Block] = fetch(Blocks, [erx_f2fs_codec:current_block(nat, Super, Header,
-                                                                      Nid div PerBlock)]),
-                lists:nth(Nid rem PerBlock + 1, ok(erx_f2fs_codec:nat_block(Block)))
+                [Block] = fetch(Blocks, nat, [erx_f2fs_codec:current_block(nat, Super, Header,
+                                                                           Nid div PerBlock)]),
+                ok(erx_f2fs_codec:nat_entry(Block, Nid rem PerBlock))
         end,
     require(Address =/= ?ERX_F2FS_NULL_ADDR, {nat, free}),
     require(Owner =:= Ino, {nat, owner}),
     require(block_kind(Volume, Address) =:= node, {nat, block_addr}),
-    [Node] = fetch(Blocks, [Address]),
+    [Node] = fetch(Blocks, node, [Address]),
     Node.
+
+%% A node form's footer.
+form_footer({inode, #{footer := Footer}}) -> Footer;
+form_footer({node, Footer, _Words}) -> Footer.
 
 %% The kind of block at Address, data or node, when it is a main area block
 %% the SIT marks valid: the kind of log its segment's SIT entry names, so a
@@ -362,21 +426,16 @@ block_kind(#{superblock := #{main_blkaddr := Main} = Super, sit := Sit}, Address
 
 %%% The node tree
 
-%% File block Block's slot and Nodes, the nodes decoded so far by
-%% {Nid, NodeOffset}, with the ones this walk decoded added.
-find_slot(Volume, #{addresses := Addresses, footer := #{ino := Ino}}, Block, _Blocks, Nodes)
+%% File block Block's slot.
+find_slot(Volume, #{addresses := Addresses, footer := #{ino := Ino}}, Block, _Blocks)
   when Block < length(Addresses) ->
-    {checked_slot(Volume, {Ino, Block, lists:nth(Block + 1, Addresses)}), Nodes};
-find_slot(Volume, #{addresses := Addresses, i_nid := Nids, footer := #{ino := Ino}}, Block,
-          Blocks, Nodes) ->
+    checked_slot(Volume, {Ino, Block, lists:nth(Block + 1, Addresses)});
+find_slot(Volume, #{addresses := Addresses, i_nid := Nids, footer := #{ino := Ino}}, Block, Blocks) ->
     case place(Block - length(Addresses)) of
-        {Tree, Path} ->
-            {Slot, Decoded} = descend(Volume, Ino, lists:nth(Tree + 1, Nids), Path, Blocks, Nodes),
-            {checked_slot(Volume, Slot), Decoded};
-        none ->
-            {none, Nodes}
+        {Tree, Path} -> checked_slot(Volume, descend(Volume, Ino, lists:nth(Tree + 1, Nids), Path, Blocks));
+        none -> none
     end;
-find_slot(_Volume, _Inode, _Block, _Blocks, _Nodes) ->
+find_slot(_Volume, _Inode, _Block, _Blocks) ->
     fail({file, inline}).
 
 %% A slot's address is a hole, NEW_ADDR or a valid block of a data log's
@@ -425,24 +484,24 @@ pow(_Base, 0) -> 1;
 pow(Base, Exponent) -> Base * pow(Base, Exponent - 1).
 
 %% Down the path from node Nid, each node read at the offset its parent
-%% gives, as a tuple of its words; node id 0 is no node, so no slot.
-descend(_Volume, _Ino, 0, _Path, _Blocks, Nodes) ->
-    {none, Nodes};
-descend(Volume, Ino, Nid, [{Offset, Index}], Blocks, Nodes) ->
-    {Addresses, Decoded} = node(direct_node, Volume, Ino, Nid, Offset, Blocks, Nodes),
-    {{Nid, Index, element(Index + 1, Addresses)}, Decoded};
-descend(Volume, Ino, Nid, [{Offset, Index} | Path], Blocks, Nodes) ->
-    {Children, Decoded} = node(indirect_node, Volume, Ino, Nid, Offset, Blocks, Nodes),
-    descend(Volume, Ino, element(Index + 1, Children), Path, Blocks, Decoded).
+%% gives; node id 0 is no node, so no slot.
+descend(_Volume, _Ino, 0, _Path, _Blocks) ->
+    none;
+descend(Volume, Ino, Nid, [{Offset, Index}], Blocks) ->
+    {Nid, Index, erx_f2fs_codec:node_word(node(direct_node, Volume, Ino, Nid, Offset, Blocks), Index)};
+descend(Volume, Ino, Nid, [{Offset, Index} | Path], Blocks) ->
+    Children = node(indirect_node, Volume, Ino, Nid, Offset, Blocks),
+    descend(Volume, Ino, erx_f2fs_codec:node_word(Children, Index), Path, Blocks).
 
-%% Node Nid at Offset, decoded once a walk: the key holds the offset, so a
-%% node decoded at one place is never taken at another.
-node(_Kind, _Volume, _Ino, Nid, Offset, _Blocks, Nodes) when is_map_key({Nid, Offset}, Nodes) ->
-    {maps:get({Nid, Offset}, Nodes), Nodes};
-node(Kind, Volume, Ino, Nid, Offset, Blocks, Nodes) ->
-    Words = list_to_tuple(ok(erx_f2fs_codec:Kind(Nid, Ino, Offset,
-                                                 node_block(Volume, Nid, Ino, Blocks)))),
-    {Words, Nodes#{{Nid, Offset} => Words}}.
+%% The words of node Nid, taken as a direct or indirect node at Offset of
+%% inode Ino's tree, so a node met at one place is never taken at another.
+%% The cache decoded its block once; only its footer is compared here.
+node(Structure, Volume, Ino, Nid, Offset, Blocks) ->
+    ok(erx_f2fs_codec:node_as(node_form(Volume, Nid, Ino, Blocks), Structure, Nid, Ino, Offset)).
+
+%% A node's words from word From on, as a list.
+words(Words, From) ->
+    [Word || <<Word:32/little>> <= binary:part(Words, From * 4, byte_size(Words) - From * 4)].
 
 %%% Bytes
 
@@ -455,27 +514,24 @@ read_bytes(_Volume, #{i_size := Size, inline_data := Data}, Offset, Length, _Blo
 read_bytes(Volume, #{i_size := Size} = Inode, Offset, Length, Blocks) ->
     End = min(Size, Offset + Length),
     First = Offset div ?BLOCK_SIZE,
-    Read = file_blocks(Volume, Inode, range(First, (End - 1) div ?BLOCK_SIZE + 1), Blocks),
+    Read = file_blocks(Volume, Inode, range(First, (End - 1) div ?BLOCK_SIZE + 1), data, Blocks),
     Bytes = << <<(zeros_for_hole(Block))/binary>> || Block <- Read >>,
     binary:part(Bytes, Offset - First * ?BLOCK_SIZE, End - Offset).
 
 zeros_for_hole(hole) -> <<0:(?BLOCK_SIZE * 8)>>;
 zeros_for_hole(Bytes) -> Bytes.
 
-%% File blocks Range of Inode, each its bytes, or hole for a hole or a
-%% NEW_ADDR slot. Every slot is found first, each node decoded once, its
-%% owner checked, and the data blocks are then asked at once.
-file_blocks(Volume, Inode, Range, Blocks) ->
-    {Slots, _Nodes} = lists:mapfoldl(fun(Block, Nodes) ->
-                                             find_slot(Volume, Inode, Block, Blocks, Nodes)
-                                     end, #{}, Range),
-    slot_blocks(Volume, Slots, Blocks).
+%% File blocks Range of Inode as Kind's forms, data's bytes or a dentry
+%% block's slots, or hole for a hole or a NEW_ADDR slot. Every slot is
+%% found first, its owner checked, and the blocks are then asked at once.
+file_blocks(Volume, Inode, Range, Kind, Blocks) ->
+    slot_blocks(Volume, [find_slot(Volume, Inode, Block, Blocks) || Block <- Range], Kind, Blocks).
 
-%% The bytes of each of Slots, or hole: a dirty dentry block's, as the
-%% state holds it until the next checkpoint writes it, else a valid data
-%% block's whose summary names its slot. none, a NULL_ADDR slot and a
+%% The form of Kind of each of Slots, or hole: a dirty dentry block's, as
+%% the state holds it until the next checkpoint writes it, else a valid
+%% data block's whose summary names its slot. none, a NULL_ADDR slot and a
 %% NEW_ADDR slot no dirty block fills are holes.
-slot_blocks(Volume, Slots, Blocks) ->
+slot_blocks(Volume, Slots, Kind, Blocks) ->
     Dirty = maps:get(dirty_dentries, Volume, #{}),
     Key = fun({Nid, Index, _Address}) -> {Nid, Index};
              (none) -> none
@@ -483,14 +539,18 @@ slot_blocks(Volume, Slots, Blocks) ->
     Clean = [Slot || Slot <- Slots, not is_map_key(Key(Slot), Dirty)],
     owned(Volume, Clean, Blocks),
     Addresses = data_addresses(Clean),
-    Data = maps:from_list(lists:zip(Addresses, fetch(Blocks, Addresses))),
-    [slot_bytes(Key(Slot), Slot, Dirty, Data) || Slot <- Slots].
+    Data = maps:from_list(lists:zip(Addresses, fetch(Blocks, Kind, Addresses))),
+    [slot_form(Key(Slot), Slot, Kind, Dirty, Data) || Slot <- Slots].
 
-slot_bytes(Key, Slot, Dirty, Data) ->
+slot_form(Key, Slot, Kind, Dirty, Data) ->
     case Dirty of
-        #{Key := Dentries} -> erx_f2fs_codec:encode_dentry_block(Dentries);
+        #{Key := Dentries} -> dirty_form(Kind, erx_f2fs_codec:encode_dentry_block(Dentries));
         #{} -> block_bytes(Slot, Data)
     end.
+
+%% A dirty dentry block's form, from the block the next checkpoint writes.
+dirty_form(data, Block) -> Block;
+dirty_form(dentry, Block) -> ok(erx_f2fs_codec:dentry_block(Block)).
 
 data_addresses(Slots) ->
     lists:usort([Address || {_Nid, _Index, Address} <- Slots, real(Address)]).
@@ -547,62 +607,58 @@ entries_from(_Volume, #{inline_dentries := _} = Dir, Position, _Blocks) ->
     {from(Position, placed(ok(erx_f2fs_codec:inline_dentries(Dir)), 0)), done};
 entries_from(Volume, Dir, Position, Blocks) ->
     {Found, Next} = dentry_blocks(Volume, Dir, Position div ?DENTRY_SLOTS, dir_end(Dir),
-                                  ?READDIR_STEPS, Blocks, #{}, []),
-    Bytes = slot_blocks(Volume, [Slot || {_Block, Slot} <- Found], Blocks),
-    Entries = [placed(ok(erx_f2fs_codec:dentry_block(Data)), Block * ?DENTRY_SLOTS)
-               || {{Block, _Slot}, Data} <- lists:zip(Found, Bytes)],
+                                  ?READDIR_STEPS, Blocks, []),
+    Forms = slot_blocks(Volume, [Slot || {_Block, Slot} <- Found], dentry, Blocks),
+    Entries = [placed(Dentries, Block * ?DENTRY_SLOTS)
+               || {{Block, _Slot}, Dentries} <- lists:zip(Found, Forms)],
     {from(Position, lists:append(Entries)), Next}.
 
 %% The dentry blocks from Block, {Block, Slot} each, that Steps steps
 %% reach before End, and the position the next readdir starts from, or done
 %% at End. A step takes one block that holds data, or skips a run of empty
 %% slots in one node, so every step moves past Block.
-dentry_blocks(_Volume, _Dir, Block, End, _Steps, _Blocks, _Nodes, Found) when Block >= End ->
+dentry_blocks(_Volume, _Dir, Block, End, _Steps, _Blocks, Found) when Block >= End ->
     {lists:reverse(Found), done};
-dentry_blocks(_Volume, _Dir, Block, _End, 0, _Blocks, _Nodes, Found) ->
+dentry_blocks(_Volume, _Dir, Block, _End, 0, _Blocks, Found) ->
     {lists:reverse(Found), Block * ?DENTRY_SLOTS};
-dentry_blocks(Volume, Dir, Block, End, Steps, Blocks, Nodes, Found) ->
-    case extent(Volume, Dir, Block, Blocks, Nodes) of
-        {{data, Slot}, Decoded} ->
-            dentry_blocks(Volume, Dir, Block + 1, End, Steps - 1, Blocks, Decoded,
-                          [{Block, Slot} | Found]);
-        {{empty, Count}, Decoded} ->
-            dentry_blocks(Volume, Dir, Block + Count, End, Steps - 1, Blocks, Decoded, Found)
+dentry_blocks(Volume, Dir, Block, End, Steps, Blocks, Found) ->
+    case extent(Volume, Dir, Block, Blocks) of
+        {data, Slot} ->
+            dentry_blocks(Volume, Dir, Block + 1, End, Steps - 1, Blocks, [{Block, Slot} | Found]);
+        {empty, Count} ->
+            dentry_blocks(Volume, Dir, Block + Count, End, Steps - 1, Blocks, Found)
     end.
 
-%% What file block Block of Inode holds, and Nodes with the nodes this walk
-%% decoded added: {data, Slot}, the slot of a valid block, or {empty, Count}, the
+%% What file block Block of Inode holds: {data, Slot}, the slot of a valid block, or {empty, Count}, the
 %% run of Count blocks from Block that one node leaves empty, all NULL_ADDR
 %% or NEW_ADDR slots of its address array or of one direct node, or the
 %% span under node id 0 and under the node ids 0 that follow it in the same
 %% indirect node ([F 4], [F 53]); each of the inode's five node ids is a run
 %% of its own. Count is at least 1.
-extent(Volume, #{addresses := Addresses, footer := #{ino := Ino}}, Block, _Blocks, Nodes)
+extent(Volume, #{addresses := Addresses, footer := #{ino := Ino}}, Block, _Blocks)
   when Block < length(Addresses) ->
-    {slots_extent(Volume, Ino, Block, lists:nthtail(Block, Addresses)), Nodes};
-extent(Volume, #{addresses := Addresses, i_nid := Nids, footer := #{ino := Ino}}, Block, Blocks,
-       Nodes) ->
+    slots_extent(Volume, Ino, Block, lists:nthtail(Block, Addresses));
+extent(Volume, #{addresses := Addresses, i_nid := Nids, footer := #{ino := Ino}}, Block, Blocks) ->
     %% dir_end/1 keeps Block within the blocks a file addresses.
     {Tree, Path} = place(Block - length(Addresses)),
-    extent_under(Volume, Ino, lists:nth(Tree + 1, Nids), Path, Blocks, Nodes);
-extent(_Volume, _Inode, _Block, _Blocks, _Nodes) ->
+    extent_under(Volume, Ino, lists:nth(Tree + 1, Nids), Path, Blocks);
+extent(_Volume, _Inode, _Block, _Blocks) ->
     fail({file, inline}).
 
 %% The extent at the end of Path below node Nid: a node id of 0 leaves the
 %% rest of its span empty.
-extent_under(_Volume, _Ino, 0, Path, _Blocks, Nodes) ->
-    {{empty, rest(Path)}, Nodes};
-extent_under(Volume, Ino, Nid, [{Offset, Index}], Blocks, Nodes) ->
-    {Addresses, Decoded} = node(direct_node, Volume, Ino, Nid, Offset, Blocks, Nodes),
-    {slots_extent(Volume, Nid, Index, lists:nthtail(Index, tuple_to_list(Addresses))), Decoded};
-extent_under(Volume, Ino, Nid, [{Offset, Index} | Path], Blocks, Nodes) ->
-    {Children, Decoded} = node(indirect_node, Volume, Ino, Nid, Offset, Blocks, Nodes),
-    case lists:nthtail(Index, tuple_to_list(Children)) of
+extent_under(_Volume, _Ino, 0, Path, _Blocks) ->
+    {empty, rest(Path)};
+extent_under(Volume, Ino, Nid, [{Offset, Index}], Blocks) ->
+    Addresses = node(direct_node, Volume, Ino, Nid, Offset, Blocks),
+    slots_extent(Volume, Nid, Index, words(Addresses, Index));
+extent_under(Volume, Ino, Nid, [{Offset, Index} | Path], Blocks) ->
+    case words(node(indirect_node, Volume, Ino, Nid, Offset, Blocks), Index) of
         [0 | Later] ->
             Absent = length(lists:takewhile(fun(Child) -> Child =:= 0 end, Later)),
-            {{empty, rest(Path) + Absent * span(length(Path))}, Decoded};
+            {empty, rest(Path) + Absent * span(length(Path))};
         [Child | _] ->
-            extent_under(Volume, Ino, Child, Path, Blocks, Decoded)
+            extent_under(Volume, Ino, Child, Path, Blocks)
     end.
 
 %% The extent at the head of Slots, node Nid's slots from its slot Index on:
@@ -628,9 +684,9 @@ from(Position, Entries) -> [Entry || #{position := At} = Entry <- Entries, At >=
 %% The entries of Dir's blocks Range, a hole or a NEW_ADDR slot holding
 %% none.
 dentries(Volume, Dir, Range, Blocks) ->
-    lists:append([placed(ok(erx_f2fs_codec:dentry_block(Bytes)), Block * ?DENTRY_SLOTS)
-                  || {Block, Bytes} <- lists:zip(Range, file_blocks(Volume, Dir, Range, Blocks)),
-                     Bytes =/= hole]).
+    lists:append([placed(Dentries, Block * ?DENTRY_SLOTS)
+                  || {Block, Dentries} <- lists:zip(Range, file_blocks(Volume, Dir, Range, dentry, Blocks)),
+                     Dentries =/= hole]).
 
 %% A dentry area's entries at their positions from Base, "." only at
 %% position 0 and ".." only at 1, where the format puts them ([F 61]).
@@ -677,19 +733,23 @@ held(Logs, Data, Nodes) ->
 place_in_main(#{main_blkaddr := Main}, Address) ->
     {(Address - Main) div ?BLOCKS_PER_SEG, (Address - Main) rem ?BLOCKS_PER_SEG}.
 
-%% The summary entries of each of Segments, a tuple by segment: Held's,
-%% the entries a volume holds outside the SSA, else its SSA block's
+%% The summaries of each of Segments, by segment: Held's tuple of entries,
+%% the entries a volume holds outside the SSA, else its SSA block's bytes
 %% ([F 45]), every SSA block asked at once.
 segment_summaries(#{ssa_blkaddr := Ssa}, Held, Segments, Blocks) ->
     Unheld = [Segno || Segno <- Segments, not is_map_key(Segno, Held)],
-    Read = [list_to_tuple(maps:get(entries, ok(erx_f2fs_codec:summary_block(Block))))
-            || Block <- fetch(Blocks, [Ssa + Segno || Segno <- Unheld])],
+    Read = fetch(Blocks, summary, [Ssa + Segno || Segno <- Unheld]),
     maps:merge(maps:with(Segments, Held), maps:from_list(lists:zip(Unheld, Read))).
 
-%% Whether entry Offset of a segment's Entries names slot Index of node
+%% Entry Offset of a segment's summaries, a held tuple's or read alone
+%% from its SSA block.
+summary_at(Entries, Offset) when is_tuple(Entries) -> element(Offset + 1, Entries);
+summary_at(Block, Offset) -> ok(erx_f2fs_codec:summary_entry(Block, Offset)).
+
+%% Whether entry Offset of a segment's summaries names slot Index of node
 %% Nid; an empty entry's nid, 0, is no node's.
-names(Entries, Offset, Nid, Index) ->
-    case element(Offset + 1, Entries) of
+names(Summaries, Offset, Nid, Index) ->
+    case summary_at(Summaries, Offset) of
         #{nid := Nid, ofs_in_node := Index} -> true;
         #{} -> false
     end.
@@ -704,10 +764,13 @@ run(Read) ->
         throw:{?MODULE, failure, Failure} -> {error, Failure}
     end.
 
-%% The blocks at Addresses, in order, or a need of every one Blocks lacks.
-fetch(Blocks, Addresses) ->
-    case [Address || Address <- Addresses, not is_map_key(Address, Blocks)] of
-        [] -> [maps:get(Address, Blocks) || Address <- Addresses];
+%% The forms of kind Kind of the blocks at Addresses, in order, or a need
+%% of every one the cache lacks; a form its decoder refused fails the step
+%% with the decoder's failure.
+fetch(Blocks, Kind, Addresses) ->
+    Forms = [erx_blk_cache:form(Blocks, Address, Kind) || Address <- Addresses],
+    case [{Address, Kind} || {Address, miss} <- lists:zip(Addresses, Forms)] of
+        [] -> [ok(Form) || Form <- Forms];
         Missing -> throw({?MODULE, need, lists:usort(Missing)})
     end.
 
@@ -806,7 +869,7 @@ node_summaries(#{superblock := #{main_blkaddr := Main}, sit := Sit}, Logs, none,
          Valid = [I || {I, 1} <- lists:enumerate(0, [B || <<B:1>> <= Map])],
          Footers = maps:from_list(
                      [{I, ok(erx_f2fs_codec:node_footer(Block))}
-                      || {I, Block} <- lists:zip(Valid, fetch(Blocks, [Main + Segno * ?BLOCKS_PER_SEG + I
+                      || {I, Block} <- lists:zip(Valid, fetch(Blocks, data, [Main + Segno * ?BLOCKS_PER_SEG + I
                                                                        || I <- Valid]))]),
          list_to_tuple([case Footers of
                             #{I := #{nid := Nid}} -> #{nid => Nid, version => 0, ofs_in_node => 0};
@@ -933,7 +996,7 @@ segment(#state{volume = #{superblock := #{main_blkaddr := Main} = Super, sit := 
                         {Type, []};
                     Valid ->
                         #{Segno := Entries} = segment_summaries(Super, Held, [Segno], Blocks),
-                        {Type, [{Main + Segno * ?BLOCKS_PER_SEG + I, element(I + 1, Entries)} || I <- Valid]}
+                        {Type, [{Main + Segno * ?BLOCKS_PER_SEG + I, summary_at(Entries, I)} || I <- Valid]}
                 end
         end).
 
@@ -945,7 +1008,7 @@ the kind of node its footer's offset names in its file's tree ([F 53]).
 """.
 -spec held_node(state(), non_neg_integer(), blocks()) ->
           result(free | #{address := non_neg_integer(), dirty := boolean(), value := node_value()}).
-held_node(#state{nodes = Nodes, volume = #{superblock := Super}} = State, Nid, Blocks) ->
+held_node(#state{nodes = Nodes} = State, Nid, Blocks) ->
     run(fun() ->
                 #{block_addr := Address, ino := Ino} = nat_entry(State, Nid, Blocks),
                 case Nodes of
@@ -954,8 +1017,8 @@ held_node(#state{nodes = Nodes, volume = #{superblock := Super}} = State, Nid, B
                     #{} when Address =:= ?ERX_F2FS_NULL_ADDR ->
                         free;
                     #{} ->
-                        Block = node_block(view(State), Nid, Ino, Blocks),
-                        #{address => Address, dirty => false, value => medium_node(Super, Nid, Ino, Block)}
+                        Form = node_form(view(State), Nid, Ino, Blocks),
+                        #{address => Address, dirty => false, value => medium_node(Nid, Ino, Form)}
                 end
         end).
 
@@ -971,16 +1034,17 @@ value_slot({direct, Addresses, _Footer}, Index) when Index < length(Addresses) -
 value_slot(_Value, _Index) ->
     none.
 
-%% A node's value from its block, of the kind its footer's offset names;
+%% A node's value from its form, of the kind its footer's offset names;
 %% an inode only at its own nid, so no other nid is read as one.
-medium_node(Super, Nid, Ino, Block) ->
-    #{flag := Flag} = Footer = ok(erx_f2fs_codec:node_footer(Block)),
+medium_node(Nid, Ino, Form) ->
+    #{flag := Flag} = Footer = form_footer(Form),
     Offset = Flag bsr ?ERX_F2FS_NODE_MARK_BITS,
+    As = fun(Structure) -> ok(erx_f2fs_codec:node_as(Form, Structure, Nid, Ino, Offset)) end,
     case offset_kind(Offset) of
-        inode when Nid =:= Ino -> {inode, ok(erx_f2fs_codec:inode(Super, Nid, Block))};
+        inode when Nid =:= Ino -> {inode, As(inode)};
         inode -> fail({node, offset});
-        direct -> {direct, ok(erx_f2fs_codec:direct_node(Nid, Ino, Offset, Block)), Footer};
-        indirect -> {indirect, ok(erx_f2fs_codec:indirect_node(Nid, Ino, Offset, Block)), Footer};
+        direct -> {direct, words(As(direct_node), 0), Footer};
+        indirect -> {indirect, words(As(indirect_node), 0), Footer};
         none -> fail({node, offset})
     end.
 
@@ -1246,8 +1310,8 @@ nat_entry(#state{volume = #{superblock := Super, checkpoint := Header, nat := Na
             Entry;
         #{} ->
             PerBlock = ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK,
-            [Block] = fetch(Blocks, [erx_f2fs_codec:current_block(nat, Super, Header, Nid div PerBlock)]),
-            lists:nth(Nid rem PerBlock + 1, ok(erx_f2fs_codec:nat_block(Block)))
+            [Block] = fetch(Blocks, nat, [erx_f2fs_codec:current_block(nat, Super, Header, Nid div PerBlock)]),
+            ok(erx_f2fs_codec:nat_entry(Block, Nid rem PerBlock))
     end.
 
 weight(?ERX_F2FS_NULL_ADDR) -> 0;
@@ -1399,8 +1463,8 @@ within_space(#state{counts = #{valid_block_count := Before}},
 %% State with inode Ino dirty, from the medium when it was clean.
 dirty_inode(#state{nodes = Nodes} = State, Ino, _Blocks) when is_map_key(Ino, Nodes) ->
     State;
-dirty_inode(#state{volume = #{superblock := Super}} = State, Ino, Blocks) ->
-    Inode = ok(erx_f2fs_codec:inode(Super, Ino, node_block(view(State), Ino, Ino, Blocks))),
+dirty_inode(State, Ino, Blocks) ->
+    Inode = ok(erx_f2fs_codec:node_as(node_form(view(State), Ino, Ino, Blocks), inode, Ino, Ino, 0)),
     put_node(State, Ino, {inode, Inode}).
 
 %% File block Block of dirty inode Ino set to Address, through the slot
@@ -1799,10 +1863,10 @@ area(State, Dir, Block, Blocks) ->
     case Block < dir_end(Dir) of
         true ->
             View = view(State),
-            {Slot, _Nodes} = find_slot(View, Dir, Block, Blocks, #{}),
-            case slot_blocks(View, [Slot], Blocks) of
+            Slot = find_slot(View, Dir, Block, Blocks),
+            case slot_blocks(View, [Slot], dentry, Blocks) of
                 [hole] -> empty_area();
-                [Bytes] -> ok(erx_f2fs_codec:dentry_block(Bytes))
+                [Dentries] -> Dentries
             end;
         false ->
             empty_area()
@@ -1856,8 +1920,8 @@ held_under(State0, Ino, Parent, 0, [{Offset, Index} | Path], Blocks) ->
     {State, Nid} = created_node(State0, Ino, Parent, indirect, Offset, Blocks),
     held_under(State, Ino, {Nid, Index}, 0, Path, Blocks);
 held_under(State, Ino, _Parent, Nid, [{Offset, Index} | Path], Blocks) ->
-    {Nids, _Decoded} = node(indirect_node, view(State), Ino, Nid, Offset, Blocks, #{}),
-    case element(Index + 1, Nids) of
+    Nids = node(indirect_node, view(State), Ino, Nid, Offset, Blocks),
+    case erx_f2fs_codec:node_word(Nids, Index) of
         0 -> held_under(dirty_node(State, indirect, Ino, Nid, Offset, Blocks), Ino, {Nid, Index}, 0, Path, Blocks);
         Child -> held_under(State, Ino, {Nid, Index}, Child, Path, Blocks)
     end.
@@ -1890,16 +1954,16 @@ created_node(State0, Ino, Parent, Kind, Offset, Blocks) ->
 %% hold the slot.
 dirty_node(#state{nodes = Nodes} = State, Kind, Ino, Nid, Offset, Blocks) ->
     View = view(State),
-    {Words, _Decoded} = node(case Kind of
-                                 direct -> direct_node;
-                                 indirect -> indirect_node
-                             end, View, Ino, Nid, Offset, Blocks, #{}),
+    Words = node(case Kind of
+                     direct -> direct_node;
+                     indirect -> indirect_node
+                 end, View, Ino, Nid, Offset, Blocks),
     case is_map_key(Nid, Nodes) of
         true ->
             State;
         false ->
-            Footer = ok(erx_f2fs_codec:node_footer(node_block(View, Nid, Ino, Blocks))),
-            put_node(State, Nid, {Kind, tuple_to_list(Words), Footer})
+            Footer = form_footer(node_form(View, Nid, Ino, Blocks)),
+            put_node(State, Nid, {Kind, words(Words, 0), Footer})
     end.
 
 %% The free nid pool's lowest nid and State without it, the pool filled by
@@ -1940,11 +2004,11 @@ nat_block_entries(#state{volume = #{superblock := Super, checkpoint := Header, n
                   Index, Capacity, Blocks) ->
     Address = fun(I) -> erx_f2fs_codec:current_block(nat, Super, Header, I) end,
     Last = min(Index + ?NAT_RUN, (Capacity + ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK - 1) div ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK) - 1,
-    Run = case is_map_key(Address(Index), Blocks) of
-              true -> [Address(Index)];
-              false -> [Address(I) || I <- lists:seq(Index, Last)]
+    Run = case erx_blk_cache:form(Blocks, Address(Index), nat) of
+              miss -> [Address(I) || I <- lists:seq(Index, Last)];
+              _Held -> [Address(Index)]
           end,
-    [Block | _] = fetch(Blocks, Run),
+    [Block | _] = fetch(Blocks, nat, Run),
     [{Nid, maps:get(Nid, Nat, Entry)}
      || {Nid, Entry} <- lists:enumerate(Index * ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK, ok(erx_f2fs_codec:nat_block(Block)))].
 
@@ -2000,7 +2064,7 @@ reaped(#state{volume = #{superblock := #{root_ino := Root}}} = State0, Ino, Bloc
 %% Whether node Xattr is inode Ino's: its NAT entry is Ino's and its footer
 %% names Xattr and Ino, so freeing it never frees another file's node.
 xattr_node(View, Xattr, Ino, Blocks) ->
-    #{nid := Nid, ino := Owner} = ok(erx_f2fs_codec:node_footer(node_block(View, Xattr, Ino, Blocks))),
+    #{nid := Nid, ino := Owner} = form_footer(node_form(View, Xattr, Ino, Blocks)),
     Nid =:= Xattr andalso Owner =:= Ino.
 
 %% One step of the truncation of dirty inode Ino's file blocks from file
@@ -2047,21 +2111,21 @@ pruned_trees(State0, Ino, From, [{Tree, Nid, Depth} | Trees], First, Offset, Bud
 pruned_node(State, _Ino, _Parent, _Nid, 1, _Offset, First, From, 0, _Blocks) when First >= From ->
     {stopped, State};
 pruned_node(State, Ino, Parent, Nid, 1, Offset, First, From, Budget, Blocks) when First >= From ->
-    {Addresses, _} = node(direct_node, view(State), Ino, Nid, Offset, Blocks, #{}),
-    Released = released(State, Ino, Nid, tuple_to_list(Addresses), Blocks),
+    Addresses = node(direct_node, view(State), Ino, Nid, Offset, Blocks),
+    Released = released(State, Ino, Nid, words(Addresses, 0), Blocks),
     {gone, unlinked(ok(set_node(Released, Nid, Ino, ?ERX_F2FS_NULL_ADDR, Blocks)), Ino, Parent, Blocks),
      Budget - 1};
 pruned_node(State, Ino, _Parent, Nid, 1, Offset, First, From, Budget, Blocks) ->
-    {Addresses, _} = node(direct_node, view(State), Ino, Nid, Offset, Blocks, #{}),
-    Past = lists:nthtail(From - First, lists:enumerate(0, tuple_to_list(Addresses))),
+    Addresses = node(direct_node, view(State), Ino, Nid, Offset, Blocks),
+    Past = lists:nthtail(From - First, lists:enumerate(0, words(Addresses, 0))),
     case [Slot || {_Index, Address} = Slot <- Past, Address =/= ?ERX_F2FS_NULL_ADDR] of
         [] -> {kept, State, Budget};
         Held -> {kept, cleared(dirty_node(State, direct, Ino, Nid, Offset, Blocks), Nid, Held, Blocks), Budget}
     end;
 pruned_node(State0, Ino, Parent, Nid, Depth, Offset, First, From, Budget0, Blocks) ->
-    {Children, _} = node(indirect_node, view(State0), Ino, Nid, Offset, Blocks, #{}),
+    Children = node(indirect_node, view(State0), Ino, Nid, Offset, Blocks),
     Span = span(Depth - 1),
-    Below = [{K, Child} || {K, Child} <- lists:enumerate(0, tuple_to_list(Children)), Child =/= 0,
+    Below = [{K, Child} || {K, Child} <- lists:enumerate(0, words(Children, 0)), Child =/= 0,
                            First + (K + 1) * Span > From],
     case pruned_children(State0, Ino, {Nid, Offset}, Below, Depth - 1, First, From, Budget0, Blocks) of
         {stopped, _State} = Stopped ->

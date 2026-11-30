@@ -64,7 +64,8 @@ fixture_volume() -> volume(super()).
 
 %% Mounts from Blocks as the volume process does: each {need, Addresses}
 %% is answered with those blocks, a zero block for any Blocks lacks, and the
-%% mount runs again from the start. A mount that asks for a block it was
+%% mount runs again from the start; its root is then read through a fresh
+%% metadata cache (erx_f2fs_cached). A mount that asks for a block it was
 %% given, or asks more than eight times, fails the case.
 mount(Partition, Blocks) -> mount(Partition, ?ALLOWANCE, Blocks).
 
@@ -76,6 +77,8 @@ mount(Partition, Allowance, Blocks, Given, Rounds) ->
             ?assertEqual([], [A || A <- Addresses, is_map_key(A, Given) orelse A >= Partition]),
             Read = maps:from_list([{A, maps:get(A, Blocks, <<0:(?BLOCK * 8)>>)} || A <- Addresses]),
             mount(Partition, Allowance, Blocks, maps:merge(Given, Read), Rounds - 1);
+        {ok, Unrooted} ->
+            erx_f2fs_cached:answered(Unrooted, fun(Cache) -> erx_f2fs_mount:root(Unrooted, Cache) end, Blocks);
         Answer ->
             Answer
     end.
@@ -161,7 +164,12 @@ mount_image(Image, Given, Rounds) ->
         {need, Addresses} when Rounds > 0 ->
             ?assertEqual([], [A || A <- Addresses, is_map_key(A, Given) orelse A >= Partition]),
             mount_image(Image, maps:merge(Given, (image_blocks(Image))(Addresses)), Rounds - 1);
-        {ok, #{mode := Mode}} -> {ok, Mode};
+        {ok, Unrooted} ->
+            case erx_f2fs_cached:answered(Unrooted, fun(Cache) -> erx_f2fs_mount:root(Unrooted, Cache) end,
+                                          image_blocks(Image)) of
+                {ok, #{mode := Mode}} -> {ok, Mode};
+                Failed -> Failed
+            end;
         Answer -> Answer
     end.
 

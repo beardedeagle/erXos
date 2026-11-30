@@ -19,7 +19,7 @@ class ErxStorageDataTest < Minitest::Test
   CASES = 'test/erlang/erx_storage_data_tests.erl'
   # erx_f2fs_volume_tests starts the volumes, and needs the modules its helpers call.
   TESTS = [*%w[test/erlang/erx_f2fs_codec_tests.erl test/erlang/erx_f2fs_corpus.erl
-               test/erlang/erx_f2fs_mount_tests.erl test/erlang/erx_f2fs_core_tests.erl
+               test/erlang/erx_f2fs_cached.erl test/erlang/erx_f2fs_mount_tests.erl test/erlang/erx_f2fs_core_tests.erl
                test/erlang/erx_f2fs_listing.erl test/erlang/erx_f2fs_volume_tests.erl], CASES].freeze
   LOCK = File.join(ROOT, 'deps.lock')
 

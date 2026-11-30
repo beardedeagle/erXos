@@ -403,7 +403,7 @@ nodes each.
 A read-only volume's requests write nothing, so each is a sequence of
 such steps with read phases only: `erx_f2fs_request` answers a request as
 moves, `{reply, Reply}`, `{then, Step}`, a next step that is a pure
-function of the blocks read so far, or `{failed, Nid, Failure}`, a check
+function of the volume's metadata cache, or `{failed, Nid, Failure}`, a check
 of the medium node `Nid` broke, which the volume answers `eio`. A request
 that crosses several nodes, as a readdir reads each entry's inode, takes
 one step per node, so a step holds one node's blocks at a time.
@@ -746,6 +746,14 @@ first time a step needs the block as that kind
 | `nat` | metadata | the bytes; a lookup reads its one entry at the entry's offset |
 | `summary` | metadata | the bytes; a lookup reads its one entry at the entry's offset |
 | `data` | for its step only | the bytes |
+
+A node block the checks of its kind refuse fails every use of it, a use
+that needs only its footer among them, with the failure of the structure
+its footer names, never that of the structure the reader expected; a
+footer that names an inode where a direct or indirect node is expected,
+or the reverse, fails the comparison at the use. A NAT or summary lookup
+reads and checks its one entry alone, so a malformed neighbour in the
+same block fails only the lookups that read it.
 
 A block a plan writes enters as the bytes the window answered `ok`, so
 a node a checkpoint wrote is decoded once, at its first use after, from

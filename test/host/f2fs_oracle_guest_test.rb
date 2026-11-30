@@ -33,7 +33,8 @@ class F2fsOracleGuestTest < Minitest::Test
   NOTHING = GUEST::NOTHING
   # A record (erx_f2fs_listing:record_reader/1) of the root alone: an empty file system.
   ROOT_ONLY = /\A\.\0d\0[0-7]{1,6}\0[0-9]{1,20}\0[0-9]{1,20}\0[0-9]{1,20}\0\0\z/n
-  TESTS = %w[test/erlang/erx_f2fs_codec_tests.erl test/erlang/erx_f2fs_corpus.erl test/erlang/erx_f2fs_mount_tests.erl
+  TESTS = %w[test/erlang/erx_f2fs_codec_tests.erl test/erlang/erx_f2fs_corpus.erl test/erlang/erx_f2fs_cached.erl
+             test/erlang/erx_f2fs_mount_tests.erl
              test/erlang/erx_f2fs_core_tests.erl test/erlang/erx_f2fs_listing.erl
              test/erlang/erx_f2fs_volume_tests.erl].freeze
 

@@ -16,7 +16,8 @@ class ErxF2fsWorkloadTest < Minitest::Test
   CORE = 'erlang/apps/erx_f2fs/src/erx_f2fs_core.erl'
   SLICE = 'test/erlang/erx_f2fs_slice_tests.erl'
   TESTS = [*%w[test/erlang/erx_f2fs_corpus.erl test/erlang/erx_f2fs_listing.erl
-               test/erlang/erx_f2fs_volume_tests.erl test/erlang/erx_f2fs_model.erl
+               test/erlang/erx_f2fs_volume_tests.erl test/erlang/erx_f2fs_cached.erl
+               test/erlang/erx_f2fs_model.erl
                test/erlang/erx_f2fs_workload.erl test/erlang/erx_f2fs_interp.erl
                test/erlang/erx_f2fs_backend_model.erl test/erlang/erx_f2fs_backend_volume.erl],
            SLICE].freeze

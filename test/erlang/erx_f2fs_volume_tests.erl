@@ -36,6 +36,8 @@
 -include("generated/erx_abi.hrl").
 
 -define(BLOCK, 4096).
+%% erx_f2fs_volume's metadata cache share, in bytes.
+-define(CACHE_SHARE, 4194304).
 -define(SECTOR, 512).
 -define(ALLOWANCE, (1 bsl 30)).
 %% The chunk a reader folds a file in, and the bytes of each file it folds.
@@ -126,17 +128,13 @@ first_mounted([Read | Rest]) ->
 %% The image's mount straight from its bytes, as erx_f2fs_core's reader
 %% below reads it.
 mounted(Image) ->
-    direct(Image, fun(Blocks) -> erx_f2fs_mount:mount(byte_size(Image) div ?BLOCK, ?ALLOWANCE, Blocks) end).
+    erx_f2fs_cached:mounted(fun(Blocks) -> erx_f2fs_mount:mount(byte_size(Image) div ?BLOCK, ?ALLOWANCE, Blocks) end,
+                            image(Image)).
 
-direct(Image, Step) -> direct(Image, Step, #{}).
+%% Step's answer over a fresh cache of Of's kinds, each need read from Image.
+direct(Image, Of, Step) -> erx_f2fs_cached:answered(Of, Step, image(Image)).
 
-direct(Image, Step, Blocks) ->
-    case Step(Blocks) of
-        {need, Addresses} ->
-            direct(Image, Step, maps:merge(Blocks, #{A => binary:part(Image, A * ?BLOCK, ?BLOCK) || A <- Addresses}));
-        Answer ->
-            Answer
-    end.
+image(Image) -> fun(Addresses) -> #{A => binary:part(Image, A * ?BLOCK, ?BLOCK) || A <- Addresses} end.
 
 %%% Two readers of erx_f2fs_listing
 
@@ -261,7 +259,7 @@ folded(Volume, Handle, Offset, FoldBytes, Fun, Acc) ->
 core_reader(Image, Volume) -> core_reader(Image, Volume, ?FOLD_BYTES).
 
 core_reader(Image, #{superblock := #{root_ino := Root}} = Volume, FoldBytes) ->
-    Run = fun(Step) -> direct(Image, Step) end,
+    Run = fun(Step) -> direct(Image, Volume, Step) end,
     Inode = fun(Nid) -> Run(fun(Blocks) -> erx_f2fs_core:inode(Volume, Nid, Blocks) end) end,
     Memo = ets:new(core_paths, [set, private]),
     Child = fun(Nid, Name) ->
@@ -316,8 +314,8 @@ core_listed(Run, Volume, Dir, Position, Names) ->
 
 %% Every corpus image that mounts lists through the volume as through the
 %% core read straight from the image; the listings hold every name the
-%% core tests count, and the cache stays within its limit though the
-%% largest tree's reads cover more blocks than it holds. Each reader
+%% core tests count, and the cache's charge stays within its share though
+%% the largest tree's reads cover more bytes than it holds. Each reader
 %% resolves a path once, from its parent's, and folds a file's first MiB.
 corpus_trees_list_through_the_volume_as_through_the_core_test_() ->
     {timeout, 300,
@@ -340,10 +338,13 @@ tree(Image) ->
             Got = erx_f2fs_listing:of_tree(volume_reader(Volume)),
             ?assertEqual([], erx_f2fs_listing:diff(Expected, Got)),
             ?assertEqual(length(Expected), length(Got)),
-            #{cache := #{blocks := Cached, limit := Limit}} = sys:get_state(Volume),
+            %% The cache's tables are the volume process's own, so it weighs them.
+            #{charge := Charge} = sys:replace_state(Volume, fun(#{cache := Cache} = S) ->
+                                                                    S#{charge => erx_blk_cache:charge(Cache)}
+                                                            end),
             Served = gen_server:call(Device, served),
             stop(Volume),
-            #{names => length(Got), read => map_size(Served), cache => map_size(Cached), limit => Limit};
+            #{names => length(Got), read => map_size(Served) * ?BLOCK, cache => Charge, limit => ?CACHE_SHARE};
         {error, _} ->
             unmounted
     end.
@@ -485,7 +486,7 @@ an_ended_window_ends_the_volume_test() ->
 
 %% The node of inode Ino on a view, as a walk answers it.
 at({Volume, Blocks}, Ino) ->
-    {ok, Inode} = erx_f2fs_core:inode(Volume, Ino, Blocks),
+    {ok, Inode} = erx_f2fs_cached:answered(Volume, fun(Given) -> erx_f2fs_core:inode(Volume, Ino, Given) end, Blocks),
     erx_f2fs_core:file_ref(Inode).
 
 %% A handle on inode Ino of View, as an open with Flags answers it.
@@ -498,24 +499,21 @@ opened(View, Ino, Flags) ->
 %% 1: the reply, or {failed, Nid, Failure}.
 requested({Volume, Blocks}, Request) ->
     Reader = erx_f2fs_request:reader(Volume, fun(_Nid) -> 1 end),
-    moved(erx_f2fs_request:start(Request, Reader), Reader, Blocks).
+    moved(erx_f2fs_request:start(Request, Reader), Reader, erx_f2fs_cached:cache(Volume), Blocks).
 
-moved({then, Step}, Volume, Blocks) ->
-    moved(given(fun(Given) -> Step(Volume, Given) end, Blocks, #{}), Volume, Blocks);
-moved({reply, Reply}, _Volume, _Blocks) ->
+%% Each step over one cache, as the volume runs a request's steps.
+moved({then, Step}, Reader, Cache, Blocks) ->
+    moved(erx_f2fs_cached:over(Cache, fun(Given) -> Step(Reader, Given) end, Blocks), Reader, Cache, Blocks);
+moved({reply, Reply}, _Reader, _Cache, _Blocks) ->
     Reply;
-moved({failed, _Nid, _Failure} = Failed, _Volume, _Blocks) ->
+moved({failed, _Nid, _Failure} = Failed, _Reader, _Cache, _Blocks) ->
     Failed;
-moved(Move, _Volume, _Blocks) ->
+moved(Move, _Reader, _Cache, _Blocks) ->
     {move, Move}.
 
-given(Step, Blocks, Given) ->
-    case Step(Given) of
-        {need, Addresses} ->
-            given(Step, Blocks, maps:merge(Given, #{A => maps:get(A, Blocks, <<0:(?BLOCK * 8)>>) || A <- Addresses}));
-        Move ->
-            Move
-    end.
+%% A read of a core step's value over Blocks, a medium's, the cache made
+%% from the kinds of Of, a mounted volume.
+reader(Of, Blocks) -> fun(Call) -> {ok, Value} = erx_f2fs_cached:answered(Of, Call, Blocks), Value end.
 
 %% A directory held in nodes lists through the request's core calls, the
 %% calls that find nothing read on past: every entry once, each with its
@@ -608,7 +606,7 @@ oracle_churn_seed([Directory]) ->
            checkpoint := #{cur_node_segno := [_Hot, Warm | _]}} = Mounted} = mounted(Image),
     %% An inode's third node id is its first indirect node ([F 53]).
     {ok, #{i_nid := [_Direct, _Direct2, Indirect | _]}} =
-        direct(Image, fun(B) -> erx_f2fs_core:inode(Mounted, Big, B) end),
+        direct(Image, Mounted, fun(B) -> erx_f2fs_core:inode(Mounted, Big, B) end),
     Nat = nat_on(Image, Mounted),
     Segment = fun(Nid) -> (maps:get(block_addr, maps:get(Nid, Nat)) - Main) bsr ?ERX_F2FS_LOG_BLOCKS_PER_SEG end,
     ?assertNotEqual(0, Indirect),
@@ -880,13 +878,14 @@ version(Medium) ->
 
 %% Medium's mount, erx_f2fs_mount's answer.
 %% A refusal raises {refused, Failure}, so a caller tells it from a crash.
-mount_of({Partition, _} = Medium) -> mount_of(Medium, erx_f2fs_mount:mount(Partition, ?ALLOWANCE, #{}), #{}).
+mount_of({Partition, _} = Medium) ->
+    case erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given) end, blocks_of(Medium)) of
+        {ok, Mounted} -> Mounted;
+        {error, Failure} -> error({refused, Failure})
+    end.
 
-mount_of(_Medium, {ok, Mounted}, _Given) -> Mounted;
-mount_of(_Medium, {error, Failure}, _Given) -> error({refused, Failure});
-mount_of({Partition, _} = Medium, {need, Addresses}, Given) ->
-    Given1 = maps:merge(Given, maps:from_list([{A, block(Medium, A)} || A <- Addresses])),
-    mount_of(Medium, erx_f2fs_mount:mount(Partition, ?ALLOWANCE, Given1), Given1).
+%% Medium's blocks as a need loop reads them.
+blocks_of(Medium) -> fun(Addresses) -> maps:from_list([{A, block(Medium, A)} || A <- Addresses]) end.
 
 %% The counts Medium's checkpoint commits.
 counts_on(Medium) ->
@@ -1044,21 +1043,16 @@ valid_node_summaries(Medium, From) ->
                 pack -> Mounted;
                 footers -> Mounted#{node_summaries := none}
             end,
-    {ok, State} = on_medium(Medium, fun(Blocks) -> erx_f2fs_core:state(Given, Blocks) end, #{}),
+    {ok, State} = on_medium(Medium, Given, fun(Blocks) -> erx_f2fs_core:state(Given, Blocks) end),
     #{summaries := Summaries} = erx_f2fs_core:epoch(State),
     [{Segno, [lists:nth(I + 1, Entries)
               || {I, 1} <- lists:enumerate(0, [B || <<B:1>> <= maps:get(valid_map, element(Segno + 1, Sit))])]}
      || {Type, Segno, _, _} <- Logs, Type >= ?ERX_F2FS_LOG_HOT_NODE,
         {_, Entries} <- [lists:keyfind(Segno, 1, Summaries)]].
 
-%% A pure step run through its need loop over Medium's blocks.
-on_medium(Medium, Step, Given) ->
-    case Step(Given) of
-        {need, Addresses} ->
-            on_medium(Medium, Step, maps:merge(Given, maps:from_list([{A, block(Medium, A)} || A <- Addresses])));
-        Answer ->
-            Answer
-    end.
+%% A pure step run through its need loop over Medium's blocks, over a
+%% fresh cache of Of's kinds.
+on_medium(Medium, Of, Step) -> erx_f2fs_cached:answered(Of, Step, blocks_of(Medium)).
 
 %% The volume's classifier, erx_f2fs_volume:errno/1, answers every failure
 %% the mount's and a request's failure types name, one of each constructor
@@ -1120,7 +1114,7 @@ read_only_from_freezes_once_the_header_moved_test() ->
     Medium = fresh(),
     {Mounted, Core} = mounted_core(Medium),
     {ok, _Plan, Committed} =
-        on_medium(Medium, fun(Blocks) -> erx_f2fs_plan:checkpoint(Core, ordinary, Blocks) end, #{}),
+        on_medium(Medium, Core, fun(Blocks) -> erx_f2fs_plan:checkpoint(Core, ordinary, Blocks) end),
     #{checkpoint := #{checkpoint_ver := Before}} = Mounted,
     #{checkpoint := #{checkpoint_ver := After}} = erx_f2fs_core:view(Committed),
     ?assert(After > Before),
@@ -1137,7 +1131,7 @@ read_only_from_keeps_the_mount_while_the_header_holds_test() ->
 %% Medium's mount and the core state built from it.
 mounted_core(Medium) ->
     Mounted = mount_of(Medium),
-    {ok, Core} = on_medium(Medium, fun(Blocks) -> erx_f2fs_core:state(Mounted, Blocks) end, #{}),
+    {ok, Core} = on_medium(Medium, Mounted, fun(Blocks) -> erx_f2fs_core:state(Mounted, Blocks) end),
     {Mounted, Core}.
 
 %% A freezing checkpoint (docs/design-f2fs.md, "Freezing") commits what the
@@ -1606,14 +1600,14 @@ inline_directory_patch(Node, Level) ->
 inode_on({Partition, Blocks}, Node) ->
     Image = image(Partition, Blocks),
     {ok, Mounted} = mounted(Image),
-    {ok, Inode} = direct(Image, fun(B) -> erx_f2fs_core:inode(Mounted, nid(Node), B) end),
+    {ok, Inode} = direct(Image, Mounted, fun(B) -> erx_f2fs_core:inode(Mounted, nid(Node), B) end),
     Inode.
 
 %% Directory Node's entries on Medium, {Name, Position} each, sorted.
 positions_on({Partition, Blocks} = Medium, Node) ->
     Image = image(Partition, Blocks),
     {ok, Mounted} = mounted(Image),
-    {ok, {Entries, done}} = direct(Image, fun(B) -> erx_f2fs_core:readdir(Mounted, inode_on(Medium, Node), 0, B) end),
+    {ok, {Entries, done}} = direct(Image, Mounted, fun(B) -> erx_f2fs_core:readdir(Mounted, inode_on(Medium, Node), 0, B) end),
     lists:sort([{Name, At} || #{name := Name, position := At} <- Entries]).
 
 %% A write through a handle opened with O_APPEND lands at the file's end,
@@ -1624,8 +1618,8 @@ positions_on({Partition, Blocks} = Medium, Node) ->
 a_read_write_volume_appends_and_fills_gaps_with_zeros_test() ->
     {{Partition, Blocks} = Clean, Path, Mounted, {Nid, Size}} =
         writable_file(fun(S) -> S rem ?BLOCK > 0 andalso S rem ?BLOCK < ?BLOCK - 200 end),
-    {ok, Inode} = direct(image(Partition, Blocks), fun(B) -> erx_f2fs_core:inode(Mounted, Nid, B) end),
-    {ok, {_, _, Tail}} = direct(image(Partition, Blocks),
+    {ok, Inode} = direct(image(Partition, Blocks), Mounted, fun(B) -> erx_f2fs_core:inode(Mounted, Nid, B) end),
+    {ok, {_, _, Tail}} = direct(image(Partition, Blocks), Mounted,
                                 fun(B) -> erx_f2fs_core:slot(Mounted, Inode, Size div ?BLOCK, B) end),
     Kept = Size rem ?BLOCK,
     Medium = landed(Clean, [{Tail, <<(binary:part(block(Clean, Tail), 0, Kept))/binary,
@@ -1659,8 +1653,8 @@ a_write_reads_zeros_past_the_size_and_is_cut_at_64_blocks_test_() ->
              {{Partition, Blocks} = Clean, Path, Mounted, {Nid, Size}} =
                  writable_file(fun(S) -> S rem ?BLOCK > 0 andalso S rem ?BLOCK < ?BLOCK - 200 end),
              Image = image(Partition, Blocks),
-             {ok, Inode} = direct(Image, fun(B) -> erx_f2fs_core:inode(Mounted, Nid, B) end),
-             {ok, {_, _, Tail}} = direct(Image, fun(B) -> erx_f2fs_core:slot(Mounted, Inode, Size div ?BLOCK, B) end),
+             {ok, Inode} = direct(Image, Mounted, fun(B) -> erx_f2fs_core:inode(Mounted, Nid, B) end),
+             {ok, {_, _, Tail}} = direct(Image, Mounted, fun(B) -> erx_f2fs_core:slot(Mounted, Inode, Size div ?BLOCK, B) end),
              Kept = Size rem ?BLOCK,
              Medium = landed(Clean, [{Tail, <<(binary:part(block(Clean, Tail), 0, Kept))/binary,
                                               (binary:copy(<<16#5a>>, ?BLOCK - Kept))/binary>>}]),
@@ -2414,7 +2408,7 @@ a_malformed_node_answers_estale_test() ->
 crafted(Medium, Patch) ->
     {Volume, Device} = start_on(Medium, read_write),
     {{_Partition, Blocks}, _Journal} = gen_server:call(Device, journal),
-    Read = fun(Call) -> {ok, Value} = given(Call, Blocks, #{}), Value end,
+    Read = reader(maps:get(volume, sys:get_state(Volume)), Blocks),
     sys:replace_state(Volume, fun(#{core := Core} = State) -> State#{core := Patch(Core, Read)} end),
     ok = erx_f2fs_volume:unmount(Volume),
     {After, _Journal2} = gen_server:call(Device, journal),
@@ -2544,10 +2538,8 @@ a_rename_takes_the_kind_from_the_inode_test() ->
                       RootNid = nid(Root),
                       RootInode = Read(fun(Given) -> erx_f2fs_core:inode(View, RootNid, Given) end),
                       {RootNid, 0, Address} = Read(fun(Given) -> erx_f2fs_core:slot(View, RootInode, 0, Given) end),
-                      #{entries := Entries} = Area =
-                          Read(fun(#{Address := Block}) -> erx_f2fs_codec:dentry_block(Block);
-                                  (#{}) -> {need, [Address]}
-                               end),
+                      [#{entries := Entries} = Area] =
+                          Read(fun(Cache) -> erx_f2fs_core:forms(Cache, dentry, [Address]) end),
                       ENid = nid(E),
                       Typed = [case Entry of
                                      #{ino := ENid} -> Entry#{file_type := ?ERX_F2FS_FT_REG_FILE};
@@ -2875,8 +2867,8 @@ the_truncate_workload_reads_back_after_unmount_test_() ->
              {ok, Mounted} = mounted(image(Partition, Blocks)),
              #{stat := Stat} = core_reader(image(Partition, Blocks), Mounted),
              {ok, #{inode := Nid}} = Stat([<<"t4">>]),
-             {ok, Inode} = direct(image(Partition, Blocks), fun(B) -> erx_f2fs_core:inode(Mounted, Nid, B) end),
-             {ok, {_, _, Address}} = direct(image(Partition, Blocks), fun(B) -> erx_f2fs_core:slot(Mounted, Inode, 0, B) end),
+             {ok, Inode} = direct(image(Partition, Blocks), Mounted, fun(B) -> erx_f2fs_core:inode(Mounted, Nid, B) end),
+             {ok, {_, _, Address}} = direct(image(Partition, Blocks), Mounted, fun(B) -> erx_f2fs_core:slot(Mounted, Inode, 0, B) end),
              ?assertEqual(<<9, 0:((?BLOCK - 1) * 8)>>, block(After, Address))
      end}.
 
@@ -3036,7 +3028,7 @@ a_truncate_the_room_rule_stops_keeps_its_size_and_the_next_frees_the_rest_test_(
              {Volume, Device} = start_on(Medium, read_write),
              Root = root_of(Volume),
              {{_Partition, Blocks}, _} = gen_server:call(Device, journal),
-             Read = fun(Call) -> {ok, Value} = given(Call, Blocks, #{}), Value end,
+             Read = reader(maps:get(volume, sys:get_state(Volume)), Blocks),
              %% Three free sections, the others each holding a block of g;
              %% dirty blocks one short of the charge's bound: new files'
              %% inodes and the root's blocks, then committed inodes made

@@ -19,7 +19,8 @@ class ErxF2fsHarnessTest < Minitest::Test
   FORMAT = 'erlang/apps/erx_f2fs/src/erx_f2fs_format.erl'
   CASES = 'test/erlang/erx_f2fs_harness_tests.erl'
   TESTS = [*%w[test/erlang/erx_f2fs_corpus.erl test/erlang/erx_f2fs_listing.erl
-               test/erlang/erx_f2fs_volume_tests.erl test/erlang/erx_f2fs_model.erl
+               test/erlang/erx_f2fs_volume_tests.erl test/erlang/erx_f2fs_cached.erl
+               test/erlang/erx_f2fs_model.erl
                test/erlang/erx_f2fs_workload.erl test/erlang/erx_f2fs_interp.erl
                test/erlang/erx_f2fs_backend_model.erl test/erlang/erx_f2fs_backend_volume.erl
                test/erlang/erx_f2fs_harness.erl],
@@ -46,11 +47,11 @@ class ErxF2fsHarnessTest < Minitest::Test
     Seed.new(fault: 'an address installed before its write is answered',
              source: VOLUME,
              edits: [
-               Edit.new(anchor: "    case written(Writes, State) of\n        {ok, State1} -> {Reply, State1\#{core := Core}};",
+               Edit.new(anchor: "    case written(Writes, kinds(Core, data), State) of\n        {ok, State1} -> {Reply, State1\#{core := Core}};",
                         replacement: "    put(seeded_held, case get(seeded_held) of undefined -> Writes; H -> H ++ Writes end),\n" \
                                      "    case {ok, State} of\n        {ok, State1} -> {Reply, State1\#{core := Core}};"),
-               Edit.new(anchor: "                             end, {ok, State1}, Plan) of",
-                        replacement: "                             end, {ok, State1}, case erase(seeded_held) of\n" \
+               Edit.new(anchor: "                             end, {ok, State}, Plan) of",
+                        replacement: "                             end, {ok, State}, case erase(seeded_held) of\n" \
                                      "                                 undefined -> Plan;\n" \
                                      "                                 Held -> lists:droplast(Plan) ++ [Held ++ lists:last(Plan)]\n" \
                                      "                             end) of")

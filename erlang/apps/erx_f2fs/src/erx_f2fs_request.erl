@@ -14,9 +14,10 @@ A request's first move is start/2's. A move is {reply, Reply}, the
 request's answer; {then, Step}, a step to run; or {failed, Nid, Failure},
 a rule that node Nid's step broke, which the volume answers its errno,
 a client seeing eio for a failed check (erx_f2fs_volume:errno/1).
-A step is a function of the volume and the blocks read so far that
-answers a move or {need, Addresses}, after which the volume reads those
-blocks and runs it again from the start. Each step reads one inode and
+A step is a function of the volume and the metadata cache that answers
+a move or {need, Needs}, after which the volume reads those blocks into
+the cache, each as the kind it is needed as, and runs it again from the
+start. Each step reads one inode and
 what lies under it, so the blocks it pins in the cache while it runs are
 those of one node's operation and the summary blocks of the segments its
 data blocks lie in.
@@ -159,9 +160,9 @@ only by reader/2 and read only by volume/1 and version/2.
                 {write, non_neg_integer(), [{non_neg_integer(), binary()}],
                  non_neg_integer() | {setattr, erx_f2fs_core:setattr_changes()}, term()} |
                 {and_then, move(), move()} | {steps, erx_f2fs_core:change(), move()}.
--doc "One step of a request, over the volume and the blocks read so far.".
--type step() :: fun((reader(), #{non_neg_integer() => binary()}) ->
-                        move() | {need, [non_neg_integer()]}).
+-doc "One step of a request, over the volume and its metadata cache.".
+-type step() :: fun((reader(), erx_f2fs_core:blocks()) ->
+                        move() | {need, [erx_f2fs_core:need()]}).
 
 -doc "The reader of Volume whose files' versions VersionOf answers by nid.".
 -spec reader(erx_f2fs_core:volume(), fun((non_neg_integer()) -> non_neg_integer())) -> reader().

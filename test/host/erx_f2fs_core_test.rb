@@ -17,6 +17,7 @@ class ErxF2fsCoreTest < Minitest::Test
   CORE = 'erlang/apps/erx_f2fs/src/erx_f2fs_core.erl'
   CODEC = 'erlang/apps/erx_f2fs/src/erx_f2fs_codec.erl'
   TESTS = %w[test/erlang/erx_f2fs_codec_tests.erl test/erlang/erx_f2fs_corpus.erl
+             test/erlang/erx_f2fs_cached.erl
              test/erlang/erx_f2fs_mount_tests.erl test/erlang/erx_f2fs_core_tests.erl].freeze
   CORPUS = File.join(ROOT, 'build/third_party')
   LOCK = File.join(ROOT, 'deps.lock')
@@ -57,12 +58,12 @@ class ErxF2fsCoreTest < Minitest::Test
              replacement: '    case min(1, length(lists:takewhile(Empty, lists:enumerate(Index, Slots)))) of',
              failure: /a_readdir_over_holes_is_one_step_a_run[^\n]*failed/),
     Seed.new(fault: "a readdir stepping over a node id 0's span a block at a time", source: CORE,
-             anchor: '    {{empty, rest(Path)}, Nodes};',
-             replacement: '    {{empty, 1}, Nodes};',
+             anchor: '    {empty, rest(Path)};',
+             replacement: '    {empty, 1};',
              failure: /a_readdir_over_holes_is_one_step_a_run[^\n]*failed/),
     Seed.new(fault: 'a run of node ids 0 taken one span too long', source: CORE,
-             anchor: '            {{empty, rest(Path) + Absent * span(length(Path))}, Decoded};',
-             replacement: '            {{empty, rest(Path) + (Absent + 1) * span(length(Path))}, Decoded};',
+             anchor: '            {empty, rest(Path) + Absent * span(length(Path))};',
+             replacement: '            {empty, rest(Path) + (Absent + 1) * span(length(Path))};',
              failure: /a_directory_in_nodes_lists_through_each_node[^\n]*failed/),
     Seed.new(fault: "a name holding '/' accepted", source: CODEC,
              anchor: '            require(binary:match(Name, [<<"/">>, <<0>>]) =:= nomatch, name),',
@@ -114,7 +115,7 @@ class ErxF2fsCoreTest < Minitest::Test
   # output and status.
   def eunit(replaced)
     Dir.mktmpdir('erx-f2fs-core-test') do |work|
-      ErlangBuild.compile(work, applications: %w[erx erx_f2fs], tests: TESTS, replaced: replaced)
+      ErlangBuild.compile(work, applications: %w[erx erx_blk erx_f2fs], tests: TESTS, replaced: replaced)
       ErlangBuild.capture_eunit({ 'ERX_F2FS_CORPUS' => CORPUS, 'ERX_DEPS_LOCK' => LOCK }, 'gtimeout', '-k', '10', '900',
                                 ENV.fetch('ERX_ERL'), '-noshell', '-pa', work, '-eval',
                                 ErlangBuild.eunit_eval('erx_f2fs_core_tests'),

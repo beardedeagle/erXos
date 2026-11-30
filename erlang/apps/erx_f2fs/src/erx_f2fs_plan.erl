@@ -99,12 +99,12 @@ taken(Free, {ok, Left}) -> Free - Left;
 taken(Free, {error, enospc}) -> Free + 1.
 
 -doc """
-The checkpoint of State of Kind from Blocks, the blocks read so far: {ok,
+The checkpoint of State of Kind from Blocks, the metadata cache: {ok,
 Plan, Committed}, the state once Plan's last flush is answered, {need,
-Addresses} naming the NAT and SSA blocks it needs, or {error, Failure}.
+Needs} naming the NAT and SSA blocks it needs and their kinds, or {error, Failure}.
 """.
 -spec checkpoint(erx_f2fs_core:state(), kind(), erx_f2fs_core:blocks()) ->
-          {ok, plan(), erx_f2fs_core:state()} | {need, [non_neg_integer()]} |
+          {ok, plan(), erx_f2fs_core:state()} | {need, [erx_f2fs_core:need()]} |
           {error, erx_f2fs_core:failure()}.
 checkpoint(State0, Kind, Blocks) ->
     try
@@ -175,7 +175,7 @@ nat(#{volume := #{superblock := Super, checkpoint := #{nat_version_bitmap := Bit
     PerBlock = ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK,
     Grouped = group(fun({Nid, _}) -> Nid div PerBlock end, Entries),
     Current = [erx_f2fs_codec:current_block(nat, Super, Header, Index) || {Index, _} <- Grouped],
-    Read = fetch(Blocks, Current),
+    Read = result(erx_f2fs_core:forms(Blocks, nat, Current)),
     Writes = [{erx_f2fs_codec:table_block(nat, Super, 1 - erx_f2fs_codec:bit(Bitmap, Index), Index),
                erx_f2fs_codec:encode_nat_block(
                  lists:foldl(fun({Nid, Entry}, Acc) -> replace(Acc, Nid rem PerBlock, Entry) end,
@@ -278,12 +278,6 @@ group(Key, List) ->
 replace(List, Index, Value) ->
     {Before, [_ | After]} = lists:split(Index, List),
     Before ++ [Value | After].
-
-fetch(Blocks, Addresses) ->
-    case [A || A <- Addresses, not is_map_key(A, Blocks)] of
-        [] -> [maps:get(A, Blocks) || A <- Addresses];
-        Missing -> throw({?MODULE, need, lists:usort(Missing)})
-    end.
 
 result({ok, Value}) -> Value;
 result({need, Addresses}) -> throw({?MODULE, need, Addresses});

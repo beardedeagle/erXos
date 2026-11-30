@@ -52,7 +52,7 @@ volume(Nodes, Valid) ->
 
 mounted() ->
     Blocks = erx_f2fs_mount_tests:fixture_volume(),
-    {ok, Volume} = need_loop(fun(Given) -> erx_f2fs_mount:mount(?PARTITION, 1 bsl 30, Given) end,
+    {ok, Volume} = erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(?PARTITION, 1 bsl 30, Given) end,
                              Blocks),
     Volume.
 
@@ -219,32 +219,27 @@ footer(Block) ->
     {ok, Footer} = erx_f2fs_codec:node_footer(Block),
     Footer.
 
-%% Answers a need loop over Blocks: each {need, Addresses} must name blocks
-%% inside the partition not given before, and is answered with those
-%% blocks, a zero block for any Blocks lacks, within 16 rounds.
-need_loop(Step, Blocks) -> need_loop(Step, Blocks, #{}, 16).
-
-need_loop(Step, Blocks, Given, Rounds) ->
-    case Step(Given) of
-        {need, Addresses} when Rounds > 0 ->
-            ?assertEqual([], [A || A <- Addresses, is_map_key(A, Given) orelse A >= ?PARTITION]),
-            Read = maps:from_list([{A, maps:get(A, Blocks, <<0:(?BLOCK * 8)>>)} || A <- Addresses]),
-            need_loop(Step, Blocks, maps:merge(Given, Read), Rounds - 1);
-        Answer ->
-            Answer
-    end.
+%% Answers a need loop over a fresh cache of the kinds of Of, a volume or
+%% a core state (erx_f2fs_cached): each need must name blocks inside the
+%% partition the cache does not hold, and is answered with those blocks, a
+%% zero block for any Blocks lacks.
+need_loop(Of, Step, Blocks) ->
+    erx_f2fs_cached:answered(Of, Step, fun(Addresses) ->
+                                               ?assertEqual([], [A || A <- Addresses, A >= ?PARTITION]),
+                                               maps:from_list([{A, maps:get(A, Blocks, <<0:(?BLOCK * 8)>>)} || A <- Addresses])
+                                       end).
 
 inode({Volume, Blocks}) ->
-    {ok, Inode} = need_loop(fun(Given) -> erx_f2fs_core:inode(Volume, ?INO, Given) end, Blocks),
+    {ok, Inode} = need_loop(Volume, fun(Given) -> erx_f2fs_core:inode(Volume, ?INO, Given) end, Blocks),
     Inode.
 
 slot({Volume, Blocks} = File, Block) ->
     Inode = inode(File),
-    need_loop(fun(Given) -> erx_f2fs_core:slot(Volume, Inode, Block, Given) end, Blocks).
+    need_loop(Volume, fun(Given) -> erx_f2fs_core:slot(Volume, Inode, Block, Given) end, Blocks).
 
 read({Volume, Blocks} = File, Offset, Length) ->
     Inode = inode(File),
-    need_loop(fun(Given) -> erx_f2fs_core:read(Volume, Inode, Offset, Length, Given) end, Blocks).
+    need_loop(Volume, fun(Given) -> erx_f2fs_core:read(Volume, Inode, Offset, Length, Given) end, Blocks).
 
 %%% The block map
 
@@ -310,9 +305,10 @@ a_block_is_read_only_through_the_slot_its_summary_names_test_() ->
 a_slot_reads_only_the_nodes_on_its_path_test() ->
     {Volume, Blocks} = File = file(),
     Inode = inode(File),
-    ?assertEqual({need, [?NODES + 5]}, erx_f2fs_core:slot(Volume, Inode, ?B_DOUBLE, #{})),
-    Given = maps:with([?NODES + 5, ?NODES + 6], Blocks),
-    ?assertEqual({need, [?NODES + 7]}, erx_f2fs_core:slot(Volume, Inode, ?B_DOUBLE + ?PER, Given)).
+    Cache = erx_f2fs_cached:cache(Volume),
+    ?assertEqual({need, [{?NODES + 5, node}]}, erx_f2fs_core:slot(Volume, Inode, ?B_DOUBLE, Cache)),
+    [erx_blk_cache:admit(Cache, {A, node}, maps:get(A, Blocks)) || A <- [?NODES + 5, ?NODES + 6]],
+    ?assertEqual({need, [{?NODES + 7, node}]}, erx_f2fs_core:slot(Volume, Inode, ?B_DOUBLE + ?PER, Cache)).
 
 %% Inline data reads from the inode; a symlink's target inline or in its
 %% first block.
@@ -322,13 +318,13 @@ inline_data_and_symlinks_test() ->
                                                       i_size := 5, i_blocks := 1},
                     i_addr => inline_words(<<"hello">>), i_nid => [0, 0, 0, 0, 0]}, []),
     ?assertEqual({ok, <<"ell">>}, read(Inline, 1, 3)),
-    {InlineVolume, InlineBlocks} = Inline,
+    {InlineVolume, _InlineBlocks} = Inline,
     InlineLink = (inode(Inline))#{i_mode := 8#120777},
-    ?assertEqual({ok, <<"hello">>}, erx_f2fs_core:symlink(InlineVolume, InlineLink, InlineBlocks)),
+    ?assertEqual({ok, <<"hello">>}, erx_f2fs_core:symlink(InlineVolume, InlineLink, erx_f2fs_cached:cache(InlineVolume))),
     {Volume, Blocks} = Block = file(#{inode => (inode_fields_inode())#{i_mode := 8#120777,
                                                                        i_size := 7}}, []),
     ?assertEqual({ok, <<1, 1, 1, 1, 1, 1, 1>>},
-                 need_loop(fun(Given) -> erx_f2fs_core:symlink(Volume, inode(Block), Given) end,
+                 need_loop(Volume, fun(Given) -> erx_f2fs_core:symlink(Volume, inode(Block), Given) end,
                            Blocks)).
 
 inode_fields_inode() -> maps:get(inode, erx_f2fs_codec_tests:inode_fields()).
@@ -426,7 +422,7 @@ nat_entries_are_checked_before_the_node_is_read_test_() ->
     Inode = inode({Volume, Blocks}),
     Slot = fun(Nat) ->
                    Changed = Volume#{nat := nat(Volume, Nat)},
-                   need_loop(fun(Given) -> erx_f2fs_core:slot(Changed, Inode, ?B_DIRECT1, Given) end,
+                   need_loop(Changed, fun(Given) -> erx_f2fs_core:slot(Changed, Inode, ?B_DIRECT1, Given) end,
                              Blocks)
            end,
     Entry = fun(Owner, Address) -> #{?DIRECT1 => erx_f2fs_codec_tests:nat_entry(0, Owner, Address)} end,
@@ -440,13 +436,13 @@ inodes_and_inline_files_test() ->
     {Volume, Blocks} = File = file(),
     Node = Volume#{nat := nat(Volume, #{?INO => erx_f2fs_codec_tests:nat_entry(0, ?INO, ?NODES + 2)})},
     ?assertEqual({error, {inode, footer}},
-                 need_loop(fun(Given) -> erx_f2fs_core:inode(Node, ?INO, Given) end, Blocks)),
+                 need_loop(Node, fun(Given) -> erx_f2fs_core:inode(Node, ?INO, Given) end, Blocks)),
     Inline = (inode(File))#{inline_data => <<>>},
     ?assertEqual({error, {file, inline}},
-                 erx_f2fs_core:slot(Volume, maps:remove(addresses, Inline), 0, Blocks)),
+                 erx_f2fs_core:slot(Volume, maps:remove(addresses, Inline), 0, erx_f2fs_cached:cache(Volume))),
     Long = (inode(File))#{i_mode := 8#120777, i_size := ?BLOCK + 1},
-    ?assertEqual({error, {file, size}}, erx_f2fs_core:symlink(Volume, Long, Blocks)),
-    ?assertEqual({error, {file, type}}, erx_f2fs_core:symlink(Volume, inode(File), Blocks)).
+    ?assertEqual({error, {file, size}}, erx_f2fs_core:symlink(Volume, Long, erx_f2fs_cached:cache(Volume))),
+    ?assertEqual({error, {file, type}}, erx_f2fs_core:symlink(Volume, inode(File), erx_f2fs_cached:cache(Volume))).
 
 %%% The corpus images
 
@@ -475,7 +471,7 @@ corpus_image(Pin) ->
 check_image(Image) ->
     Partition = byte_size(Image) div ?BLOCK,
     Read = fun(Addresses) -> maps:from_list([{A, binary:part(Image, A * ?BLOCK, ?BLOCK)} || A <- Addresses]) end,
-    case image_loop(fun(Given) -> erx_f2fs_mount:mount(Partition, 1 bsl 30, Given) end, Read, Partition) of
+    case erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, 1 bsl 30, Given) end, Read) of
         {ok, Volume} ->
             lists:foldl(fun(Nid, Sum) -> maps:merge_with(fun(_, A, B) -> A + B end, Sum,
                                                          check_inode(Volume, Nid, Read, Partition)) end,
@@ -490,7 +486,7 @@ nid_bound(#{superblock := Super, checkpoint := #{valid_node_count := Nodes}}) ->
     min(erx_f2fs_codec:nat_capacity(Super) - 1, 3 + 2 * Nodes).
 
 check_inode(Volume, Nid, Read, Partition) ->
-    case image_loop(fun(Given) -> erx_f2fs_core:inode(Volume, Nid, Given) end, Read, Partition) of
+    case image_loop(Volume, fun(Given) -> erx_f2fs_core:inode(Volume, Nid, Given) end, Read, Partition) of
         {ok, #{i_mode := Mode, i_size := Size} = Inode}
           when Mode band ?ERX_F2FS_MODE_TYPE_MASK =:= ?ERX_F2FS_MODE_REG;
                Mode band ?ERX_F2FS_MODE_TYPE_MASK =:= ?ERX_F2FS_MODE_LNK ->
@@ -499,7 +495,7 @@ check_inode(Volume, Nid, Read, Partition) ->
                          #{} -> []
                      end,
             Slots = [check_slot(Volume, Inode, Block, Read, Partition) || Block <- lists:sublist(Blocks, 4096)],
-            {ok, Bytes} = image_loop(fun(Given) -> erx_f2fs_core:read(Volume, Inode, 0, min(Size, 1 bsl 20), Given) end,
+            {ok, Bytes} = image_loop(Volume, fun(Given) -> erx_f2fs_core:read(Volume, Inode, 0, min(Size, 1 bsl 20), Given) end,
                                      Read, Partition),
             ?assertEqual(min(Size, 1 bsl 20), byte_size(Bytes)),
             #{inodes => 1, files => 1, slots => length([S || S <- Slots, S =/= hole]),
@@ -511,7 +507,7 @@ check_inode(Volume, Nid, Read, Partition) ->
     end.
 
 check_slot(Volume, Inode, Block, Read, Partition) ->
-    case image_loop(fun(Given) -> erx_f2fs_core:slot(Volume, Inode, Block, Given) end, Read, Partition) of
+    case image_loop(Volume, fun(Given) -> erx_f2fs_core:slot(Volume, Inode, Block, Given) end, Read, Partition) of
         {ok, {Nid, Index, Address}} when Address =/= 0, Address =/= ?NEW ->
             ?assertMatch({Nid, Index}, summary(Volume, Address, Read)),
             case Inode of
@@ -540,16 +536,11 @@ summary(#{superblock := #{main_blkaddr := Main, ssa_blkaddr := Ssa},
     #{nid := Nid, ofs_in_node := Index} = lists:nth(Offset + 1, Entries),
     {Nid, Index}.
 
-image_loop(Step, Read, Partition) -> image_loop(Step, Read, Partition, #{}, 16).
-
-image_loop(Step, Read, Partition, Given, Rounds) ->
-    case Step(Given) of
-        {need, Addresses} when Rounds > 0 ->
-            ?assertEqual([], [A || A <- Addresses, A >= Partition]),
-            image_loop(Step, Read, Partition, maps:merge(Given, Read(Addresses)), Rounds - 1);
-        Answer ->
-            Answer
-    end.
+image_loop(Of, Step, Read, Partition) ->
+    erx_f2fs_cached:answered(Of, Step, fun(Addresses) ->
+                                               ?assertEqual([], [A || A <- Addresses, A >= Partition]),
+                                               Read(Addresses)
+                                       end).
 
 %%% Directories
 
@@ -628,10 +619,10 @@ fixture_names() ->
     [Name || {_, _, Name, _, _} <- dir_dentries()] ++ [<<"absent">>, <<>>, <<"a/b">>].
 
 lookup({Volume, Blocks} = Dir, Name) ->
-    need_loop(fun(Given) -> erx_f2fs_core:lookup(Volume, inode(Dir), Name, Given) end, Blocks).
+    need_loop(Volume, fun(Given) -> erx_f2fs_core:lookup(Volume, inode(Dir), Name, Given) end, Blocks).
 
 readdir({Volume, Blocks} = Dir, Position) ->
-    need_loop(fun(Given) -> erx_f2fs_core:readdir(Volume, inode(Dir), Position, Given) end, Blocks).
+    need_loop(Volume, fun(Given) -> erx_f2fs_core:readdir(Volume, inode(Dir), Position, Given) end, Blocks).
 
 position(Block, Slot) -> Block * 214 + Slot.
 
@@ -673,11 +664,11 @@ readdir_resumes_at_its_position_test() ->
 %% array and no node, lists in one call that reads nothing: each run of
 %% holes, the array's and each node id 0's span, is one step.
 a_readdir_over_holes_is_one_step_a_run_test() ->
-    {Volume, Blocks} = Dir = directory([]),
+    {Volume, _Blocks} = Dir = directory([]),
     #{addresses := Addresses} = Empty = inode(Dir),
     Huge = Empty#{i_size := 1 bsl 60, addresses := [0 || _ <- Addresses], i_nid := [0, 0, 0, 0, 0]},
-    ?assertEqual({ok, {[], done}}, erx_f2fs_core:readdir(Volume, Huge, 0, Blocks)),
-    ?assertEqual({ok, {[], done}}, erx_f2fs_core:readdir(Volume, Huge, position(5000000, 3), Blocks)).
+    ?assertEqual({ok, {[], done}}, erx_f2fs_core:readdir(Volume, Huge, 0, erx_f2fs_cached:cache(Volume))),
+    ?assertEqual({ok, {[], done}}, erx_f2fs_core:readdir(Volume, Huge, position(5000000, 3), erx_f2fs_cached:cache(Volume))).
 
 %% The blocks a readdir's steps start at from Block, in a directory whose
 %% address array holds the dentry blocks Data, sorted, and holes
@@ -784,10 +775,10 @@ each_directory_refusal_names_its_rule_test_() ->
 a_lookup_is_bounded_whatever_the_directory_claims_test() ->
     {Volume, Blocks} = Dir = directory(),
     Huge = (inode(Dir))#{i_current_depth := 63, i_dir_level := 0, i_size := 1 bsl 60},
-    ?assertEqual({ok, none}, need_loop(fun(Given) -> erx_f2fs_core:lookup(Volume, Huge, <<"absent">>, Given) end,
+    ?assertEqual({ok, none}, need_loop(Volume, fun(Given) -> erx_f2fs_core:lookup(Volume, Huge, <<"absent">>, Given) end,
                                        Blocks)),
     Wide = Huge#{i_dir_level := 255},
-    ?assertEqual({ok, none}, need_loop(fun(Given) -> erx_f2fs_core:lookup(Volume, Wide, <<"absent">>, Given) end,
+    ?assertEqual({ok, none}, need_loop(Volume, fun(Given) -> erx_f2fs_core:lookup(Volume, Wide, <<"absent">>, Given) end,
                                        Blocks)).
 
 %% Every directory reached from the root of every corpus image that mounts,
@@ -813,9 +804,9 @@ corpus_directories_list_and_look_up_as_linux_wrote_test_() ->
 check_tree(Image) ->
     Partition = byte_size(Image) div ?BLOCK,
     Read = fun(Addresses) -> maps:from_list([{A, binary:part(Image, A * ?BLOCK, ?BLOCK)} || A <- Addresses]) end,
-    case image_loop(fun(Given) -> erx_f2fs_mount:mount(Partition, 1 bsl 30, Given) end, Read, Partition) of
+    case erx_f2fs_cached:mounted(fun(Given) -> erx_f2fs_mount:mount(Partition, 1 bsl 30, Given) end, Read) of
         {ok, #{superblock := #{root_ino := Root}} = Volume} ->
-            Loop = fun(Step) -> image_loop(Step, Read, Partition) end,
+            Loop = fun(Step) -> image_loop(Volume, Step, Read, Partition) end,
             check_directories(Volume, Loop, [Root], #{}, #{});
         {error, _} ->
             #{}

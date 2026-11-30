@@ -66,15 +66,15 @@ due(State) ->
     length(erx_f2fs_core:free_sections(State)) < erx_f2fs_plan:need(State) + ?BACKGROUND_SECTIONS.
 
 -doc """
-The next cleaning step over State from Blocks, the blocks read so far:
-{ok, Answer}, {need, Addresses} naming the SSA, NAT, node and data
-blocks it needs, every one a step needs asked at once, or {error,
+The next cleaning step over State from Blocks, the metadata cache:
+{ok, Answer}, {need, Needs} naming the SSA, NAT, node and data
+blocks it needs and their kinds, every one a step needs asked at once, or {error,
 Failure, Passed}, Failure the check the victim failed, {clean, unowned}
 for one whose valid blocks no node holds, and Passed State with the
 victim passed over.
 """.
 -spec step(erx_f2fs_core:state(), erx_f2fs_core:blocks()) ->
-          {ok, answer()} | {need, [non_neg_integer()]} | {error, term(), erx_f2fs_core:state()}.
+          {ok, answer()} | {need, [erx_f2fs_core:need()]} | {error, term(), erx_f2fs_core:state()}.
 step(State, Blocks) ->
     case victim(State) of
         prefree ->
@@ -178,7 +178,7 @@ nodes_moved(State, Moves) ->
 %% Moves, each live data block's copy at the warm data log's next blocks
 %% and the state with each set in its slot, its node made dirty first.
 data_moved(State, Moves, Blocks) ->
-    Bytes = fetch(Blocks, [Address || {Address, _, _} <- Moves]),
+    Bytes = ok(erx_f2fs_core:forms(Blocks, data, [Address || {Address, _, _} <- Moves])),
     case erx_f2fs_core:allocate(State, ?WARM_DATA, length(Moves)) of
         {ok, Addresses, Claimed} ->
             Set = lists:foldl(fun({{_Old, Nid, Index}, New}, St) ->
@@ -206,12 +206,6 @@ all(Fun, Items) ->
     case lists:usort(lists:append([Addresses || {need, Addresses} <- Answers])) of
         [] -> [ok(Answer) || Answer <- Answers];
         Missing -> throw({?MODULE, need, Missing})
-    end.
-
-fetch(Blocks, Addresses) ->
-    case [Address || Address <- Addresses, not is_map_key(Address, Blocks)] of
-        [] -> [maps:get(Address, Blocks) || Address <- Addresses];
-        Missing -> throw({?MODULE, need, lists:usort(Missing)})
     end.
 
 ok({ok, Value}) -> Value;
