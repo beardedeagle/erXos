@@ -173,6 +173,14 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Medium] ABI, the generated C readers hand out raw views: `erx_manifest_view_t` and the other views
+  the ABI reader generator emits have public members, so a caller can build one from bytes no check read.
+  `erx_pack_accepted_t` and `erx_manifest_accepted_t` (`include/erx/pack.h`, chokepoint rule
+  `pack-accepted-opaque`) close that only for `erx_release_bind` and `erx_boot_manifest_read`; the domain
+  library (`erx_dom_boot_view`, `erx_dom_view_build` and `erx_dom_boot_sizes` in `include/erx/dom_lib.h`)
+  and the root's other readers still take a raw `erx_manifest_view_t`. The class fix: the generator emits
+  each reader's accepted view as an opaque type that only its open fills, with accessors that lend the
+  fields, and `pack.h`'s hand-written pair and its rule go.
 * [Low] ABI, a files-like tree interface copies `files`'s quantities by hand: `abi/services/media.txt` and
   `abi/services/svc.txt` each repeat the five `quantity` lines of `abi/services/files.txt`, and only
   `max_request`'s floor is checked (`check_files_grants`), so a change to `files`'s quantities leaves the

@@ -149,11 +149,8 @@ erx_fiasco_root_main(void)
 {
 	erx_boot_handoff_view_t handoff;
 	static erx_pack_accepted_t root_accepted;
-	static erx_manifest_accepted_t root_manifest;
-	static erx_pack_view_t pack;
-	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, &root_manifest);
-
-	pack = *erx_pack_accepted_view(&root_accepted);
+	const erx_pack_view_t *const pack = erx_pack_accepted_view(&root_accepted);
+	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, NULL);
 	uint64_t before;
 
 	if (reason == NULL)
@@ -163,11 +160,11 @@ erx_fiasco_root_main(void)
 		erx_fiasco_end(ERX_FIASCO_END_ASKED_OFF, NULL);
 	}
 	before = erx_fiasco_vm_free_pages();
-	for (uint32_t index = 0; index < pack.header.nentries; index++) {
+	for (uint32_t index = 0; index < pack->header.nentries; index++) {
 		const uint8_t *path;
 		size_t length;
 
-		if (erx_pack_path_at(&pack, index, &path, &length) && is_test(path, length))
+		if (erx_pack_path_at(pack, index, &path, &length) && is_test(path, length))
 			test_run(index, path + PREFIX_BYTES, length - PREFIX_BYTES);
 	}
 	say("erx: libc-test: pool ");

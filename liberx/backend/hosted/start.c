@@ -166,8 +166,8 @@ release_map(const char *path)
 	close(descriptor);
 	if (bytes == MAP_FAILED)
 		refuse_archive("unreadable");
-	if (erx_release_open(bytes, (size_t)status.st_size, &release_scratch, &release_hasher, &release_pack,
-	    &release_manifest, &reason) != 0)
+	if (erx_release_open(bytes, (size_t)status.st_size, NULL, &release_scratch, &release_hasher,
+	    &release_pack, &release_manifest, &reason) != 0)
 		refuse_archive(reason);
 }
 

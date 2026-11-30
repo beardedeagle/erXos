@@ -25,25 +25,15 @@ static erx_pack_scratch_t root_scratch;
 static const void *root_tree;
 static size_t root_tree_size;
 
-static bool
-root_bytes_equal(const uint8_t *first, const uint8_t *second, size_t length)
-{
-	for (size_t index = 0; index < length; index++)
-		if (first[index] != second[index])
-			return (false);
-	return (true);
-}
-
 const char *
 erx_fiasco_root_open(erx_boot_handoff_view_t *handoff, erx_pack_accepted_t *accepted,
     erx_manifest_accepted_t *manifest)
 {
-	const erx_pack_view_t *const pack = erx_pack_accepted_view(accepted);
-	erx_pack_error_t pack_error = { 0 };
-	erx_pack_entry_t entry;
 	const char *reason;
-	uint32_t last;
 
+	*accepted = (erx_pack_accepted_t){ 0 };
+	if (manifest != NULL)
+		*manifest = (erx_manifest_accepted_t){ 0 };
 	reason = erx_fiasco_root_handoff(handoff);
 	if (reason != NULL)
 		return (reason);
@@ -59,28 +49,12 @@ erx_fiasco_root_open(erx_boot_handoff_view_t *handoff, erx_pack_accepted_t *acce
 	for (size_t offset = 0; offset < root_tree_size; offset += ERX_PAGE_SIZE)
 		(void)*(const volatile uint8_t *)((const char *)root_tree + offset);
 
-	/* The record is compared once the archive's own checks accepted its index. */
+	/* The archive the record names, by its index's hash; no other archive's file is read. */
 	if (erx_release_open((const uint8_t *)(uintptr_t)handoff->image.start,
-	    (size_t)handoff->image.size, &root_scratch, &root_hasher, accepted, manifest,
-	    &reason) != 0)
+	    (size_t)handoff->image.size, handoff->index_hash, &root_scratch, &root_hasher, accepted,
+	    manifest, &reason) != 0)
 		return (reason);
-	if (!root_bytes_equal(pack->header.index_hash, handoff->index_hash,
-	    sizeof(handoff->index_hash)))
-		return ("archive is not the one the record names");
-
-	/*
-	 * Entries lie in the archive in index order, so the last one with any
-	 * bytes ends at the archive's end: reading it shows the whole range
-	 * reached this task. An empty file or directory after it has an empty
-	 * run.
-	 */
-	last = pack->header.nentries - 1;
-	while (last > 0 && erx_pack_entry_at(pack, last, &entry) &&
-	    entry.data_size == 0)
-		last--;
-	if (!erx_pack_file_check(pack, last, &root_hasher, &pack_error))
-		return (pack_error.reason);
-	erx_fiasco_task_set_archive(pack);
+	erx_fiasco_task_set_archive(erx_pack_accepted_view(accepted));
 	return (NULL);
 }
 

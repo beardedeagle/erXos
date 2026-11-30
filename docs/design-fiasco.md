@@ -2109,18 +2109,22 @@ and a command line with a refused `erx.` word at the refusal of step 4. The boot
 program and ends the machine with `ERX_END_OFF`.
 
 **What accepting the archive costs.** A root, and the hosted entry, start from the archive through
-one call, `erx_release_open`: one hash and one validation of the index (`erx_pack_open`), one hash of
-the manifest's run with one open of its reader, which also checks the build kind it carries
-(`erx_pack_manifest`), and the release's bind, whose files under `system/` are what
-`prim_file` serves. The root wraps it, at its start, with the handoff's checks: the
-handoff's index hash compared and one hash of the last file's run, which shows the whole
-archive reached the task; the hosted entry calls it alone. What the checks accepted is held
+one call, `erx_release_open`: one hash and one validation of the index (`erx_pack_open`); on
+the root, the handoff record's index hash, which the root passes in, compared with the
+index's and one hash of the last file's run, which shows the whole archive reached the task,
+before any other file is read; one hash of the manifest's run with one open of its reader,
+which also checks the build kind it carries (`erx_pack_manifest`); and the release's bind,
+whose files under `system/` are what `prim_file` serves. The hosted entry, which has no
+record, passes none. A refusal leaves nothing accepted and no release bound. What the checks accepted is held
 as `erx_pack_accepted_t` and `erx_manifest_accepted_t`, whose bytes only the validator
 writes, so the bind and the page's read of the manifest (`erx_boot_manifest_read`) take only
 checked bytes and verify nothing again. That is the least the boundary needs: each of these
-checks runs once, and the manifest is parsed once. `test/host/root_start_count_test.rb`
-counts `erx_release_open`'s hashing and reader opens, then the page's read's, over an
-archive `Erx::PackWire` wrote, and seeded second checks fail it.
+checks runs once, and the manifest is parsed once, since the packer's `system/root` sorts after
+`system/manifest` and so the last file is never the manifest. `test/host/root_start_count_test.rb`
+counts `erx_release_open`'s hashing and reader opens, with and without a record's index hash,
+then the page's read's, over an archive `Erx::PackWire` wrote, and seeded second checks fail it; it also starts from an
+index hash the archive does not carry, which must be refused with no manifest byte read and
+no release bound, and a seed that moves the record's check after the bind fails it.
 
 The same flag makes `erts_start_schedulers` wait for every normal and dirty CPU scheduler to hold its slot and say `erx: erts: N schedulers and M dirty CPU schedulers hold executor slots`, before any scheduler runs Erlang code, so the line's place in the transcript is fixed.
 

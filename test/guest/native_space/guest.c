@@ -1425,11 +1425,8 @@ erx_fiasco_root_main(void)
 {
 	erx_boot_handoff_view_t handoff;
 	static erx_pack_accepted_t root_accepted;
-	static erx_manifest_accepted_t root_manifest;
-	static erx_pack_view_t pack;
-	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, &root_manifest);
-
-	pack = *erx_pack_accepted_view(&root_accepted);
+	const erx_pack_view_t *const pack = erx_pack_accepted_view(&root_accepted);
+	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, NULL);
 	uint32_t release_first = 0, image_entry = 0;
 
 	if (reason == NULL)
@@ -1438,7 +1435,7 @@ erx_fiasco_root_main(void)
 		say(reason);
 		erx_fiasco_end(ERX_FIASCO_END_ASKED_OFF, NULL);
 	}
-	say_case("program_found", erx_fiasco_launcher_find(&pack, PROGRAM, &program_entry) == ERX_OK);
+	say_case("program_found", erx_fiasco_launcher_find(pack, PROGRAM, &program_entry) == ERX_OK);
 	warm_up();
 	case_between_tasks();
 	case_bounds();
@@ -1458,7 +1455,7 @@ erx_fiasco_root_main(void)
 	case_budget_held();
 	case_doorbells();
 	case_made();
-	if (erx_fiasco_launcher_find(&pack, RELEASE_FIRST_PATH, &release_first) != ERX_OK)
+	if (erx_fiasco_launcher_find(pack, RELEASE_FIRST_PATH, &release_first) != ERX_OK)
 		say("erx: space: no domain release\n");
 	case_slices(release_first);
 	case_copy(release_first);
@@ -1466,7 +1463,7 @@ erx_fiasco_root_main(void)
 	case_supply_bounds();
 	case_child_objects();
 	case_child_offset();
-	if (erx_fiasco_launcher_find(&pack, IMAGE_PROGRAM, &image_entry) != ERX_OK)
+	if (erx_fiasco_launcher_find(pack, IMAGE_PROGRAM, &image_entry) != ERX_OK)
 		say("erx: space: no image program\n");
 	case_image_shared(image_entry);
 	say("erx: space: done\n");

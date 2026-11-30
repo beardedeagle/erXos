@@ -384,11 +384,8 @@ erx_fiasco_root_main(void)
 	static erx_boot_handoff_view_t handoff;
 	/* The boot archive, which a benchmark's test task loads its program from. */
 	static erx_pack_accepted_t root_accepted;
-	static erx_manifest_accepted_t root_manifest;
-	static erx_pack_view_t pack;
-	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, &root_manifest);
-
-	pack = *erx_pack_accepted_view(&root_accepted);
+	const erx_pack_view_t *const pack = erx_pack_accepted_view(&root_accepted);
+	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, NULL);
 
 	if (reason == NULL && !read_name(&handoff))
 		bench_fail("erx: bench: no boot name\n");
@@ -409,8 +406,8 @@ erx_fiasco_root_main(void)
 #else
 	bench_thread_start(DEADLINE_THREAD, 0, ERX_THREAD_CLASS_WORKER, deadline_main);
 #endif
-	cycles_per_tick_milli = bench_cycles_probe(&pack);
+	cycles_per_tick_milli = bench_cycles_probe(pack);
 	bench_say("erx: bench: timing\n");
-	bench_cells(erx_fiasco_test_cpu_count(), &pack);
+	bench_cells(erx_fiasco_test_cpu_count(), pack);
 	bench_end("done");
 }

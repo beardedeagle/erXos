@@ -2789,22 +2789,19 @@ erx_fiasco_root_main(void)
 {
 	erx_boot_handoff_view_t handoff;
 	static erx_pack_accepted_t root_accepted;
-	static erx_manifest_accepted_t root_manifest;
-	static erx_pack_view_t pack;
-	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, &root_manifest);
-
-	pack = *erx_pack_accepted_view(&root_accepted);
+	const erx_pack_view_t *const pack = erx_pack_accepted_view(&root_accepted);
+	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, NULL);
 	uint32_t program = 0, erts = 0, jit = 0;
 
 	if (reason == NULL)
 		reason = erx_fiasco_root_up((const void *)(uintptr_t)handoff.image.start, (size_t)handoff.image.size, 0, NULL, ERX_FIASCO_ROOT_SLICE_US);
-	if (reason == NULL && (erx_fiasco_launcher_find(&pack, PROGRAM, &program) != ERX_OK ||
-	    erx_fiasco_launcher_find(&pack, RELEASE, &release) != ERX_OK ||
-	    erx_fiasco_launcher_find(&pack, ERTS, &erts) != ERX_OK ||
-	    erx_fiasco_launcher_find(&pack, JIT, &jit) != ERX_OK || !erts_release_find(&pack)))
+	if (reason == NULL && (erx_fiasco_launcher_find(pack, PROGRAM, &program) != ERX_OK ||
+	    erx_fiasco_launcher_find(pack, RELEASE, &release) != ERX_OK ||
+	    erx_fiasco_launcher_find(pack, ERTS, &erts) != ERX_OK ||
+	    erx_fiasco_launcher_find(pack, JIT, &jit) != ERX_OK || !erts_release_find(pack)))
 		reason = "erx: domain: no program or release\n";
 	if (reason == NULL) {
-		files_from(&pack, program);
+		files_from(pack, program);
 		/* Each domain's page names the image's build, as the root's library gives it. */
 		lib.build_id = erx_boot_handoff_build_id(&handoff);
 		/* Only the BeamAsm manifest carries the JIT mark. */

@@ -605,10 +605,12 @@ erx_pack_manifest(const erx_pack_accepted_t *pack, erx_blake3_ctx_t *hasher,
 	const uint8_t *path;
 	size_t path_length;
 
-	if (pack == NULL || manifest == NULL)
+	if (manifest == NULL)
+		return (erx_pack_fail(error, UINT32_MAX, "system_manifest_missing"));
+	*erx_manifest_slot(manifest) = (erx_manifest_view_t){0};
+	if (pack == NULL)
 		return (erx_pack_fail(error, UINT32_MAX, "system_manifest_missing"));
 	view = erx_pack_accepted_view(pack);
-	*erx_manifest_slot(manifest) = (erx_manifest_view_t){0};
 	for (uint32_t index = 0; index < view->header.nentries; index++) {
 		if (!erx_pack_path_at(view, index, &path, &path_length) ||
 		    !erx_is_manifest_path(path, path_length))

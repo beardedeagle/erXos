@@ -14,11 +14,13 @@
 /*
  * The root's steps before its memory: finds bootstrap's handoff record through the
  * kernel information page and accepts it, starts from the archive the record names as
- * the hosted entry does (erx_release_open: the archive, its system manifest and the release,
- * each checked once), checks that the archive is the one the record names and its last
- * entry, and names it as the archive tasks' programs are read from
- * (erx_fiasco_task_set_archive), so pack outlives the root. *manifest is the manifest the
- * reader accepted, pointing into the archive. Returns NULL, or why the boot cannot go on.
+ * the hosted entry does, given the record's index hash (erx_release_open: the archive,
+ * that it is the one the record names, its system manifest and the release, each
+ * checked once), and names it as the archive tasks' programs are read from
+ * (erx_fiasco_task_set_archive), so pack outlives the root. *manifest is the manifest
+ * the reader accepted, pointing into the archive; a root that reads none passes NULL.
+ * A refusal leaves *pack and *manifest zero.
+ * Returns NULL, or why the boot cannot go on.
  */
 const char	*erx_fiasco_root_open(erx_boot_handoff_view_t *handoff, erx_pack_accepted_t *pack,
 		    erx_manifest_accepted_t *manifest);

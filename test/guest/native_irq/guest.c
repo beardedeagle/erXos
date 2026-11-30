@@ -956,11 +956,8 @@ erx_fiasco_root_main(void)
 {
 	static erx_boot_handoff_view_t handoff;
 	static erx_pack_accepted_t root_accepted;
-	static erx_manifest_accepted_t root_manifest;
-	static erx_pack_view_t pack;
-	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, &root_manifest);
-
-	pack = *erx_pack_accepted_view(&root_accepted);
+	const erx_pack_view_t *const pack = erx_pack_accepted_view(&root_accepted);
+	const char *reason = erx_fiasco_root_open(&handoff, &root_accepted, NULL);
 
 	if (reason == NULL)
 		reason = erx_fiasco_root_up((const void *)(uintptr_t)handoff.image.start, (size_t)handoff.image.size, 0, NULL, ERX_FIASCO_ROOT_SLICE_US);
@@ -968,7 +965,7 @@ erx_fiasco_root_main(void)
 		say(reason);
 		erx_fiasco_end(ERX_FIASCO_END_ASKED_OFF, NULL);
 	}
-	if (erx_fiasco_launcher_find(&pack, HOLDER_PROGRAM, &holder_entry) != ERX_OK)
+	if (erx_fiasco_launcher_find(pack, HOLDER_PROGRAM, &holder_entry) != ERX_OK)
 		fail("erx: irq: the archive holds no holder program FAILED\n");
 	check_time();
 	bind_objects();

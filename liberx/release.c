@@ -22,6 +22,11 @@ static uint32_t		release_count;
 
 static bool erx_release_is_under(const uint8_t *, size_t);
 static bool erx_release_names_fit(const uint8_t *, size_t);
+static bool erx_release_named_whole(const erx_pack_view_t *, const uint8_t *,
+    erx_blake3_ctx_t *, erx_pack_error_t *);
+static bool erx_release_accept(const uint8_t *, size_t, const uint8_t *, erx_pack_scratch_t *,
+    erx_blake3_ctx_t *, erx_pack_accepted_t *, erx_manifest_accepted_t *, const char **);
+static void erx_release_unbind(void);
 
 static bool
 erx_release_is_under(const uint8_t *path, size_t length)
@@ -90,19 +95,79 @@ erx_release_bind(const erx_pack_accepted_t *pack, const char **reason)
 	return (0);
 }
 
-int
-erx_release_open(const uint8_t *bytes, size_t length, erx_pack_scratch_t *scratch,
-    erx_blake3_ctx_t *hasher, erx_pack_accepted_t *pack, erx_manifest_accepted_t *manifest,
-    const char **reason)
+/*
+ * Whether the archive is whole and the one a boot record names: its index hash is the
+ * record's, and its last file with bytes checks. Entries lie in the archive in index
+ * order, so that file ends at the archive's end, and reading it shows the whole range
+ * the record gives holds the archive; an empty file or directory after it has an empty
+ * run. An accepted index has at least one entry.
+ */
+static bool
+erx_release_named_whole(const erx_pack_view_t *pack, const uint8_t *index_hash,
+    erx_blake3_ctx_t *hasher, erx_pack_error_t *error)
+{
+	erx_pack_entry_t entry;
+	uint32_t last;
+
+	for (size_t at = 0; at < sizeof(pack->header.index_hash); at++)
+		if (pack->header.index_hash[at] != index_hash[at]) {
+			error->reason = "archive is not the one the record names";
+			return (false);
+		}
+	last = pack->header.nentries - 1;
+	while (last > 0 && erx_pack_entry_at(pack, last, &entry) &&
+	    entry.data_size == 0)
+		last--;
+	return (erx_pack_file_check(pack, last, hasher, error));
+}
+
+/*
+ * The start's checks, in their order: the index (erx_pack_open); where a record names
+ * the archive, that it is that archive and whole, before any other file is read; then
+ * the manifest's file (erx_pack_manifest). Names the check that refused in *reason.
+ */
+static bool
+erx_release_accept(const uint8_t *bytes, size_t length, const uint8_t *index_hash,
+    erx_pack_scratch_t *scratch, erx_blake3_ctx_t *hasher, erx_pack_accepted_t *pack,
+    erx_manifest_accepted_t *manifest, const char **reason)
 {
 	erx_pack_error_t error = { .reason = "archive", .entry = UINT32_MAX };
 
-	if (!erx_pack_open(bytes, length, scratch, hasher, pack, &error) ||
-	    !erx_pack_manifest(pack, hasher, manifest, &error)) {
-		*reason = error.reason;
+	if (erx_pack_open(bytes, length, scratch, hasher, pack, &error) &&
+	    (index_hash == NULL || erx_release_named_whole(erx_pack_accepted_view(pack),
+	    index_hash, hasher, &error)) &&
+	    erx_pack_manifest(pack, hasher, manifest, &error))
+		return (true);
+	*reason = error.reason;
+	return (false);
+}
+
+/* No release is bound: the state a refused start leaves. */
+static void
+erx_release_unbind(void)
+{
+	release_view = (erx_pack_view_t){ 0 };
+	release_first = 0;
+	release_count = 0;
+}
+
+int
+erx_release_open(const uint8_t *bytes, size_t length, const uint8_t *index_hash,
+    erx_pack_scratch_t *scratch, erx_blake3_ctx_t *hasher, erx_pack_accepted_t *pack,
+    erx_manifest_accepted_t *manifest, const char **reason)
+{
+	erx_manifest_accepted_t unread;
+
+	if (manifest == NULL)
+		manifest = &unread;
+	if (!erx_release_accept(bytes, length, index_hash, scratch, hasher, pack, manifest,
+	    reason) || erx_release_bind(pack, reason) != 0) {
+		*pack = (erx_pack_accepted_t){ 0 };
+		*manifest = (erx_manifest_accepted_t){ 0 };
+		erx_release_unbind();
 		return (ERX_EINVAL);
 	}
-	return (erx_release_bind(pack, reason));
+	return (0);
 }
 
 int

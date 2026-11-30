@@ -4,9 +4,10 @@
 
 require_relative '../../test/fixtures/pack_fixture'
 
-# erx_release_bind and erx_release_entry, which must accept only what
+# erx_release_open and erx_release_entry, which must accept only what
 # a name list can name. The first input byte's bit 0 recomputes the index
-# hash. The seeds are a valid archive with its prefixes, archives on each
+# hash; bits 1 and 2 name the archive by its own index hash or by another.
+# The seeds are a valid archive with its prefixes, archives on each
 # side of the name and count limits, which are the design's: 255 bytes, 256 names,
 # and archives with an empty directory: valid, with contents, and above a file.
 archive = lambda do |path, more: [], directories: [], files: {}|
@@ -19,6 +20,8 @@ Erx::PackFuzz.declare_target(
             'build/gen/liberx/generated/abi_reader.c', 'liberx/release.c', 'liberx/release_fs.c'],
   seeds: Erx::PackFuzz.prefix_seeds(valid).merge(
     'valid-unfixed' => "\x00".b + valid.byteslice(1..),
+    'named' => "\x03".b + valid.byteslice(1..),
+    'named-another' => "\x07".b + valid.byteslice(1..),
     'longest-name' => archive.call("system/#{'z' * 255}"),
     'name-too-long' => archive.call("system/#{'z' * 256}"),
     'most-names' => archive.call((['system'] + ['z'] * 256).join('/')),

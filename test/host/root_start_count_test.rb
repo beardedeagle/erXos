@@ -65,6 +65,46 @@ class RootStartCountTest < Minitest::Test
     end
   end
 
+  # A start whose boot record names another archive is refused at the index's hash, before
+  # a byte of any file (the manifest's included) is hashed or read and before the release
+  # is bound: the index is hashed once, as one open hashes it, and nothing else.
+  def test_an_archive_the_record_does_not_name_is_refused_before_its_files
+    assert_equal refused_misnamed, misnamed(build_driver('misnamed'))
+  end
+
+  # The root's start, given the archive's own index hash, adds one hash of the last file's
+  # run to the hosted start's figures and nothing else.
+  def test_a_named_start_adds_only_the_last_file
+    (run, index), steps, last = counts(build_driver('driver'), mode: 'named')
+    hosted = stated(run, index)
+    assert_operator last, :>, 0
+    assert_equal hosted.merge('start' => hosted.fetch('start').merge(index: index + last)), steps
+  end
+
+  # The seed: the record's check after the release is bound, so an archive the record does
+  # not name has its manifest read and is bound before it is refused.
+  NAMED_AFTER_BIND = ['liberx/release.c',
+                      "\tif (!erx_release_accept(bytes, length, index_hash, scratch, hasher, pack, manifest,\n" \
+                      "\t    reason) || erx_release_bind(pack, reason) != 0) {\n",
+                      "\tif (!erx_release_accept(bytes, length, NULL, scratch, hasher, pack, manifest,\n" \
+                      "\t    reason) || erx_release_bind(pack, reason) != 0 || (index_hash != NULL &&\n" \
+                      "\t    !erx_release_accept(bytes, length, index_hash, scratch, hasher, pack, manifest,\n" \
+                      "\t    reason))) {\n"].freeze
+
+  def test_seeded_record_check_after_the_bind_fails
+    path, from, to = NAMED_AFTER_BIND
+    refute_equal refused_misnamed, misnamed(build_driver('seed_named_after_bind', replace: { path => [from, to] }))
+  end
+
+  # A refusal leaves what it fills zero, so no caller holds a half-accepted archive or
+  # manifest: erx_pack_manifest with no archive and over a changed manifest, and a start
+  # given another archive's index hash.
+  def test_a_refusal_leaves_what_it_fills_zero
+    record = @runner.run([build_driver('driver'), @archive, 'refusals'], name: 'refusals-run', deadline: 60)
+    assert_equal ['missing refused 1 zero 1', 'misnamed refused 1 zero 1', 'changed refused 1 zero 1'],
+                 File.readlines(record.fetch('log'), chomp: true).drop(1)
+  end
+
   NONE = { index: 0, manifest: 0, opens: 0 }.freeze
 
   # The stated figures (docs/design-fiasco.md, "What accepting the archive costs"): in the
@@ -140,17 +180,34 @@ class RootStartCountTest < Minitest::Test
                  '-c', source, '-o', object], name: "compile-#{File.basename(object)}", deadline: 120)
   end
 
-  # The run's length and one open's index bytes, and each step's counts; a refused step fails
-  # the test.
-  def counts(driver)
-    record = @runner.run([driver, @archive], name: "#{File.basename(File.dirname(driver))}-run", deadline: 60)
+  # What a start given another archive's index hash prints: its refusal, with the index
+  # hashed as much as one open hashes it, no manifest byte hashed, no reader open and
+  # the release not bound.
+  def refused_misnamed
+    (_run, index), = counts(build_driver('driver'))
+    ['refused start archive is not the one the record names', "start index #{index} manifest 0 opens 0 bound 0"]
+  end
+
+  # The lines after the probe's of a start given an index hash the archive does not have.
+  def misnamed(driver)
+    record = @runner.run([driver, @archive, 'misnamed'], name: "#{File.basename(File.dirname(driver))}-run",
+                                                          deadline: 60)
+    File.readlines(record.fetch('log'), chomp: true).drop(1)
+  end
+
+  # The run's length and one open's index bytes, each step's counts and, in `named` mode, the
+  # last file's run; a refused step fails the test.
+  def counts(driver, mode: nil)
+    record = @runner.run([driver, @archive, *mode], name: "#{File.basename(File.dirname(driver))}-#{mode}run",
+                                                   deadline: 60)
     lines = File.readlines(record.fetch('log'), chomp: true)
     refute(lines.any? { |line| line.start_with?('refused') }, lines.join("\n"))
     _run, run, _index, index_bytes = lines.first.split
-    steps = lines.drop(1).to_h do |line|
+    last, rest = lines.drop(1).partition { |line| line.start_with?('last ') }
+    steps = rest.to_h do |line|
       name, _index, index, _manifest, manifest, _opens, opens = line.split
       [name, { index: Integer(index), manifest: Integer(manifest), opens: Integer(opens) }]
     end
-    [[Integer(run), Integer(index_bytes)], steps]
+    [[Integer(run), Integer(index_bytes)], steps, *last.map { |line| Integer(line.split.last) }]
   end
 end

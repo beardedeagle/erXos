@@ -30,16 +30,20 @@ typedef struct erx_release_entry {
 
 /*
  * A root's start from its boot archive (design-fiasco.md, "The boot"): checks the
- * archive at bytes (erx_pack_open), then its system manifest's file (erx_pack_manifest),
- * then binds it (erx_release_bind), so each check runs once, here, and the Fiasco root
- * and the hosted entry start the same way. *pack and *manifest are what the checks accepted, for the
- * caller's own reads; the bytes stay immutable and mapped for the domain's life.
- * Called once, before any thread reads the release. Returns 0, or ERX_EINVAL with
- * the name of the check that refused in *reason.
+ * archive at bytes (erx_pack_open); where a boot record names the archive, that it is
+ * the one named, by index_hash, the record's copy of the index's hash, and that its last
+ * file reached the root whole; then its system manifest's file (erx_pack_manifest); then
+ * binds it (erx_release_bind). Each check runs once, here, and no file of an archive
+ * the record does not name is read. The Fiasco root passes its handoff record's hash;
+ * the hosted entry, which has no record, passes NULL. *pack and *manifest are what the
+ * checks accepted, for the caller's own reads, and manifest may be NULL for a root
+ * that reads none; the bytes stay immutable and mapped for the domain's life. Called
+ * once, before any thread reads the release. Returns 0, or ERX_EINVAL with the name of
+ * the check that refused in *reason, and *pack and *manifest zero.
  */
-int		erx_release_open(const uint8_t *bytes, size_t length, erx_pack_scratch_t *,
-		    erx_blake3_ctx_t *, erx_pack_accepted_t *pack, erx_manifest_accepted_t *manifest,
-		    const char **reason);
+int		erx_release_open(const uint8_t *bytes, size_t length, const uint8_t *index_hash,
+		    erx_pack_scratch_t *, erx_blake3_ctx_t *, erx_pack_accepted_t *pack,
+		    erx_manifest_accepted_t *manifest, const char **reason);
 /*
  * Keeps the archive erx_pack_open accepted as this domain's release, once a name
  * list can name each file of it (erx_release_fs_add_name); the archive is not checked

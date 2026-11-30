@@ -4,14 +4,18 @@
  */
 
 /*
- * erx_release_bind and erx_release_entry over an archive. The first input byte's
- * bit 0 recomputes the index hash, so mutations reach the checks behind it.
+ * erx_release_open and erx_release_entry over an archive, as a root starts from it. The
+ * first input byte's bit 0 recomputes the index hash, so mutations reach the checks
+ * behind it; bit 1 names the archive by the index hash its header carries, as a boot
+ * record does, and bit 2 then changes that hash's first byte, so the record's check
+ * sees both verdicts. A refused open leaves the accepted archive zero and no release
+ * bound, whatever an earlier input bound.
  * Every accepted entry must lie inside the archive and its path must pass
  * erx_release_fs_add_name name by name, so the limits of the bind and of the
  * release NIFs' decoder cannot drift apart. An empty directory holds
  * nothing, and over the run's first entries the release file system finds
  * each file as itself and each empty directory as a directory with nothing
- * in it. A refused archive names its check; one the release refuses lists nothing.
+ * in it. A refused start names its check; one the bind refuses lists nothing.
  */
 
 #include <stddef.h>
@@ -129,9 +133,10 @@ LLVMFuzzerTestOneInput(const uint8_t *input, size_t size)
 {
 	static _Thread_local erx_release_entry_t entry;
 	static _Thread_local erx_pack_scratch_t scratch;
-	erx_pack_error_t error = { .reason = NULL, .entry = UINT32_MAX };
+	static const erx_pack_accepted_t none;
 	erx_blake3_ctx_t hasher;
 	erx_pack_accepted_t accepted = { 0 };
+	uint8_t named[ERX_PACK_HASH_SIZE] = { 0 };
 	const char *reason;
 	uint8_t *bytes;
 	size_t length;
@@ -146,12 +151,15 @@ LLVMFuzzerTestOneInput(const uint8_t *input, size_t size)
 	memcpy(bytes, input + 1, length);
 	if ((input[0] & 1) != 0)
 		fix_index(bytes, length);
+	if (length >= ERX_PACK_HEADER_SIZE)
+		memcpy(named, bytes + ERX_PACK_HEADER_OFF_INDEX_HASH, sizeof(named));
+	if ((input[0] & 4) != 0)
+		named[0] ^= 1;
 	reason = NULL;
-	if (!erx_pack_open(bytes, length, &scratch, &hasher, &accepted, &error)) {
-		if (error.reason == NULL)
-			abort();
-	} else if (erx_release_bind(&accepted, &reason) != 0) {
-		if (reason == NULL || erx_release_entry(0, &entry) != ERX_ERANGE)
+	if (erx_release_open(bytes, length, (input[0] & 2) != 0 ? named : NULL, &scratch, &hasher,
+	    &accepted, NULL, &reason) != 0) {
+		if (reason == NULL || memcmp(&accepted, &none, sizeof(none)) != 0 ||
+		    erx_release_entry(0, &entry) != ERX_ERANGE)
 			abort();
 	} else {
 		for (uint64_t index = 0;
