@@ -61,7 +61,7 @@ module ErxF2fsFuzz
              failure: 'size'),
     Seed.new(fault: "the SIT count's comparison with the map's set bits dropped",
              anchor: "    require(Valid =:= set_bits(Map), valid_map),\n",
-             replacement: '', failure: %w[valid_map round_trip]),
+             replacement: '', failure: 'valid_map'),
     Seed.new(fault: "a directory's hash depth read past 63",
              anchor: '    Inode#{i_current_depth := min(Depth, ?ERX_F2FS_DIR_HASH_DEPTH_MAX)};',
              replacement: '    Inode#{i_current_depth := Depth};', failure: 'current_depth'),

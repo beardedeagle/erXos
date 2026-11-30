@@ -456,9 +456,8 @@ sit_case() ->
     Used = pick([0, 1, 6, 55, 56, rand:uniform(100)]),
     Result = read(sit_block, fun erx_f2fs_codec:sit_block/2, [resize(Block), Used]),
     case Result of
-        {ok, Entries} when length(Entries) =:= Used -> counted_bits(Entries);
-        {ok, Entries} -> fail(size, {Used, length(Entries)});
-        {error, _} -> ok
+        {ok, Entries} when length(Entries) =/= Used -> fail(size, {Used, length(Entries)});
+        _ -> ok
     end,
     outcome(sit_block, Result).
 
@@ -467,10 +466,6 @@ sit_journal_case() ->
                            2 + 6 * ?ERX_F2FS_SIT_JOURNAL_ENTRY_SIZE),
     Result = read(sit_journal, fun erx_f2fs_codec:sit_journal/1, [resize(Journal)]),
     counted(Journal, Result),
-    case Result of
-        {ok, Entries} -> counted_bits([Entry || #{entry := Entry} <- Entries]);
-        {error, _} -> ok
-    end,
     outcome(sit_journal, Result).
 
 %% A count around both journals' bounds, or any.
@@ -586,10 +581,15 @@ maybe_fix_inode(#{feature := Feature} = Super, Block)
 maybe_fix_inode(_Super, Block) ->
     Block.
 
-%% An inode read has a whole number of words of extra attributes, inline
-%% data of its size and, for a directory, at most 63 hash levels: checked
-%% before its round trip, which a value breaking them cannot pass, so a
-%% fault in one of these rules fails under its own name.
+%% A SIT entry read counts the bits its map sets, and an inode read has a
+%% whole number of words of extra attributes, inline data of its size and,
+%% for a directory, at most 63 hash levels: checked before its round trip,
+%% which a value breaking them cannot pass, so a fault in one of these rules
+%% fails under its own name whichever case meets it first.
+own_rules(sit_block, Entries) ->
+    counted_bits(Entries);
+own_rules(sit_journal, Entries) ->
+    counted_bits([Entry || #{entry := Entry} <- Entries]);
 own_rules(inode, #{i_mode := Mode, i_current_depth := Depth})
   when Mode band ?ERX_F2FS_MODE_TYPE_MASK =:= ?ERX_F2FS_MODE_DIR,
        Depth > ?ERX_F2FS_DIR_HASH_DEPTH_MAX ->
