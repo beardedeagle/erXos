@@ -536,6 +536,20 @@ design does not have, to be deleted so no side-by-side table can show it under s
 
 ## Bugs by subsystem
 
+* [Medium] nested deadlines in host tests, `test/host/*_test.rb`, `test/integration/*_test.rb` and
+  `tools/lib/erx` (`fat_second_opinion.rb`, `memdraw_build.rb`): about 200 files run a command as
+  `Open3.capture2e('gtimeout', ...)` directly rather than through `ErlangBuild.capture_eunit`. gtimeout
+  leads a process group of its own, so when the gate's per-file deadline stops the test file, the
+  command is not stopped with it: Open3 waits it out until the gate's KILL, and the command outlives
+  the file to its own deadline. One helper that spawns the command as a group leader and ends the
+  group when the capture does not finish, as `capture_eunit` does, should run them all.
+  `fat_second_opinion.rb` also reads a checker gtimeout KILLed as a finding (status nil), not as stopped.
+* [Medium] seeded-fault runs boot one erl each, `test/host/erx_media_volume_test.rb` and the files
+  built the same way: its 34 faults cost about 2.5 s each on the development Mac (the file about
+  140 s), and on a loaded FreeBSD host the file took 780 to 900 s of its 900 s deadline in four of
+  eight recent gates (180 to 240 s in the rest), with no one case slow. Running a file's faults in one
+  erl, loading each faulted module and restoring the original between cases, would take the boots
+  from 35 to 2.
 * [Low] host-test runners, `test/host/*_test.rb`: each runner lists by hand the EUnit modules it
   compiles, so a module a tested module starts calling is missed until the runner fails with `undef`
   (`erx_cmd_newfs_msdos_test.rb` lacked `erx_fault_plan` once `erx_ram_window` called it). The list is a

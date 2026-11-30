@@ -166,6 +166,7 @@ module ErlangBuild
   # Open3 would wait out the command, the erl beneath it would outlive the test file,
   # and its reader thread would report the pipe Open3 closes under it.
   def self.capture_eunit(*command, stdin_data: '', **options)
+    finished = false
     Open3.popen2e(*command, pgroup: true, **options) do |input, merged, waiter|
       reader = Thread.new { merged.read }
       reader.report_on_exception = false
@@ -176,9 +177,11 @@ module ErlangBuild
       end
       input.close
       output = reader.value
-      [output, EunitStatus.new(waiter.value, output)]
+      status = waiter.value
+      finished = true
+      [output, EunitStatus.new(status, output)]
     ensure
-      Erx::ProcessGroup.terminate(waiter.pid) if waiter.alive?
+      Erx::ProcessGroup.terminate(waiter.pid) unless finished
     end
   end
 

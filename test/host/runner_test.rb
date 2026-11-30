@@ -122,7 +122,9 @@ class RunnerTest < Minitest::Test
   # tool among them, so the runner sees the tool end by SIGKILL rather than exit 137.
   def test_timeout_past_the_grace_is_an_error
     error = assert_raises(Erx::CommandError) do
-      @runner.run([RbConfig.ruby, '-e', 'trap("TERM") {}; sleep 30'], name: 'timeout-killed', deadline: 1)
+      # Long enough for ruby to set its trap before the TERM, on a loaded host too.
+      @runner.run([RbConfig.ruby, '--disable-gems', '-e', 'trap("TERM") {}; sleep 30'],
+                  name: 'timeout-killed', deadline: 3)
     end
     assert_equal 'timed_out', error.result.fetch('state')
     assert_equal Signal.list.fetch('KILL'), error.result.fetch('signal')
