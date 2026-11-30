@@ -102,7 +102,7 @@ request_test() ->
 first_set_and_standing_clock_test() ->
     {Sent, none, {set, a, ?HIGH, 0}} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
     ?assertEqual(?DEADLINE_MS, erx_cpufreq_core:next_deadline(Sent)),
-    {Standing, {a, ?HIGH, ok}, none} = erx_cpufreq_core:step({ack, 0, ok}, 1, Sent),
+    {Standing, #{clock := a, request := ?HIGH, result := ok}, none} = erx_cpufreq_core:step({ack, 0, ok}, 1, Sent),
     ?assertEqual(infinity, erx_cpufreq_core:next_deadline(Standing)),
     ?assertMatch({_, none, none}, erx_cpufreq_core:step({request, a, ?HIGH}, 2, Standing)).
 
@@ -125,19 +125,19 @@ wait_is_the_platforms_gap_test() ->
 
 applied_in_the_acknowledgement_test() ->
     {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
-    {Standing, {a, ?HIGH, {ok, 1200}}, none} = erx_cpufreq_core:step({ack, 0, {ok, 1200}}, 1, Sent),
+    {Standing, #{clock := a, request := ?HIGH, result := {ok, {1200, 1200}}}, none} = erx_cpufreq_core:step({ack, 0, {ok, 1200}}, 1, Sent),
     ?assertEqual(infinity, erx_cpufreq_core:next_deadline(Standing)).
 
 failure_is_tried_again_after_the_retry_time_test() ->
     {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
-    {Failed, {a, ?HIGH, {timeout, 1000}}, none} = erx_cpufreq_core:step({ack, 0, {timeout, 1000}}, 100, Sent),
+    {Failed, #{clock := a, request := ?HIGH, result := {timeout, 1000}}, none} = erx_cpufreq_core:step({ack, 0, {timeout, 1000}}, 100, Sent),
     ?assertEqual(100 + ?RETRY_MS, erx_cpufreq_core:next_deadline(Failed)),
     ?assertMatch({_, none, none}, erx_cpufreq_core:step({request, a, ?HIGH}, 2000, Failed)),
     ?assertMatch({_, none, {set, a, ?HIGH, 1}}, erx_cpufreq_core:step(tick, 100 + ?RETRY_MS, Failed)).
 
 deadline_ends_an_unanswered_set_test() ->
     {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
-    {Ended, {a, ?HIGH, {timeout, ?DEADLINE_MS}}, none} = erx_cpufreq_core:step(tick, ?DEADLINE_MS, Sent),
+    {Ended, #{clock := a, request := ?HIGH, result := {timeout, ?DEADLINE_MS}}, none} = erx_cpufreq_core:step(tick, ?DEADLINE_MS, Sent),
     %% The wait after a set the deadline ended is the retry period, not nine times the deadline.
     ?assertEqual(?DEADLINE_MS + ?RETRY_MS, erx_cpufreq_core:next_deadline(Ended)),
     Late = 1 + ?DEADLINE_MS,
@@ -147,9 +147,54 @@ again_sets_the_request_again_test() ->
     {Again, none, none} = erx_cpufreq_core:step({again, a}, 5, acked_at(1, ?CONFIG)),
     ?assertMatch({_, none, {set, a, ?HIGH, 1}}, erx_cpufreq_core:step(tick, 1 + ?SET_GAP_MS, Again)).
 
+%% An answer the seam does not name is {error, malformed}, a failure tried again a retry
+%% period later; the one classification turns a level into its range.
+malformed_answers_are_failures_test() ->
+    {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
+    [begin
+         {Failed, #{result := {error, malformed}}, none} = erx_cpufreq_core:step({ack, 0, Answer}, 1, Sent),
+         ?assertEqual(1 + ?RETRY_MS, erx_cpufreq_core:next_deadline(Failed))
+     end || Answer <- [{ok}, {ok, foo}, {ok, -1}, {ok, {1500, 600}}, error, {error, "text"}, {timeout, x}]],
+    ?assertMatch({_, #{result := {ok, {1200, 1500}}}, none},
+                 erx_cpufreq_core:step({ack, 0, {ok, {1200, 1500}}}, 1, Sent)).
+
+%% The notes of "Log lines": a new request, a clamp, a run of failures told at its
+%% first failure and its end, the verdict, and a resend that is no new request.
+notes_test() ->
+    {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
+    ?assertMatch({_, #{notes := [{acknowledged, ?HIGH}, {clamped, ?HIGH, {1200, 1200}}]}, none},
+                 erx_cpufreq_core:step({ack, 0, {ok, 1200}}, 1, Sent)),
+    {Failed, #{notes := [{failed, {error, busy}}]}, none} = erx_cpufreq_core:step({ack, 0, {error, busy}}, 1, Sent),
+    {Again, none, {set, a, ?HIGH, 1}} = erx_cpufreq_core:step(tick, 1 + ?RETRY_MS, Failed),
+    {Twice, #{notes := []}, none} = erx_cpufreq_core:step({ack, 1, {error, busy}}, 2 + ?RETRY_MS, Again),
+    {Third, none, {set, a, ?HIGH, 2}} = erx_cpufreq_core:step(tick, 2 + 2 * ?RETRY_MS, Twice),
+    ?assertMatch({_, #{notes := [{recovered, ?HIGH, 2}]}, none},
+                 erx_cpufreq_core:step({ack, 2, ok}, 3 + 2 * ?RETRY_MS, Third)),
+    ?assertMatch({_, #{notes := [unsupported]}, none}, erx_cpufreq_core:step({ack, 0, unsupported}, 1, Sent)),
+    {Resent, none, {set, a, ?HIGH, 1}} = erx_cpufreq_core:step({again, a}, 1000, acked_at(1, ?CONFIG)),
+    ?assertMatch({_, #{notes := [], took := 7}, none}, erx_cpufreq_core:step({ack, 1, ok}, 1007, Resent)).
+
+%% A lost setting: the first reading that shows it opens a run and is told, the readings
+%% while it is sent again are not, the resend's acknowledgement is no new request, and a
+%% reading that agrees closes the run, so the next loss is told again.
+lost_settings_are_told_once_a_run_test() ->
+    Standing = acked_at(1, ?CONFIG),
+    ?assertEqual(lost, lost_verdict(erx_cpufreq_core:check(a, 100, Standing))),
+    {Again, none, {set, a, ?HIGH, 1}} = erx_cpufreq_core:step({again, a}, 100, Standing),
+    {Resent, #{notes := []}, none} = erx_cpufreq_core:step({ack, 1, ok}, 101, Again),
+    ?assertMatch(#{request := ?HIGH, lost := true}, erx_cpufreq_core:check(a, 2000, Resent)),
+    ?assertEqual(send, lost_verdict(erx_cpufreq_core:check(a, 2000, Resent))),
+    ?assertEqual(holds, holds_verdict(erx_cpufreq_core:check(a, 2000, Resent))),
+    {Held, none, none} = erx_cpufreq_core:step({holds, a}, 2000, Resent),
+    ?assertEqual(nothing, holds_verdict(erx_cpufreq_core:check(a, 3000, Held))),
+    ?assertEqual(lost, lost_verdict(erx_cpufreq_core:check(a, 3000, Held))).
+
+lost_verdict(Check) -> verdict(Check, reading(#{applied => unsupported, delivered => 600})).
+holds_verdict(Check) -> verdict(Check, reading(#{applied => unsupported, delivered => 1500})).
+
 unsupported_is_final_test() ->
     {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
-    {Final, {a, ?HIGH, unsupported}, none} = erx_cpufreq_core:step({ack, 0, unsupported}, 1, Sent),
+    {Final, #{clock := a, request := ?HIGH, result := unsupported}, none} = erx_cpufreq_core:step({ack, 0, unsupported}, 1, Sent),
     {Asked, none, none} = erx_cpufreq_core:step({request, a, ?LOW}, 100, Final),
     {Again, none, none} = erx_cpufreq_core:step({again, a}, 200, Asked),
     ?assertEqual(infinity, erx_cpufreq_core:next_deadline(Again)),
@@ -158,7 +203,7 @@ unsupported_is_final_test() ->
 request_changed_in_flight_is_sent_next_test() ->
     {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
     {Changed, none, none} = erx_cpufreq_core:step({request, a, ?LOW}, 1, Sent),
-    {Acked, {a, ?HIGH, ok}, none} = erx_cpufreq_core:step({ack, 0, ok}, 1, Changed),
+    {Acked, #{clock := a, request := ?HIGH, result := ok}, none} = erx_cpufreq_core:step({ack, 0, ok}, 1, Changed),
     ?assertMatch({_, none, {set, a, ?LOW, 1}}, erx_cpufreq_core:step(tick, 1 + ?SET_GAP_MS, Acked)).
 
 longest_waiting_goes_first_test() ->
@@ -167,7 +212,7 @@ longest_waiting_goes_first_test() ->
     {WaitsA, none, none} = erx_cpufreq_core:step({request, a, ?LOW}, 2, WaitsB),
     {Acked, _, none} = erx_cpufreq_core:step({ack, 0, ok}, 3, WaitsA),
     {Next, none, {set, b, ?HIGH, 1}} = erx_cpufreq_core:step(tick, erx_cpufreq_core:next_deadline(Acked), Acked),
-    {Then, {b, ?HIGH, ok}, none} = erx_cpufreq_core:step({ack, 1, ok}, 20, Next),
+    {Then, #{clock := b, request := ?HIGH, result := ok}, none} = erx_cpufreq_core:step({ack, 1, ok}, 20, Next),
     ?assertMatch({_, none, {set, a, ?LOW, 2}}, erx_cpufreq_core:step(tick, erx_cpufreq_core:next_deadline(Then), Then)).
 
 rebuilt_channel_waits_for_an_unanswered_set_test() ->
@@ -188,7 +233,7 @@ rebuilt_channel_owes_the_wait_test() ->
 
 rebuilt_channel_keeps_the_retry_time_test() ->
     {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
-    {Failed, {a, ?HIGH, {timeout, 1000}}, none} = erx_cpufreq_core:step({ack, 0, {timeout, 1000}}, 100, Sent),
+    {Failed, #{clock := a, request := ?HIGH, result := {timeout, 1000}}, none} = erx_cpufreq_core:step({ack, 0, {timeout, 1000}}, 100, Sent),
     Rebuilt = erx_cpufreq_core:rebuild(?CONFIG, erx_cpufreq_core:pacing(Failed)),
     {Asked, none, none} = erx_cpufreq_core:step({request, a, ?HIGH}, 200, Rebuilt),
     ?assertEqual(100 + ?RETRY_MS, erx_cpufreq_core:next_deadline(Asked)),
@@ -196,7 +241,8 @@ rebuilt_channel_keeps_the_retry_time_test() ->
 
 check_reports_pending_test() ->
     {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, new()),
-    ?assertEqual(#{unsupported => false, pending => true, retry_at => none, now => 1},
+    ?assertEqual(#{unsupported => false, pending => true, retry_at => none, request => none, lost => false,
+                   now => 1},
                  erx_cpufreq_core:check(a, 1, Sent)),
     ?assertMatch(#{pending := true}, erx_cpufreq_core:check(b, 5, acked_at(1, ?CONFIG))),
     ?assertMatch(#{pending := false}, erx_cpufreq_core:check(b, 11, acked_at(1, ?CONFIG))).
@@ -208,7 +254,7 @@ with_gap(Ms) -> maps:put(gap_ms, Ms, ?CONFIG).
 %% A channel whose set of ?HIGH on a, sent at 0, was acknowledged at Ack.
 acked_at(Ack, Config) ->
     {Sent, none, _} = erx_cpufreq_core:step({request, a, ?HIGH}, 0, erx_cpufreq_core:new(Config)),
-    {Acked, {a, ?HIGH, ok}, none} = erx_cpufreq_core:step({ack, 0, ok}, Ack, Sent),
+    {Acked, #{clock := a, request := ?HIGH, result := ok}, none} = erx_cpufreq_core:step({ack, 0, ok}, Ack, Sent),
     Acked.
 
 %% step/3, every sequence of up to eight events.
@@ -266,9 +312,13 @@ apply_event(Event, #{now := Now, core := Core, trace := Trace} = Node) ->
     {Expired, Ending} = model_expire(At, Traced),
     {Handled, Acknowledged} = model_handle(Event, At, Expired),
     {Next, Ended, Set} = erx_cpufreq_core:step(Event, At, Core),
-    Ended =:= one_of(Ending, Acknowledged) orelse violation(ended, Traced, {Ended, Ending, Acknowledged}),
+    brief(Ended) =:= one_of(Ending, Acknowledged) orelse violation(ended, Traced, {Ended, Ending, Acknowledged}),
     stale_changes_nothing(Event, At, Core, Expired),
     holds(sent(Set, At, Handled#{now := At, core := Next})).
+
+%% The core's ended attempt as the model gives it: its clock, its request and its result.
+brief(none) -> none;
+brief(#{clock := Clock, request := Request, result := Result}) -> {Clock, Request, Result}.
 
 one_of(none, Other) -> Other;
 one_of(Other, none) -> Other.
@@ -434,17 +484,17 @@ verdict_rows_test() ->
     ?assertEqual(nothing, verdict(#{settles_at => 6000}, Lost)),
     ?assertEqual({settle, {1200, 1200}}, verdict(#{settled => none}, reading(#{applied => {1200, 1200}}))),
     ?assertEqual(nothing, verdict(#{}, reading(#{applied => ?LOW, delivered => 600, limited => true}))),
-    ?assertEqual(send, verdict(#{}, reading(#{applied => ?LOW, delivered => 1500}))),
-    ?assertEqual(send, verdict(#{}, reading(#{applied => unsupported, delivered => 1400}))),
+    ?assertEqual(lost, verdict(#{}, reading(#{applied => ?LOW, delivered => 1500}))),
+    ?assertEqual(lost, verdict(#{}, reading(#{applied => unsupported, delivered => 1400}))),
     ?assertEqual(nothing, verdict(#{}, reading(#{}))),
     %% Statuses are not values: neither {timeout, Ms} for applied nor unknown for delivered.
     ?assertEqual(nothing, verdict(#{settled => none}, reading(#{applied => {timeout, 1000}}))),
     ?assertEqual(nothing, verdict(#{}, reading(#{applied => {error, failed}, delivered => unknown}))),
     %% 2 percent of 1500 is 30.
     ?assertEqual(nothing, verdict(#{}, reading(#{applied => unsupported, delivered => 1530}))),
-    ?assertEqual(send, verdict(#{}, reading(#{applied => unsupported, delivered => 1531}))),
+    ?assertEqual(lost, verdict(#{}, reading(#{applied => unsupported, delivered => 1531}))),
     ?assertEqual(nothing, verdict(#{}, reading(#{applied => unsupported, delivered => 1470}))),
-    ?assertEqual(send, verdict(#{}, reading(#{applied => unsupported, delivered => 1469}))).
+    ?assertEqual(lost, verdict(#{}, reading(#{applied => unsupported, delivered => 1469}))).
 
 clamp_acknowledged_test() ->
     ?assertEqual(nothing, verdict(#{request => ?HIGH, settled => {1200, 1200}},
@@ -477,7 +527,7 @@ lost_after_a_failed_set_test() ->
 
 %% A clock that is standing at 1500, set and settled, checked at 10000.
 verdict(Check, Reading) ->
-    Standing = #{unsupported => false, pending => false, retry_at => none, now => 10000, request => ?HIGH,
+    Standing = #{unsupported => false, pending => false, retry_at => none, now => 10000, request => ?HIGH, lost => false,
                  settled => ?HIGH, settles_at => 1000, chooser => service},
     erx_cpufreq_core:verdict(maps:merge(Standing, Check), Reading).
 

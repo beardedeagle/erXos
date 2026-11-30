@@ -17,6 +17,7 @@ with or without an applied level, a failure, `unsupported`, or never.
 
 -define(MODEL, erx_cpufreq_model).
 -define(ARM, #{name => <<"arm">>, cpus => 16#f, control => 3, levels => [600, 1500], sustained => 1500}).
+-define(ARM2, #{name => <<"arm2">>, cpus => 16#f0, control => 4, levels => [600, 1500], sustained => 1500}).
 -define(NAME, <<"arm">>).
 -define(RETRY_MS, 5000).
 
@@ -25,7 +26,7 @@ with or without an applied level, a failure, `unsupported`, or never.
 first_set_is_the_sustained_level_test() ->
     with_service([{0, {ok, 1500}}], 5000, fun() ->
         wait_for_sets(1),
-        ?assertEqual([{1500, 1500}], [{Low, High} || {set, _At, Low, High} <- calls()]),
+        ?assertEqual([{1500, 1500}], [{Low, High} || {set, _At, Low, High, _} <- calls()]),
         #{applied := Applied, floor := Floor, low := Low, sets := Sets} = record(),
         ?assertEqual({{1500, 1500}, 1500, 1500, 1}, {Applied, Floor, Low, Sets}),
         ?assertEqual(1, length([describe || {describe, _At} <- calls()]))
@@ -39,7 +40,7 @@ standing_clock_test() ->
         [erx_cpufreq ! {cpufreq_reading, ?NAME} || _ <- lists:seq(1, 1000)],
         #{sets := Sets} = record(),
         ?assertEqual(1, Sets),
-        ?assertEqual(1, length([set || {set, _, _, _} <- calls()])),
+        ?assertEqual(1, length([set || {set, _, _, _, _} <- calls()])),
         ?assertMatch(#{timer := none}, sys:get_state(erx_cpufreq))
     end).
 
@@ -62,7 +63,7 @@ never_answers() ->
         until(fun() -> maps:get(applied, record()) =:= {timeout, 50} end, 1000),
         %% A set its deadline ended waits the retry period, then is sent again.
         wait_for_sets(2, ?RETRY_MS + 1000),
-        [{set, First, _, _}, {set, Second, _, _}] = [Set || {set, _, _, _} = Set <- calls()],
+        [{set, First, _, _, _}, {set, Second, _, _, _}] = [Set || {set, _, _, _, _} = Set <- calls()],
         ?assert(Second - First >= 50 + ?RETRY_MS)
     end).
 
@@ -71,7 +72,7 @@ failures_are_retried_a_period_apart_test_() -> {timeout, 30, fun failures_are_re
 failures_are_retried_a_period_apart() ->
     with_service([{0, {error, busy}}, {0, {error, busy}}, {0, {ok, 1500}}], 5000, fun() ->
         wait_for_sets(3, 3 * ?RETRY_MS),
-        Times = [At || {set, At, _, _} <- calls()],
+        Times = [At || {set, At, _, _, _} <- calls()],
         ?assertEqual(3, length(Times)),
         ?assert(lists:all(fun({A, B}) -> B - A >= ?RETRY_MS end, lists:zip(lists:droplast(Times), tl(Times)))),
         until(fun() -> maps:get(applied, record()) =:= {1500, 1500} end, 1000)
@@ -97,9 +98,94 @@ restart_owes_the_wait_test() ->
         exit(Old, kill),
         until(fun() -> is_pid(whereis(erx_cpufreq)) andalso whereis(erx_cpufreq) =/= Old end, 1000),
         wait_for_sets(2, 2000),
-        [_, {set, Again, _, _}] = [Set || {set, _, _, _} = Set <- calls()],
+        [_, {set, Again, _, _, _}] = [Set || {set, _, _, _, _} = Set <- calls()],
         Again - Acked >= 850 orelse error({set_again_after, Again - Acked, calls()})
     end).
+
+%% Before every clock is described, the record shows each clock unknown and a reading
+%% is dropped; the service starts its sets once the description comes.
+before_the_description_test() ->
+    with_service([{0, {ok, 1500}}], 5000, #{describe_delay => 300}, fun() ->
+        Service = whereis(erx_cpufreq),
+        ?assertMatch(#{name := ?NAME, cpus := 16#f, applied := unknown, floor := unknown, sets := unknown},
+                     record()),
+        erx_cpufreq ! {cpufreq_reading, ?NAME},
+        ?assertMatch(#{applied := unknown}, record()),
+        wait_for_applied({1500, 1500}),
+        ?assertEqual(Service, whereis(erx_cpufreq))
+    end).
+
+%% A driver's answer the seam does not name is a failure the service survives.
+malformed_answer_test() ->
+    with_service([{0, {ok}}], 5000, fun() ->
+        Service = whereis(erx_cpufreq),
+        wait_for_applied({error, malformed}),
+        ?assertEqual(Service, whereis(erx_cpufreq))
+    end).
+
+%% An acknowledgement after its set's deadline is dropped: the set stays timed out.
+late_acknowledgement_test() ->
+    with_service([{200, {ok, 600}}], 50, fun() ->
+        wait_for_applied({timeout, 50}),
+        timer:sleep(400),
+        ?assertMatch(#{applied := {timeout, 50}, sets := 1}, record())
+    end).
+
+restart_keeps_the_retry_time_test_() -> {timeout, 30, fun restart_keeps_the_retry_time/0}.
+
+%% A set failed, then the service was killed: the restarted one sets the clock no
+%% sooner than the failed set's retry time.
+restart_keeps_the_retry_time() ->
+    with_service([{0, {error, busy}}, {0, {ok, 1500}}], 5000, fun() ->
+        wait_for_applied({error, busy}),
+        killed(),
+        wait_for_sets(2, ?RETRY_MS + 2000),
+        [{set, First, _, _, _}, {set, Second, _, _, _}] = [Set || {set, _, _, _, _} = Set <- calls()],
+        Second - First >= ?RETRY_MS orelse error({set_again_after, Second - First})
+    end).
+
+restart_with_a_set_in_flight_test_() -> {timeout, 30, fun restart_with_a_set_in_flight/0}.
+
+%% The service killed while its set is unanswered: the restarted one waits out that
+%% set's deadline and the retry period after it before it sets the clock again.
+restart_with_a_set_in_flight() ->
+    with_service([{0, never}], 500, fun() ->
+        wait_for_sets(1),
+        killed(),
+        wait_for_sets(2, 500 + ?RETRY_MS + 2000),
+        [{set, First, _, _, _}, {set, Second, _, _, _}] = [Set || {set, _, _, _, _} = Set <- calls()],
+        Second - First >= 500 + ?RETRY_MS orelse error({set_again_after, Second - First})
+    end).
+
+%% Only the process registered as erx_cpufreq takes the keeper's table.
+refused_take_test() ->
+    with_service([{0, {ok, 1500}}], 5000, fun() ->
+        wait_for_applied({1500, 1500}),
+        Self = self(),
+        _ = spawn(fun() -> Self ! {taken, erx_cpufreq_keeper:take()} end),
+        ?assertEqual({error, refused}, receive {taken, Taken} -> Taken after 1000 -> no_answer end),
+        ?assertMatch(#{applied := {1500, 1500}}, record())
+    end).
+
+%% Two clocks whose sets share one channel are set one at a time, the second no sooner
+%% than nine times the first set's 20 ms after it ended.
+two_clocks_on_one_channel_test() ->
+    with_service([{20, {ok, 1500}}], 5000, #{clocks => [?ARM, ?ARM2]}, fun() ->
+        wait_for_sets(2),
+        [{set, First, _, _, ?NAME}, {set, Second, _, _, <<"arm2">>}] = [Set || {set, _, _, _, _} = Set <- calls()],
+        Second - First >= 20 + 9 * 20 orelse error({second_set_after, Second - First}),
+        until(fun() -> applied_of_each() =:= [{1500, 1500}, {1500, 1500}] end, 1000)
+    end).
+
+applied_of_each() ->
+    {ok, Clocks} = erx_cpufreq:clocks(1000),
+    [Applied || #{applied := Applied} <- Clocks].
+
+%% The service killed; returns once its supervisor has started the next one.
+killed() ->
+    Old = whereis(erx_cpufreq),
+    exit(Old, kill),
+    until(fun() -> is_pid(whereis(erx_cpufreq)) andalso whereis(erx_cpufreq) =/= Old end, 1000).
 
 %%% The model driver.
 
@@ -107,14 +193,16 @@ describe(_Clock) ->
     Ref = make_ref(),
     log({describe, now_ms()}),
     [{deadline, Deadline}] = ets:lookup(?MODEL, deadline),
-    self() ! {cpufreq_described, Ref,
-              #{levels => {list, [600, 1500]}, sustained => 1500, chooser => service, channel => model,
-                gap_ms => 0, transition_ms => 0, deadline_ms => Deadline}},
+    [{describe_delay, Delay}] = ets:lookup(?MODEL, describe_delay),
+    erlang:send_after(Delay, self(), {cpufreq_described, Ref,
+                                      #{levels => {list, [600, 1500]}, sustained => 1500, chooser => service,
+                                        channel => model, gap_ms => 0, transition_ms => 0,
+                                        deadline_ms => Deadline}}),
     Ref.
 
-set(_Clock, Low, High) ->
+set(#{name := Name}, Low, High) ->
     Ref = make_ref(),
-    log({set, now_ms(), Low, High}),
+    log({set, now_ms(), Low, High, Name}),
     case next_answer() of
         {_Delay, never} -> ok;
         {Delay, Result} -> erlang:send_after(Delay, self(), {cpufreq_ack, Ref, Result})
@@ -128,10 +216,15 @@ read(_Clock) ->
 %%% Helpers.
 
 with_service(Answers, Deadline, Case) ->
+    with_service(Answers, Deadline, #{}, Case).
+
+%% Options: the clocks (?ARM alone by default) and how long each description takes.
+with_service(Answers, Deadline, Options, Case) ->
     ?MODEL = ets:new(?MODEL, [named_table, public]),
     true = ets:insert(?MODEL, [{answers, Answers}, {deadline, Deadline}, {calls, []},
+                               {describe_delay, maps:get(describe_delay, Options, 0)},
                                {reading, #{applied => unknown, delivered => unknown, limited => unknown}}]),
-    {ok, Sup} = erx_cpufreq_sup:start_link(#{driver => ?MODULE, clocks => [?ARM]}),
+    {ok, Sup} = erx_cpufreq_sup:start_link(#{driver => ?MODULE, clocks => maps:get(clocks, Options, [?ARM])}),
     unlink(Sup),
     try Case()
     after
@@ -172,7 +265,7 @@ wait_for_sets(Count) -> wait_for_sets(Count, 1000).
 wait_for_applied(Applied) -> until(fun() -> maps:get(applied, record()) =:= Applied end, 1000).
 
 wait_for_sets(Count, Ms) ->
-    until(fun() -> length([set || {set, _, _, _} <- calls()]) >= Count end, Ms).
+    until(fun() -> length([set || {set, _, _, _, _} <- calls()]) >= Count end, Ms).
 
 until(Done, Ms) when Ms > 0 ->
     case Done() of

@@ -14,7 +14,7 @@ ends, however it ends.
 The keeper has no other job and reads no input: take/0 is answered only
 for the process registered as erx_cpufreq, so no other process of the
 system domain can take the table from the service or read it out of the
-keeper's hands. A take that comes while the table is still with an ended
+keeper's hands, and the table is private, so none reads it in place. A take that comes while the table is still with an ended
 service's process, before the runtime handed it back, is answered when it
 comes back.
 """.
@@ -37,31 +37,37 @@ take() ->
     gen_server:call(?MODULE, take).
 
 init([]) ->
-    Table = ets:new(erx_cpufreq, [set, protected, {heir, self(), returned}]),
+    Table = ets:new(erx_cpufreq, [set, private, {heir, self(), returned}]),
     {ok, #{table => Table, waiting => none}}.
 
-handle_call(take, {Pid, _Tag} = From, #{table := Table} = State) ->
+handle_call(take, {Pid, _Tag} = From, State) ->
     case whereis(erx_cpufreq) =:= Pid of
         false -> {reply, {error, refused}, State};
-        true -> given(State#{waiting := From}, ets:info(Table, owner) =:= self())
+        true -> {noreply, given(State#{waiting := From})}
     end.
 
 handle_cast(_Ignored, State) ->
     {noreply, State}.
 
 handle_info({'ETS-TRANSFER', Table, _From, returned}, #{table := Table} = State) ->
-    given(State, true);
+    {noreply, given(State)};
 handle_info(_Ignored, State) ->
     {noreply, State}.
 
-%% The table to the waiting service once the keeper holds it.
-given(#{waiting := none} = State, _Held) ->
-    {noreply, State};
-given(State, false) ->
-    {noreply, State};
-given(#{table := Table, waiting := {Pid, _Tag} = From} = State, true) ->
-    case is_process_alive(Pid) of
-        true -> true = ets:give_away(Table, Pid, taken), gen_server:reply(From, {ok, Table});
-        false -> ok
-    end,
-    {noreply, State#{waiting := none}}.
+%% The table to the waiting service once the keeper holds it. A transfer message can
+%% come after the table was given again, so ownership is read here, every time; a
+%% service that ended before the table reached it leaves it with the keeper.
+given(#{waiting := none} = State) ->
+    State;
+given(#{table := Table, waiting := {Pid, _Tag} = From} = State) ->
+    case ets:info(Table, owner) =:= self() of
+        false ->
+            State;
+        true ->
+            try ets:give_away(Table, Pid, taken) of
+                true -> gen_server:reply(From, {ok, Table})
+            catch
+                error:badarg -> ok
+            end,
+            State#{waiting := none}
+    end.

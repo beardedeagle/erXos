@@ -7,7 +7,7 @@ The CPU frequency service's supervisor (docs/design-frequency.md,
 "Concurrency and failure"): the keeper of its table, erx_cpufreq_keeper,
 then the service, erx_cpufreq. It restarts the service alone when the
 service ends, and both when the keeper does, so a restarted service finds
-the table the keeper kept. Its intensity allows each child one restart in
+the table the keeper kept. Its intensity allows two restarts in all in
 ?PERIOD_S seconds; a service that cannot stay up ends the supervisor, as
 any system service's does (docs/design-system.md, "System services").
 """.

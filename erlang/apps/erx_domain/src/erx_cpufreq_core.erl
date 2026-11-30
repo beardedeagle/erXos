@@ -37,6 +37,14 @@ so every decision is tested with made-up clocks and channels.
   life of the state; any other failure is tried again `cpufreq_retry_ms`
   after it, never sooner. next_deadline/1 is when the service steps the
   channel again with `tick`; `infinity` while nothing is owed.
+* **What an attempt's end says.** A driver's result is classified once,
+  here, into result(): a level or a range of whole numbers, `ok`,
+  `unsupported`, `{timeout, Ms}` or `{error, Reason}` with an atom; any
+  other answer is `{error, malformed}`, a failure like any other. The
+  attempt that ended comes back with its result, how long it took, and
+  the notes of "Log lines" it calls for, which the core decides from the
+  clock's last acknowledged request, its run of failed sets and its run
+  of lost settings; the service only prints them.
 * **What outlives the service.** pacing/1 is the channel's entry of the
   keeper's table: the next attempt's number, when the last set was sent
   and ended and whether its deadline ended it, and each failed clock's
@@ -46,10 +54,14 @@ so every decision is tested with made-up clocks and channels.
   requested or acknowledged; the service requests each clock again.
 * **The check.** verdict/2 decides what a reading of a clock calls for,
   by the first row of "What the platform delivers" that applies:
-  `nothing`, `send` (the service then steps the channel with
-  `{again, Clock}`), or `{settle, Controls}`, the reading's `applied`
-  becoming the clock's settled controls. check/3 gives the part of its
-  argument the channel holds.
+  `nothing`; `send`, or `lost` where the reading shows the platform lost
+  the setting and no run of lost settings is open (the service then
+  steps the channel with `{again, Clock}`, and for `lost` prints the
+  first line of the run); `holds`, a reading that agrees with the
+  setting while a run is open (the service steps `{holds, Clock}`, which
+  closes it); or `{settle, Controls}`, the reading's `applied` becoming
+  the clock's settled controls. check/3 gives the part of its argument
+  the channel holds.
 
 The service's constants are abi/formats/cpufreq.txt's, from the generated
 header.
@@ -59,7 +71,7 @@ header.
 -export([new/1, rebuild/2, pacing/1, step/3, next_deadline/1, check/3]).
 -export([verdict/2]).
 -export_type([level/0, levels/0, bound/0, range/0, controls/0, chooser/0, config/0, channel/0,
-              pacing/0, event/0, result/0, ended/0, set/0, check/0, reading/0, verdict/0]).
+              pacing/0, event/0, result/0, ended/0, note/0, set/0, check/0, reading/0, verdict/0]).
 
 %% The constants are abi/formats/cpufreq.txt's: cpufreq_set_gap_ms, cpufreq_retry_ms and
 %% cpufreq_tolerance (design-frequency.md, "Setting a level" and "What the platform
@@ -106,34 +118,55 @@ failed.
 -doc """
 The events of step/3. `{request, Clock, Controls}`: the clock's request is
 now Controls. `{again, Clock}`: the platform lost the setting, so the clock
-wants its request set again. `{ack, Attempt, Result}`: the driver's
-acknowledgement of a set. `tick`: next_deadline/1 has come.
+wants its request set again. `{holds, Clock}`: a reading agrees with the
+setting, which ends a run of lost settings. `{ack, Attempt, Answer}`: the
+driver's acknowledgement of a set, any term. `tick`: next_deadline/1 has
+come.
 """.
--type event() :: {request, clock(), controls()} | {again, clock()}
-               | {ack, attempt(), result()} | tick.
--doc "A set's result, as the driver seam gives it.".
--type result() :: ok | {ok, term()} | unsupported | {timeout, non_neg_integer()} | {error, term()}.
--doc "The attempt that ended in a step: its clock, its request and its result.".
--type ended() :: none | {clock(), controls(), result()}.
+-type event() :: {request, clock(), controls()} | {again, clock()} | {holds, clock()}
+               | {ack, attempt(), term()} | tick.
+-doc """
+A set's result as the core classifies the driver's answer: what the
+platform put in force (a level is the range of that level alone) or only
+that it acknowledged, or a status.
+""".
+-type result() :: ok | {ok, controls()} | unsupported | {timeout, non_neg_integer()} | {error, atom()}.
+-doc """
+The attempt that ended in a step: its clock, its request, its result, how
+many milliseconds passed from its sending to its end, and the notes of "Log
+lines" it calls for. A set a rebuilt channel found unanswered has no clock,
+and its end is none.
+""".
+-type ended() :: none | #{clock := clock(), request := controls(), result := result(),
+                          took := non_neg_integer(), notes := [note()]}.
+-doc """
+A line of "Log lines" an attempt's end calls for: a request acknowledged
+that differs from the last acknowledged one, the first success after a run
+of failed sets, a platform that put in force other than the request, the
+verdict that it does not set the clock, the first failure of a run.
+""".
+-type note() :: {acknowledged, controls()} | {recovered, controls(), pos_integer()}
+              | {clamped, controls(), controls()} | unsupported | {failed, result()}.
 -doc "The set to send: the driver is asked for Controls on Clock, and answers for Attempt.".
 -type set() :: none | {set, clock(), controls(), attempt()}.
 
 -doc """
 A clock's state at a check. check/3 gives `unsupported`, `pending` (a set in
 flight, or the channel's wait not passed), `retry_at` (`none` unless the
-last set failed) and `now`; the service adds `request`, the request of the
-last set acknowledged, `settled`, the settled controls, `settles_at`, when
-that set settles (its acknowledgement plus the platform's transition time),
-and `chooser`.
+last set failed), `request`, the request of the last set acknowledged
+(`none` once the platform lost it), `lost`, whether a run of lost settings
+is open, and `now`; the service adds `settled`, the settled controls,
+`settles_at`, when that set settles (its acknowledgement plus the
+platform's transition time), and `chooser`.
 """.
 -type check() :: #{unsupported := boolean(), pending := boolean(),
                    retry_at := none | time(), now := time(),
-                   request := none | controls(), settled := none | controls(),
+                   request := none | controls(), lost := boolean(), settled := none | controls(),
                    settles_at := none | time(), chooser := chooser()}.
 -doc "A reading: when it was taken, and each of its values or a status.".
 -type reading() :: #{taken := time(), applied := controls() | term(), delivered := level() | term(),
                      limited := boolean() | term()}.
--type verdict() :: nothing | send | {settle, controls()}.
+-type verdict() :: nothing | send | lost | holds | {settle, controls()}.
 
 -doc "The channel: its configuration, its clocks, the set in flight and the last one ended.".
 -opaque channel() :: #{config := config(), clocks := #{clock() => clock_state()},
@@ -144,12 +177,15 @@ and `chooser`.
 %% A set in flight. Its clock is none for a set a rebuilt channel found unanswered.
 -type in_flight() :: #{attempt := attempt(), clock := none | clock(), request := none | controls(),
                        sent := time(), deadline := time()}.
-%% A clock's part: the request wanted, the request of its last acknowledged set, whether
-%% its platform said it does not set it, when a failed set is tried again, and since
-%% when it has wanted a set it has not been sent (none while it wants none).
+%% A clock's part: the request wanted; the request of its last acknowledged set, none
+%% once the platform lost it; the setting whose loss opened the run of lost settings,
+%% none while no run is open; whether its platform said it does not set it; when a
+%% failed set is tried again and how many have failed in a row; and since when it has
+%% wanted a set it has not been sent (none while it wants none).
 -type clock_state() :: #{wanted := none | controls(), acked := none | controls(),
-                         unsupported := boolean(),
-                         retry_at := none | time(), since := none | time()}.
+                         lost := none | controls(), unsupported := boolean(),
+                         retry_at := none | time(), failures := non_neg_integer(),
+                         since := none | time()}.
 
 %% Levels and bounds.
 
@@ -199,7 +235,8 @@ at_or_above({range, Lowest, Highest}, Number) -> min(max(Number, Lowest), Highes
 -doc "A channel that has sent nothing.".
 -spec new(config()) -> channel().
 new(#{clocks := Clocks} = Config) ->
-    Fresh = #{wanted => none, acked => none, unsupported => false, retry_at => none, since => none},
+    Fresh = #{wanted => none, acked => none, lost => none, unsupported => false, retry_at => none,
+              failures => 0, since => none},
     #{config => Config, clocks => maps:from_list([{Clock, Fresh} || Clock <- Clocks]), attempt => 0,
       in_flight => none, last => none}.
 
@@ -258,13 +295,30 @@ expire(_Now, Channel) ->
 handle({request, Clock, Request}, Now, Channel) ->
     {update(Clock, fun(State) -> State#{wanted := Request} end, Now, Channel), none};
 handle({again, Clock}, Now, Channel) ->
-    {update(Clock, fun(State) -> State#{acked := none} end, Now, Channel), none};
-handle({ack, Attempt, Result}, Now, #{in_flight := #{attempt := Attempt} = InFlight} = Channel) ->
-    finish(InFlight, Result, Now, false, Channel);
+    {update(Clock, fun(State) -> State#{acked := none, lost := opened(State)} end, Now, Channel), none};
+handle({holds, Clock}, Now, Channel) ->
+    {update(Clock, fun(State) -> State#{lost := none} end, Now, Channel), none};
+handle({ack, Attempt, Answer}, Now, #{in_flight := #{attempt := Attempt} = InFlight} = Channel) ->
+    finish(InFlight, classify(Answer), Now, false, Channel);
 handle({ack, _Retired, _Result}, _Now, Channel) ->
     {Channel, none};
 handle(tick, _Now, Channel) ->
     {Channel, none}.
+
+%% The run of lost settings after a loss: one opens with the setting the platform held,
+%% acknowledged and not failed since, unless one is open already.
+opened(#{lost := none, acked := Acked, retry_at := none}) -> Acked;
+opened(#{lost := Lost}) -> Lost.
+
+%% The one classification of a driver's answer; anything the seam does not name is
+%% malformed, a failure like any other.
+classify(ok) -> ok;
+classify({ok, Level}) when is_integer(Level), Level >= 0 -> {ok, {Level, Level}};
+classify({ok, {Low, High}}) when is_integer(Low), is_integer(High), 0 =< Low, Low =< High -> {ok, {Low, High}};
+classify(unsupported) -> unsupported;
+classify({timeout, Ms}) when is_integer(Ms), Ms >= 0 -> {timeout, Ms};
+classify({error, Reason}) when is_atom(Reason) -> {error, Reason};
+classify(_Malformed) -> {error, malformed}.
 
 %% A change to a supported clock's wants, with the time it started waiting kept.
 update(Clock, Change, Now, #{clocks := Clocks} = Channel) ->
@@ -297,15 +351,38 @@ finish(#{clock := Clock, request := Request, sent := Sent}, Result, Ended, Expir
         none ->
             {Freed, none};
         _ ->
-            State = outcome(Result, Request, Ended, maps:get(Clock, Clocks)),
+            Before = maps:get(Clock, Clocks),
+            State = outcome(Result, Request, Ended, Before),
             Since = waiting(State, maps:get(acked, State), Ended),
-            {Freed#{clocks := Clocks#{Clock := State#{since := Since}}}, {Clock, Request, Result}}
+            {Freed#{clocks := Clocks#{Clock := State#{since := Since}}},
+             #{clock => Clock, request => Request, result => Result, took => Ended - Sent,
+               notes => notes(Result, Request, Before)}}
     end.
 
-outcome(ok, Request, _Ended, State) -> State#{acked := Request, retry_at := none};
-outcome({ok, _Applied}, Request, _Ended, State) -> State#{acked := Request, retry_at := none};
-outcome(unsupported, _Request, _Ended, State) -> State#{unsupported := true, wanted := none};
-outcome(_Failure, _Request, Ended, State) -> State#{retry_at := Ended + ?ERX_CPUFREQ_RETRY_MS}.
+%% The three ends of an attempt a result() gives.
+kind(ok) -> acknowledged;
+kind({ok, _Applied}) -> acknowledged;
+kind(unsupported) -> unsupported;
+kind(_Failure) -> failed.
+
+outcome(Result, Request, Ended, #{failures := Failures} = State) ->
+    case kind(Result) of
+        acknowledged -> State#{acked := Request, retry_at := none, failures := 0};
+        unsupported -> State#{unsupported := true, wanted := none};
+        failed -> State#{retry_at := Ended + ?ERX_CPUFREQ_RETRY_MS, failures := Failures + 1}
+    end.
+
+%% The lines of "Log lines" an attempt's end calls for, from the clock's state before it:
+%% a resend of a lost setting is not a new request, and only a run's first failure and
+%% its end are told.
+notes(Result, Request, #{acked := Last, lost := Lost, failures := Failures}) ->
+    case kind(Result) of
+        acknowledged when Failures > 0 -> [{recovered, Request, Failures}];
+        acknowledged when Request =:= Last; Request =:= Lost -> [];
+        acknowledged -> [{acknowledged, Request}];
+        unsupported -> [unsupported];
+        failed -> [{failed, Result} || Failures =:= 0]
+    end ++ [{clamped, Request, Applied} || {ok, Applied} <- [Result], Applied =/= Request].
 
 %% The set the channel may send at Now: for the clock that has waited longest, once
 %% nothing is in flight and the wait after the last set has passed.
@@ -365,12 +442,12 @@ due(#{retry_at := RetryAt}) -> RetryAt.
 
 -doc "The part of verdict/2's check of Clock at Now that the channel holds.".
 -spec check(clock(), time(), channel()) ->
-          #{unsupported := boolean(), pending := boolean(),
-            retry_at := none | time(), now := time()}.
+          #{unsupported := boolean(), pending := boolean(), retry_at := none | time(),
+            request := none | controls(), lost := boolean(), now := time()}.
 check(Clock, Now, #{clocks := Clocks} = Channel) ->
-    #{unsupported := Unsupported, retry_at := RetryAt} = maps:get(Clock, Clocks),
+    #{unsupported := Unsupported, retry_at := RetryAt, acked := Acked, lost := Lost} = maps:get(Clock, Clocks),
     #{unsupported => Unsupported, pending => not (idle(Channel) andalso wait_over(Now, Channel)),
-      retry_at => RetryAt, now => Now}.
+      retry_at => RetryAt, request => Acked, lost => Lost =/= none, now => Now}.
 
 %% The check.
 
@@ -391,11 +468,17 @@ verdict(#{settled := none}, #{applied := Applied}) when ?IS_CONTROLS(Applied) ->
     {settle, Applied};
 verdict(_Check, #{limited := Limited}) when Limited =/= false ->
     nothing;
-verdict(#{settled := Settled}, #{applied := Applied})
+verdict(#{settled := Settled} = Check, #{applied := Applied})
   when ?IS_CONTROLS(Applied), Applied =/= Settled ->
-    send;
-verdict(#{chooser := service, settled := {Level, _}}, #{delivered := Delivered})
+    lost(Check);
+verdict(#{chooser := service, settled := {Level, _}} = Check, #{delivered := Delivered})
   when is_integer(Delivered), abs(Delivered - Level) * 100 > ?ERX_CPUFREQ_TOLERANCE * Level ->
-    send;
+    lost(Check);
+verdict(#{lost := true}, _Reading) ->
+    holds;
 verdict(_Check, _Reading) ->
     nothing.
+
+%% A lost setting is sent again; only the first of a run is told.
+lost(#{lost := true}) -> send;
+lost(#{lost := false}) -> lost.

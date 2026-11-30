@@ -71,7 +71,8 @@ read(_Clock) ->
       limited => unsupported, available => unsupported}.
 
 -doc "The result of a set of the clock whose firmware id is Id, from the firmware's Reply.".
--spec answer(non_neg_integer(), term()) -> erx_cpufreq_core:result().
+-spec answer(non_neg_integer(), term()) ->
+          {ok, erx_cpufreq_core:level()} | unsupported | {timeout, 1000} | {error, malformed | busy | failed}.
 answer(Id, {ok, <<Id:32/little, 0:32/little>>}) -> unsupported;
 answer(Id, {ok, <<Id:32/little, Hz:32/little>>}) -> {ok, (Hz + 500000) div 1000000};
 answer(_Id, {error, enotsup}) -> unsupported;

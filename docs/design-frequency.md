@@ -589,6 +589,12 @@ pure function of the clock's firmware id and the reply:
 | `{error, failed}`: the device service ended | `{error, failed}` |
 | no answer within `erx_firmware_worker:deadline/0` | `{timeout, 5000}` |
 
+A set that timed out is not withdrawn: its request stays queued in the
+device service's `firmware` queue until the worker reaches it, and the
+answer is dropped. The channel's pacing bounds what such requests cost:
+the next set waits `cpufreq_retry_ms` after the deadline, so at most one
+abandoned request per retry period joins the queue.
+
 **One set at a time, and a tenth of the worker's time.**
 `erx_cpufreq_core:step/3` is the state machine of one channel and the
 clocks whose sets it carries: it takes an event and the time and returns
@@ -639,8 +645,11 @@ service depends on no configured domain, so it runs wherever the system
 domain's services do, the rescue configuration included.
 
 **Log lines** go through `logger` to the system log. Each is fixed text
-around numbers the service computed, so nothing the firmware wrote is
-printed.
+around integers and the driver seam's atoms, so nothing the firmware
+wrote is printed. `erx_cpufreq_core` decides which lines an attempt's
+end or a reading calls for, as notes; the service prints them. A run of
+failed sets ends with an acknowledged set, and a run of lost settings
+with a reading that agrees with the setting.
 
 | Event | Level | Line |
 | --- | --- | --- |
