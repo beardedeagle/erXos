@@ -113,7 +113,6 @@ look is erXos's own.
 | --- | --- | --- |
 | OASIS, VIRTIO 1.2 (2022) | The device rings of QEMU's devices | [Chapter 15](15-devices.md) |
 | F2FS (Lee and others 2015) | The read-write file system's design, implemented in Erlang | [Chapter 16](16-storage.md#164-erxoss-f2fs) |
-| littlefs | The small file system that the storage domain runs as a NIF | [Chapter 16](16-storage.md#163-littlefs-in-the-storage-domain) |
 | Merkle's hash tree (1987) | Each block of a read-only system image checked against one root hash | [Chapter 16](16-storage.md#162-read-only-system-images) |
 | The Raspberry Pi firmware's `tryboot` | Updates through two slots and a trial boot | [Chapter 16](16-storage.md#166-updates-through-two-slots) |
 | OpenBSD's `bwfm(4)` | The WiFi driver's model, the chip's supplicant off | [Chapter 18](18-wifi.md#181-wifi-on-the-cyw43455) |

@@ -400,9 +400,9 @@ generated from the protocol's operation table in
 Each grant runs callbacks one at a time, in arrival order; a tree
 that several grants share keeps its requests atomic itself, as `/tmp`
 does (section 14.4). Besides `/tmp` and `/proc`, the storage domain's
-littlefs server, the device service's `/dev` and the display's window
+F2FS server, the device service's `/dev` and the display's window
 trees are `erx_fs` modules
-([chapter 16](16-storage.md#163-littlefs-in-the-storage-domain),
+([chapter 16](16-storage.md#163-data-in-the-storage-domain),
 [chapter 22](22-display.md#2211-a-windows-directory)).
 
 ### 14.2.5 Stream files and keepers

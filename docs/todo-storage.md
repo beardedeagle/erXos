@@ -1084,8 +1084,6 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   [design-storage.md](design-storage.md#verification-and-testing), "The first boot", each with its seed, but
   those of the fresh sector, of the packer's stamps, of no format in the stamp, of the table's derivation and of
   the partition process, which are built.
-* [Medium] book, chapter 16 (`docs/book/16-storage.md`): section 16.3 and the block driver kill walk-through still
-  describe littlefs serving `/data`, against the status box; rewrite them for erXos's F2FS.
 * [Low] storage, stale fresh flags (`erx_blk_service`): a flag over a partition that is not fresh, such as
   one whose clear a cut stopped after the format, stays set and names nothing; it
   would format that partition again if its block 0 ever held the stamp again, which only the packer and a

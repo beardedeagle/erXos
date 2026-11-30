@@ -212,11 +212,11 @@ The domain service then restarts the domain, at most five times in
 600 seconds, as the manifest's row for it says; the recovery design
 holds a sixth restart until the first leaves the period, rather than
 leaving the domain down. It also narrows what ends the domain, and
-littlefs's contract follows it: a block driver that resets its device
-or restarts while littlefs has nothing outstanding and has synced every
-write the driver answered is not seen by littlefs at all, while one
-that may have lost an answered write still fails littlefs's next
-request and ends the domain (chapter 15, section
+the file system's contract follows it: a block driver that resets its
+device or restarts while the volume has nothing outstanding and has
+synced every write the driver answered is not seen by the volume at
+all, while one that may have lost an answered write still fails the
+volume's next write and ends the domain (chapter 15, section
 [15.1.1](15-devices.md#1511-what-a-drivers-end-reaches); **Designed**).
 
 Erlang's habit, the one chapter 3's supervisors teach, is to restart
@@ -227,9 +227,9 @@ what the device's cache held. A file system that carried on over the
 new driver could believe a write was safe that the reset threw away.
 So each window binds itself to the first device process it reaches and
 answers `eio` to everything once that process is gone, even if a new
-one runs. The file system breaks at its next request, the domain ends,
-and the restarted domain mounts the volume afresh from what the medium
-holds.
+one runs. The volume ends at its next write or flush, the domain ends
+with it, and the restarted domain mounts the volume afresh from what
+the medium holds.
 
 Follow that event when the block driver is killed:
 
@@ -237,16 +237,16 @@ Follow that event when the block driver is killed:
    is running.
 2. The block driver in the storage domain is killed while the transfer
    runs.
-3. littlefs's next block request gets `eio` from the window; the
-   volume is broken, and littlefs, its supervisors and the storage
-   domain end.
+3. The F2FS volume's next block write or flush gets `eio` from the
+   window; the volume process ends, and with it its supervisors and
+   the storage domain.
 4. Meanwhile `/data` answers `eio` in root's session, and a file
    opened before the restart must be opened again.
 5. The domain service restarts the domain. The driver resets the
-   device, and the domain reports ready only once littlefs has mounted
-   the volume.
-6. `/data` reads again: every synced file is present, each kept file
-   cut at a sync.
+   device, and the domain reports ready only once F2FS has mounted the
+   volume.
+6. `/data` reads again: every kept file holds what was written, and
+   the transfer is cut at a sync, with every byte a sync vouched for.
 
 Root's session does not fail; it sees a pause in `/data`.
 
@@ -361,18 +361,14 @@ image (chapter 10, section
 [10.8.2](10-domains.md#1082-creating-a-domain)), so a broken system
 partition costs packages, never the boot.
 
-## 16.3 littlefs in the storage domain
+## 16.3 `/data` in the storage domain
 
-`/data` is served by littlefs, a small file system from the embedded
-world, designed to survive random power failures. It gives
-copy-on-write guarantees, keeps its RAM use bounded as the file system
-grows, and spreads writes over the blocks it rewrites (dynamic wear
-levelling). The storage domain runs it as a NIF (chapter 3), C code
-inside the domain's runtime
-([Read-write
-storage](../design-storage.md#read-write-storage)). It is a
-stopgap: erXos's F2FS (section 16.4) replaces it before the first
-release, which ships no littlefs.
+`/data` is a volume of erXos's F2FS (section 16.4) on the data
+partition's window, and the storage domain serves it
+([design-storage.md, Read-write
+storage](../design-storage.md#read-write-storage)). The file system is
+Erlang, like the block driver beneath it, so a fault in either is a
+process exit the domain's supervisors see.
 
 > **Background: how a file system survives a cut.** A file system
 > changes several blocks for one operation: the file's data, its size,
@@ -384,68 +380,69 @@ release, which ships no littlefs.
 > pointer, so a cut leaves the old version or the new. A
 > **log-structured** file system writes everything as an append-only
 > log and cleans old segments later, which suits flash, where writing
-> in place is expensive anyway. littlefs is copy-on-write with small
-> logs for metadata; F2FS is log-structured.
+> in place is expensive anyway. F2FS is log-structured, and a
+> checkpoint switches it from one version of its tables to the next
+> (section 16.4.1).
 
-### 16.3.1 The owner, the worker and one block request
+### 16.3.1 The layout and the mount
 
-A NIF that waits for the disk cannot run on a normal scheduler, so
-littlefs runs on a dirty I/O scheduler, one of ERTS's threads for long
-C calls. But littlefs's block reads and writes must reach the window,
-an Erlang process, and a process stuck in a dirty NIF cannot receive
-messages. Two processes share the work, in `erx_lfs`:
+The partition's layout belongs to the storage domain, not to the file
+system. Which trees the partition holds, where each lies, how a facet
+row roots a grant within them and how a mount is made live in one
+storage module, `erx_storage_data`. The F2FS callback module,
+`erx_f2fs`, stays a plain file system: the storage domain hands it
+each grant's root and its rules for homes and packages. Its volume
+process, `erx_f2fs_volume`, is the window's one client
+([design-f2fs.md, Processes and
+ownership](../design-f2fs.md#processes-and-ownership)).
 
-* the **owner** takes every client request, one at a time, and never
-  blocks;
-* the **worker** alone calls littlefs, one operation at a time.
-
-When littlefs needs a block, its C callback posts `{erx_lfs_block, Op,
-Sector, Count, Req}` to the owner and waits. The owner sends the request
-to the window and, on the answer, calls `erx_littlefs:complete/2`, a
-short normal NIF that wakes the callback. An operation waits only for
-the owner, which waits for nothing, so no cycle of waits can form.
+The mount step asks the window whether its partition is fresh, as
+section 16.1.1 describes. A fresh partition is formatted, then
+mounted, and only then is its flag cleared. Any other partition is
+mounted and never formatted: blocks that hold no volume, or a volume
+that fails its checks, fail the mount with `eintegrity` and stay as
+they are, unless the boot carries `erx.data=format`, which formats a
+data partition whose volume the mount's reading refuses
+([design-storage.md, The first
+boot](../design-storage.md#the-first-boot)). A trial boot mounts the
+volume read-only and writes nothing. The volume process starts only
+once it has mounted, so a mount that fails fails the domain's boot
+before the domain reports ready.
 
 ### 16.3.2 What reaches it, and what its failure ends
 
-Two kinds of untrusted input reach littlefs. The partition's bytes
-reach it through littlefs's own bounds checks and checksums, and a
-fuzz target feeds it crafted images under the NIF's own configuration. A client's paths, sizes and offsets
-reach it through the NIF's argument decoding, which bounds each before
-littlefs sees it. A mount that fails never formats the partition:
-littlefs volumes are made on the host, and the first boot of section
-16.1.1 arrives with erXos's F2FS.
+Two kinds of untrusted input reach the volume. The partition's bytes
+reach it through the codec, which bounds every read and checks every
+count against its room, and whose fuzz target feeds it crafted images;
+every walk is bounded by the volume's own geometry, never by a value
+only the image states, and what a mount holds is admitted against the
+storage domain's memory before it is held. A client's requests reach
+it only through a file grant of the storage domain (section 16.3.3).
+A crafted image can make the volume process fail, which ends the
+storage domain, can serve wrong data from its own partition or damage
+it, and nothing more: Erlang code writes nowhere but its own heap, and
+the volume reaches nothing but its own window
+([design-f2fs.md, Security](../design-f2fs.md#security)).
 
-Any block failure breaks the volume and, as section 16.1.3 traced,
-ends the storage domain; a littlefs assertion aborts the runtime with
-the same result. A partition that fails at every mount leaves the
-domain down once its five restarts are spent. Durability is plain: a
-file synced before a cut is there after it, and a write not yet synced
-may be lost.
+A block write or flush that the window refuses, the window's end or a
+crash of the volume process ends the volume and, as section 16.1.3
+traced, the storage domain. Until a checkpoint's last flush is
+answered the medium holds the committed checkpoint whole, and the
+restart mounts it. A block read that the window refuses, or a
+structure that fails its checks while a request is served, answers
+`eio` for that request alone and logs a line: a read changes nothing a
+later checkpoint could commit, so the volume goes on
+([design-f2fs.md, Failure
+handling](../design-f2fs.md#failure-handling)). A partition that fails
+at every mount leaves the domain down once its five restarts are
+spent.
 
-Running C as a NIF has a cost. A memory error in littlefs that
-crashes the runtime ends the domain, but one a crafted partition could
-steer reaches everything the runtime holds: every file of the volume
-and the block driver itself. This is a limitation of development
-builds, since no release ships littlefs: erXos's F2FS, in Erlang, replaces it at
-the switch of milestone M13 and `littlefs/` and its NIF are deleted then.
-
-The switch is small because littlefs never owned the partition's
-layout, only its bytes. Which trees the partition holds, where each
-lies, how a facet row roots a grant within them and how a mount is
-made are the storage domain's, and they already live in one storage
-module, `erx_storage_data`; the switch only has it start erXos's F2FS
-volume process where littlefs's owner and worker ran. The F2FS
-callback module stays a plain file system: the storage domain hands it each grant's root and its rules for homes and
-packages. Everything littlefs needed C for, the NIF, the dirty
-scheduler and the host formatter, goes. Failures end the domain as
-littlefs's do, a crash, a failed write or flush, or the window's end,
-except one: a block read that fails answers `eio` for its request alone,
-since a read changes nothing a later checkpoint could commit. A card
-that still carries a littlefs volume is simply a partition with no F2FS
-on it: its mount
-fails like any other, and the card is written again, or booted once
-with `erx.data=format`
-([design-f2fs.md](../design-f2fs.md#replacing-littlefs)).
+Durability is plain: a file synced before a cut is there after it. A
+change no `fsync` commits is committed by the next checkpoint, which a
+timer takes within a fixed period, and a cut before that checkpoint
+may lose it
+([design-f2fs.md, What is durable
+when](../design-f2fs.md#what-is-durable-when)).
 
 ### 16.3.3 Who reaches `/data`
 
@@ -489,12 +486,13 @@ serves it, the vault is its only client, and so no user's request
 reaches it ([design-storage.md, Data
 model](../design-storage.md#data-model)). It writes the standard
 on-disk format, so other systems can mount and check what erXos
-writes, and erXos can mount what they write. erXos's F2FS as a
-mounted file system is designed and not built. Two pure parts are
-built and tested on the host: the codec, which reads a volume's
-on-disk structures, and the mount core, which picks the superblock
-copy and checkpoint and decides the mount mode. The codec has a fuzz
-target.
+writes, and erXos can mount what they write. erXos's F2FS serves
+`/data` (section 16.3), and its parts are built: the codec, which
+reads a volume's on-disk structures and has a fuzz target, the mount
+core, which picks the superblock copy and checkpoint and decides the
+mount mode, the pure core of requests and checkpoints, the cleaner,
+the formatter and the volume process. The power-cut harness of
+section 16.4.3 is designed.
 
 ### 16.4.1 The durable view is never overwritten
 
@@ -854,7 +852,7 @@ application, and a build check keeps every other runtime's mounts on
 the hash-checked path, so the rule of section 16.2.2 holds for the
 system's own images unchanged. Compressed EROFS images are refused by
 name. No drive serves littlefs: the probe names a littlefs stick and
-refuses it, so no C parses a stranger's medium
+refuses it, as it refuses any format it has no module for
 ([design-drives.md, littlefs, named and
 refused](../design-drives.md#littlefs-named-and-refused)). Drives are designed
 and not built; the USB stick's transport and its medium's lifetime
@@ -1019,7 +1017,7 @@ domain. The reset count is designed and not built.
 
 | Failure | What ends | What the user sees |
 | --- | --- | --- |
-| A bug or assertion in littlefs | the storage domain, then restarted | `/data` answers `eio` for a moment; open files must be reopened |
+| A crash of the F2FS volume, or a write or flush it cannot finish | the storage domain, then restarted | `/data` answers `eio` for a moment; open files must be reopened |
 | A block driver crash | the storage domain, then restarted | the same; files synced before it are kept |
 | A crafted data partition | the storage domain, at every restart | `/data` stays unavailable; the partition is never formatted, since it is not fresh |
 | A changed block of a system partition | the one read | `eio` on that file; the machine boots, since nothing at boot reads the partition |
@@ -1038,8 +1036,7 @@ promises neither.
 **Erlang for file systems and the driver.** A file system in Erlang
 cannot write outside its own heap, and its crash is a process exit that
 a supervisor sees. The per-byte work, SHA-256 and checksums, stays in C
-built-ins. The cost is speed. littlefs, in C, is the exception, and its
-memory errors are the limitation section 16.3.2 states.
+built-ins. The cost is speed.
 
 **Restart the domain, not the driver.** Restarting the driver alone
 would let a file system trust writes a device reset discarded. Ending
@@ -1093,15 +1090,13 @@ manifest written last makes the note unnecessary.
 
 Storage in erXos is Erlang services in their own domains. A file
 system reaches the medium only through partition windows, each
-serving one partition. When the driver or littlefs fails, the storage domain
-ends and restarts, and every file synced before the failure is kept. The
-system's files sit on a read-only EROFS image whose every block is
-checked against a hash tree before it is parsed, with the root hash
-taken from the boot image. littlefs holds `/data` as a NIF in the
-storage domain, and its memory errors reach that domain's runtime.
-F2FS in Erlang, with a pure core and crash states as its oracle, is
-the designed file system for `/data`; its codec and mount core are
-built. Updates write the spare slot, try it once and commit only from
+serving one partition. When the driver or the file system fails, the
+storage domain ends and restarts, and every file synced before the
+failure is kept. The system's files sit on a read-only EROFS image
+whose every block is checked against a hash tree before it is parsed,
+with the root hash taken from the boot image. erXos's F2FS, in Erlang,
+with a pure core and crash states as its oracle, holds `/data` in the
+storage domain; its power-cut harness is designed. Updates write the spare slot, try it once and commit only from
 a healthy trial, with the boot-selection record as the only state; the
 record's layout is built, and the trial and commit are designed.
 Every other medium is a drive: served whole by its transport's domain,
@@ -1124,8 +1119,6 @@ process of its own, designed.
 * Changman Lee, Dongho Sim, Joo-Young Hwang and Sangyeun Cho, "F2FS: A
   New File System for Flash Storage", USENIX FAST, 2015: the design of
   F2FS.
-* littlefs project, README,
-  <https://github.com/littlefs-project/littlefs>: littlefs's goals.
 * Raspberry Pi Ltd, "config.txt" documentation, sections on
   `autoboot.txt` and `tryboot`,
   <https://www.raspberrypi.com/documentation/computers/config_txt.html>:

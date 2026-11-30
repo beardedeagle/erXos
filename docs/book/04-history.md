@@ -509,7 +509,7 @@ and Ethernet works. A kiosk app shows a clock and live quotes fetched
 over HTTPS on the board's screen, and root can log in over SSH with a
 key put on the card. Underneath run the system domain, domains with a
 runtime each, the inspector and `/proc`, live code loading from the
-host, a storage domain over littlefs that restarts after a failure,
+host, a storage domain over erXos's F2FS that restarts after a failure,
 and `erx_net`. The POSIX-lite layer, USB, Bluetooth and WiFi drivers
 beyond their host-tested parts, and most of the browser client are
 designed and not built

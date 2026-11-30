@@ -487,7 +487,7 @@ phases, tracks or work orders, and no "next", "later" or "planned
 for". It gives no component a stopgap, release or permanent status,
 no replacement plan and no parity gate. It cites no row of
 design-fiasco.md's downsides table and does not link to that table. A
-component the system uses, such as littlefs, LVGL, musl or OTP, is
+component the system uses, such as LVGL, musl or OTP, is
 described as the component the system uses and how it fits, not as
 temporary.
 

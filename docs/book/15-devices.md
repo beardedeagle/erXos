@@ -85,7 +85,7 @@ than in a tight loop.
 The storage domain is arranged the other way, on purpose. Its block
 driver's supervisor restarts nothing: every child is permanent, under a restart intensity
 of zero. So the block driver's end ends the storage domain, and the
-domain service starts it again with its device. The reason is littlefs
+domain service starts it again with its device. The reason is the file system
 above the driver: a file system that ran on across a driver restart
 would have to reason about half-done writes, while a fresh domain
 mounts the volume as of its last `sync`. A block driver killed
@@ -94,7 +94,7 @@ written cut at a sync.
 Both arrangements are **Built**.
 
 The recovery design ([design-recovery.md](../design-recovery.md))
-gives every device stack the network's arrangement and keeps littlefs's
+gives every device stack the network's arrangement and keeps that
 reason. Each driver's pure core holds a ladder of recovery steps, from
 cancelling one request up to resetting the controller, climbed one step
 per consecutive failure and cleared by a client's request that

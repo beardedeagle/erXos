@@ -10,7 +10,7 @@
 
 erXos is a small amount of new code standing on a large amount of old
 code. Its Erlang runs on OTP, its native programs link musl, its kernel
-is Fiasco, its file system on `/data` is littlefs, and its widgets come
+is Fiasco, and its widgets come
 from LVGL. Every image it packs carries files written by many
 people under many licenses, and each license asks something: keep
 this notice, mark that change, offer the source. A system that ships
@@ -48,7 +48,7 @@ depends on whether erXos changes it.
 
 **Code erXos changes lives in the tree.** OTP's source in
 `otp/`, musl in `musl/`, the Fiasco parts in `fiasco/`, OpenSSL,
-littlefs, Monocypher, ctaes, the BLAKE3, ChaCha20 and SHA-256 cores and
+Monocypher, ctaes, the BLAKE3, ChaCha20 and SHA-256 cores and
 `libmemdraw`, among others, are ordinary directories of the
 repository, changed by ordinary commits. Upstream is not merged: erXos owns their fixes,
 and Fiasco's upstream is reviewed each month for security fixes to
@@ -131,7 +131,6 @@ included, has a license that is not permissive.
 
 | Component | License | Why it pays |
 | --- | --- | --- |
-| littlefs | BSD-3-Clause | A small file system that survives a power cut, for `/data` and the vault, run as a NIF in the storage domain until erXos's F2FS replaces it, before the first release ([chapter 16](16-storage.md#163-littlefs-in-the-storage-domain)). |
 | BLAKE3, the official C implementation | Apache-2.0 with the LLVM exception | The boot image's hashes and the entropy generator's mixing. |
 | FreeBSD's SHA-256 and ChaCha20 | BSD-2-Clause; public domain | The entropy generator and the C SHA-256 primitive. |
 | Monocypher's Ed25519 | BSD-2-Clause | A small verifier of update and package signatures, without OpenSSL in the system domain. |

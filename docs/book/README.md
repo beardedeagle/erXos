@@ -1469,10 +1469,10 @@ leaves a bootable system whatever happens.
 
 **Background boxes.** Block devices, partitions and the SD card.
 File-system design: logs, flash translation and why flash wears (F2FS,
-littlefs, EROFS). A/B updates and chains of hashes from boot to system
+EROFS). A/B updates and chains of hashes from boot to system
 image.
 
-**Status.** Built: the storage domain serving `/data` from littlefs over
+**Status.** Built: the storage domain serving `/data` from erXos's F2FS over
 the virtio block driver and the Pi 4's SD card, restarting cleanly after
 a driver is killed mid-transfer; each user's home served from `/data`;
 the medium's layout of two slots, the vault's partition and the data
@@ -1480,10 +1480,9 @@ partition; the boot-selection record the packer writes and the QEMU
 harness reads; the system partition as an EROFS image with a dm-verity
 hash tree, read only through blocks that pass the tree, and the
 partition's packages served as the `system` tree; the pure FAT reader
-for root's login keys on the card; the F2FS codec and mount core, tested
-on the host. Designed: the slot writer, updates with a trial boot and a
+for root's login keys on the card. Designed: the slot writer, updates with a trial boot and a
 commit, the reset count, the vault's storage domain, the FAT server, drives
-and the media domain, and erXos's F2FS as a mounted file system with its power-cut harness.
+and the media domain, and the power-cut harness of erXos's F2FS.
 
 1. **Storage as a service.** Storage runs in a domain of its own, in
    Erlang, over the block driver; a bug in a file system crashes a
@@ -1495,12 +1494,12 @@ and the media domain, and erXos's F2FS as a mounted file system with its power-c
    that does not match reads as an error.
    *Draws on:* [design-storage.md, Reading EROFS images](../design-storage.md#reading-erofs-images),
    [design-storage.md, The `system` tree](../design-storage.md#the-system-tree).
-3. **littlefs in the storage domain.** The stopgap that holds `/data`
-   until erXos's F2FS replaces it, before the first release, which ships
-   no littlefs: where it runs, what input reaches it and what its
-   failure ends.
-   *Draws on:* [design-storage.md, Read-write storage](../design-storage.md#read-write-storage).
-4. **erXos's F2FS.** A read-write file system in Erlang, designed: the
+3. **`/data` in the storage domain.** erXos's F2FS on the data
+   partition's window: the layout and the mount the storage domain
+   owns, what input reaches the volume and what its failure ends.
+   *Draws on:* [design-storage.md, Read-write storage](../design-storage.md#read-write-storage),
+   [design-f2fs.md, The data partition](../design-f2fs.md#the-data-partition).
+4. **erXos's F2FS.** A read-write file system in Erlang: the
    durable view is never overwritten, one process owns a volume, and
    recovery replays from a checkpoint. Crash states serve as the oracle,
    and a power-cut harness checks them.

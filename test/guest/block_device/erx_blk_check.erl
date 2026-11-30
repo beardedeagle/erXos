@@ -3,7 +3,7 @@
 
 %% The guest side of the block device suite (tools/lib/erx/block_device.rb, whose header
 %% defines the lines printed here) and of the driver domains suite's volume restart
-%% (tools/lib/erx/driver_domains.rb, whose header defines lfs_restart/0's lines). It is
+%% (tools/lib/erx/driver_domains.rb, whose header defines data_restart/0's lines). It is
 %% test code: the suite's harness compiles it, adds it to a test image's system release
 %% under /test/blk and starts it with the kernel
 %% command line's `-run erx_blk_check main` in the system domain. The block driver and /data
@@ -38,7 +38,7 @@
 %% size and MD5 digest, which the harness compares with its own, and what is left of the
 %% unsynced one, which nothing promises.
 %%
-%% lfs_restart/0 is the driver domains suite's: it writes and closes /data/restarted at the
+%% data_restart/0 is the driver domains suite's: it writes and closes /data/restarted at the
 %% storage domain's node, kills that node's volume process, sees the node go down, which is
 %% the storage domain ending, waits for the domain's next incarnation to run erx_storage, and
 %% reads the file back from /data as that incarnation mounted it.
@@ -48,13 +48,13 @@
 %% and syncs it every SYNC_BYTES, and once the transfer's first sync is done kills the block
 %% driver, the device process registered as erx_blk, while the transfer writes on. The
 %% transfer tells the system domain of each sync that answered ok and of why it stopped,
-%% if it did before the domain ended. The domain ends and comes back as for lfs_restart/0,
+%% if it did before the domain ended. The domain ends and comes back as for data_restart/0,
 %% and the next incarnation reads every kept file back and finds /data/transfer cut at a
 %% sync: its bytes the transfer's, a whole number of syncs' worth, at least every byte the
 %% syncs that answered ok vouched for, and fewer than TRANSFER_BYTES, with the transfer
 %% not stopped by anything but the driver's end.
 %%
-%% lfs_corrupt/0 is the driver domains suite's too, on a medium whose populated volume's
+%% data_corrupt/0 is the driver domains suite's too, on a medium whose populated volume's
 %% metadata the harness corrupted: it watches the domain service's records until the storage
 %% domain has ended once for its first boot and once for each of its five restarts, each
 %% at a mount that failed, and is not made again, which is its death record standing, and sees no incarnation run
@@ -67,10 +67,10 @@
 
 -module(erx_blk_check).
 
--export([main/0, medium/0, data_write/0, data_read/0, lfs_restart/0, lfs_corrupt/0, blk_kill/0]).
+-export([main/0, medium/0, data_write/0, data_read/0, data_restart/0, data_corrupt/0, blk_kill/0]).
 %% Run at the storage domain's node by step/1.
 -export([run/1, main_here/0, read_again_here/0, medium_here/0, data_write_here/0,
-         data_read_here/0, lfs_write_here/0, lfs_kill_here/0, lfs_read_here/0,
+         data_read_here/0, restart_write_here/0, restart_kill_here/0, restart_read_here/0,
          blk_kill_here/1, blk_read_here/2]).
 
 -define(ROLES, [record, boot_a, boot_b, vault, data]).
@@ -101,13 +101,13 @@
 -define(STORAGE_WAIT_MS, 90000).
 -define(POLL_MS, 200).
 -define(STEP_MS, 60000).
-%% lfs_restart's file, data_content(2), and how long it waits for the storage domain to
+%% data_restart's file, data_content(2), and how long it waits for the storage domain to
 %% end once its worker is killed. The kill waits KILL_DELAY_MS, so the kill step's answer
 %% leaves the node before the domain's end can overtake it.
 -define(RESTARTED, "/data/restarted").
 -define(STORAGE_END_MS, 60000).
 -define(KILL_DELAY_MS, 200).
-%% lfs_corrupt's storage domain: its manifest row's name, its ends (a first boot and its
+%% data_corrupt's storage domain: its manifest row's name, its ends (a first boot and its
 %% row's five restarts), the time it has for them and how long none must follow.
 -define(STORAGE_NAME, <<"storage">>).
 -define(STORAGE_ENDS, 6).
@@ -244,8 +244,8 @@ storage_driver() ->
 attempt(Fun) ->
     try Fun() catch Class:Reason -> {Class, Reason} end.
 
--spec lfs_restart() -> ok.
-lfs_restart() -> report(across_restart([lfs_write_here, lfs_kill_here], fun() -> lfs_read_here end)).
+-spec data_restart() -> ok.
+data_restart() -> report(across_restart([restart_write_here, restart_kill_here], fun() -> restart_read_here end)).
 
 %% The transfer's messages wait in this process's mailbox until the storage domain's end,
 %% when transfer_seen/2 takes them for the read back.
@@ -267,8 +267,8 @@ across_restart(Steps, Read) ->
             [text("no driver", [])]
     end.
 
--spec lfs_corrupt() -> ok.
-lfs_corrupt() ->
+-spec data_corrupt() -> ok.
+data_corrupt() ->
     Deadline = erlang:monotonic_time(millisecond) + ?CORRUPT_WAIT_MS,
     report(case ended_for_good(Deadline) of
                {mounted, Ends} -> [text("storage domain mounted /data after ~b ends", [Ends])];
@@ -338,7 +338,7 @@ wait_storage(Tries) ->
 
 %% At the storage domain's node: Step's lines, in order.
 -spec run(main_here | read_again_here | medium_here | data_write_here | data_read_here
-          | lfs_write_here | lfs_kill_here | lfs_read_here
+          | restart_write_here | restart_kill_here | restart_read_here
           | {blk_kill_here | blk_read_here, [term()]}) -> [binary()].
 run(Step) ->
     put(lines, []),
@@ -542,11 +542,11 @@ flush() ->
 pattern(Sector, Tag) ->
     binary:copy(<<Tag/binary, Sector:64/little>>, ?SECTOR_BYTES div ?RECORD_BYTES).
 
--spec lfs_write_here() -> ok.
-lfs_write_here() ->
+-spec restart_write_here() -> ok.
+restart_write_here() ->
     case synced_write(?RESTARTED, data_content(2)) of
-        ok -> line("lfs wrote ~b bytes", [?DATA_BYTES]);
-        _Failed -> line("lfs write failed", [])
+        ok -> line("data wrote ~b bytes", [?DATA_BYTES]);
+        _Failed -> line("data write failed", [])
     end.
 
 %% Bytes written to Path, synced and closed: only a synced file is promised to survive
@@ -567,8 +567,8 @@ synced_write(Path, Bytes) ->
 
 %% Kills /data's volume process, erx_f2fs_volume registered by erx_storage_data,
 %% KILL_DELAY_MS after its line.
--spec lfs_kill_here() -> ok.
-lfs_kill_here() ->
+-spec restart_kill_here() -> ok.
+restart_kill_here() ->
     case whereis(erx_storage_volume) of
         Volume when is_pid(Volume) ->
             _ = spawn(fun() -> timer:sleep(?KILL_DELAY_MS), exit(Volume, kill) end),
@@ -577,13 +577,13 @@ lfs_kill_here() ->
             line("volume not found", [])
     end.
 
--spec lfs_read_here() -> ok.
-lfs_read_here() ->
+-spec restart_read_here() -> ok.
+restart_read_here() ->
     Expected = data_content(2),
     case file:read_file(?RESTARTED) of
-        {ok, Expected} -> line("lfs read back ~b bytes", [?DATA_BYTES]);
-        {ok, _Other} -> line("lfs read back other", []);
-        _Failed -> line("lfs read failed", [])
+        {ok, Expected} -> line("data read back ~b bytes", [?DATA_BYTES]);
+        {ok, _Other} -> line("data read back other", []);
+        _Failed -> line("data read failed", [])
     end.
 
 %% Writes and closes the kept files, starts the transfer, which reports to Watcher in the
@@ -592,8 +592,8 @@ lfs_read_here() ->
 -spec blk_kill_here(pid()) -> ok.
 blk_kill_here(Watcher) ->
     case [N || N <- lists:seq(1, ?KEPT), synced_write(kept_path(N), data_content(N)) =:= ok] of
-        Written when length(Written) =:= ?KEPT -> line("lfs wrote kept files", []);
-        Written -> line("lfs wrote ~b of ~b files", [length(Written), ?KEPT])
+        Written when length(Written) =:= ?KEPT -> line("data wrote kept files", []);
+        Written -> line("data wrote ~b of ~b files", [length(Written), ?KEPT])
     end,
     Parent = self(),
     {Writer, Monitor} = spawn_monitor(fun() -> transfer(Parent, Watcher) end),
@@ -669,8 +669,8 @@ kill_driver() ->
 -spec blk_read_here(non_neg_integer(), running | done | driver_gone | driver_up) -> ok.
 blk_read_here(Synced, Stopped) ->
     case [N || N <- lists:seq(1, ?KEPT), file:read_file(kept_path(N)) =:= {ok, data_content(N)}] of
-        Read when length(Read) =:= ?KEPT -> line("lfs read back kept files", []);
-        Read -> line("lfs read back ~b of ~b files", [length(Read), ?KEPT])
+        Read when length(Read) =:= ?KEPT -> line("data read back kept files", []);
+        Read -> line("data read back ~b of ~b files", [length(Read), ?KEPT])
     end,
     Cut = fun(Size) ->
                   Size rem ?SYNC_BYTES =:= 0 andalso Synced >= ?SYNC_BYTES andalso Size >= Synced andalso

@@ -214,8 +214,10 @@ the DHCP client. In the steps, `%` is the command shell's prompt.
 
    prints `erx_blk: SD card, high capacity, N sectors, 4-bit bus at F Hz`
    (N times 512 is the card's size) and `erx_blk_service: partition table
-   admitted; W windows`. `dmesg | grep erx_lfs` prints `erx_lfs: volume
-   mounted`. A line `erx_blk: the SD card is not driven: REASON` means
+   admitted; W windows`. `dmesg | grep 'data partition'` prints
+   `storage: data partition mounted, f2fs, M MiB`, after `storage: data
+   partition fresh; formatting f2fs, M MiB` and `storage: data partition
+   formatted in T s` on the card's first boot. A line `erx_blk: the SD card is not driven: REASON` means
    the driver refused the card, and REASON says at which step.
 
 2. **`/data` is the card's volume.** `mount` lists `PID:/data on /data

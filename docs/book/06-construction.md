@@ -760,7 +760,7 @@ are **Built**.
 
 So a component below the interface can change without anything above
 it moving. Erlang code that opens a file or draws a window is written
-against erXos's names, not Fiasco's, littlefs's or LVGL's, and so are
+against erXos's names, not Fiasco's or LVGL's, and so are
 the tests.
 
 ## 6.9 When a construction fails

@@ -14,16 +14,16 @@ module Erx
   #
   # The volume restart boots the block device suite's test image (block_device.rb, which
   # builds it with the test module erx_blk_check) on a fresh medium and starts the module's
-  # `lfs_restart` entry in the system domain. Its lines, in this order and no others
+  # `data_restart` entry in the system domain. Its lines, in this order and no others
   # starting with "blk: ", each the text of a debug log record (BlockDevice::DRIVER_LINE):
   #
-  #   blk: lfs wrote 10000 bytes    at the storage domain's node, /data/restarted written
+  #   blk: data wrote 10000 bytes   at the storage domain's node, /data/restarted written
   #                                 with DATA_BYTES bytes, synced and closed
   #   blk: volume found             the node's volume process, erx_f2fs_volume, is found,
   #                                 and is killed a moment after this line leaves the node
   #   blk: storage domain ended     the system domain sees storage@erxos go down
   #   blk: storage domain back      the domain's next incarnation runs erx_storage
-  #   blk: lfs read back 10000 bytes
+  #   blk: data read back 10000 bytes
   #                                 /data/restarted, read at the new incarnation, holds
   #                                 what was written: the same volume, mounted afresh
   #   blk: done
@@ -37,7 +37,7 @@ module Erx
   # of the driver ends the domain as the volume process's does (docs/design-storage.md), and the
   # restart's driver resets the device before F2FS mounts the volume again. Its lines:
   #
-  #   blk: lfs wrote kept files     at the storage domain's node, a few files written and
+  #   blk: data wrote kept files    at the storage domain's node, a few files written and
   #                                 closed under /data
   #   blk: transfer running         a process there writes /data/transfer piece by piece,
   #                                 synced every few pieces, telling the system domain of
@@ -47,7 +47,7 @@ module Erx
   #                                 line leaves the node, while the transfer writes on
   #   blk: storage domain ended
   #   blk: storage domain back
-  #   blk: lfs read back kept files each kept file holds what was written
+  #   blk: data read back kept files each kept file holds what was written
   #   blk: transfer cut at a sync   /data/transfer holds the transfer's bytes up to a
   #                                 sync, at least to the last that answered ok and not
   #                                 all of them, and the transfer stopped at the driver's
@@ -65,7 +65,7 @@ module Erx
   # fresh partition, whose first block is the packer's stamp (docs/design-storage.md, "The
   # first boot"), so each boot of the storage domain fails its mount with eintegrity and ends the domain,
   # and the domain service restarts it until its row's five restarts are spent. The second
-  # boot starts the module's `lfs_corrupt` entry in the system domain, which prints
+  # boot starts the module's `data_corrupt` entry in the system domain, which prints
   #
   #   blk: storage domain ended 6 times
   #                                 its first boot and five restarts each ended, as the
@@ -117,12 +117,12 @@ module Erx
   #
   # The funs are the harness's own, typed at the shells: no image carries a trigger.
   module DriverDomains
-    RESTART_ARGUMENTS = ['-pa', BlockDevice::GUEST_PATH, '-run', BlockDevice::GUEST_MODULE, 'lfs_restart'].freeze
+    RESTART_ARGUMENTS = ['-pa', BlockDevice::GUEST_PATH, '-run', BlockDevice::GUEST_MODULE, 'data_restart'].freeze
     # Seconds the guest has, after its banner, to print "blk: done": the storage domain
     # boots twice, and the kill waits up to a minute for the first to end.
     RESTART_SECONDS = 300
     KILL_ARGUMENTS = ['-pa', BlockDevice::GUEST_PATH, '-run', BlockDevice::GUEST_MODULE, 'blk_kill'].freeze
-    CORRUPT_ARGUMENTS = ['-pa', BlockDevice::GUEST_PATH, '-run', BlockDevice::GUEST_MODULE, 'lfs_corrupt'].freeze
+    CORRUPT_ARGUMENTS = ['-pa', BlockDevice::GUEST_PATH, '-run', BlockDevice::GUEST_MODULE, 'data_corrupt'].freeze
     # Seconds the corrupt volume's guest has: six boots of the storage domain, each ending
     # at its mount, within the guest's five-minute watch.
     CORRUPT_SECONDS = 360
@@ -309,13 +309,13 @@ module Erx
 
     def restart_expected_lines
       bytes = BlockDevice::DATA_BYTES
-      ["blk: lfs wrote #{bytes} bytes", 'blk: volume found', 'blk: storage domain ended',
-       'blk: storage domain back', "blk: lfs read back #{bytes} bytes", 'blk: done']
+      ["blk: data wrote #{bytes} bytes", 'blk: volume found', 'blk: storage domain ended',
+       'blk: storage domain back', "blk: data read back #{bytes} bytes", 'blk: done']
     end
 
     def kill_expected_lines
-      ['blk: lfs wrote kept files', 'blk: transfer running', 'blk: block driver found', 'blk: storage domain ended',
-       'blk: storage domain back', 'blk: lfs read back kept files', 'blk: transfer cut at a sync', 'blk: done']
+      ['blk: data wrote kept files', 'blk: transfer running', 'blk: block driver found', 'blk: storage domain ended',
+       'blk: storage domain back', 'blk: data read back kept files', 'blk: transfer cut at a sync', 'blk: done']
     end
 
     def corrupt_expected_lines = ['blk: storage domain ended 6 times', 'blk: storage domain not restarted', 'blk: done']
