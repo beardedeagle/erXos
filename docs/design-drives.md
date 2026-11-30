@@ -761,7 +761,7 @@ What follows from the construction:
   walk that finds a new medium, and starts one proxy; a sector request
   crosses once, to the proxy, and takes one local hop more, to the
   window. Its reply carries at most the transport's `max_sectors`,
-  32 KiB on USB and 4 KiB on virtio, which the serving domain's and the
+  32 KiB on USB and on virtio, which the serving domain's and the
   media domain's `max_frame` must carry: the USB and media domains' are
   128 KiB on QEMU `virt`.
 

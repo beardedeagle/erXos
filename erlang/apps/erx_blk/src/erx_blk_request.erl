@@ -30,6 +30,7 @@
 
 -include("generated/erx_abi.hrl").
 
+%% The status byte the device writes last, after a request's sectors.
 -define(STATUS_BYTES, 1).
 %% The transport contract's one bound (abi/formats/blk.txt): every request is answered
 %% within blk_answer_ms of its acceptance.
@@ -46,11 +47,13 @@
 %% accept (5.2.3). A request is a header, the sectors and the status byte, end to end in
 %% one buffer of the queue, which the device NIF lends up to device_buffer_max bytes
 %% (erx_device:queue_create/4); the limit is the largest power of two of sectors whose
-%% request fits one, 64 (32 KiB): a power of two, as the SD controller's limit is, so a
-%% run of whole F2FS blocks splits into requests of whole blocks.
+%% request fits one. A power of two keeps a client that splits a long run at the limit on
+%% whole blocks and clusters of any power-of-two size, as the SD controller's limit does.
 -spec max_sectors() -> pos_integer().
 max_sectors() -> largest_fitting(1).
 
+%% The largest power of two of sectors, from Sectors up, whose request fits one buffer;
+%% a one-sector request always fits, since device_buffer_max is whole pages.
 largest_fitting(Sectors) ->
     case request_bytes(2 * Sectors) =< ?ERX_DEVICE_BUFFER_MAX of
         true -> largest_fitting(2 * Sectors);

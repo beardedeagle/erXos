@@ -19,7 +19,7 @@
 
 %% How long a call waits before the case fails: well past both shortened bounds.
 -define(CALL_MS, 5000).
-%% A 32 KiB run, the played device's whole capacity (capacity_low below).
+%% A 32 KiB run, the played device's whole capacity (its capacity_low).
 -define(RUN_SECTORS, 64).
 
 %% A device that takes every request and completes none: the request is answered
@@ -137,12 +137,10 @@ completed_request_drops_its_deadline_test_() ->
         stop(Pid, Player)
     end}.
 
-%% The device process over a played device whose posts answer as Mode says, after any a
-%% failed case left registered, so each case runs on its own.
 %% The cost of a contiguous read (docs/design-storage.md, "The block driver"): 32 KiB, an
 %% F2FS run of eight blocks, split at the driver's max_sectors as every client splits a
-%% long read, is one request of three descriptors (the header, the sectors and the status),
-%% so one notification, which is the least a virtio-blk read takes.
+%% long read, is one request, so one notification, of three descriptors in this driver's
+%% layout (the header, the sectors and the status).
 a_32_kib_read_is_one_request_test_() ->
     {timeout, 10, fun() ->
         {Pid, Player} = start(reading),
@@ -155,6 +153,8 @@ a_32_kib_read_is_one_request_test_() ->
         stop(Pid, Player)
     end}.
 
+%% The device process over a played device whose posts answer as Mode says, after any a
+%% failed case left registered, so each case runs on its own.
 start(Mode) ->
     process_flag(trap_exit, true),
     case whereis(erx_blk) of
@@ -223,7 +223,7 @@ reader(Pending, Requests, Descriptors) ->
 answer(_Mode, {read, magic}) -> ?ERX_VIRTIO_MMIO_MAGIC;
 answer(_Mode, {read, version}) -> ?ERX_VIRTIO_MMIO_VERSION;
 answer(_Mode, {read, device_id}) -> ?ERX_VIRTIO_ID_BLOCK;
-answer(_Mode, {read, capacity_low}) -> 64;
+answer(_Mode, {read, capacity_low}) -> ?RUN_SECTORS;
 answer(_Mode, {read, interrupt_status}) -> 1;
 answer(_Mode, {read, _Register}) -> 0;
 answer(_Mode, {write, _Register, _Value}) -> ok;
