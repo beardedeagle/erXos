@@ -2005,6 +2005,24 @@ erx_dom_bridge_row(const erx_dom_view_t *view, uint32_t bridge, erx_mf_firmware_
 }
 
 erx_status_t
+erx_dom_cpu_clock_row(const erx_dom_view_t *view, uint32_t clock, uint32_t level, erx_mf_firmware_request_t *row)
+{
+	const erx_dom_cpu_clock_t *entry;
+
+	if (clock >= view->ncpu_clocks)
+		return (ERX_EINVAL);
+	entry = &view->cpu_clocks[clock];
+	/* The view checked the clock's run of levels and of rows as it was built. */
+	for (uint32_t at = 0; at < entry->nlevels; at++) {
+		if (view->cpu_levels[entry->first_level + at].level == level) {
+			*row = view->firmware[entry->first_row + at];
+			return (ERX_OK);
+		}
+	}
+	return (ERX_EINVAL);
+}
+
+erx_status_t
 erx_dom_power_row(const erx_dom_view_t *view, uint32_t device, uint32_t phase, erx_mf_firmware_request_t *row)
 {
 	if (device >= view->ndevices)

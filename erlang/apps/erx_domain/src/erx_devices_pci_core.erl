@@ -201,6 +201,8 @@ firmware({From, {Bridge, bridge}} = Request, Queue, Catalogues) ->
         true -> queued(Request, Queue)
     end;
 firmware({_From, {_Device, {power, _Phase}}} = Request, Queue, _Catalogues) ->
+    queued(Request, Queue);
+firmware({_From, {machine, {cpu_clock, _Clock, _Level}}} = Request, Queue, _Catalogues) ->
     queued(Request, Queue).
 
 queued(Request, []) -> {[Request], [{firmware, Request}]};

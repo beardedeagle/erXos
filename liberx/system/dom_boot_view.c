@@ -88,6 +88,7 @@ static uint32_t	boot_bridges_count(const erx_manifest_view_t *);
 static bool	boot_is_bridge(const erx_mf_device_t *);
 static const char *boot_bridges(erx_dom_view_t *, const erx_manifest_view_t *, erx_dom_pci_bridge_t *);
 static const char *boot_firmware(erx_dom_view_t *, const erx_manifest_view_t *, erx_mf_firmware_request_t *);
+static const char *boot_cpu_clocks(erx_dom_view_t *, const erx_manifest_view_t *);
 static bool	boot_strings_fit(uint64_t, uint64_t, uint32_t, uint32_t, bool, bool);
 static bool	boot_env_names_display(const char *, uint32_t);
 static bool	boot_env_sets(const char *, uint32_t, const char *);
@@ -630,6 +631,52 @@ boot_firmware(erx_dom_view_t *view, const erx_manifest_view_t *manifest, erx_mf_
 			return ("manifest: a firmware request the reader cannot read");
 	}
 	view->nfirmware = manifest->header.firmware_requests.count;
+	return (boot_cpu_clocks(view, manifest));
+}
+
+/*
+ * The manifest's CPU clocks and levels. The reader checked each clock's levels as a
+ * span of cpu_levels and its first row as a firmware request; the view keeps its name in
+ * the manifest's strings and its first level's index, and its rows must be the machine's
+ * set_clock_rate rows of its own control, one per level, so a level never names a row of
+ * another kind.
+ */
+static const char *
+boot_cpu_clocks(erx_dom_view_t *view, const erx_manifest_view_t *manifest)
+{
+	const uint32_t nclocks = manifest->header.cpu_clocks.count;
+	const uint32_t nlevels = manifest->header.cpu_levels.count;
+
+	if (nclocks > ERX_CPU_CLOCKS_MAX || nlevels > ERX_CPU_LEVELS_MAX)
+		return ("manifest: more CPU clocks or levels than the view holds");
+	for (uint32_t index = 0; index < nlevels; index++) {
+		if (!erx_manifest_cpu_levels_at(manifest, index, &view->cpu_levels[index]))
+			return ("manifest: a CPU level the reader cannot read");
+	}
+	for (uint32_t index = 0; index < nclocks; index++) {
+		erx_dom_cpu_clock_t *const clock = &view->cpu_clocks[index];
+		erx_mf_cpu_clock_t record;
+
+		if (!erx_manifest_cpu_clocks_at(manifest, index, &record))
+			return ("manifest: a CPU clock the reader cannot read");
+		*clock = (erx_dom_cpu_clock_t){
+			.name = (const char *)manifest->bytes + manifest->header.strings.offset + record.name.offset,
+			.name_len = record.name.length, .cpus = record.cpus, .control = record.control,
+			.first_level = (record.levels.offset - manifest->header.cpu_levels.offset) / ERX_MF_CPU_LEVEL_SIZE,
+			.nlevels = record.levels.count, .sustained = record.sustained, .first_row = record.first_row,
+		};
+		if (clock->nlevels == 0 || clock->sustained >= clock->nlevels ||
+		    clock->first_row > view->nfirmware || clock->nlevels > view->nfirmware - clock->first_row)
+			return ("manifest: a CPU clock whose levels or rows are not the tables'");
+		for (uint32_t at = 0; at < clock->nlevels; at++) {
+			const erx_mf_firmware_request_t *const row = &view->firmware[clock->first_row + at];
+
+			if (row->device != ERX_MF_NONE || row->tag != ERX_FW_TAG_SET_CLOCK_RATE || row->arguments[0] != clock->control)
+				return ("manifest: a CPU level whose row is not the machine's set of its clock");
+		}
+	}
+	view->ncpu_levels = nlevels;
+	view->ncpu_clocks = nclocks;
 	return (NULL);
 }
 

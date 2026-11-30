@@ -274,7 +274,7 @@ layout erx_mf_msi_frame wire_le 8 16
   field base u64 0
   field first u32 8
   field count u32 12
-layout erx_manifest wire_le 8 496
+layout erx_manifest wire_le 8 512
   field magic u32 0
   field version u16 4
   field flags manifest_flags 6
@@ -335,18 +335,44 @@ layout erx_manifest wire_le 8 496
   field places erx_mf_span 472
   field firmware_requests erx_mf_span 480
   field pins erx_mf_span 488
+  field cpu_clocks erx_mf_span 496
+  field cpu_levels erx_mf_span 504
 # A firmware request row (docs/design-abi.md, "Devices and partition windows"): a row of the
 # platform record's firmware_requests whose device the manifest places, in the record's
 # order, so a row's index is its position among its device's rows. device is that device's
 # row, mf_none for the machine; tag and the argument words are what the request sends, the
 # tag's request words of them (abi/formats/vc_property.txt, vc_row_words) and 0 past them,
 # from the platform record's row or the power line its power row names
-# (docs/design-fiasco.md, "The firmware request"; docs/design-bluetooth.md, "The power line").
-layout erx_mf_firmware_request wire_le 4 24
+# or the CPU clock level it sets (docs/design-fiasco.md, "The firmware request";
+# docs/design-bluetooth.md, "The power line"; docs/design-frequency.md, "CPU clocks and levels").
+layout erx_mf_firmware_request wire_le 4 28
   field name erx_mf_str 0
   field device u32 8
   field tag fw_tag 12
   field arguments u32 16 count @vc_row_words
+# A CPU clock (docs/design-frequency.md, "CPU clocks and levels"): a clock of the platform
+# record's cpu_clocks, in the record's order. cpus is the mask of the CPUs that run at its
+# level; control the firmware clock that sets it; levels its run of cpu_levels rows,
+# ascending; sustained the position of its sustained level in that run;
+# first_row the index of the machine's firmware request row of its first level, so a
+# level's row is first_row plus the level's position.
+layout erx_mf_cpu_clock wire_le 8 40
+  field name erx_mf_str 0
+  field cpus u64 8
+  field control fw_cpu_clock 16
+  field levels erx_mf_span 20
+  field sustained u32 28
+  field first_row u32 32
+  padding 36 4
+# A CPU clock's level: the number on the clock's scale, its frequency in hertz, and what
+# one CPU of the clock draws busy and idle at it in microwatts, both 0 where the platform
+# record states none (docs/design-frequency.md, "The cost of a level").
+layout erx_mf_cpu_level wire_le 8 24
+  field level u32 0
+  padding 4 4
+  field hz u64 8
+  field busy_uw u32 16
+  field idle_uw u32 20
 # What a pin table row sets a pin to: a signal at an alternate number of the SoC's pin
 # table, an input, or an output at a level; plain, a gpio row, whose setting is the pin
 # driver's idle state and not the table's.
@@ -638,7 +664,7 @@ reader manifest erx_manifest @manifest_bytes_max
   extent root.length
   value root.magic @manifest_magic
   value root.version @manifest_version
-  value root.header_size 496
+  value root.header_size 512
   range root.max_domains 0 65536
   range root.max_connections 1 65536
   range root.system_reserve 1 1000
@@ -678,12 +704,14 @@ reader manifest erx_manifest @manifest_bytes_max
   table places erx_pcie_place root.places.offset root.places.count @manifest_records_max 4
   table firmware_requests erx_mf_firmware_request root.firmware_requests.offset root.firmware_requests.count @manifest_records_max 4
   table pins erx_mf_pin root.pins.offset root.pins.count @manifest_records_max 4
+  table cpu_clocks erx_mf_cpu_clock root.cpu_clocks.offset root.cpu_clocks.count @cpu_clocks_max 8
+  table cpu_levels erx_mf_cpu_level root.cpu_levels.offset root.cpu_levels.count @cpu_levels_max 8
   table packages erx_mf_package root.packages.offset root.packages.count @apps_max_limit 4
   table signers erx_mf_signer root.signers.offset root.signers.count @manifest_records_max 4
   table development_key erx_mf_development_key root.development_key.offset root.development_key.count 1 1
   table system_image erx_mf_system_image root.system_image.offset root.system_image.count 1 8
   string_table strings root.strings.offset root.strings.count @manifest_strings_max
-  order principals domains sessions limits runtime_limits lane_classes units devices places firmware_requests pins windows services facets facet_operations facet_parameters introductions images extents boot_order liveness shell_principals partial_boot starts displays apps app_services packages signers development_key system_image strings
+  order principals domains sessions limits runtime_limits lane_classes units devices places firmware_requests cpu_clocks cpu_levels pins windows services facets facet_operations facet_parameters introductions images extents boot_order liveness shell_principals partial_boot starts displays apps app_services packages signers development_key system_image strings
   index root.system_principal principals
   index root.system_runtime_limits runtime_limits
   index root.native_limits limits
@@ -738,6 +766,9 @@ reader manifest erx_manifest @manifest_bytes_max
   range places[].pin 1 @pcie_pin_max
   string firmware_requests[].name.offset firmware_requests[].name.length strings identifier 63 empty no
   index firmware_requests[].device devices absent 0xffffffff
+  string cpu_clocks[].name.offset cpu_clocks[].name.length strings identifier 63 empty no
+  partition cpu_clocks[].levels.offset cpu_clocks[].levels.count cpu_levels
+  index cpu_clocks[].first_row firmware_requests
   string pins[].controller.offset pins[].controller.length strings identifier 63 empty no
   string pins[].state.offset pins[].state.length strings identifier 63 empty no
   index pins[].owner devices absent 0xffffffff

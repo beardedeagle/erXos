@@ -26,7 +26,8 @@ The library offers each only to its own kind of device row.
 
 -doc "A request: its caller, and the device row and request erx_domain_lib:firmware/2 takes.".
 -type request() :: {From :: term(), {Device :: non_neg_integer(),
-                                      bridge | {power, erx_abi_enums:fw_power_phase()}}}.
+                                      bridge | {power, erx_abi_enums:fw_power_phase()}} |
+                                     {machine, {cpu_clock, non_neg_integer(), non_neg_integer()}}}.
 
 -doc """
 Starts the worker, linked to the calling process, to which it sends each

@@ -1,0 +1,21 @@
+# Copyright (c) 2026, Stanislav Sedov <stas@deglitch.com>
+# SPDX-License-Identifier: BSD-2-Clause
+# The CPU frequency service's bounds and constants (docs/design-frequency.md), erXos's
+# choices.
+#
+# The most CPU clocks and levels a system manifest carries (abi/manifest.txt,
+# erx_mf_cpu_clock and erx_mf_cpu_level): a platform has one clock per cluster of CPUs that
+# share one, and a firmware clock a handful of levels ("CPU clocks and levels").
+limit cpu_clocks_max u32 8
+limit cpu_levels_max u32 64
+
+# The least time between two sets on one channel, which the wait after a set never goes
+# below; the wait is the longest of this, nine times what the last set took and the least
+# gap the platform asks for ("Setting a level", "One set at a time").
+limit cpufreq_set_gap_ms u32 10
+# The time after a failed set before the request is sent again, never sooner ("What the
+# platform delivers", "Recovery").
+limit cpufreq_retry_ms u32 5000
+# How far, in percent of the settled level, a delivered level may be from it before a clock
+# whose level the service chooses has lost its setting ("What the platform delivers").
+limit cpufreq_tolerance u32 2

@@ -183,6 +183,15 @@ erx_dom_lib_power(const erx_dom_lib_t *lib, uint32_t device, uint32_t phase)
 	return (ERX_ENOTSUP);
 }
 
+erx_status_t
+erx_dom_lib_cpu_clock(const erx_dom_lib_t *lib, uint32_t clock, uint32_t level, uint8_t answer[ERX_VC_WINDOW_MAX],
+    uint32_t *length)
+{
+	(void)lib, (void)clock, (void)level, (void)answer;
+	*length = 0;
+	return (ERX_ENOTSUP);
+}
+
 void
 erx_dom_lib_pci_firmware(erx_dom_lib_t *lib, uint32_t bridge, erx_status_t status)
 {

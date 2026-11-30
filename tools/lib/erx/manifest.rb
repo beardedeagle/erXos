@@ -679,7 +679,11 @@ module Erx
           invalid('principal domain quotas and the apps row\'s max exceed max_domains', 'principals.domains')
         end
         normalize_units(rows)
-        rows['firmware_requests'] = firmware_requests(rows.fetch('devices'))
+rows['firmware_requests'] = firmware_requests(rows.fetch('devices'))
+clocks = cpu_clocks(rows.fetch('firmware_requests'))
+rows['firmware_requests'] += clocks.fetch('machine_rows')
+rows['cpu_clocks'] = clocks.fetch('cpu_clocks')
+rows['cpu_levels'] = clocks.fetch('cpu_levels')
         device_memory = rows.fetch('devices').sum { |device| device.fetch('dma_memory') }
         # The Fiasco backend's contiguous pool holds every device's memory at once (RootStartup.contiguous_pool_bytes).
         if device_memory > RootStartup::CONTIGUOUS_POOL_MAX_BYTES
@@ -1318,6 +1322,70 @@ module Erx
         phases.map do |state, _value|
           { 'name' => "#{stem}_#{state}", 'device' => path, 'tag' => 'set_gpio_state',
             'arguments' => firmware_words('set_gpio_state', [pin, @codec.constant("vc_#{line}_#{state}")]) }
+        end
+      end
+
+      # The platform record's CPU clocks (docs/design-frequency.md, "CPU clocks and levels"),
+      # in the record's order: each a name, the firmware clock of the closed set fw_cpu_clock
+      # that sets it, its levels in megahertz, its sustained level and, optionally, cpus, a
+      # mask of the CPUs it covers, the platform's cpuset when absent. It gives the manifest's
+      # cpu_clocks and cpu_levels rows, and one machine row per level, set_clock_rate with the
+      # clock's id, the level in hertz and vc_set_clock_rate_skip_turbo, named after the clock
+      # and the level, after the rows given, in clock and level order: a level's row is its
+      # clock's first_row plus the level's position. Each refusal names what it prevents.
+      CPU_CLOCK_FIELD = 'context.platform.cpu_clocks'
+      CPU_CLOCK_KEYS = %w[cpus firmware_clock levels name sustained].freeze
+      CPU_CLOCK_REQUIRED = (CPU_CLOCK_KEYS - %w[cpus]).freeze
+      MHZ = 1_000_000
+
+      def cpu_clocks(given)
+        clocks = @context.platform.fetch('cpu_clocks', [])
+        invalid('the platform\'s cpu_clocks is not a list', CPU_CLOCK_FIELD) unless clocks.is_a?(Array)
+        tables = { 'cpu_clocks' => [], 'cpu_levels' => [], 'machine_rows' => [] }
+        clocks.each_with_object(tables) { |clock, out| cpu_clock(clock, out, first_row: given.size + out.fetch('machine_rows').size) }.tap do |out|
+          names = (given + out.fetch('machine_rows')).map { |row| row.fetch('name') }
+          invalid('a CPU clock\'s level row shares a name with another firmware request', CPU_CLOCK_FIELD) unless names.uniq.size == names.size
+        end
+      end
+
+      # One clock's rows, added to out after the clocks before it.
+      def cpu_clock(clock, out, first_row:)
+        invalid("a CPU clock is not an object of #{CPU_CLOCK_REQUIRED.join(', ')} and optionally cpus", CPU_CLOCK_FIELD) unless
+          clock.is_a?(Hash) && (clock.keys - CPU_CLOCK_KEYS).empty? && (CPU_CLOCK_REQUIRED - clock.keys).empty?
+        name, control, levels, sustained = clock.values_at('name', 'firmware_clock', 'levels', 'sustained')
+        cpuset = @context.platform.fetch('cpuset')
+        cpus = clock.fetch('cpus', cpuset)
+        controls = @codec.schema.types.fetch('fw_cpu_clock').members
+        invalid('a CPU clock\'s name is not an identifier', CPU_CLOCK_FIELD) unless name.is_a?(String) && name.match?(Frontend::IDENTIFIER)
+        invalid("two CPU clocks are named #{name}", CPU_CLOCK_FIELD) if out.fetch('cpu_clocks').any? { |row| row.fetch('name') == name }
+        # "Lowest" and "highest" are the list's ends, and the service orders levels by it.
+        unless levels.is_a?(Array) && !levels.empty? && levels.all? { |level| level.is_a?(Integer) && level.positive? } &&
+               levels.each_cons(2).all? { |lower, higher| lower < higher }
+          invalid("the CPU clock #{name}'s levels are not an ascending list of distinct positive levels", CPU_CLOCK_FIELD)
+        end
+        # The service's floor names a level.
+        invalid("the CPU clock #{name}'s sustained level is not one of its levels", CPU_CLOCK_FIELD) unless levels.include?(sustained)
+        # Only a clock that no device divides is ever set.
+        invalid("the CPU clock #{name}'s firmware_clock is not a clock of fw_cpu_clock (#{controls.keys.join(', ')})", CPU_CLOCK_FIELD) unless
+          controls.key?(control)
+        # The request's rate is one word of hertz.
+        invalid("the CPU clock #{name}'s level #{levels.last} is past one word of hertz", CPU_CLOCK_FIELD) if levels.last * MHZ > 0xffff_ffff
+        # One level in force for each CPU.
+        unless cpus.is_a?(Integer) && cpus.positive? && (cpus & ~cpuset).zero? &&
+               out.fetch('cpu_clocks').none? { |row| (row.fetch('cpus') & cpus).nonzero? }
+          invalid("the CPU clock #{name}'s CPUs are not a nonempty part of the platform's cpuset that no other clock covers", CPU_CLOCK_FIELD)
+        end
+        id = controls.fetch(control)
+        out.fetch('cpu_clocks') << { 'name' => name, 'cpus' => cpus, 'control' => id,
+                                     'levels' => { 'table' => 'cpu_levels', 'first' => out.fetch('cpu_levels').size, 'count' => levels.size },
+                                     'sustained' => levels.index(sustained), 'first_row' => first_row }
+        levels.each do |level|
+          out.fetch('cpu_levels') << { 'level' => level, 'hz' => level * MHZ, 'busy_uw' => 0, 'idle_uw' => 0 }
+          out.fetch('machine_rows') << {
+            'name' => "#{name}_#{level}", 'device' => @codec.constant('mf_none'),
+            'tag' => @codec.schema.types.fetch('fw_tag').members.fetch('set_clock_rate'),
+            'arguments' => firmware_words('set_clock_rate', [id, level * MHZ, @codec.constant('vc_set_clock_rate_skip_turbo')])
+          }
         end
       end
 

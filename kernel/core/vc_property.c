@@ -34,6 +34,13 @@ _Static_assert(ERX_VC_SET_GPIO_STATE_REQUEST % sizeof(uint32_t) == 0 &&
     ERX_VC_SET_GPIO_STATE_WINDOW == 0 && ERX_VC_SET_GPIO_STATE_LEAST == 0,
     "SET_GPIO_STATE's declaration fits the buffer, its answer word within its request and its window empty");
 
+_Static_assert(ERX_VC_SET_CLOCK_RATE_REQUEST % sizeof(uint32_t) == 0 &&
+    ERX_VC_SET_CLOCK_RATE_WINDOW % sizeof(uint32_t) == 0 &&
+    ERX_VC_SET_CLOCK_RATE_REQUEST <= ERX_VC_ROW_WORDS * sizeof(uint32_t) &&
+    ERX_VC_SET_CLOCK_RATE_WINDOW <= ERX_VC_WINDOW_MAX &&
+    ERX_VC_SET_CLOCK_RATE_LEAST <= ERX_VC_SET_CLOCK_RATE_WINDOW,
+    "SET_CLOCK_RATE's declaration fits the buffer");
+
 static const erx_vc_tag_t vc_notify_xhci_reset = {
 	.tag = ERX_FW_TAG_NOTIFY_XHCI_RESET,
 	.request_bytes = ERX_VC_NOTIFY_XHCI_RESET_REQUEST,
@@ -50,6 +57,14 @@ static const erx_vc_tag_t vc_set_gpio_state = {
 	.result_word = ERX_VC_SET_GPIO_STATE_RESULT_WORD != 0,
 };
 
+static const erx_vc_tag_t vc_set_clock_rate = {
+	.tag = ERX_FW_TAG_SET_CLOCK_RATE,
+	.request_bytes = ERX_VC_SET_CLOCK_RATE_REQUEST,
+	.window_bytes = ERX_VC_SET_CLOCK_RATE_WINDOW,
+	.least_bytes = ERX_VC_SET_CLOCK_RATE_LEAST,
+	.result_word = ERX_VC_SET_CLOCK_RATE_RESULT_WORD != 0,
+};
+
 const erx_vc_tag_t *
 erx_vc_tag_of(uint32_t tag)
 {
@@ -58,6 +73,8 @@ erx_vc_tag_of(uint32_t tag)
 		return (&vc_notify_xhci_reset);
 	case ERX_FW_TAG_SET_GPIO_STATE:
 		return (&vc_set_gpio_state);
+	case ERX_FW_TAG_SET_CLOCK_RATE:
+		return (&vc_set_clock_rate);
 	default:
 		return (NULL);
 	}

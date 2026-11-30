@@ -67,6 +67,18 @@ class PlatformTest < Minitest::Test
   # Only a board the website boots has a site manifest; another board's is refused by
   # name, never replaced with its development manifest; a site_leaves_out that is not a
   # list of domain names is refused when the record is loaded.
+# A bench set's arm_freq is the sustained level of the CPU clock the firmware's arm clock
+# sets (docs/design-frequency.md, "CPU clocks and levels"): 1500 MHz on the Pi 4, and the
+# lower level on a record whose sustained level is the lower one, so the clock is never
+# taken from the highest level; virt has none.
+def test_a_bench_clock_is_the_arm_clock_s_sustained_level
+  pi = Erx::Platform.load(root: ROOT, name: 'raspi4b')
+  assert_equal 1_500_000_000, pi.arm_clock_hz
+  lower = pi.record.merge('cpu_clocks' => pi.record.fetch('cpu_clocks').map { |clock| clock.merge('sustained' => 600) })
+  assert_equal 600_000_000, Erx::Platform.new(name: 'raspi4b', record: lower).arm_clock_hz
+  assert_nil VIRT.arm_clock_hz
+end
+
   def test_a_board_without_a_site_manifest_is_refused_on_use
     without = Erx::Platform.new(name: 'qemu-virt', record: VIRT.record.reject { |key, _value| key == 'site_leaves_out' })
     error = assert_raises(Erx::Error) { without.site_manifest_source(ROOT) }

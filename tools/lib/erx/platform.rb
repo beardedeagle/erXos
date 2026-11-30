@@ -21,8 +21,8 @@ module Erx
   # is not a positive number of bytes, or with a site_leaves_out that is not a list of
   # domain names, is refused when it is loaded, before any tool uses it. A board's header
   # map, the record's pins, is checked as the record loads too (PinTable); pins is the
-  # checked map, nil for a board without one. A board whose bench sets hold one ARM clock
-  # names it in whole megahertz (arm_clock_hz, CardSettings), checked as the record loads.
+  # checked map, nil for a board without one. A board's CPU clocks, cpu_clocks, are checked
+  # by the manifest generator, which turns them into rows (docs/design-frequency.md).
   Platform = Data.define(:name, :record, :pins)
   class Platform
     # The board the QEMU harnesses and `tools/erx` build for when no caller names another:
@@ -63,7 +63,7 @@ module Erx
 
     # Every key a record may hold; a key outside this list, a stale or a misspelled one, is
     # refused, since the reader would otherwise go on without what the key was meant to say.
-    KEYS = %w[arm_clock_hz console cpuset fiasco_reserve firmware_requests hostlink msi_frame name pins ram_bytes ram_first
+    KEYS = %w[console cpu_clocks cpuset fiasco_reserve firmware_requests hostlink msi_frame name pins ram_bytes ram_first
               root_withheld site_leaves_out units].freeze
 
     # The record's fields in whole MiB, each checked at construction.
@@ -75,10 +75,6 @@ module Erx
       raise Error, "#{self.class.record_path(name)}: units must be a list" unless record['units'].is_a?(Array)
       unknown = record.keys - KEYS
       raise Error, "#{self.class.record_path(name)}: unknown key #{unknown.first.inspect}" unless unknown.empty?
-
-      # The one check of the clock arm_clock_hz answers: a clock config.txt could not set
-      # is refused.
-      CardSettings.clock_hz(record, label: self.class.record_path(name))
 
       MIB_FIELDS.each do |field, mib|
         bytes = record.fetch(field) { raise Error, "#{self.class.record_path(name)}: no #{field}" }
@@ -150,8 +146,16 @@ module Erx
     # sigma0's extents, the contiguous pool and the pool's page index, in bytes
     # (Manifest::RootStartup.boot_kept).
     def root_withheld = record.fetch('root_withheld')
-    # The ARM clock a bench set's config.txt holds, in hertz, checked as the record loaded;
-    # nil for a board that names none.
-    def arm_clock_hz = record[CardSettings::CLOCK_KEY]
+    # The ARM clock a bench set's config.txt holds, in hertz: the sustained level, in
+    # megahertz, of the CPU clock the firmware's arm clock sets (docs/design-bench.md, "The
+    # board's ARM clock"), so the board's rate is stated once; nil for a board that has none.
+    def arm_clock_hz
+      clock = Array(record['cpu_clocks']).find { |entry| entry.is_a?(Hash) && entry['firmware_clock'] == 'arm' } or return nil
+      sustained = clock['sustained']
+      raise Error, "#{self.class.record_path(name)}: the arm clock's sustained level is not a positive whole number" unless
+        sustained.is_a?(Integer) && sustained.positive?
+
+      sustained * 1_000_000
+    end
   end
 end

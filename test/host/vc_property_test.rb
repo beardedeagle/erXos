@@ -19,7 +19,9 @@ require_relative '../fixtures/generated_tree'
 # the window. SET_GPIO_STATE, which the firmware answers in its first value word, is ERX_OK
 # with no bytes on a response word of 0 or with bit 31 set only when that word, the pin
 # word, reads 0, and ERX_ENOTSUP otherwise, as a buffer the firmware left untouched keeps
-# the pin the request wrote (docs/design-bluetooth.md, "The power line"). Seeded faults
+# the pin the request wrote (docs/design-bluetooth.md, "The power line"). SET_CLOCK_RATE's
+# request is its three words in a 12-byte value buffer, and its 8-byte answer, the id and
+# the rate, is copied whole (docs/design-frequency.md, "CPU clocks and levels"). Seeded faults
 # must each change a pinned answer.
 class VcPropertyTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
@@ -47,12 +49,17 @@ class VcPropertyTest < Minitest::Test
     'the pin word unchecked, so an untouched buffer reads as performed' =>
       ['words[ERX_VC_VALUE_WORD] == 0 ? ERX_OK : ERX_ENOTSUP', 'ERX_OK'],
     'the copy past the answer' => ['at < answer.length ? value[at]', 'at < spec->window_bytes ? value[at]'],
+    'the value buffer sized by the window alone, so the third word of a level row is cut off' =>
+      ['spec->request_bytes > spec->window_bytes ? spec->request_bytes : spec->window_bytes', 'spec->window_bytes'],
+    "the least answer taken from the request's 12 bytes, so a level's 8-byte answer is ERX_EPROTO" =>
+      ['.least_bytes = ERX_VC_SET_CLOCK_RATE_LEAST', '.least_bytes = ERX_VC_SET_CLOCK_RATE_REQUEST'],
     'the copy from the tag header' => ['&words[ERX_VC_VALUE_WORD]', '&words[ERX_VC_VALUE_WORD - 1]']
   }.freeze
 
   NOTIFY_ANSWER = '0000001c 80000000 00030058 00000004'
   MODEL_ANSWER = '00000020 80000000 00012345 00000008'
   GPIO_ANSWER = '00000020 80000000 00038041 00000008'
+  CLOCK_ANSWER = '00000024 80000000 00038002 0000000c'
 
   # The requests the tests pin, and the answers the design gives them.
   ANSWERS = [
@@ -97,10 +104,19 @@ class VcPropertyTest < Minitest::Test
     # Outside the interface: an error parsing the buffer, or another first tag.
     ['answer gpio 00000020 80000001 00038041 00000008 00000000 00000000 00000001', 'answer -18 0 '],
     ['answer gpio 00000020 80000000 00030058 00000008 00000000 00000000 00000001', 'answer -18 0 '],
+    # A level of the ARM clock, 1500 MHz: nine words, 36 bytes, the id, the rate and the
+    # skip-turbo word 0 in a 12-byte value buffer, then the end tag.
+    ['request clock 00000003 59682f00 00000000',
+     'request 00000024 00000000 00038002 0000000c 00000000 00000003 59682f00 00000000 00000000'],
+    # Its 8-byte answer, the id and the rate set: ERX_OK with both words; a clamp shows in
+    # the rate, 1200 MHz, which the core passes on as the firmware wrote it.
+    ["answer clock #{CLOCK_ANSWER} 80000008 00000003 59682f00 00000000", 'answer 0 8 03000000002f6859'],
+    ["answer clock #{CLOCK_ANSWER} 80000008 00000003 47868c00 00000000", 'answer 0 8 03000000008c8647'],
     # Only a member of fw_tag has a declaration: NOTIFY_XHCI_RESET's and SET_GPIO_STATE's
     # identifiers, and not a tag the firmware knows that erXos does not send, nor the end tag.
     ['tag 00030058', 'tag 1'],
     ['tag 00038041', 'tag 1'],
+    ['tag 00038002', 'tag 1'],
     ['tag 00030006', 'tag 0'],
     ['tag 00000000', 'tag 0']
   ].freeze

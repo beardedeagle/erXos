@@ -21,7 +21,7 @@ held_at_boot/1, which the device service's PCIe process answers, and
 domain_ended/2, every end with its origin.
 """.
 
--export([catalogue/0, catalogue/1, power/2, held_at_boot/1, domain_ended/2]).
+-export([catalogue/0, catalogue/1, power/2, cpu_clocks/0, cpu_clock/2, held_at_boot/1, domain_ended/2]).
 
 -include("generated/erx_abi.hrl").
 
@@ -58,6 +58,30 @@ service waits the off and on times itself.
 -spec power(non_neg_integer(), erx_abi_enums:fw_power_phase()) -> ok | {error, atom()}.
 power(Device, Phase) when is_integer(Device), Device >= 0, Device =< 16#ffffffff, ?ERX_IS_FW_POWER_PHASE(Phase) ->
     gen_server:call(erx_devices_pci, {power, Device, Phase}, erx_firmware_worker:deadline()).
+
+-doc """
+The system manifest's CPU clocks (docs/design-frequency.md, "CPU clocks and
+levels"), as the domain library's boot view read them: [] on a machine with
+none.
+""".
+-spec cpu_clocks() -> [erx_domain_lib:cpu_clock()].
+cpu_clocks() ->
+    erx_domain_lib:cpu_clocks().
+
+-doc """
+Sets CPU clock Clock, its index among cpu_clocks/0, to Level, a number on its
+scale (docs/design-frequency.md, "Setting a level"): the device service's
+firmware worker makes the machine's request, one at a time with every other
+caller's. {ok, Answer}, the firmware's answer bytes, which the caller
+decodes (erx_cpufreq_vc:answer/2), or {error, Name} as
+erx_domain_lib:firmware/2 answers; the call exits past the worker's
+deadline (erx_firmware_worker:deadline/0) or when the device service is
+down.
+""".
+-spec cpu_clock(non_neg_integer(), non_neg_integer()) -> {ok, binary()} | {error, atom()}.
+cpu_clock(Clock, Level) when is_integer(Clock), Clock >= 0, Clock =< 16#ffffffff,
+                             is_integer(Level), Level >= 0, Level =< 16#ffffffff ->
+    gen_server:call(erx_devices_pci, {cpu_clock, Clock, Level}, erx_firmware_worker:deadline()).
 
 -doc """
 The rows held at boot among Rows, the configured rows in boot order, and the

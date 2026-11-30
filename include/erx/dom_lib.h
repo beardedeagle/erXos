@@ -479,6 +479,16 @@ erx_status_t	erx_dom_lib_pci_answered(erx_dom_lib_t *, uint32_t domain) ERX_WARN
  */
 erx_status_t	erx_dom_lib_bridge_firmware(const erx_dom_lib_t *, uint32_t bridge) ERX_WARN_UNUSED_RESULT;
 erx_status_t	erx_dom_lib_power(const erx_dom_lib_t *, uint32_t device, uint32_t phase) ERX_WARN_UNUSED_RESULT;
+/*
+ * erx_dom_lib_cpu_clock: sets CPU clock clock, by its index among the manifest's
+ * cpu_clocks, to level, a number on its scale, by the machine row the view resolves
+ * (erx_dom_cpu_clock_row; ERX_EINVAL for a clock or a level the tables lack), and gives
+ * the firmware's answer, its *length bytes, at most the tag's window, to answer
+ * (docs/design-frequency.md, "Setting a level"). Like the other firmware entries it
+ * takes no lock.
+ */
+erx_status_t	erx_dom_lib_cpu_clock(const erx_dom_lib_t *, uint32_t clock, uint32_t level,
+		    uint8_t answer[ERX_VC_WINDOW_MAX], uint32_t *length) ERX_WARN_UNUSED_RESULT;
 
 /*
  * The status a firmware request of host bridge row bridge answered, to its catalogue

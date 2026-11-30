@@ -1527,40 +1527,58 @@ erx_dom_lib_record(erx_dom_lib_t *lib, uint64_t label, const erx_fault_t *record
 	}
 }
 
-/* The firmware entries' one route to the backend: makes record, a row the allow-list resolved. */
+/*
+ * The firmware entries' one route to the backend: makes record, a row the allow-list
+ * resolved, and gives the firmware's answer, its length bytes, to answer.
+ */
 static erx_status_t
-lib_firmware(const erx_mf_firmware_request_t *record)
+lib_firmware(const erx_mf_firmware_request_t *record, uint8_t answer[ERX_VC_WINDOW_MAX], uint32_t *length)
 {
-	uint8_t answer[ERX_VC_WINDOW_MAX];
 	erx_firmware_row_t row;
-	uint32_t length;
 
 	_Static_assert(sizeof(row.arguments) == sizeof(record->arguments), "a row carries its record's words");
 	row.tag = record->tag;
 	memcpy(row.arguments, record->arguments, sizeof(row.arguments));
-	return (erx_firmware_request_row(row, answer, &length));
+	return (erx_firmware_request_row(row, answer, length));
 }
 
 erx_status_t
 erx_dom_lib_bridge_firmware(const erx_dom_lib_t *lib, uint32_t bridge)
 {
+	uint8_t answer[ERX_VC_WINDOW_MAX];
 	erx_mf_firmware_request_t record;
+	uint32_t length;
 	erx_status_t status;
 
 	if ((status = erx_dom_bridge_row(&lib->view, bridge, &record)) != ERX_OK)
 		return (status);
-	return (lib_firmware(&record));
+	return (lib_firmware(&record, answer, &length));
 }
 
 erx_status_t
 erx_dom_lib_power(const erx_dom_lib_t *lib, uint32_t device, uint32_t phase)
 {
+	uint8_t answer[ERX_VC_WINDOW_MAX];
 	erx_mf_firmware_request_t record;
+	uint32_t length;
 	erx_status_t status;
 
 	if ((status = erx_dom_power_row(&lib->view, device, phase, &record)) != ERX_OK)
 		return (status);
-	return (lib_firmware(&record));
+	return (lib_firmware(&record, answer, &length));
+}
+
+erx_status_t
+erx_dom_lib_cpu_clock(const erx_dom_lib_t *lib, uint32_t clock, uint32_t level, uint8_t answer[ERX_VC_WINDOW_MAX],
+    uint32_t *length)
+{
+	erx_mf_firmware_request_t record;
+	erx_status_t status;
+
+	*length = 0;
+	if ((status = erx_dom_cpu_clock_row(&lib->view, clock, level, &record)) != ERX_OK)
+		return (status);
+	return (lib_firmware(&record, answer, length));
 }
 
 /* Written once, by the root's start, before any thread that reads it runs. */

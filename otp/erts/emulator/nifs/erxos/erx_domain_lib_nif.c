@@ -1498,6 +1498,76 @@ power_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 }
 
 /*
+ * cpu_clock(Clock, Level): sets CPU clock Clock, its index among cpu_clocks(), to Level,
+ * a number on its scale (docs/design-frequency.md, "Setting a level"), outside lib_lock
+ * in this dirty I/O thread as the other firmware entries do. {ok, Answer}, the
+ * firmware's answer bytes, at most the tag's window, which the caller decodes as the
+ * untrusted reply it is; or {error, Name}: einval for a clock or a level the manifest
+ * lacks, enotsup for a root with no mailbox or a tag the firmware ignored, ebusy,
+ * etimedout or eproto as the request answered.
+ */
+static ERL_NIF_TERM
+cpu_clock_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+	uint8_t answer[ERX_VC_WINDOW_MAX];
+	unsigned int clock, level;
+	uint32_t length;
+	erx_status_t status;
+	ERL_NIF_TERM bytes;
+
+	if (argc != 2 || !enif_get_uint(env, argv[0], &clock) || !enif_get_uint(env, argv[1], &level))
+		return (enif_make_badarg(env));
+	if (lib == NULL)
+		return (status_error(env, ERX_ENOTSUP));
+	if ((status = erx_dom_lib_cpu_clock(lib, clock, level, answer, &length)) != ERX_OK)
+		return (status_error(env, status));
+	if (!binary_term(env, (const char *)answer, length, &bytes))
+		return (enif_make_badarg(env));
+	return (enif_make_tuple2(env, enif_make_atom(env, "ok"), bytes));
+}
+
+/*
+ * cpu_clocks(): the manifest's CPU clocks, in its order, each #{name, cpus, control,
+ * levels, sustained}: its name, CPU mask, firmware clock id, levels ascending and the
+ * sustained one's position among them; [] for a root with no library. The view checked
+ * every clock as it was built.
+ */
+static ERL_NIF_TERM
+cpu_clocks_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+	ERL_NIF_TERM clocks = enif_make_list(env, 0);
+
+	(void)argv;
+	if (argc != 0)
+		return (enif_make_badarg(env));
+	if (lib == NULL)
+		return (clocks);
+	for (uint32_t index = lib->view.ncpu_clocks; index-- > 0;) {
+		const erx_dom_cpu_clock_t *const clock = &lib->view.cpu_clocks[index];
+		ERL_NIF_TERM keys[5], values[5], levels = enif_make_list(env, 0), clock_term;
+
+		for (uint32_t at = clock->nlevels; at-- > 0;)
+			levels = enif_make_list_cell(env,
+			    enif_make_uint(env, lib->view.cpu_levels[clock->first_level + at].level), levels);
+		keys[0] = enif_make_atom(env, "name");
+		if (!binary_term(env, clock->name, clock->name_len, &values[0]))
+			return (enif_make_badarg(env));
+		keys[1] = enif_make_atom(env, "cpus");
+		values[1] = enif_make_uint64(env, clock->cpus);
+		keys[2] = enif_make_atom(env, "control");
+		values[2] = enif_make_uint(env, clock->control);
+		keys[3] = enif_make_atom(env, "levels");
+		values[3] = levels;
+		keys[4] = enif_make_atom(env, "sustained");
+		values[4] = enif_make_uint(env, clock->sustained);
+		if (!enif_make_map_from_arrays(env, keys, values, 5, &clock_term))
+			return (enif_make_badarg(env));
+		clocks = enif_make_list_cell(env, clock_term, clocks);
+	}
+	return (clocks);
+}
+
+/*
  * The library, its lock and its fault thread live as long as the system
  * domain, so only the first load sets them up and a later one (after a
  * purge) is refused. A library with no fault thread would never end a
@@ -1551,6 +1621,8 @@ static ErlNifFunc nif_funcs[] = {
 	/* A firmware request sleeps up to its 1 s deadline, outside the lock. */
 	{ "bridge_firmware_nif", 1, bridge_firmware_nif, ERL_NIF_DIRTY_JOB_IO_BOUND },
 	{ "power_nif", 2, power_nif, ERL_NIF_DIRTY_JOB_IO_BOUND },
+	{ "cpu_clock_nif", 2, cpu_clock_nif, ERL_NIF_DIRTY_JOB_IO_BOUND },
+	{ "cpu_clocks_nif", 0, cpu_clocks_nif, 0 },
 };
 
 ERL_NIF_INIT(erx_domain_lib, nif_funcs, load, NULL, NULL, NULL)

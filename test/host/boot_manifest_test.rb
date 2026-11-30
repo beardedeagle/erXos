@@ -65,16 +65,49 @@ class BootManifestTest < Minitest::Test
   def platform_record(platform) = Erx::Platform.load(root: ROOT, name: platform).record
 
   # The firmware request rows bytes packs, each as its name, its device's path, its tag and
-  # its two argument words.
+  # its three argument words; a machine row's device is nil.
   def firmware_rows(bytes)
     offset, count = bytes.byteslice(480, 8).unpack('L<L<')
     devices_offset = bytes.byteslice(256, 4).unpack1('L<') # the header's devices span
     strings_offset = bytes.byteslice(360, 4).unpack1('L<') # and its strings span
     (0...count).map do |row|
-      name_offset, name_length, device, tag, *arguments = bytes.byteslice(offset + (row * 24), 24).unpack('L<6')
-      path_offset, path_length = bytes.byteslice(devices_offset + (device * 104) + 8, 8).unpack('L<L<')
-      [bytes.byteslice(strings_offset + name_offset, name_length), bytes.byteslice(strings_offset + path_offset, path_length), tag, *arguments]
+      name_offset, name_length, device, tag, *arguments = bytes.byteslice(offset + (row * 28), 28).unpack('L<7')
+      path = (bytes.byteslice(strings_offset, 1 << 24)&.then { |strings| device_path(bytes, devices_offset, strings, device) })
+      [bytes.byteslice(strings_offset + name_offset, name_length), path, tag, *arguments]
     end
+  end
+
+  # A device row's node path, nil for the machine (mf_none).
+  def device_path(bytes, devices_offset, strings, device)
+    return nil if device == 0xffff_ffff
+
+    path_offset, path_length = bytes.byteslice(devices_offset + (device * 104) + 8, 8).unpack('L<L<')
+    strings.byteslice(path_offset, path_length)
+  end
+
+  # The CPU clock and level rows bytes packs (abi/manifest.txt, erx_mf_cpu_clock at the
+  # header's offset 496 and erx_mf_cpu_level at 504): each clock as its name, CPU mask,
+  # control, first level's index and level count, sustained position and first row; each level as its level, hertz
+  # and two powers.
+  def cpu_clock_rows(bytes)
+    strings_offset = bytes.byteslice(360, 4).unpack1('L<')
+    levels_offset, levels_count = bytes.byteslice(504, 8).unpack('L<L<')
+    offset, count = bytes.byteslice(496, 8).unpack('L<L<')
+    clocks = Array.new(count) do |row|
+      name_offset, name_length, cpus, control, first, levels, sustained, first_row = bytes.byteslice(offset + (40 * row), 36).unpack('L<L<Q<L<5')
+      [bytes.byteslice(strings_offset + name_offset, name_length), cpus, control, (first - levels_offset) / 24, levels, sustained, first_row]
+    end
+    [clocks, Array.new(levels_count) { |row| bytes.byteslice(levels_offset + (24 * row), 24).unpack('L<x4Q<L<L<') }]
+  end
+
+  # The packer refuses the Pi 4's record with its cpu_clocks changed as the block says; the
+  # refusal.
+  def assert_cpu_clocks_refused(source)
+    record = platform_record('raspi4b')
+    clocks = yield(record.fetch('cpu_clocks'))
+    error = assert_raises(Erx::Manifest::Invalid) { admitted(source, platform: 'raspi4b', record: record.merge('cpu_clocks' => clocks)) }
+    assert_equal 'context.platform.cpu_clocks', error.field
+    error
   end
 
   # The packer refuses the Pi 4's record with its firmware requests changed as the block says;
@@ -439,9 +472,42 @@ end
   def test_the_firmware_requests_are_the_platform_record_s_rows
     assert_equal 0, admitted.byteslice(480, 8).unpack1('x4L<')
     pi = Erx::Platform.load(root: ROOT, name: 'raspi4b').manifest_source(ROOT)
-    assert_equal [['vl805_notify', '/scb/pcie@7d500000', 0x0003_0058, 0x0010_0000, 0],
-                  ['bt_off', '/soc/serial@7e201000', 0x0003_8041, 128, 0],
-                  ['bt_on', '/soc/serial@7e201000', 0x0003_8041, 128, 1]], firmware_rows(admitted(pi, platform: 'raspi4b'))
+    assert_equal [['vl805_notify', '/scb/pcie@7d500000', 0x0003_0058, 0x0010_0000, 0, 0],
+                  ['bt_off', '/soc/serial@7e201000', 0x0003_8041, 128, 0, 0],
+                  ['bt_on', '/soc/serial@7e201000', 0x0003_8041, 128, 1, 0],
+                  ['arm_600', nil, 0x0003_8002, 3, 600_000_000, 0],
+                  ['arm_1500', nil, 0x0003_8002, 3, 1_500_000_000, 0]], firmware_rows(admitted(pi, platform: 'raspi4b'))
+  end
+
+  # The Pi 4's record yields, after its device rows, the machine rows arm_600 and arm_1500
+  # above and one cpu_clocks row of CPUs 0 to 3, the firmware's arm clock (id 3), two
+  # levels and the second sustained, whose first row is arm_600's, index 3; QEMU virt's
+  # record yields no clock and no level (docs/design-frequency.md, "CPU clocks and levels").
+  # Seeded fault: a record that lists 1500 before 600 is refused, so level 0 is never the top.
+  def test_the_pi_4_s_cpu_clock_is_its_record_s
+    assert_equal [[], []], cpu_clock_rows(admitted)
+    clocks, levels = cpu_clock_rows(admitted(pi_source, platform: 'raspi4b'))
+    assert_equal [['arm', 15, 3, 0, 2, 1, 3]], clocks
+    assert_equal [[600, 600_000_000, 0, 0], [1500, 1_500_000_000, 0, 0]], levels
+    assert_cpu_clocks_refused(pi_source) { |clocks| clocks.map { |clock| clock.merge('levels' => [1500, 600]) } }
+  end
+
+  # Each refusal of the CPU clock table (docs/design-frequency.md, "What the generator
+  # checks"), one record each: empty, descending and repeated levels, a sustained level
+  # that is no level, CPUs outside the cpuset, two clocks sharing a CPU, a control outside
+  # fw_cpu_clock (CORE is id 4), a level past one word of hertz, and a record row naming
+  # set_clock_rate itself, which the record reader refuses as any tag but
+  # notify_xhci_reset.
+  def test_each_cpu_clock_refusal
+    [{ 'levels' => [] }, { 'levels' => [1500, 600] }, { 'levels' => [600, 600, 1500] }, { 'sustained' => 1000 },
+     { 'cpus' => 16 }, { 'cpus' => 0 }, { 'firmware_clock' => 'core' }, { 'levels' => [600, 4295], 'sustained' => 600 },
+     { 'name' => 'Not an identifier' }, { 'extra' => 1 }].each do |bad|
+      assert_cpu_clocks_refused(pi_source) { |clocks| clocks.map { |clock| clock.merge(bad) } }
+    end
+    assert_cpu_clocks_refused(pi_source) { |clocks| clocks + clocks.map { |clock| clock.merge('name' => 'arm2') } }
+    assert_firmware_requests_refused(pi_source) do |rows|
+      rows + [{ 'name' => 'core_set', 'device' => '/soc/serial@7e201000', 'tag' => 'set_clock_rate', 'arguments' => [4, 1, 0] }]
+    end
   end
 
   # The header's pins span (offset 488: offset u32, count u32) names the pin table's rows

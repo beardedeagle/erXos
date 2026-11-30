@@ -39,7 +39,7 @@ class BootPartitionTest < Minitest::Test
   def test_only_a_bench_set_holds_the_arm_clock
     assert_equal({ 'arm_clock_hz' => 1_500_000_000, 'total_mem_mib' => 1024 }, Erx::BootPartition.card_settings(PI, bench: true).to_record)
     assert_equal({ 'total_mem_mib' => 1024 }, Erx::BootPartition.card_settings(PI, bench: false).to_record)
-    assert_equal({ 'total_mem_mib' => 1024 }, Erx::BootPartition.card_settings(record(arm_clock_hz: nil), bench: true).to_record)
+    assert_equal({ 'total_mem_mib' => 1024 }, Erx::BootPartition.card_settings(record(cpu_clocks: []), bench: true).to_record)
     assert_equal settings('development').insert(4, 'arm_freq=1500', 'force_turbo=1'), settings('development', bench: true)
   end
 

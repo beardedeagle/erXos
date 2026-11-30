@@ -46,17 +46,17 @@ notification or a power line's phase, whose caller is the device service.
 -export([register/0, create/1, start/1, stop/2, retire/1, crash/1, info/2, connect/6, disconnect/1,
          configured/0, configured/3, templates/0, apps/0, devices/0, session/5, app_session/6, code_object/2,
          code_drop/2, end_commit/1, pci_report/2, pci_bridges/0, pci_mode/2, pci_answered/1,
-         firmware/2]).
+         firmware/2, cpu_clocks/0]).
 -nifs([register_nif/0, create_nif/1, start_nif/1, stop_nif/2, retire_nif/1, crash_nif/1, info_nif/3, connect_nif/6,
        disconnect_nif/1, configured_nif/0, configured_create_nif/3, templates_nif/0, apps_nif/0, devices_nif/0,
        session_create_nif/5, app_session_create_nif/6, code_object_nif/2, code_drop_nif/2,
        end_commit_nif/1, pci_report_nif/2, pci_bridges_nif/0, pci_mode_nif/2, pci_answered_nif/1,
-       bridge_firmware_nif/1, power_nif/2]).
+       bridge_firmware_nif/1, power_nif/2, cpu_clock_nif/2, cpu_clocks_nif/0]).
 -on_load(on_load/0).
 
 -include("generated/erx_abi.hrl").
 
--export_type([spec/0, created/0, error/0, configured/0, template/0, apps/0, device/0, pci_place/0,
+-export_type([spec/0, created/0, error/0, cpu_clock/0, configured/0, template/0, apps/0, device/0, pci_place/0,
               pci_catalogue/0, pci_layout/0]).
 
 -type error() :: {error, atom() | {status, integer()}}.
@@ -423,12 +423,39 @@ boot, and every later request answers the same. ok, or {error, Name}:
 enotsup for a request the row does not offer or a root with no mailbox,
 einval for a row past the catalogue, ebusy, etimedout or eproto as the
 firmware answered.
+
+`firmware(machine, {cpu_clock, Clock, Level})` is the machine's request that
+sets CPU clock Clock, its index among cpu_clocks/0, to Level, a number on its
+scale, by the row the manifest derives for that level
+(docs/design-frequency.md, "Setting a level"), made the same way. {ok,
+Answer}, the firmware's answer bytes, at most the tag's window, untrusted and
+decoded by the caller (erx_cpufreq_vc:answer/2); or {error, Name}: einval
+for a clock or a level the manifest lacks, enotsup for a root with no
+mailbox or a tag the firmware ignored, ebusy, etimedout or eproto as the
+request answered.
 """.
--spec firmware(non_neg_integer(), bridge | {power, erx_abi_enums:fw_power_phase()}) -> ok | error().
+-spec firmware(non_neg_integer(), bridge | {power, erx_abi_enums:fw_power_phase()}) -> ok | error();
+              (machine, {cpu_clock, non_neg_integer(), non_neg_integer()}) -> {ok, binary()} | error().
 firmware(Device, bridge) ->
     bridge_firmware_nif(Device);
 firmware(Device, {power, Phase}) ->
-    power_nif(Device, erx_abi_enums:value(fw_power_phase, Phase)).
+    power_nif(Device, erx_abi_enums:value(fw_power_phase, Phase));
+firmware(machine, {cpu_clock, Clock, Level}) when is_integer(Clock), Clock >= 0, Clock =< 16#ffffffff,
+                                                  is_integer(Level), Level >= 0, Level =< 16#ffffffff ->
+    cpu_clock_nif(Clock, Level).
+
+-type cpu_clock() :: #{name := binary(), cpus := non_neg_integer(), control := non_neg_integer(),
+                       levels := [pos_integer(), ...], sustained := non_neg_integer()}.
+
+-doc """
+The system manifest's CPU clocks (docs/design-frequency.md, "CPU clocks and
+levels"), in its order: each its name, CPU mask, firmware clock id, levels
+ascending and the position of its sustained level among them; [] on a
+machine with none or a runtime with no library.
+""".
+-spec cpu_clocks() -> [cpu_clock()].
+cpu_clocks() ->
+    cpu_clocks_nif().
 
 -doc """
 Manifest startup and restart: builds configured row Row under id Id and
@@ -569,6 +596,12 @@ bridge_firmware_nif(_Bridge) ->
     erlang:nif_error(undef).
 
 power_nif(_Device, _Phase) ->
+    erlang:nif_error(undef).
+
+cpu_clock_nif(_Clock, _Level) ->
+    erlang:nif_error(undef).
+
+cpu_clocks_nif() ->
     erlang:nif_error(undef).
 
 %% The library hands records as the bytes its generated encoders write, which

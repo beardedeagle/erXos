@@ -169,7 +169,10 @@ handle_call({pci_bus, _D, {firmware, Bridge}}, From, State) ->
     {noreply, firmware({From, {Bridge, bridge}}, State)};
 handle_call({power, Device, Phase}, From, State)
   when is_integer(Device), Device >= 0, Device =< 16#ffffffff, ?ERX_IS_FW_POWER_PHASE(Phase) ->
-    {noreply, firmware({From, {Device, {power, Phase}}}, State)}.
+    {noreply, firmware({From, {Device, {power, Phase}}}, State)};
+handle_call({cpu_clock, Clock, Level}, From, State)
+  when is_integer(Clock), Clock >= 0, Clock =< 16#ffffffff, is_integer(Level), Level >= 0, Level =< 16#ffffffff ->
+    {noreply, firmware({From, {machine, {cpu_clock, Clock, Level}}}, State)}.
 
 handle_cast({domain_ended, Id, Origin}, #{phase := Phase, held := Held} = State) ->
     {Rows, Kept} = case maps:take(Id, Held) of

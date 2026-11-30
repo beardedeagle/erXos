@@ -15,7 +15,8 @@
  *
  *   tag WORD           -> tag 1 when WORD is a member of fw_tag with a declaration, else tag 0
  *
- * TAG is notify, the ABI's NOTIFY_XHCI_RESET, gpio, its SET_GPIO_STATE, or model, a tag of this driver's own with
+ * TAG is notify, the ABI's NOTIFY_XHCI_RESET, gpio, its SET_GPIO_STATE, clock, its
+ * SET_CLOCK_RATE, or model, a tag of this driver's own with
  * a one-word request, an 8-byte window and a least answer of 4, which reaches the parts
  * of the check an empty window leaves out.
  */
@@ -38,6 +39,8 @@ tag_named(const char *name)
 		return (erx_vc_tag_of(ERX_FW_TAG_NOTIFY_XHCI_RESET));
 	if (name != NULL && strcmp(name, "gpio") == 0)
 		return (erx_vc_tag_of(ERX_FW_TAG_SET_GPIO_STATE));
+	if (name != NULL && strcmp(name, "clock") == 0)
+		return (erx_vc_tag_of(ERX_FW_TAG_SET_CLOCK_RATE));
 	if (name != NULL && strcmp(name, "model") == 0)
 		return (&model);
 	return (NULL);

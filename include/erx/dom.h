@@ -741,6 +741,24 @@ typedef struct erx_dom_partial {
  * records, the connection rows, the remains, the principals' counts and
  * next_connection, so those tables are not const.
  */
+/*
+ * A CPU clock of the manifest (docs/design-frequency.md, "CPU clocks and levels"): its
+ * name, an identifier in the manifest's strings, which outlive the view; the mask of its
+ * CPUs; its control, a member of fw_cpu_clock; its levels, the view's cpu_levels from
+ * first_level, nlevels of them, ascending; the position of its sustained level among
+ * them; and first_row, the view's firmware row of its first level, the others following.
+ */
+typedef struct erx_dom_cpu_clock {
+	const char	*name;
+	uint32_t	 name_len;
+	uint64_t	 cpus;
+	uint32_t	 control;
+	uint32_t	 first_level;
+	uint32_t	 nlevels;
+	uint32_t	 sustained;
+	uint32_t	 first_row;
+} erx_dom_cpu_clock_t;
+
 typedef struct erx_dom_view {
 	erx_dom_t		*domains;	/* max_domains records */
 	uint32_t		 max_domains;
@@ -765,6 +783,13 @@ typedef struct erx_dom_view {
 	 * that name it, in turn; written only as the view is built. */
 	const erx_mf_firmware_request_t *firmware;
 	uint32_t		 nfirmware;
+	/* The manifest's CPU clocks and their levels (docs/design-frequency.md, "CPU
+	 * clocks and levels"), in its order; written only as the view is built, each
+	 * clock checked against the levels and the machine's rows. */
+	erx_dom_cpu_clock_t	 cpu_clocks[ERX_CPU_CLOCKS_MAX];
+	uint32_t		 ncpu_clocks;
+	erx_mf_cpu_level_t	 cpu_levels[ERX_CPU_LEVELS_MAX];
+	uint32_t		 ncpu_levels;
 	const erx_dom_file_t	*files;		/* the boot image's files */
 	uint32_t		 nfiles;
 	const erx_dom_configured_t *configured;
@@ -808,6 +833,13 @@ typedef struct erx_dom_view {
  * phase with no row, or a row of another tag. Pure.
  */
 erx_status_t	erx_dom_bridge_row(const erx_dom_view_t *view, uint32_t bridge,
+		    erx_mf_firmware_request_t *row) ERX_WARN_UNUSED_RESULT;
+/*
+ * erx_dom_cpu_clock_row: the machine row that sets CPU clock clock, by its index among
+ * the manifest's cpu_clocks, to level, a number on its scale: ERX_EINVAL for a clock or a
+ * level the tables lack.
+ */
+erx_status_t	erx_dom_cpu_clock_row(const erx_dom_view_t *view, uint32_t clock, uint32_t level,
 		    erx_mf_firmware_request_t *row) ERX_WARN_UNUSED_RESULT;
 erx_status_t	erx_dom_power_row(const erx_dom_view_t *view, uint32_t device, uint32_t phase,
 		    erx_mf_firmware_request_t *row) ERX_WARN_UNUSED_RESULT;

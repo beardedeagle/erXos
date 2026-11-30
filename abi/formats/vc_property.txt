@@ -70,9 +70,18 @@ limit vc_deadline_ns u64 1000000000
 # keeps the pin the request wrote, so an ignored request is not taken as performed. Its
 # rows come only from a power line (fw_power_line below), never from a record row
 # (docs/design-bluetooth.md, "The power line").
+#
+# SET_CLOCK_RATE sets a firmware clock's rate: its request is three words, the clock's id
+# of fw_cpu_clock below, the rate in hertz and the "skip setting turbo" word, which is
+# vc_set_clock_rate_skip_turbo in every row, so the firmware raises the voltage with the
+# rate; its answer is two words, the id and the rate the firmware set, 0 for a clock it
+# does not have (the firmware wiki's "Mailbox property interface", lines 377-393;
+# docs/design-frequency.md, "CPU clocks and levels"). Its rows come only from a CPU
+# clock's levels, never from a record row.
 enum fw_tag u32
   value notify_xhci_reset 0x00030058
   value set_gpio_state 0x00038041
+  value set_clock_rate 0x00038002
 limit vc_notify_xhci_reset_request u32 4
 limit vc_notify_xhci_reset_window u32 0
 limit vc_notify_xhci_reset_least u32 0
@@ -81,11 +90,22 @@ limit vc_set_gpio_state_request u32 8
 limit vc_set_gpio_state_window u32 0
 limit vc_set_gpio_state_least u32 0
 limit vc_set_gpio_state_result_word u32 1
+limit vc_set_clock_rate_request u32 12
+limit vc_set_clock_rate_window u32 8
+limit vc_set_clock_rate_least u32 8
+limit vc_set_clock_rate_result_word u32 0
+limit vc_set_clock_rate_skip_turbo u32 0
+
+# The firmware clocks a CPU clock of a platform record may name (docs/design-frequency.md,
+# "CPU clocks and levels"), a closed set, each member's value the firmware's clock id: ARM,
+# the four CPUs' one clock. CORE, which the UARTs and buses divide, SDRAM and V3D are not
+# members, so no row sets them.
+enum fw_cpu_clock u32
+  value arm 3
 
 # The most request words a device row carries (abi/manifest.txt, erx_mf_firmware_request,
-# argument0 and argument1); the manifest generator refuses a device row whose tag's
-# request is longer.
-limit vc_row_words u32 2
+# arguments); the manifest generator refuses a row whose tag's request is longer.
+limit vc_row_words u32 3
 
 # The power lines a platform record's power row may name, a closed set: each a pin of the
 # firmware's GPIO expander, set with SET_GPIO_STATE, with the pin's request word and its
