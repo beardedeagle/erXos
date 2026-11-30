@@ -23,13 +23,24 @@ seek (`{ok, Offset}` or `{error, Errno}`), a getattr (`{ok, #file_info{}}`
 with posix times, or `{error, Errno}`) and the clunk (`ok` or
 `{error, Errno}`), after which the description ends.
 
+A path call (mkdir, unlinkat, renameat or stat) holds no file: a process
+of the same kind runs it once over the program's namespace from its
+working directory (prim_file:erx_call_at/3), answers
+`{erx_file_done, Slot, Answer}` (`ok`, a stat's `{ok, #file_info{}}` with
+posix times, or `{error, Errno}`) and ends, so the handler goes on serving
+the program's other slots while the server answers.
+
 The handler starts it linked, so a crash of the description, a fault of
 the session's own code, ends the handler and with it the program. The
 description traps exits, so the handler's end, however it comes, closes
 the file.
 """.
 
--export([table/0, open/6, read/3, write/3, pread/4, pwrite/4, seek/4, getattr/2, clunk/2]).
+-export([table/0, open/6, read/3, write/3, pread/4, pwrite/4, seek/4, getattr/2, clunk/2, path_call/4]).
+-export_type([path_call/0]).
+
+-type path_call() :: {mkdir, binary(), 0..8#7777} | {unlinkat, binary(), non_neg_integer()}
+                   | {renameat, binary(), binary()} | {stat, binary(), follow | nofollow}.
 
 -include_lib("kernel/include/file.hrl").
 
@@ -105,6 +116,15 @@ getattr(Description, Slot) ->
 clunk(Description, Slot) ->
     Description ! {clunk, Slot},
     ok.
+
+-doc """
+Runs `Call` for the calling handler over `Table` from `Cwd`, for reply slot
+`Slot`; its answer follows as a message and the process ends.
+""".
+-spec path_call(non_neg_integer(), path_call(), erx_path:table(), erx_path:place()) -> pid().
+path_call(Slot, Call, Table, Cwd) ->
+    Handler = self(),
+    spawn_link(fun() -> Handler ! {erx_file_done, Slot, prim_file:erx_call_at(Call, Table, Cwd)} end).
 
 init(Handler, Slot, Path, Flags, Mode, Table, Cwd) ->
     process_flag(trap_exit, true),

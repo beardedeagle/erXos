@@ -54,7 +54,8 @@
 #define OPEN_IGNORED	(O_CLOEXEC | O_NOCTTY | O_NONBLOCK | LARGEFILE)
 
 /* A file request's value: {file, lcreate, Path, Flags, Mode} with the longest path, and its framing. */
-#define VALUE_MAX	(ERX_PROG_PATH_MAX + 64)
+/* A request's value: its paths, a renameat's two at most, and the rest of the term. */
+#define VALUE_MAX	(2 * ERX_PROG_PATH_MAX + 64)
 
 /* What an open sends: its request's case, lopen or lcreate, its 9P2000.L flags and lcreate's mode. */
 typedef struct open_plan {
@@ -137,6 +138,24 @@ dirfd_check(int dirfd)
 }
 
 /* Starts a request's value: its tuple of arity items, the atom group, file or local, and the operation op. */
+/*
+ * A path a call names: 0 and its length, or -EFAULT for none, -ENOENT for an
+ * empty one, -ENAMETOOLONG past prog_path_max, and for a relative one what
+ * dirfd_check answers for the directory it is taken from.
+ */
+static int
+path_check(int dirfd, const char *path, size_t *len)
+{
+	if (path == NULL)
+		return (-EFAULT);
+	*len = strnlen(path, (size_t)ERX_PROG_PATH_MAX + 1);
+	if (*len == 0)
+		return (-ENOENT);
+	if (*len > ERX_PROG_PATH_MAX)
+		return (-ENAMETOOLONG);
+	return (path[0] == '/' ? 0 : dirfd_check(dirfd));
+}
+
 static void
 value_start(erx_etf_writer_t *w, uint8_t *value, uint32_t arity, const char *group, const char *op)
 {
@@ -221,18 +240,8 @@ erx_prog_file_openat(int dirfd, const char *path, int flags, mode_t mode)
 	uint16_t open;
 	int fd, status;
 
-	if (path == NULL)
-		return (-EFAULT);
-	path_len = strnlen(path, (size_t)ERX_PROG_PATH_MAX + 1);
-	if (path_len == 0)
-		return (-ENOENT);
-	if (path_len > ERX_PROG_PATH_MAX)
-		return (-ENAMETOOLONG);
-	if (path[0] != '/') {
-		status = dirfd_check(dirfd);
-		if (status != 0)
-			return (status);
-	}
+	if ((status = path_check(dirfd, path, &path_len)) != 0)
+		return (status);
 	status = open_plan(flags, mode, erx_prog_self()->umask, &plan);
 	if (status != 0)
 		return (status);
@@ -516,21 +525,12 @@ stat_time(bool has, erx_profile_time_t time, bool has_nsec, uint32_t nsec)
 	return ((struct timespec){ .tv_sec = has ? time.seconds : 0, .tv_nsec = has && has_nsec ? nsec : 0 });
 }
 
-int
-erx_prog_file_getattr(erx_prog_file_t *file, struct stat *st)
+/* A getattr's answer as a struct stat: 0, or its negative errno. */
+static int
+stat_of(const erx_prog_getattr_reply_t *answer, struct stat *st)
 {
-	uint8_t value[VALUE_MAX];
-	const erx_prog_getattr_reply_t *answer;
 	const erx_prog_stat_t *a;
-	erx_prog_reply_t reply;
-	erx_etf_writer_t w;
-	int status;
 
-	value_start(&w, value, 3, "file", "getattr");
-	erx_etf_put_integer(&w, file->open);
-	if ((status = request(ERX_PROG_REQUEST_FILE_GETATTR, &w, value, &reply)) != 0)
-		return (status);
-	answer = &reply.u.file_getattr;
 	if (answer->which == ERX_PROG_GETATTR_REPLY_ERROR)
 		return (-answer->u.error.errnum);
 	a = &answer->u.ok.stat;
@@ -545,6 +545,116 @@ erx_prog_file_getattr(erx_prog_file_t *file, struct stat *st)
 		.st_ctim = stat_time(a->has_ctime, a->ctime, a->has_ctime_nsec, a->ctime_nsec),
 	};
 	return (0);
+}
+
+int
+erx_prog_file_getattr(erx_prog_file_t *file, struct stat *st)
+{
+	uint8_t value[VALUE_MAX];
+	erx_prog_reply_t reply;
+	erx_etf_writer_t w;
+	int status;
+
+	value_start(&w, value, 3, "file", "getattr");
+	erx_etf_put_integer(&w, file->open);
+	if ((status = request(ERX_PROG_REQUEST_FILE_GETATTR, &w, value, &reply)) != 0)
+		return (status);
+	return (stat_of(&reply.u.file_getattr, st));
+}
+
+/* A path call's answer: 0, or its negative errno. */
+static int
+done(const erx_prog_done_reply_t *answer)
+{
+	return (answer->which == ERX_PROG_DONE_REPLY_ERROR ? -answer->u.error.errnum : 0);
+}
+
+int
+erx_prog_file_mkdirat(int dirfd, const char *path, mode_t mode)
+{
+	uint8_t value[VALUE_MAX];
+	erx_prog_reply_t reply;
+	erx_etf_writer_t w;
+	size_t len;
+	int status;
+
+	if ((status = path_check(dirfd, path, &len)) != 0)
+		return (status);
+	value_start(&w, value, 4, "file", "mkdir");
+	erx_etf_put_binary(&w, path, len);
+	erx_etf_put_integer(&w, mode & ~(mode_t)erx_prog_self()->umask & 07777);
+	if ((status = request(ERX_PROG_REQUEST_FILE_MKDIR, &w, value, &reply)) != 0)
+		return (status);
+	return (done(&reply.u.file_mkdir));
+}
+
+int
+erx_prog_file_unlinkat(int dirfd, const char *path, int flags)
+{
+	uint8_t value[VALUE_MAX];
+	erx_prog_reply_t reply;
+	erx_etf_writer_t w;
+	size_t len;
+	int status;
+
+	if ((flags & ~AT_REMOVEDIR) != 0)
+		return (-EINVAL);
+	if ((status = path_check(dirfd, path, &len)) != 0)
+		return (status);
+	value_start(&w, value, 4, "file", "unlinkat");
+	erx_etf_put_binary(&w, path, len);
+	erx_etf_put_integer(&w, (flags & AT_REMOVEDIR) != 0 ? ERX_P9_AT_REMOVEDIR : 0);
+	if ((status = request(ERX_PROG_REQUEST_FILE_UNLINKAT, &w, value, &reply)) != 0)
+		return (status);
+	return (done(&reply.u.file_unlinkat));
+}
+
+int
+erx_prog_file_renameat(int fromfd, const char *from, int tofd, const char *to, unsigned int flags)
+{
+	uint8_t value[VALUE_MAX];
+	erx_prog_reply_t reply;
+	erx_etf_writer_t w;
+	size_t from_len, to_len;
+	int status;
+
+	if (flags != 0)
+		return (-EINVAL);
+	if ((status = path_check(fromfd, from, &from_len)) != 0 || (status = path_check(tofd, to, &to_len)) != 0)
+		return (status);
+	value_start(&w, value, 4, "file", "renameat");
+	erx_etf_put_binary(&w, from, from_len);
+	erx_etf_put_binary(&w, to, to_len);
+	if ((status = request(ERX_PROG_REQUEST_FILE_RENAMEAT, &w, value, &reply)) != 0)
+		return (status);
+	return (done(&reply.u.file_renameat));
+}
+
+int
+erx_prog_file_fstatat(int dirfd, const char *path, struct stat *st, int flags)
+{
+	const bool nofollow = (flags & AT_SYMLINK_NOFOLLOW) != 0;
+	uint8_t value[VALUE_MAX];
+	erx_prog_reply_t reply;
+	erx_etf_writer_t w;
+	size_t len;
+	int status;
+
+	if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | AT_NO_AUTOMOUNT)) != 0)
+		return (-EINVAL);
+	if ((flags & AT_EMPTY_PATH) != 0 && path != NULL && path[0] == '\0') {
+		if (dirfd != AT_FDCWD)
+			return (erx_prog_fd_fstat(dirfd, st));
+		path = ".";
+	}
+	if ((status = path_check(dirfd, path, &len)) != 0)
+		return (status);
+	value_start(&w, value, 4, "file", "stat");
+	erx_etf_put_binary(&w, path, len);
+	erx_etf_put_atom(&w, nofollow ? "nofollow" : "follow", nofollow ? 8 : 6);
+	if ((status = request(ERX_PROG_REQUEST_FILE_STAT, &w, value, &reply)) != 0)
+		return (status);
+	return (stat_of(&reply.u.file_stat, st));
 }
 
 void

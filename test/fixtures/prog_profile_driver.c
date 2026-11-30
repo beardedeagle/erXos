@@ -557,6 +557,34 @@ put_request(uint8_t slot, const erx_prog_request_t *r, uint8_t *out,
 		put_atom(&w, "getattr");
 		put_u64(&w, r->u.file_getattr.open);
 		break;
+	case ERX_PROG_REQUEST_FILE_MKDIR:
+		erx_etf_put_tuple(&w, 4);
+		put_atom(&w, "file");
+		put_atom(&w, "mkdir");
+		put_text(&w, r->u.file_mkdir.file_path);
+		put_u64(&w, r->u.file_mkdir.file_mode);
+		break;
+	case ERX_PROG_REQUEST_FILE_UNLINKAT:
+		erx_etf_put_tuple(&w, 4);
+		put_atom(&w, "file");
+		put_atom(&w, "unlinkat");
+		put_text(&w, r->u.file_unlinkat.file_path);
+		put_u64(&w, r->u.file_unlinkat.unlink_flags);
+		break;
+	case ERX_PROG_REQUEST_FILE_RENAMEAT:
+		erx_etf_put_tuple(&w, 4);
+		put_atom(&w, "file");
+		put_atom(&w, "renameat");
+		put_text(&w, r->u.file_renameat.file_path_1);
+		put_text(&w, r->u.file_renameat.file_path_2);
+		break;
+	case ERX_PROG_REQUEST_FILE_STAT:
+		erx_etf_put_tuple(&w, 4);
+		put_atom(&w, "file");
+		put_atom(&w, "stat");
+		put_text(&w, r->u.file_stat.file_path);
+		put_atom(&w, r->u.file_stat.link == ERX_PROG_LINK_FOLLOW ? "follow" : "nofollow");
+		break;
 	case ERX_PROG_REQUEST_FILE_CLUNK:
 		erx_etf_put_tuple(&w, 3);
 		put_atom(&w, "file");
@@ -574,7 +602,7 @@ put_request(uint8_t slot, const erx_prog_request_t *r, uint8_t *out,
 	return (erx_etf_writer_done(&w, len));
 }
 
-/* A reply of ok or {error, Errno}: kill's, probe's and clunk's, and pipe's error. */
+/* A reply of ok or {error, Errno}: kill's, probe's, clunk's and a path call's, and pipe's error. */
 static void
 put_ok_or_errno(erx_etf_writer_t *w, bool ok, int32_t errnum)
 {
@@ -692,6 +720,24 @@ put_reply(uint8_t slot, const erx_prog_reply_t *r, uint8_t *out, size_t cap,
 		erx_etf_put_tuple(&w, 2);
 		put_atom(&w, "ok");
 		put_stat(&w, &r->u.file_getattr.u.ok.stat);
+		break;
+	case ERX_PROG_REQUEST_FILE_STAT:
+		if (r->u.file_stat.which != ERX_PROG_GETATTR_REPLY_OK) {
+			put_ok_or_errno(&w, false, r->u.file_stat.u.error.errnum);
+			break;
+		}
+		erx_etf_put_tuple(&w, 2);
+		put_atom(&w, "ok");
+		put_stat(&w, &r->u.file_stat.u.ok.stat);
+		break;
+	case ERX_PROG_REQUEST_FILE_MKDIR:
+		put_ok_or_errno(&w, r->u.file_mkdir.which == ERX_PROG_DONE_REPLY_OK, r->u.file_mkdir.u.error.errnum);
+		break;
+	case ERX_PROG_REQUEST_FILE_UNLINKAT:
+		put_ok_or_errno(&w, r->u.file_unlinkat.which == ERX_PROG_DONE_REPLY_OK, r->u.file_unlinkat.u.error.errnum);
+		break;
+	case ERX_PROG_REQUEST_FILE_RENAMEAT:
+		put_ok_or_errno(&w, r->u.file_renameat.which == ERX_PROG_DONE_REPLY_OK, r->u.file_renameat.u.error.errnum);
 		break;
 	case ERX_PROG_REQUEST_FILE_CLUNK:
 		put_ok_or_errno(&w, r->u.file_clunk.which == ERX_PROG_CLUNK_REPLY_OK, r->u.file_clunk.u.error.errnum);

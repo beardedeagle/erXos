@@ -43,7 +43,7 @@
 %% erXos: the namespace's table, for erx_ns, the runtime's fid counter, for
 %% erx_file_remote, and the walk of each provider, erx_path's walk callback, for the
 %% resolve of a program's image (erx_prog_handler_core:resolve_image/3).
--export([erx_table/0, erx_mounts/0, erx_fid/0, erx_tmp_limit/0, erx_open_at/5, erx_walk/2]).
+-export([erx_table/0, erx_mounts/0, erx_fid/0, erx_tmp_limit/0, erx_open_at/5, erx_call_at/3, erx_walk/2]).
 
 -export([read_link/1, read_link_all/1,
          read_link_info/1, read_link_info/2,
@@ -720,7 +720,47 @@ erx_open_at(Path, Flags, Mode, Table, Cwd) ->
                  true -> ?ERX_NOFOLLOW;
                  false -> ?ERX_FOLLOW
              end,
-    element(2, erx_run_at(erx_resolve_from(Path, Op, Follow, Table, Cwd), erx_mode(Follow), Ops)).
+    erx_at(Path, Op, Follow, Ops, Table, Cwd).
+
+%% erXos: a native program's path call (design-programs.md, Descriptors and files),
+%% resolved over the program's narrowed Table from its working directory Cwd as
+%% erx_open_at/5 resolves an open, each with the operations make_dir/1, delete/1,
+%% del_dir/1, rename/2 and read_link_info/1 run, but answered as POSIX answers rather
+%% than through the file module's error steps: mkdir makes the directory with the
+%% program's Mode on a grant; unlinkat of a directory without AT_REMOVEDIR is eperm, as
+%% FreeBSD's kern_funlinkat answers it; rmdir's and renameat's enotempty stays; and stat
+%% answers a #file_info{} with posix times, its last link followed or not.
+erx_call_at({mkdir, Path, Mode}, Table, Cwd) ->
+    erx_at(Path, create, #{follow => false, willbedir => true},
+           #{release => fun make_dir_nif/1,
+             remote => fun(Grant, Where) -> erx_file_remote:make_dir(Grant, Where, Mode) end,
+             image_exists => fun erx_eexist/1, top => {error, eexist}}, Table, Cwd);
+erx_call_at({unlinkat, Path, 0}, Table, Cwd) ->
+    case erx_at(Path, delete, ?ERX_NOFOLLOW,
+                #{release => fun del_file_nif/1, remote => fun erx_file_remote:delete/2,
+                  top => {error, eperm}}, Table, Cwd) of
+        {error, eisdir} -> {error, eperm};
+        Answer -> Answer
+    end;
+erx_call_at({unlinkat, Path, ?ERX_P9_AT_REMOVEDIR}, Table, Cwd) ->
+    erx_at(Path, delete, ?ERX_NOFOLLOW,
+           #{release => fun del_dir_nif/1, remote => fun erx_file_remote:del_dir/2,
+             top => {error, ebusy}}, Table, Cwd);
+erx_call_at({renameat, From, To}, Table, Cwd) ->
+    erx_rename(fun(Text, Op, Flags) -> erx_resolve_from(Text, Op, Flags, Table, Cwd) end, From, To);
+erx_call_at({stat, Path, Link}, Table, Cwd) ->
+    FollowLinks = case Link of
+                      follow -> 1;
+                      nofollow -> 0
+                  end,
+    case erx_at(Path, lookup, erx_info_flags(FollowLinks), erx_info_ops(FollowLinks), Table, Cwd) of
+        #file_info{} = Info -> {ok, Info};
+        {error, _} = Error -> Error
+    end.
+
+%% An operation's answer at Path, resolved over Table from Cwd with Flags.
+erx_at(Path, Op, Flags, Ops, Table, Cwd) ->
+    element(2, erx_run_at(erx_resolve_from(Path, Op, Flags, Table, Cwd), erx_mode(Flags), Ops)).
 
 %% The action an operation ran at, each walk that stopped handed to its resumption, and
 %% the operation's answer there.
@@ -1093,10 +1133,14 @@ read_info_1(Name, FollowLinks, TimeType) ->
 
 %% erXos: a path's #file_info{}, its last link followed when FollowLinks is 1.
 erx_info(Encoded, FollowLinks) ->
-    erx_do(Encoded, lookup, #{follow => FollowLinks =:= 1, willbedir => false},
-           #{release => fun(Names) -> read_info_nif(Names, FollowLinks) end,
-             remote => fun(Grant, Where) -> erx_file_remote:read_file_info(Grant, Where, FollowLinks =:= 1) end,
-             image => fun erx_erofs:file_info/2}).
+    erx_do(Encoded, lookup, erx_info_flags(FollowLinks), erx_info_ops(FollowLinks)).
+
+erx_info_flags(FollowLinks) -> #{follow => FollowLinks =:= 1, willbedir => false}.
+
+erx_info_ops(FollowLinks) ->
+    #{release => fun(Names) -> read_info_nif(Names, FollowLinks) end,
+      remote => fun(Grant, Where) -> erx_file_remote:read_file_info(Grant, Where, FollowLinks =:= 1) end,
+      image => fun erx_erofs:file_info/2}.
 
 %% erXos: a link's own record takes the access of the file it leads to, as stock's
 %% access(2) follows links, or none when that is a link again or is not reached.
@@ -1288,7 +1332,12 @@ rename(Source, Destination) ->
         {EncodedSource, EncodedDestination} = {encode_path(Source), encode_path(Destination)},
         case EncodedSource of
             <<"/", 0>> -> {error, einval};
-            _ -> erx_rename(EncodedSource, EncodedDestination, erx_table())
+            _ ->
+                Resolve = fun(Encoded, Op, Flags) -> erx_resolve(Encoded, Op, Flags, erx_table()) end,
+                case erx_rename(Resolve, EncodedSource, EncodedDestination) of
+                    {error, enotempty} -> {error, eexist};
+                    Answer -> Answer
+                end
         end
     catch
         error:badarg -> {error, badarg}
@@ -1303,9 +1352,11 @@ rename(Source, Destination) ->
 %% destination's degenerate "/" answers einval for a directory, as kern_renameat sets
 %% the one and turns the other. A path on a read-only entry, the release's included, answers erofs once its
 %% directory is walked, before its last name is looked up, as FreeBSD's lookup refuses
-%% DELETE's and RENAME's last name on a read-only mount. enotempty becomes eexist (step 4).
-erx_rename(EncodedSource, EncodedDestination, Table) ->
-    Source = erx_resolve(EncodedSource, delete, ?ERX_NOFOLLOW, Table),
+%% DELETE's and RENAME's last name on a read-only mount. Resolve resolves a path with
+%% an operation and its flags: the runtime's own, or a native program's (erx_call_at/3).
+%% rename/2 turns enotempty into eexist (step 4).
+erx_rename(Resolve, Source0, Destination) ->
+    Source = Resolve(Source0, delete, ?ERX_NOFOLLOW),
     case erx_read_only(Source) orelse erx_settle(Source, nofollow) of
         true ->
             erx_refused(Source);
@@ -1315,7 +1366,7 @@ erx_rename(EncodedSource, EncodedDestination, Table) ->
             {error, ebusy};
         {From, Kind} ->
             Directory = Kind =:= directory,
-            To = case erx_resolve(EncodedDestination, rename, #{follow => false, willbedir => Directory}, Table) of
+            To = case Resolve(Destination, rename, #{follow => false, willbedir => Directory}) of
                      {error, eisdir} when Directory -> {error, einval};
                      Resolved -> Resolved
                  end,
@@ -1323,7 +1374,6 @@ erx_rename(EncodedSource, EncodedDestination, Table) ->
                                                               remote => fun erx_file_remote:rename/3,
                                                               top => {error, ebusy}}) of
                 true -> erx_refused(To);
-                {error, enotempty} -> {error, eexist};
                 Answer -> Answer
             end
     end.

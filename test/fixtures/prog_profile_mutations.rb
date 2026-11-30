@@ -84,7 +84,11 @@ module ProgProfileMutations
     ['reply', t(:ok, {}), '3:file_getattr'],
     ['reply', t(:ok, { mode: 0o100644, nlink: 0xffff_ffff, uid: 0, gid: 0xffff_ffff, size: (2**63) - 1,
                        atime: -(2**63), atime_nsec: 999_999_999, mtime: (2**63) - 1, mtime_nsec: 0,
-                       ctime: 0, ctime_nsec: 1 }), '3:file_getattr']
+                       ctime: 0, ctime_nsec: 1 }), '3:file_getattr'],
+    ['request', t(:file, :mkdir, 'd', 0o755)], ['request', t(:file, :unlinkat, 'd', 0x200)],
+    ['request', t(:file, :renameat, 'a', 'b')], ['request', t(:file, :stat, 'l', :nofollow)],
+    ['reply', :ok, '3:file_mkdir'], ['reply', t(:error, :enotempty), '3:file_unlinkat'],
+    ['reply', t(:ok, { mode: 0o40755 }), '3:file_stat']
   ].freeze
 
   module_function

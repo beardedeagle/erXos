@@ -34,6 +34,17 @@
 
 #include "liberx/program/fd.h"
 
+/*
+ * Linux's *at flags that musl defines and a host build's own headers may lack:
+ * there, values no host flag takes, so the host tests reach the same paths.
+ */
+#ifndef AT_EMPTY_PATH
+#define AT_EMPTY_PATH	0x10000
+#endif
+#ifndef AT_NO_AUTOMOUNT
+#define AT_NO_AUTOMOUNT	0x20000
+#endif
+
 /* A file: the table's object head, first, and the handler's open. */
 typedef struct erx_prog_file {
 	erx_prog_obj_t	 obj;
@@ -105,6 +116,22 @@ off_t	erx_prog_file_seek(erx_prog_file_t *file, off_t offset, int whence);
  * them.
  */
 int	erx_prog_file_getattr(erx_prog_file_t *file, struct stat *st);
+
+/*
+ * The path calls, each one request naming its paths as an open names its path
+ * (erx_prog_file_openat): mkdir with the mode less the umask; unlinkat, of a
+ * directory with AT_REMOVEDIR, any other flag EINVAL; renameat, whose flags,
+ * renameat2's, must be 0, else EINVAL; and fstatat, a stat of the path's file,
+ * its last link not followed under AT_SYMLINK_NOFOLLOW, its fields as
+ * erx_prog_file_getattr fills them, and with AT_EMPTY_PATH and an empty path
+ * the descriptor's fstat, or the working directory's stat for AT_FDCWD.  0,
+ * or a negative errno: the handler's, or one of the checks the path takes
+ * before anything is sent.
+ */
+int	erx_prog_file_mkdirat(int dirfd, const char *path, mode_t mode);
+int	erx_prog_file_unlinkat(int dirfd, const char *path, int flags);
+int	erx_prog_file_renameat(int fromfd, const char *from, int tofd, const char *to, unsigned int flags);
+int	erx_prog_file_fstatat(int dirfd, const char *path, struct stat *st, int flags);
 
 /*
  * Lets go of a file whose last reference went: {file, clunk, Open}, whose

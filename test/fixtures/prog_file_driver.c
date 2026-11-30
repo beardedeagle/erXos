@@ -448,6 +448,34 @@ serve_getattr(const erx_prog_request_t *q, erx_prog_getattr_reply_t *r)
 	}
 }
 
+/* A path call's answer: ok, or after a fail its errno. */
+static erx_prog_done_reply_t
+done_of(int errnum)
+{
+	if (errnum != 0)
+		return ((erx_prog_done_reply_t){ .which = ERX_PROG_DONE_REPLY_ERROR, .u.error.errnum = errnum });
+	return ((erx_prog_done_reply_t){ .which = ERX_PROG_DONE_REPLY_OK });
+}
+
+/* A stat of a path, answered as a getattr of an open of its file is, or ENOENT for none. */
+static void
+serve_stat(const erx_prog_request_t *q, erx_prog_getattr_reply_t *r)
+{
+	const struct file *const f = file_find(&q->u.file_stat.file_path);
+	char line[ERX_PROG_PATH_MAX + 32];
+
+	snprintf(line, sizeof(line), "stat:%.*s:%s", (int)q->u.file_stat.file_path.len,
+	    (const char *)q->u.file_stat.file_path.bytes, q->u.file_stat.link == ERX_PROG_LINK_FOLLOW ? "follow" : "nofollow");
+	log_line(line);
+	*r = (erx_prog_getattr_reply_t){ .which = ERX_PROG_GETATTR_REPLY_OK,
+	    .u.ok.stat = { .has_mode = true, .mode = S_IFREG | 0640, .has_nlink = true, .nlink = 2,
+		.has_size = true, .size = f != NULL ? (int64_t)f->size : 0 } };
+	if (fail_next != 0 || f == NULL) {
+		r->which = ERX_PROG_GETATTR_REPLY_ERROR;
+		r->u.error.errnum = fail_next != 0 ? fail_next : ENOENT;
+	}
+}
+
 /* The handler's answer to request q, into *reply. */
 static void
 serve(const erx_prog_request_t *q, erx_prog_reply_t *reply)
@@ -515,6 +543,31 @@ serve(const erx_prog_request_t *q, erx_prog_reply_t *reply)
 	case ERX_PROG_REQUEST_FILE_GETATTR:
 		serve_getattr(q, &reply->u.file_getattr);
 		break;
+	case ERX_PROG_REQUEST_FILE_MKDIR:
+		snprintf(line, sizeof(line), "mkdir:%.*s:%#o", (int)q->u.file_mkdir.file_path.len,
+		    (const char *)q->u.file_mkdir.file_path.bytes, q->u.file_mkdir.file_mode);
+		log_line(line);
+		reply->u.file_mkdir = done_of(fail_next);
+		break;
+	case ERX_PROG_REQUEST_FILE_UNLINKAT:
+		snprintf(line, sizeof(line), "unlinkat:%.*s:%#x", (int)q->u.file_unlinkat.file_path.len,
+		    (const char *)q->u.file_unlinkat.file_path.bytes, q->u.file_unlinkat.unlink_flags);
+		log_line(line);
+		reply->u.file_unlinkat = done_of(fail_next);
+		break;
+	case ERX_PROG_REQUEST_FILE_RENAMEAT: {
+		static char both[2 * ERX_PROG_PATH_MAX + 16];
+
+		snprintf(both, sizeof(both), "renameat:%.*s:%.*s", (int)q->u.file_renameat.file_path_1.len,
+		    (const char *)q->u.file_renameat.file_path_1.bytes, (int)q->u.file_renameat.file_path_2.len,
+		    (const char *)q->u.file_renameat.file_path_2.bytes);
+		log_line(both);
+		reply->u.file_renameat = done_of(fail_next);
+		break;
+	}
+	case ERX_PROG_REQUEST_FILE_STAT:
+		serve_stat(q, &reply->u.file_stat);
+		break;
 	case ERX_PROG_REQUEST_FILE_CLUNK:
 		open_find(q->u.file_clunk.open)->file = NULL;
 		snprintf(line, sizeof(line), "clunk:%u", q->u.file_clunk.open);
@@ -537,7 +590,7 @@ erx_prog_channel_request(uint16_t request, const uint8_t *value, size_t len, erx
 {
 	erx_prog_reply_t reply;
 	static uint8_t scratch[262144];
-	uint8_t frame[ERX_PROG_PATH_MAX + 128];
+	uint8_t frame[2 * ERX_PROG_PATH_MAX + 128];
 	erx_profile_refusal_t refusal;
 	erx_prog_request_t q;
 	erx_etf_writer_t w;
@@ -779,11 +832,67 @@ do_race(unsigned rounds, size_t size)
 	printf("%s %s\n", racers[0].ok ? "ok" : "bad", racers[1].ok ? "ok" : "bad");
 }
 
+/* A script's DIRFD: "cwd" for AT_FDCWD, else its number. */
+static int
+dirfd_of(const char *word)
+{
+	return (strcmp(word, "cwd") == 0 ? AT_FDCWD : atoi(word));
+}
+
+/* A script's PATH: "@" for none, "%" for an empty one, "#N" for N bytes of 'a', else itself. */
+static const char *
+path_of(char *arg, size_t cap)
+{
+	if (arg[0] == '#') {
+		const size_t n = strtoul(arg + 1, NULL, 10);
+
+		if (n >= cap)
+			fail("a path too long for the driver");
+		memset(arg, 'a', n);
+		arg[n] = '\0';
+	}
+	if (strcmp(arg, "@") == 0)
+		return (NULL);
+	if (strcmp(arg, "%") == 0)
+		arg[0] = '\0';
+	return (arg);
+}
+
+/* A script's *at flags: 0, removedir, nofollow, empty, or bad, a flag no path call takes. */
+static int
+at_flags(const char *word)
+{
+	if (strcmp(word, "removedir") == 0)
+		return (AT_REMOVEDIR);
+	if (strcmp(word, "nofollow") == 0)
+		return (AT_SYMLINK_NOFOLLOW);
+	if (strcmp(word, "empty") == 0)
+		return (AT_EMPTY_PATH);
+	if (strcmp(word, "bad") == 0)
+		return (AT_SYMLINK_FOLLOW);
+	return (0);
+}
+
+/* A stat's status, then mode nlink uid gid size and each time's seconds.nanoseconds. */
+static void
+print_stat(int status, const struct stat *st)
+{
+	if (status != 0)
+		printf("%d\n", status);
+	else
+		printf("0 %o %lu %u %u %lld %lld.%ld %lld.%ld %lld.%ld\n", (unsigned)st->st_mode,
+		    (unsigned long)st->st_nlink, (unsigned)st->st_uid, (unsigned)st->st_gid,
+		    (long long)st->st_size, (long long)st->st_atim.tv_sec, st->st_atim.tv_nsec,
+		    (long long)st->st_mtim.tv_sec, st->st_mtim.tv_nsec,
+		    (long long)st->st_ctim.tv_sec, st->st_ctim.tv_nsec);
+}
+
 int
 main(int argc, char **argv)
 {
-	static char line[ERX_PROG_PATH_MAX + 256];
-	char word[32], arg[ERX_PROG_PATH_MAX + 64], arg2[256];
+	static char line[2 * ERX_PROG_PATH_MAX + 256];
+	static char arg[ERX_PROG_PATH_MAX + 64], path2[ERX_PROG_PATH_MAX + 64];
+	char word[32], word2[32], arg2[256];
 	unsigned long long a, b;
 	long long off;
 	FILE *script;
@@ -803,19 +912,7 @@ main(int argc, char **argv)
 			printf("ok\n");
 		} else if (strcmp(word, "open") == 0 && sscanf(line, "%*s %31s %s %255s %llo", word, arg, arg2, &a) == 4) {
 			/* open DIRFD PATH FLAGS MODE: "cwd" for AT_FDCWD; "@" for no path, "%" for an empty one, "#N" for N bytes of 'a'. */
-			const int dirfd = strcmp(word, "cwd") == 0 ? AT_FDCWD : atoi(word);
-
-			if (arg[0] == '#') {
-				const size_t n = strtoul(arg + 1, NULL, 10);
-
-				if (n >= sizeof(arg))
-					fail("a path too long for the driver");
-				memset(arg, 'a', n);
-				arg[n] = '\0';
-			}
-			if (strcmp(arg, "%") == 0)
-				arg[0] = '\0';
-			printf("%d\n", erx_prog_file_openat(dirfd, strcmp(arg, "@") == 0 ? NULL : arg, flags_of(arg2), (mode_t)a));
+			printf("%d\n", erx_prog_file_openat(dirfd_of(word), path_of(arg, sizeof(arg)), flags_of(arg2), (mode_t)a));
 		} else if (strcmp(word, "write") == 0 && sscanf(line, "%*s %d %s", &fd, arg) == 2) {
 			printf("%zd\n", erx_prog_fd_write(fd, arg, strlen(arg)));
 		} else if (strcmp(word, "read") == 0 && sscanf(line, "%*s %d %llu", &fd, &a) == 2) {
@@ -856,16 +953,24 @@ main(int argc, char **argv)
 		} else if (strcmp(word, "fstat") == 0 && sscanf(line, "%*s %d", &fd) == 1) {
 			/* fstat FD: its status, then mode nlink uid gid size and each time's seconds.nanoseconds. */
 			struct stat st;
-			const int status = erx_prog_fd_fstat(fd, &st);
 
-			if (status != 0)
-				printf("%d\n", status);
-			else
-				printf("0 %o %lu %u %u %lld %lld.%ld %lld.%ld %lld.%ld\n", (unsigned)st.st_mode,
-				    (unsigned long)st.st_nlink, (unsigned)st.st_uid, (unsigned)st.st_gid,
-				    (long long)st.st_size, (long long)st.st_atim.tv_sec, st.st_atim.tv_nsec,
-				    (long long)st.st_mtim.tv_sec, st.st_mtim.tv_nsec,
-				    (long long)st.st_ctim.tv_sec, st.st_ctim.tv_nsec);
+			print_stat(erx_prog_fd_fstat(fd, &st), &st);
+		} else if (strcmp(word, "mkdir") == 0 && sscanf(line, "%*s %31s %s %llo", word, arg, &a) == 3) {
+			/* mkdir DIRFD PATH MODE, DIRFD and PATH as an open's. */
+			printf("%d\n", erx_prog_file_mkdirat(dirfd_of(word), path_of(arg, sizeof(arg)), (mode_t)a));
+		} else if (strcmp(word, "unlink") == 0 && sscanf(line, "%*s %31s %s %255s", word, arg, arg2) == 3) {
+			/* unlink DIRFD PATH FLAGS: FLAGS 0, removedir or bad. */
+			printf("%d\n", erx_prog_file_unlinkat(dirfd_of(word), path_of(arg, sizeof(arg)), at_flags(arg2)));
+		} else if (strcmp(word, "rename") == 0 &&
+		    sscanf(line, "%*s %31s %s %31s %s %llu", word, arg, word2, path2, &a) == 5) {
+			/* rename DIRFD PATH DIRFD PATH FLAGS: FLAGS renameat2's, as a number. */
+			printf("%d\n", erx_prog_file_renameat(dirfd_of(word), path_of(arg, sizeof(arg)), dirfd_of(word2),
+			    path_of(path2, sizeof(path2)), (unsigned int)a));
+		} else if (strcmp(word, "stat") == 0 && sscanf(line, "%*s %31s %s %255s", word, arg, arg2) == 3) {
+			/* stat DIRFD PATH FLAGS: FLAGS 0, nofollow, empty or bad; its answer as fstat's. */
+			struct stat st;
+
+			print_stat(erx_prog_file_fstatat(dirfd_of(word), path_of(arg, sizeof(arg)), &st, at_flags(arg2)), &st);
 		} else if (strcmp(word, "fcntl") == 0 && sscanf(line, "%*s %d %31s %255s", &fd, arg, arg2) == 3) {
 			/* fcntl FD getfd|getfl|setfl FLAGS: FLAGS as an open's, rdonly for none. */
 			const int cmd = strcmp(arg, "getfd") == 0 ? F_GETFD : strcmp(arg, "getfl") == 0 ? F_GETFL : F_SETFL;

@@ -39,9 +39,10 @@ class ProgFileTest < Minitest::Test
   TSAN = ['-fsanitize=thread'].freeze
   COMPILER = ENV.fetch('ERX_CLANG', 'clang')
   # The driver's errors are the host's own numbers; the stand-in answers in them too.
-  E = %i[ENOENT EIO EBADF EACCES EEXIST ENOTDIR EINVAL EMFILE EFAULT ENAMETOOLONG ENOSYS EBUSY EOVERFLOW]
+  E = %i[ENOENT EIO EBADF EACCES EEXIST ENOTDIR EINVAL EMFILE EFAULT ENAMETOOLONG ENOSYS EBUSY EOVERFLOW ENOTEMPTY]
       .to_h { |name| [name, -Errno.const_get(name)::Errno] }.freeze
 
+  PATH_CASE = 'path calls send one request each, naming their paths as an open does'
   FLAGS_CASE = 'O_DIRECTORY and O_NOFOLLOW as 9P2000.L values, whatever O_CREAT, and O_NONBLOCK as nothing'
   VECTOR_CASE = 'readv and writev of a file are one request for each slot of the vector'
 
@@ -90,6 +91,40 @@ class ProgFileTest < Minitest::Test
       ['open 9 /f rdonly 0', '1'],
       ['open cwd #4096 rdonly 0', E[:ENOENT].to_s],
       ['log', "lopen:/f:0 lopen:#{'a' * 4096}:0"]
+    ],
+    PATH_CASE => [
+      ['slots 1', 'ok'],
+      ['umask 022', 'ok'],
+      ['mkdir cwd /d 0777', '0'],
+      ['mkdir 9 /e 01777', '0'],
+      ['unlink cwd /d removedir', '0'],
+      ['unlink cwd f 0', '0'],
+      ['rename cwd a cwd /b 0', '0'],
+      ['stat cwd /f 0', E[:ENOENT].to_s],
+      ['open cwd /f wronly|creat 0600', '0'],
+      ['stat cwd /f nofollow', '0 100640 2 0 0 0 0.0 0.0 0.0'],
+      ['stat 0 % empty', '0 100640 2 0 0 0 0.0 -86400.999999999 0.0'],
+      ['stat cwd % empty', E[:ENOENT].to_s],
+      ["fail #{-E[:ENOTEMPTY]}", 'ok'],
+      ['unlink cwd /d removedir', E[:ENOTEMPTY].to_s],
+      ['log', 'mkdir:/d:0755 mkdir:/e:01755 unlinkat:/d:0x200 unlinkat:f:0 renameat:a:/b stat:/f:follow ' \
+              'lcreate:/f:0x1:0600 stat:/f:nofollow getattr:0 stat:.:follow unlinkat:/d:0x200']
+    ],
+    'path calls refuse flags and paths before a request' => [
+      ['slots 1', 'ok'],
+      ['unlink cwd /d bad', E[:EINVAL].to_s],
+      ['rename cwd a cwd b 1', E[:EINVAL].to_s],
+      ['stat cwd /f bad', E[:EINVAL].to_s],
+      ['mkdir cwd @ 0', E[:EFAULT].to_s],
+      ['mkdir cwd % 0', E[:ENOENT].to_s],
+      ['rename cwd a cwd #4097 0', E[:ENAMETOOLONG].to_s],
+      ['rename cwd a 9 b 0', E[:EBADF].to_s],
+      ['rename 9 a cwd b 0', E[:EBADF].to_s],
+      ['unlink 9 f 0', E[:EBADF].to_s],
+      ['stat 9 % empty', E[:EBADF].to_s],
+      ['log', 'none'],
+      ['rename cwd #4096 cwd #2000 0', '0'],
+      ['log', "renameat:#{'a' * 4096}:#{'a' * 2000}"]
     ],
     "the handler's errors" => [
       ['slots 1', 'ok'],
@@ -242,6 +277,14 @@ class ProgFileTest < Minitest::Test
       ['flags as 9P2000.L values and the mode less the umask', FILE_C, 'mode & ~(mode_t)umask & 07777', 'mode & ~(mode_t)(umask & 0) & 07777'],
     'a part moves one entry of a vector, a request for each' =>
       [VECTOR_CASE, FILE_C, "\twhile (moved < n && c->at < c->count) {\n", "\twhile (moved == 0 && c->at < c->count) {\n"],
+    'a mkdir is sent without the umask' =>
+      [PATH_CASE, FILE_C, 'mode & ~(mode_t)erx_prog_self()->umask & 07777', 'mode & 07777'],
+    'an rmdir is sent as an unlink' =>
+      [PATH_CASE, FILE_C, '(flags & AT_REMOVEDIR) != 0 ? ERX_P9_AT_REMOVEDIR : 0', '0'],
+    'an lstat follows the last link' =>
+      [PATH_CASE, FILE_C, 'nofollow ? "nofollow" : "follow", nofollow ? 8 : 6', 'nofollow ? "follow" : "follow", 6'],
+    "renameat2's flags are ignored" =>
+      ['path calls refuse flags and paths before a request', FILE_C, "\tif (flags != 0)\n", "\tif (flags > UINT_MAX - 1)\n"],
     'a short part does not end the transfer' =>
       ['reads and writes past a slot go in parts', FILE_C, "\t\tif (done < part)\n\t\t\tbreak;\n", ''],
     'a file is let go at its first close while a dup holds it' =>

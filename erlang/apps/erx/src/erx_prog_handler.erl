@@ -380,6 +380,10 @@ act({copy_in, Slot, Data, Bytes}, #h{port = Port} = H) ->
     {event, {file_copied, Slot, Copied}, H};
 act({clunk, Description, Slot}, H) ->
     ok = erx_file_description:clunk(Description, Slot),
+    H;
+act({path_call, Slot, Call, Program, Cwd}, H) ->
+    %% A path call walks the program's table as the registry stands now, as an open does.
+    _ = erx_file_description:path_call(Slot, Call, erx_facets:program_table(Program), Cwd),
     H.
 
 %% A write's bytes, Count of them taken from data slot Data before the write

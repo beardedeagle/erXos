@@ -20,7 +20,8 @@
 -define(WARM_ROUNDS, 200).
 %% The request cases, which name a reply slot's request.
 -define(REQUESTS, [kill, probe, pipe, file_lopen, file_lcreate, file_read, file_write, file_pread, file_pwrite,
-                   file_getattr, file_clunk, local_seek]).
+                   file_getattr, file_clunk, local_seek, file_mkdir, file_unlinkat, file_renameat,
+                   file_stat]).
 -define(DEPTH, 3).
 -define(PATH_MAX, 4096).
 
@@ -115,7 +116,10 @@ requests() ->
      {file, read, 3, 65536, 15}, {file, write, 0, 1, 0}, {file, clunk, 16#ffff},
      {file, pread, 3, 16#7fffffffffffffff, 65536, 15}, {file, pwrite, 0, 0, 1, 0},
      {local, seek, 1, -16#8000000000000000, bof}, {local, seek, 1, 16#7fffffffffffffff, eof},
-     {local, seek, 1, -1, cur}, {file, getattr, 16#ffff}].
+     {local, seek, 1, -1, cur}, {file, getattr, 16#ffff},
+     {file, mkdir, <<"d">>, 8#7777}, {file, unlinkat, <<"/data/f">>, 0}, {file, unlinkat, <<"d">>, 16#200},
+     {file, renameat, <<"a">>, binary:copy(<<"b">>, ?PATH_MAX)}, {file, stat, <<"/">>, follow},
+     {file, stat, <<"l">>, nofollow}].
 
 %% A reply of each case of each request's reply, with the request it answers; pipe's
 %% ends are the start value's fds 3 and 2.
@@ -128,7 +132,9 @@ replies() ->
      {file_read, {ok, 0}}, {file_read, {ok, 65536}}, {file_read, {error, eio}}, {file_clunk, ok},
      {file_pread, {ok, 65536}}, {file_pwrite, {error, enospc}}, {local_seek, {ok, 0}},
      {local_seek, {ok, 16#7fffffffffffffff}}, {local_seek, {error, eoverflow}},
-     {file_getattr, {ok, #{}}}, {file_getattr, {error, eoverflow}},
+     {file_getattr, {ok, #{}}}, {file_getattr, {error, eoverflow}}, {file_mkdir, ok},
+     {file_mkdir, {error, eexist}}, {file_unlinkat, {error, enotempty}}, {file_renameat, ok},
+     {file_stat, {ok, #{mode => 8#40755}}}, {file_stat, {error, enoent}},
      {file_getattr, {ok, #{mode => 16#ffff, nlink => 16#ffffffff, size => 16#7fffffffffffffff,
                            atime => -16#8000000000000000, atime_nsec => 999999999,
                            mtime => 16#7fffffffffffffff, ctime => 0}}}].

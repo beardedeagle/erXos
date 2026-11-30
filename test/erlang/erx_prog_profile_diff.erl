@@ -267,9 +267,10 @@ pipe_mutations() ->
 
 %% The busy slots of the replies: slot 3 holds a kill, slot 5 a probe, slot 6 an
 %% lopen, slot 7 a read, slot 8 a clunk, slot 9 a pipe, slot 10 a seek, slot 11 a
-%% pread and slot 12 a getattr.
+%% pread, slot 12 a getattr, slot 13 a mkdir and slot 14 a stat.
 -define(BUSY, #{3 => kill, 5 => probe, 6 => file_lopen, 7 => file_read, 8 => file_clunk, 9 => pipe,
-                10 => local_seek, 11 => file_pread, 12 => file_getattr}).
+                10 => local_seek, 11 => file_pread, 12 => file_getattr, 13 => file_mkdir,
+                14 => file_stat}).
 %% off_t's bounds, an offset's.
 -define(OFF_MIN, -(1 bsl 63)).
 -define(OFF_MAX, (1 bsl 63) - 1).
@@ -324,6 +325,17 @@ request_valid() ->
                   atime => ?OFF_MIN, atime_nsec => 999999999, mtime => ?OFF_MAX, mtime_nsec => 0,
                   ctime => -1, ctime_nsec => 1}}),
      reply(getattr_eoverflow, file_getattr, 12, {error, eoverflow}),
+     request(mkdir_least, 7, {file, mkdir, <<>>, 0}),
+     request(mkdir_max, 7, {file, mkdir, binary:copy(<<"d">>, 4096), 8#7777}),
+     request(unlink_file, 8, {file, unlinkat, <<"f">>, 0}),
+     request(unlink_dir, 8, {file, unlinkat, <<"/data/d">>, 16#200}),
+     request(rename_paths, 9, {file, renameat, <<"a">>, <<"/data/b">>}),
+     request(stat_follow, 10, {file, stat, <<"f">>, follow}),
+     request(stat_nofollow, 10, {file, stat, <<"l">>, nofollow}),
+     reply(mkdir_ok, file_mkdir, 13, ok),
+     reply(mkdir_eexist, file_mkdir, 13, {error, eexist}),
+     reply(stat_mode, file_stat, 14, {ok, #{mode => 8#120777, size => 3}}),
+     reply(stat_enoent, file_stat, 14, {error, enoent}),
      reply(lopen_ok, file_lopen, 6, {ok, 16#ffff}),
      reply(lopen_enoent, file_lopen, 6, {error, enoent}),
      reply(read_eof, file_read, 7, {ok, 0}),

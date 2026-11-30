@@ -843,7 +843,9 @@ channel, version 1. Its frame profile,
 both sides check with decoders generated from it, which have fuzz targets
 ([design-abi.md](design-abi.md#program-protocol)): the startup message,
 `pipe`, `kill`, `probe`, the file operations that open, read, write,
-stat and clunk, `seek`, the notices and the pipe reports, with their
+stat and clunk, the path calls `mkdir`, `unlinkat`, `renameat` and `stat`
+(the `getattr` of a path, named for the call it answers, since the grammar
+selects a case by its atoms), `seek`, the notices and the pipe reports, with their
 bounds. This section gives what every frame means, and the shapes of
 those the profile does not declare. A request has the form `{erx_prog, 1, Slot, Request}`,
 where `Slot`, from 0 to 15, is the reply slot the requesting thread waits

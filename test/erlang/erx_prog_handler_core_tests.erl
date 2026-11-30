@@ -328,6 +328,30 @@ getattr_past_a_field_is_eoverflow_test_() ->
      ?_assertEqual({error, eoverflow}, Done(Max#file_info{mode = 16#10000})),
      ?_assertEqual({error, eoverflow}, Done(Max#file_info{mtime = 1 bsl 63}))].
 
+%% A path call goes to the effect side over the program's table from its working
+%% directory, holding no open, and its answer is its reply: ok, an error, or a stat's
+%% attributes as a getattr's are given; an error the protocol lacks is eio.
+path_calls_are_relayed_then_answered_test_() ->
+    Ask = fun(Request) -> erx_prog_handler_core:step(running(), ?ASK(3, Request)) end,
+    Done = fun(C, Result) -> answer(erx_prog_handler_core:step(C, {file_done, 3, Result})) end,
+    Relayed = fun(Call) -> [{path_call, 3, Call, ?PROGRAM(?TABLE), [<<"data">>]}] end,
+    {Mkdir, MkdirSent} = Ask({file, mkdir, <<"d">>, 8#755}),
+    {Unlink, UnlinkSent} = Ask({file, unlinkat, <<"d">>, 16#200}),
+    {Rename, RenameSent} = Ask({file, renameat, <<"a">>, <<"/data/b">>}),
+    {Stat, StatSent} = Ask({file, stat, <<"l">>, nofollow}),
+    [?_assertEqual(Relayed({mkdir, <<"d">>, 8#755}), MkdirSent),
+     ?_assertEqual(Relayed({unlinkat, <<"d">>, 16#200}), UnlinkSent),
+     ?_assertEqual(Relayed({renameat, <<"a">>, <<"/data/b">>}), RenameSent),
+     ?_assertEqual(Relayed({stat, <<"l">>, nofollow}), StatSent),
+     ?_assertEqual(ok, Done(Mkdir, ok)),
+     ?_assertEqual({error, eexist}, Done(Mkdir, {error, eexist})),
+     ?_assertEqual({error, enotempty}, Done(Unlink, {error, enotempty})),
+     ?_assertEqual(ok, Done(Rename, ok)),
+     ?_assertEqual({error, eio}, Done(Rename, {error, badarg})),
+     ?_assertEqual({ok, #{mode => 8#120777, size => 3}}, Done(Stat, {ok, #file_info{mode = 8#120777, size = 3}})),
+     ?_assertEqual({error, eoverflow}, Done(Stat, {ok, #file_info{links = 1 bsl 32}})),
+     ?_assertEqual({error, enoent}, Done(Stat, {error, enoent}))].
+
 %% A seek goes to the description, which answers the offset it reached or its error.
 seek_answers_the_offset_reached_test_() ->
     Ask = fun(Request) -> erx_prog_handler_core:step(opened(running(), 7, desc), ?ASK(3, Request)) end,

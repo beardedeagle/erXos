@@ -300,18 +300,32 @@ erx_fiasco_libc_fd(long n, const long args[6], long *result)
 	case SYS_mq_getsetattr:
 		*result = erx_prog_fd_held_or(fd, -ENOSYS);
 		return (true);
-	case SYS_openat2:
 	case SYS_mkdirat:
-	case SYS_mknodat:
+		*result = erx_prog_file_mkdirat(fd, (const char *)args[1], (mode_t)args[2]);
+		return (true);
 	case SYS_unlinkat:
+		*result = erx_prog_file_unlinkat(fd, (const char *)args[1], (int)args[2]);
+		return (true);
+	case SYS_renameat:
+		*result = erx_prog_file_renameat(fd, (const char *)args[1], (int)args[2], (const char *)args[3], 0);
+		return (true);
+	case SYS_renameat2:
+		*result = erx_prog_file_renameat(fd, (const char *)args[1], (int)args[2], (const char *)args[3],
+		    (unsigned int)args[4]);
+		return (true);
+	case SYS_newfstatat:
+		/* musl's stat, lstat and fstatat come here with its struct kstat, as fstat's row takes it. */
+		*result = erx_prog_file_fstatat(fd, (const char *)args[1], (struct stat *)args[2], (int)args[3]);
+		return (true);
+	case SYS_openat2:
+	case SYS_mknodat:
 	case SYS_faccessat:
 	case SYS_faccessat2:
 	case SYS_fchmodat:
 	case SYS_fchmodat2:
 	case SYS_fchownat:
 	case SYS_readlinkat:
-	case SYS_newfstatat:
-	case SYS_statx:
+	case SYS_statx:		/* musl's statx falls back to fstatat on ENOSYS (src/linux/statx.c). */
 	case SYS_utimensat:
 	case SYS_execveat:
 	case SYS_name_to_handle_at:
@@ -321,8 +335,6 @@ erx_fiasco_libc_fd(long n, const long args[6], long *result)
 		*result = at_unoffered((int)args[1], (const char *)args[2], AT_FDCWD, NULL);
 		return (true);
 	case SYS_linkat:
-	case SYS_renameat:
-	case SYS_renameat2:
 		*result = at_unoffered(fd, (const char *)args[1], (int)args[2], (const char *)args[3]);
 		return (true);
 	default:

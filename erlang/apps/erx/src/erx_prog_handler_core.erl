@@ -100,7 +100,10 @@ bytes are copied into the slot, and the copy's answer is the reply's. A `getattr
 reply holds the attributes the file's server gave and no other (stat/1),
 and is `eoverflow` when one lies past what the protocol carries. A `clunk` takes the open
 out of the table at once, and its description closes after the requests
-it holds. An error the protocol has no name for is `eio`.
+it holds. A path call, `mkdir`, `unlinkat`, `renameat` or `stat`, holds
+no open: it is resolved over the narrowed namespace from the working
+directory, as an open is, and answered with the server's answer, a `stat`
+with the attributes a `getattr` gives. An error the protocol has no name for is `eio`.
 
 A `{pipe, Flags}` makes a pipe whose two ends the program holds
 (docs/design-pipes.md, "Making a pipe"): the pipe server makes it, with
@@ -205,10 +208,13 @@ session code and the program's own driver.
 %% write its count, and for a read the data slot its bytes go to.
 %% A read's answer is copied into its data slot (copy), then answered with
 %% the count copied (copied); a write's is answered with its count (count).
--type pending() :: file_lopen | file_lcreate | file_clunk | file_getattr | local_seek
+-type pending() :: file_lopen | file_lcreate | file_clunk | file_getattr | local_seek | path_call()
                  | {copy, file_read | file_pread, pos_integer(), slot()}
                  | {copied, file_read | file_pread, non_neg_integer()}
                  | {count, file_write | file_pwrite, pos_integer()}.
+-type path_call() :: file_mkdir | file_unlinkat | file_renameat | file_stat.
+-define(PATH_CALL(Case), (Case =:= file_mkdir orelse Case =:= file_unlinkat orelse Case =:= file_renameat
+                         orelse Case =:= file_stat)).
 
 %% Every action that carries a table a program's path resolves over carries it as
 %% erx_facets:program(), which only erx_facets:program_table/1 reads.
@@ -238,7 +244,8 @@ session code and the program's own driver.
                 | {seek, description(), slot(), integer(), bof | cur | eof}
                 | {getattr, description(), slot()}
                 | {copy_in, slot(), slot(), binary()}
-                | {clunk, description(), slot()}.
+                | {clunk, description(), slot()}
+                | {path_call, slot(), erx_file_description:path_call(), erx_facets:program(), erx_path:place()}.
 
 %% The reason the handler exits with once it has ended.
 -type reason() :: normal | program_lost | {shutdown, {program_exit, erx_prog:status()}}
@@ -698,7 +705,7 @@ step(#core{phase = running, pending = Pending} = C, {file_done, Slot, Result}) -
     case maps:take(Slot, Pending) of
         {{copy, _, _, _} = Waiting, Rest} -> done(C#core{pending = Rest}, Slot, Waiting, Result);
         {{count, _, _} = Waiting, Rest} -> done(C#core{pending = Rest}, Slot, Waiting, Result);
-        {Case, Rest} when Case =:= file_clunk; Case =:= file_getattr; Case =:= local_seek ->
+        {Case, Rest} when Case =:= file_clunk; Case =:= file_getattr; Case =:= local_seek; ?PATH_CALL(Case) ->
             done(C#core{pending = Rest}, Slot, Case, Result);
         _ -> {C, []}
     end;
@@ -765,6 +772,14 @@ from_program(C, {erx_prog, _, Slot, {file, pwrite, Open, Offset, Count, Data}}) 
             fun(Desc) -> {{count, file_pwrite, Count}, {pwrite, Desc, Slot, Data, Offset, Count}} end);
 from_program(C, {erx_prog, _, Slot, {local, seek, Open, Offset, Whence}}) ->
     on_open(C, Slot, local_seek, Open, fun(Desc) -> {local_seek, {seek, Desc, Slot, Offset, Whence}} end);
+from_program(C, {erx_prog, _, Slot, {file, mkdir, Path, Mode}}) ->
+    path_call(C, Slot, file_mkdir, {mkdir, Path, Mode});
+from_program(C, {erx_prog, _, Slot, {file, unlinkat, Path, Flags}}) ->
+    path_call(C, Slot, file_unlinkat, {unlinkat, Path, Flags});
+from_program(C, {erx_prog, _, Slot, {file, renameat, From, To}}) ->
+    path_call(C, Slot, file_renameat, {renameat, From, To});
+from_program(C, {erx_prog, _, Slot, {file, stat, Path, Link}}) ->
+    path_call(C, Slot, file_stat, {stat, Path, Link});
 from_program(C, {erx_prog, _, Slot, {file, getattr, Open}}) ->
     on_open(C, Slot, file_getattr, Open, fun(Desc) -> {file_getattr, {getattr, Desc, Slot}} end);
 from_program(#core{opens = Opens} = C, {erx_prog, _, Slot, {file, clunk, Open}}) ->
@@ -796,6 +811,11 @@ open(#core{opens = Opens, pending = Pending, first = First} = C, Slot, Case, Pat
                     {C#core{first = {opening, Slot, Case, Path, Flags, Mode, Named}}, [{first_window, Named}]}
             end
     end.
+
+%% A path call, relayed to be resolved over the program's namespace from its
+%% working directory as an open is.
+path_call(#core{table = Table, cwd = Cwd} = C, Slot, Case, Call) ->
+    relay(C, Slot, Case, {path_call, Slot, Call, erx_facets:program(Table), Cwd}).
 
 relay_open(#core{table = Table, cwd = Cwd} = C, Slot, Case, Path, Flags, Mode) ->
     relay(C, Slot, Case, {open, Slot, Path, Flags, create_mode(Flags, Mode), erx_facets:program(Table), Cwd}).
@@ -886,7 +906,7 @@ opened(C, Slot, Case, {error, Errno}) ->
 lowest_free(N, Opens) when is_map_key(N, Opens) -> lowest_free(N + 1, Opens);
 lowest_free(N, _Opens) -> N.
 
-%% A read's, a write's, a seek's, a getattr's or a clunk's answer. A read's bytes are
+%% A read's, a write's, a seek's, a getattr's, a clunk's or a path call's answer. A read's bytes are
 %% copied into the data slot, and the copy's answer, file_copied, gives the
 %% reply that names their count; never more bytes than the request asked
 %% for are copied, which no grammar can hold a reply to. A seek's offset
@@ -906,10 +926,11 @@ done(C, Slot, local_seek, {ok, Offset}) when Offset >= 0, Offset =< ?ERX_OFF_MAX
     file_reply(C, local_seek, Slot, {ok, Offset});
 done(C, Slot, local_seek, {ok, _Past}) ->
     file_reply(C, local_seek, Slot, {error, eio});
-done(C, Slot, file_getattr, {ok, #file_info{} = Info}) ->
-    checked_reply(C, file_getattr, Slot, {ok, stat(Info)}, {error, eoverflow});
-done(C, Slot, file_clunk, ok) ->
-    file_reply(C, file_clunk, Slot, ok);
+done(C, Slot, Case, {ok, #file_info{} = Info}) when Case =:= file_getattr; Case =:= file_stat ->
+    checked_reply(C, Case, Slot, {ok, stat(Info)}, {error, eoverflow});
+done(C, Slot, Case, ok) when Case =:= file_clunk; Case =:= file_mkdir; Case =:= file_unlinkat;
+                             Case =:= file_renameat ->
+    file_reply(C, Case, Slot, ok);
 done(C, Slot, Waiting, {error, Errno}) ->
     file_reply(C, case_of(Waiting), Slot, {error, Errno}).
 

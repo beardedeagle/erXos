@@ -36,6 +36,12 @@
 # * A file request's flags are 9P2000.L's open flags as a u32, the bits
 #   the handler maps (p9_o_* of protocols/9p.txt); a file mode is 0 to
 #   8#7777.
+# * A path call (mkdir, unlinkat, renameat, getattr of a path) names its
+#   paths as an open does. mkdir's mode is a file mode, the program's
+#   umask already taken off; unlinkat's flags are 0 or AT_REMOVEDIR,
+#   9P2000.L's values (p9_at_removedir of protocols/9p.txt); stat, the
+#   getattr of a path, follows its last link, or with nofollow does not,
+#   as stat and lstat differ.
 # * A read or a write names a data area slot, 0 to prog_data_slots_max - 1,
 #   which the handler checks against the program's own slots, and a count of
 #   1 to prog_data_slot_bytes, one slot's bytes (liberx answers a count of 0
@@ -161,6 +167,7 @@ protocol erx_prog
   integer mem_pages u32 in 1 0xffffffff
   integer open_flags u32 in 0 0xffffffff
   integer file_mode u16 in 0 4095
+  integer unlink_flags u32 values 0 @p9_at_removedir
   integer data_slot u8 in 0 15
   integer io_count u32 in 1 @prog_data_slot_bytes
   integer io_done u32 in 0 @prog_data_slot_bytes
@@ -259,6 +266,9 @@ protocol erx_prog
   union io_reply
     case ok io_done
     case error errno
+  union link
+    case follow
+    case nofollow
   union whence
     case bof
     case cur
@@ -285,6 +295,11 @@ protocol erx_prog
     case ok stat
     case error errno
   union clunk_reply
+    case ok
+    case error errno
+  # A path call's reply: ok once the server made, removed or renamed the
+  # name, or its error.
+  union done_reply
     case ok
     case error errno
   # kill's Signal is a signal's name, never 0: kill(pid, 0), which only
@@ -316,6 +331,18 @@ protocol erx_prog
     reply getattr_reply
     case file =clunk open
     reply clunk_reply
+    # The path calls: 9P2000.L's mkdir, unlinkat, renameat and getattr,
+    # each naming paths in place of a directory's fid and a name.
+    case file =mkdir file_path file_mode
+    reply done_reply
+    case file =unlinkat file_path unlink_flags
+    reply done_reply
+    case file =renameat file_path file_path
+    reply done_reply
+    # getattr of a path: the grammar selects a case by its arity and atoms,
+    # so it takes the name of the POSIX call it answers, as seek does.
+    case file =stat file_path link
+    reply getattr_reply
     # An operation the session answers from its own tables: lseek on the
     # open's description (docs/design-programs.md, "The program protocol").
     case local =seek open seek_offset whence

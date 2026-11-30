@@ -70,7 +70,7 @@
 %% id names, and take/2 tells whether a message the caller received answers an id.
 -export([exchange/2, send/2, send_flush/2, take/2]).
 -export_type([request_id/0]).
--export([read_file_info/3, read_link/2, list_dir/2, write_file_info/3, make_dir/2,
+-export([read_file_info/3, read_link/2, list_dir/2, write_file_info/3, make_dir/2, make_dir/3,
          del_dir/2, delete/2, rename/3, make_link/3, make_symlink/3]).
 -export([open/3, open_flags/4, open_fid/2, read_file/2, set_cwd/2, identity/2, statfs/2]).
 %% An open file's operations, which file dispatches to by its descriptor's module.
@@ -282,7 +282,12 @@ unset() ->
 
 -spec make_dir(grant(), where()) -> ok | {error, posix()} | resume().
 make_dir(Grant, Where) ->
-    made(Grant, Where, fun(DirFid, Name) -> {mkdir, DirFid, Name, 8#777 band bnot ?UMASK, 0} end).
+    make_dir(Grant, Where, 8#777 band bnot ?UMASK).
+
+%% A directory made with Mode, which a native program's mkdir gives less its umask.
+-spec make_dir(grant(), where(), 0..8#7777) -> ok | {error, posix()} | resume().
+make_dir(Grant, Where, Mode) ->
+    made(Grant, Where, fun(DirFid, Name) -> {mkdir, DirFid, Name, Mode, 0} end).
 
 -spec make_symlink(grant(), where(), Target :: path()) -> ok | {error, posix()} | resume().
 make_symlink(Grant, Where, EncodedTarget) ->
