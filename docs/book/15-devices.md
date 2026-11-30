@@ -5,7 +5,8 @@
 > framebuffer on the Raspberry Pi 4); the device NIF with the virtio
 > and GENET descriptor forms and the check of every DMA plan; the
 > device tree reader's DMA facts, the unit rule, the driver-control
-> facet and both drivers' restarts. Built: the PCIe domain and a USB
+> facet, both drivers' restarts and a USB controller's restart through
+> its `ctl` file. Built: the PCIe domain and a USB
 > domain behind it, running an xHCI driver in Erlang on QEMU `virt`
 > and on the Raspberry Pi 4, where a USB keyboard's keys reach the
 > display domain; the give of a PCIe function; USB's cores and
@@ -718,7 +719,9 @@ bound faults already meet. FreeBSD's `usbconfig reset` resets one
 device, not the controller, so the word stays the one `/dev` uses for
 every device
 ([design-usb.md, Restarting a controller](../design-usb.md#restarting-a-controller)).
-This is designed and not built.
+A USB domain that drives no controller, because it was given none or
+has not yet started it, answers the write `enxio`, as for a device no
+domain drives. This is **Built**.
 
 ## 15.8 The Raspberry Pi 4's small devices
 

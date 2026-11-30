@@ -15,9 +15,11 @@ the facet, as the system shell makes it, for example
 `erx_driver_ctl:restart(erx:cap(storage_ctl), block)`. Each answers ok, or
 {error, running} for a start of a driver that runs, or {error, failed} when the
 operation did not take: the driver did not start, which its own log line explains, or
-the holder's driver supervisor does not have the driver or has ended. The facet
-refuses a unit the holder does not name, and any request of another shape, with
-{error, badarg}.
+the holder's driver supervisor has ended. The facet refuses with {error, badarg} a
+unit the holder does not name, one whose driver its supervisor does not have, such as
+the USB domain's bus group before the domain adds it or in a domain given no
+controller, and any request of another shape: none of these is a failure, and a ctl
+file under /dev answers either unit case `enxio` (erx_devfs_core:answer/1).
 
 A stopped driver serves nothing until it starts again, and a request it was serving
 fails, as at its crash; what a client of the driver does with that failure is the
@@ -129,34 +131,47 @@ init(#{units := Units}) ->
 admit({Operation, Unit}, _From, Units)
   when Operation =:= stop; Operation =:= start; Operation =:= restart ->
     case Units of
-        #{Unit := {Supervisor, Child}} -> {reply, act(Operation, Supervisor, Child), Units};
+        #{Unit := {Supervisor, Child}} -> answer(act(Operation, Supervisor, Child), Units);
         #{} -> {refuse, badarg, Units}
     end;
 admit(_Request, _From, Units) ->
     {refuse, badarg, Units}.
 
-%% Operation on the driver process Child of Supervisor. Every outcome but ok and a start
-%% of a running driver is failed: a start the driver ignored, a child the supervisor does
-%% not have (the holder's units name it wrongly), and a supervisor that has ended, whose
-%% domain is ending with it.
--spec act(operation(), atom(), term()) -> ok | {error, running | failed}.
+%% A driver its supervisor does not have is refused as a unit the holder does not name.
+answer(absent, Units) -> {refuse, badarg, Units};
+answer(Result, Units) -> {reply, Result, Units}.
+
+%% Operation on the driver process Child of Supervisor. A child the supervisor does not
+%% have is absent, a unit the holder does not drive now: a driver the holder adds only
+%% after its mint serves, as the USB domain's -eval adds its bus group, and never adds in
+%% a domain given no controller. Every other outcome but ok and a start of a running
+%% driver is failed: a start the driver ignored or refused, and a supervisor that has
+%% ended, whose domain is ending with it.
+-spec act(operation(), atom(), term()) -> ok | {error, running | failed} | absent.
 act(stop, Supervisor, Child) ->
     case supervise(fun() -> supervisor:terminate_child(Supervisor, Child) end) of
         ok -> ok;
-        _NotFound -> {error, failed}
+        {error, not_found} -> absent;
+        _Ended -> {error, failed}
     end;
 act(start, Supervisor, Child) ->
     case supervise(fun() -> supervisor:restart_child(Supervisor, Child) end) of
         {ok, Pid} when is_pid(Pid) -> ok;
         {ok, Pid, _Info} when is_pid(Pid) -> ok;
         {error, running} -> {error, running};
+        {error, not_found} -> absent;
         _NotStarted -> {error, failed}
     end;
+%% The stop of a restart found the child, so a start that then finds none, as for a
+%% temporary child, whose spec its stop deletes, did not take: failed, not absent.
 act(restart, Supervisor, Child) ->
     case act(stop, Supervisor, Child) of
-        ok -> act(start, Supervisor, Child);
-        Error -> Error
+        ok -> started(act(start, Supervisor, Child));
+        Other -> Other
     end.
+
+started(absent) -> {error, failed};
+started(Result) -> Result.
 
 %% A supervisor call, with a supervisor that is not running, or that ends during the call
 %% (its domain is ending), taken as its answer, so the facet outlives it and answers the

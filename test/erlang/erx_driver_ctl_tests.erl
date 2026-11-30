@@ -26,13 +26,14 @@ export(_Pid, _Rights, _Peer) -> ok.
 
 owner(_Name) -> ?SYSTEM.
 
-%% The supervisor: driver, a child that runs, and absent, one whose start is ignored, as
-%% erx_blk's is on a machine without a disk.
+%% The supervisor: driver, a child that runs, absent, one whose start is ignored, as
+%% erx_blk's is on a machine without a disk, and once, a temporary child, whose spec a stop
+%% deletes.
 init([]) ->
     Child = fun(Id, Mode) -> #{id => Id, start => {?MODULE, driver, [Mode]}, restart => transient,
                                shutdown => 1000, type => worker} end,
     {ok, {#{strategy => one_for_one, intensity => 3, period => 60},
-          [Child(driver, run), Child(absent, ignore)]}};
+          [Child(driver, run), Child(absent, ignore), (Child(once, run))#{restart => temporary}]}};
 %% erx_blk_sup's own flags and child specs, each start replaced by a stand-in: the device
 %% process, registered as erx_blk, and the partition process run.
 init(blk) ->
@@ -43,10 +44,11 @@ driver(run) -> {ok, spawn_link(fun() -> receive after infinity -> ok end end)};
 driver(ignore) -> ignore.
 
 %% A facet granted to the system domain over the units block, the running driver,
-%% floppy, the ignored one, tape, whose supervisor does not run, and reel, whose
-%% supervisor is ?ENDING; the supervisor behind it. Ends both after Test.
+%% floppy, the ignored one, slot, a child the supervisor does not have, tape, whose
+%% supervisor does not run, reel, whose supervisor is ?ENDING, and once, the temporary child; the supervisor behind
+%% it. Ends both after Test.
 with_facet(Test) ->
-    Units = #{block => {?SUP, driver}, floppy => {?SUP, absent},
+    Units = #{block => {?SUP, driver}, floppy => {?SUP, absent}, slot => {?SUP, unplugged}, once => {?SUP, once},
               tape => {erx_driver_ctl_tests_gone, drive}, reel => {?ENDING, drive}},
     with_facet([], Units, fun(Facet, _Sup) -> Test(Facet) end).
 
@@ -127,6 +129,24 @@ an_ignored_start_fails_test() ->
     with_facet(fun(Facet) ->
                        ?assertEqual({error, failed}, call(Facet, {restart, floppy})),
                        ?assertEqual({error, failed}, call(Facet, {start, floppy}))
+               end).
+
+%% A unit whose child the supervisor does not have, as the USB domain's bus group before
+%% its -eval adds it, is a unit the holder does not drive: badarg for every operation,
+%% never failed, and the facet answers on.
+a_child_the_supervisor_does_not_have_is_badarg_test() ->
+    with_facet(fun(Facet) ->
+                       [?assertEqual({error, badarg}, call(Facet, {Operation, slot}))
+                        || Operation <- [stop, start, restart]],
+                       ?assertEqual(ok, call(Facet, {restart, block}))
+               end).
+
+%% A restart whose stop deleted its child's spec, as a stop does a temporary child's,
+%% stopped a running driver and started none: failed, never badarg.
+a_restart_that_finds_no_child_to_start_fails_test() ->
+    with_facet(fun(Facet) ->
+                       ?assertEqual({error, failed}, call(Facet, {restart, once})),
+                       ?assertEqual({error, badarg}, call(Facet, {start, once}))
                end).
 
 %% A unit whose supervisor does not run fails, and the facet answers on.

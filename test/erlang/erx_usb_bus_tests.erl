@@ -765,19 +765,10 @@ the_mint_provides_before_the_report_and_the_controllers_start_after_test() ->
 %% bus group, its controller, bus and every function, and keeps the places and their
 %% children; a stop leaves nothing of the group running until a start, whose new group
 %% enumerates the keyboard again; a start of a running group answers {error, running},
-%% and the unit usb, which the domain does not name, {error, badarg}. No answer is a
-%% failure, so the mint's stand-in runs on.
+%% and the unit usb, which the domain does not name, {error, badarg}.
 usb_ctl_acts_on_the_bus_group_test() ->
     with_bus(#{[1] => keyboard}, fun() ->
-        {ok, {_Flags, Children}} = erx_usb:init([]),
-        [Units] = [Units || #{id := usb_ctl, start := {erx_driver_ctl, start_mint, [usb_ctl, Units]}} <- Children],
-        Mint = spawn(fun() -> receive after infinity -> ok end end),
-        Ctl = fun(Request) ->
-                      case erx_driver_ctl:admit(Request, self(), {Units, Mint}) of
-                          {reply, Answer, _} -> Answer;
-                          {refuse, Reason, _} -> {error, Reason}
-                      end
-              end,
+        Ctl = usb_ctl(),
         {places, Places, _, _} = lists:keyfind(places, 1, supervisor:which_children(erx_usb)),
         Kept = supervisor:which_children(Places),
         _ = configured([1]),
@@ -795,10 +786,41 @@ usb_ctl_acts_on_the_bus_group_test() ->
         ?assertMatch({hid_started, _, #{run := 1}}, next_hid()),
         ?assertEqual({error, running}, Ctl({start, xhci})),
         ?assertEqual({error, badarg}, Ctl({restart, usb})),
-        ?assertEqual(Kept, supervisor:which_children(Places)),
-        ?assert(is_process_alive(Mint)),
-        exit(Mint, kill)
+        ?assertEqual(Kept, supervisor:which_children(Places))
     end).
+
+%% A domain with no bus group, as one given no xHCI function record, or one whose
+%% -eval has not yet added the group while its usb_ctl mint already serves: every word
+%% answers {error, badarg}, which the ctl file answers enxio, as for a unit nobody
+%% drives, and no answer is a failure, so erx_usb and its children run on untouched
+%% (docs/design-usb.md, "Restarting a controller").
+usb_ctl_without_a_bus_group_answers_badarg_test() ->
+    register(erx_usb_bus_tests, self()),
+    process_flag(trap_exit, true),
+    {ok, Top} = erx_usb:start_link(),
+    try
+        Ctl = usb_ctl(),
+        Before = supervisor:which_children(Top),
+        [?assertEqual({error, badarg}, Ctl({Operation, xhci})) || Operation <- [stop, start, restart]],
+        ok = erx_usb:start_controllers([]),
+        ?assertEqual({error, badarg}, Ctl({restart, xhci})),
+        ?assertEqual(Before, supervisor:which_children(Top)),
+        ?assert(lists:all(fun({_, Pid, _, _}) -> is_process_alive(Pid) end, Before))
+    after
+        stop(Top)
+    end.
+
+%% usb_ctl's facet as a function of its request, over the units map erx_usb gives the
+%% mint, acting on the running erx_usb.
+usb_ctl() ->
+    {ok, {_Flags, Children}} = erx_usb:init([]),
+    [Units] = [Units || #{id := usb_ctl, start := {erx_driver_ctl, start_mint, [usb_ctl, Units]}} <- Children],
+    fun(Request) ->
+            case erx_driver_ctl:admit(Request, self(), Units) of
+                {reply, Answer, _} -> Answer;
+                {refuse, Reason, _} -> {error, Reason}
+            end
+    end.
 
 %% The bus group under erx_usb, or undefined while it is stopped.
 group() ->

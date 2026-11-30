@@ -523,12 +523,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   `erx_virtio_net:init/1` (`erlang/apps/erx_net/erxos/erx_virtio_net.erl:107-135`) and `erx_genet:init/1`
   (`erlang/apps/erx_net/erxos/erx_genet.erl:125-170`), each called from `erx_net_driver:init/1`
   (`erlang/apps/erx_net/src/erx_net_driver.erl:178-190`), open the record and attach the line the same way.
-  Each answers `ignore` on a refusal, which `erx_driver_ctl` answers `{error, failed}`
-  (`erlang/apps/erx/src/erx_driver_ctl.erl:138-153`); once the facet ends its holder's top supervisor after
-  that answer (docs/todo-usb.md, the `usb_ctl` package), a device that fails a `start` or `restart` written
-  to `storage_ctl` or `network_ctl` ends its whole domain instead of failing a running driver. Move each
-  bring-up into the driver's first step after its start, held as `erx_net_driver` already holds a link,
-  with the test row design-recovery.md names for the SD card, before or with that facet change.
+  Each answers `ignore` on a refusal, which `erx_driver_ctl` answers `{error, failed}` (`act/3`). The facet
+  does not end its holder's domain after that answer, as design-system.md's "A start that fails climbs to
+  `domain_restart`" has it, so a failed `start` or `restart` written to `storage_ctl`, `network_ctl` or
+  `usb_ctl` leaves the driver down with nothing retrying it until the domain restarts for another reason.
+  Land that escalation (the facet ending its holder's top supervisor after `{error, failed}`) together
+  with moving each storage and network bring-up into the driver's first step after its start, held as
+  `erx_net_driver` already holds a link and `erx_xhci` holds its open, so that only a defect fails a start,
+  and with their recovery tests: the test row design-recovery.md names for the SD card, and a failed start
+  through each facet answered `eio` and followed by the domain's paced restart.
 * [Low] devices, `erx_devfs`: `/dev` shows only the block device. Its `status` has no
   `path` line, because the catalogue that reaches Erlang has no device-tree path, and
   its `driver` line is `[unknown]`, because no facet says which process drives a unit.

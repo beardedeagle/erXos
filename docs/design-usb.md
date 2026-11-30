@@ -1517,8 +1517,8 @@ So the three words act on the bus group through the supervisor that
 holds it: `stop` is `erx_usb`'s `terminate_child` of the group, `start`
 its `restart_child`, and `reset` both, which is the facet's `restart`.
 Neither counts toward `erx_usb`'s intensity of 0, which counts only
-restarts the supervisor makes after an end, so a word written to `ctl`
-ends the domain only through a start that fails, below.
+restarts the supervisor makes after an end, so no word written to `ctl`
+ends the domain.
 
 **A start does nothing that can fail.** The bus group starts the same
 way at boot, after a crash and after a word: its three processes
@@ -1538,12 +1538,20 @@ asks again once per hold, and the controller is served again once the
 PCIe service answers; no failure of a peer or of the device leaves the
 group down. What can still fail inside the start is a process that
 cannot be started at all, a defect of the domain. The facet then
-answers `{error, failed}`, which the write shows as `eio`, and ends
-the domain after its answer, as every holder's facet does
-([design-system.md](design-system.md#the-holders-driver-control-facet)):
-a start that fails climbs to `domain_restart`, whose fresh try the
-domain service paces
-([design-recovery.md](design-recovery.md#restarts-are-paced)).
+answers `{error, failed}`, which the write shows as `eio`, and the
+group stays down until a `start`, a `reset` or the domain's restart
+([design-recovery.md](design-recovery.md#where-design-and-code-disagree)
+sets this against the climb to `domain_restart` that design-system.md
+gives a failed start).
+
+**A domain without a bus group.** A domain given no xHCI function
+record starts no group, and one whose `-eval` has not yet run has none
+while its `usb_ctl` mint already serves. `erx_usb` then has no child
+`xhci`, so its `terminate_child` and `restart_child` answer
+`{error, not_found}`, and the facet answers every word
+`{error, badarg}`, as for a unit the domain does not name, which the
+write shows as `enxio`, as for a device no domain drives. That is a
+state of the domain, not a failed start, so nothing ends.
 
 **What a reset ends.** The bus group: the controller process, the bus
 process, the function supervisor and every function, the hubs' among
@@ -1593,8 +1601,8 @@ in-domain rung taken by an operator rather than climbed to
 in-process rungs below it, and it ends every ladder of the group, the
 controller's, each port's and each medium's, since each is a value of
 a process it ends; the new group's ladders and restart histories start
-at the bottom, as after an operator's stop and start. It climbs to
-`domain_restart` only through a start that fails, above. Its pace is
+at the bottom, as after an operator's stop and start. It climbs no
+higher: a start that fails leaves the group down, above. Its pace is
 the controller's hold, which bounds every
 end of the controller process, whatever causes it
 ([The process tree](#the-process-tree)): a reset sooner than
@@ -4251,8 +4259,8 @@ sink shows it.
 | the transport | `{error, {device, {sense, Key, Asc, Ascq}}}`, `{error, {device, no_sense}}`, `{error, {device, reset}}`, `{error, {device, short}}`, `{error, {device, gone}}`, `{error, {device, deadline}}`, `{error, no_flush}` | a failed command; a failed command whose REQUEST SENSE failed too; a reset recovery; a transfer that moved less than asked; a request of an ended medium; the wait bound passed; a flush of a medium that cannot flush |
 | a device at enumeration | refused, with `descriptor too long`, `malformed descriptor`, `duplicate interface`, `missing setting`, `endpoint zero`, `duplicate endpoint`, `missing companion`, `unsupported speed`, `too deep`, `too many ports`, `too many devices`, `too many endpoints`, `endpoint too large` or `zero interval payload` | the decoder or a bound |
 | an access of the bridge driver below the root port | `{error, link_down}` | the link was down before the access or after it |
-| a write to a controller's `ctl` under `/dev` ([Restarting a controller](#restarting-a-controller)) | the device tree's answers: `einval` for any word but `stop`, `start` or `reset`; `enxio` while the USB domain does not hold the controller or `usb_ctl` is not installed, as during the domain's restart; `ebusy` for a `start` of a running group; `eio` when the group did not stop or start, or the facet's call did not complete within its 30 s | a session holding the device service's control facet writes it ([design-system.md](design-system.md#drivers), "The `/dev` tree") |
-| `usb_ctl`'s requests | `ok`; `{error, running}`, `{error, failed}`; `{error, badarg}` for a unit other than `xhci` or a request of another shape | the driver-control facet's answers ([design-system.md](design-system.md#the-holders-driver-control-facet)) |
+| a write to a controller's `ctl` under `/dev` ([Restarting a controller](#restarting-a-controller)) | the device tree's answers: `einval` for any word but `stop`, `start` or `reset`; `enxio` while the USB domain does not hold the controller, while `usb_ctl` is not installed, as during the domain's restart, and while the domain has no bus group; `ebusy` for a `start` of a running group; `eio` when the group did not stop or start, or the facet's call did not complete within its 30 s | a session holding the device service's control facet writes it ([design-system.md](design-system.md#drivers), "The `/dev` tree") |
+| `usb_ctl`'s requests | `ok`; `{error, running}`, `{error, failed}`; `{error, badarg}` for a unit other than `xhci`, for `xhci` while `erx_usb` has no bus group, and for a request of another shape | the driver-control facet's answers ([design-system.md](design-system.md#the-holders-driver-control-facet)) |
 | the bridge's bring-up | fails, with `link_down`, `endpoint_mode`, `dma_ranges` or `ranges` logged, and no function reported | no link 200 ms after PERST#'s release; the block is not a root complex; the tree's inbound range breaks the window's rules |
 | the VL805's report | `not_ready`, never given, with `vl805 firmware not loaded` logged, and the bridge's `firmware lost` in `/dev`'s `status` after a timed-out notification | `0x50` reads 0 or all ones after the notification, or the notification's kernel call failed; for the rest of the boot after a timed-out notification, whatever `0x50` reads |
 | a write to a volume on a medium that cannot flush | `erofs` | the media domain mounted it read-only, its window having answered the mount's flush `enotsup` |
@@ -4298,7 +4306,8 @@ targeted traces carry the longer sequences.
 | `erx_blk_write`'s BOT functions on a trial boot value | the trial check removed |
 | the HID function, `erx_usb_hid` with `erx_hid_core`'s plan, from a model device behind a stand-in of `erx_usb_pipe` through the places to the records a reader of the input tree decodes: a keyboard's attach and its requests, typing, removal with a key held, a stop mid-typing and the next instance, a refused descriptor on a boot keyboard, a report storm with no reader, and no free number | a transfer not posted again; one posted again before the stream took its records; SET_IDLE(0) not sent; a failed transfer posted again instead of ending; a refused descriptor kept in the report protocol |
 | the places, a property test over attach, detach, crash, a halted interrupt pipe and restart sequences | `release` skipped on a crash; the window process kept across media |
-| `usb_ctl` over `erx_usb` with stand-in controllers (`start_controllers/1`): `restart xhci` replaces the controller, the bus and every function, keeps the places' and the streams' pids, and leaves `release` in every occupied number; `stop` then `start` does the same with nothing running between; `start` of a running group answers `{error, running}`, unit `usb` `{error, badarg}` | the bus group's child id under `erx_usb` kept apart from its unit's name, `{controller, 0}`, which must make every request answer `{error, failed}` and fail it |
+| `usb_ctl` over `erx_usb` with stand-in controllers (`start_controllers/1`): `restart xhci` replaces the controller, the bus and every function, keeps the places' and the streams' pids, and leaves `release` in every occupied number; `stop` then `start` does the same with nothing running between; `start` of a running group answers `{error, running}`, unit `usb` `{error, badarg}` | the bus group's child id under `erx_usb` kept apart from its unit's name, `{controller, 0}`, which must make every request answer `{error, badarg}` and fail it |
+| `usb_ctl` over `erx_usb` with no bus group, before and after `start_controllers([])`: `stop`, `start` and `restart` of `xhci` each answer `{error, badarg}`, and `erx_usb`'s children run on untouched | `erx_driver_ctl` answering `restart_child`'s `{error, not_found}` as `{error, failed}`, which must fail it |
 | a `restart xhci` while the stand-in `pci` facet answers `{error, unavailable}`, as the device service does while the PCIe domain recovers, then `ok` from its fourth request on: the write answers `ok` at once, the controller asks once per `usb_controller_hold_ms`, the bus group restarts each time without exhausting `erx_usb_bus_sup`'s intensity, and the controller installs and its keyboard is enumerated once the facet answers | `open` moved back before the controller's start returns, which must make the write answer `{error, failed}` and leave the group down, and fail it |
 | a command naming a slot that the fake controller never completes, beside a second device whose transfers run: the core writes `CA`, answers the command `timeout` at `Command Ring Stopped`, tears down only that slot and restarts the ring with the next command, and the second device's transfers carry on; a ring that never reports `Command Ring Stopped` fails the controller 5 s after the abort | the timeout failing the controller at once, which must end the second device and fail it |
 | the hold across an operator's reset: a `restart xhci` sent at once after the controller's start returned answers no sooner than `usb_controller_hold_ms` after that start | the controller's `shutdown` set to `brutal_kill`, which must make the answer come sooner and fail it |

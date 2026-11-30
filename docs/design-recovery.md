@@ -731,11 +731,6 @@ The gaps between the code and this model, by stack:
 * **Display.** A frame ends the driver after 5 s; the supervisor allows
   3 ends in 60 s, input drivers' ends among them, then the domain ends
   (`erx_fb_sup.erl:30-36`, `:54-59`).
-* **SSH.** The 0.1 daemon, `erx_ssh_dev`, is started once by a process
-  spawned at the session's boot and neither monitors its listener nor
-  starts it again (`erx_session/src/erx_ssh_dev.erl:112-150`): after a
-  network domain restart a headless board has no remote access until
-  reboot.
 * **Domains.** A configured domain past `restarts` in
   `restart_period_s` is held as above (`erx_domain_core:restart/5`,
   `erx_domain_srv:restart/6`), but the inspector does not show when its
@@ -746,11 +741,11 @@ The gaps between the code and this model, by stack:
 
 | Statement | The code | Which is right |
 | --- | --- | --- |
+| [design-system.md](design-system.md#the-holders-driver-control-facet) and [Restarts are paced](#restarts-are-paced): a driver's start that fails climbs to `domain_restart`, the facet ending its holder's top supervisor after its answer | `erx_driver_ctl` answers `{error, failed}` and ends nothing, so the driver, or USB's bus group ([design-usb.md](design-usb.md#restarting-a-controller)), stays down until a start, a reset or the domain's restart | undecided; the Medium driver-start item of [todo-drivers.md](todo-drivers.md) records the gap and what lands with the climb |
 | [design.md](design.md#failure-handling): a driver crash ends that driver, whose supervisor resets the device and restarts it | true for USB, Bluetooth, networking and display; the block drivers end the storage domain | the design. Its row also said clients see the driver's exit and reconnect; under this model they hold the service and see nothing, and the row says so |
 | [design-storage.md](design-storage.md#failure-handling-diagnostics-and-debuggability): the virtio-blk device process has a deadline and the device service resets the device by starting a new device process | no deadline; a broken queue ends the domain | the design on the deadline. On the reset each side holds half: the code's reason not to reset in place (a reset may drop answered writes) is right, and ending the window a break finds unclean answers it, so the device resets in place and the storage table's rows follow this document |
 | [design-display.md](design-display.md#failure-handling-diagnostics-and-debuggability): a display driver that stops answering keeps the last frame while clients wait, "or the driver ends and restarts" | the driver ends 5 s after a frame's first post | the code; the row names the deadline |
 | [design-system.md](design-system.md): a domain the manifest marks `required` ends the machine past its intensity | the service cannot mark one (`docs/todo-domains.md`) | the design; it is the one domain for which pacing gives way to a reset of the machine ([Restarts are paced](#restarts-are-paced)) |
-| [design-ssh.md](design-ssh.md#failure-handling): `erx_ssh` listens again when the grant answers after a network domain restart | `erx_ssh_dev` has no such code | the design; the 0.1 daemon follows it as a facet client |
 
 Where another design's text prescribes something else, the owning
 document is cited and not restated here:

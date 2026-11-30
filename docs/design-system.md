@@ -4513,8 +4513,11 @@ through the holder's driver supervisor, which then leaves it stopped;
 `start` starts a stopped one; `restart` does both. The answer is `ok`,
 `{error, running}` for a start of a running driver, or `{error, failed}`
 when the driver did not start, which the driver's own log line explains.
-A unit the holder does not name, and a request of any other shape, is
-refused with `{error, badarg}`. A start that fails climbs to
+A unit the holder does not name, a unit whose driver the holder's
+supervisor does not have, such as the USB domain's bus group before its
+`-eval` adds it or in a domain given no controller, and a request of any
+other shape are answered `{error, badarg}`: a state of the holder, not a
+failure, which a `ctl` file under `/dev` answers `enxio`. A start that fails climbs to
 `domain_restart`: after its answer the facet ends its holder's top
 supervisor, and with it the domain, whose restart is the fresh try
 ([design-recovery.md](design-recovery.md#restarts-are-paced)). So a
