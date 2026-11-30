@@ -147,6 +147,15 @@ again_sets_the_request_again_test() ->
     {Again, none, none} = erx_cpufreq_core:step({again, a}, 5, acked_at(1, ?CONFIG)),
     ?assertMatch({_, none, {set, a, ?HIGH, 1}}, erx_cpufreq_core:step(tick, 1 + ?SET_GAP_MS, Again)).
 
+%% A set that failed may still be carried out (a timed-out Pi set stays queued), so a
+%% request back to what was acknowledged before it is still sent at the retry time.
+failed_set_leaves_nothing_known_test() ->
+    {ToLow, none, {set, a, ?LOW, 1}} = erx_cpufreq_core:step({request, a, ?LOW}, 100, acked_at(1, ?CONFIG)),
+    {TimedOut, #{result := {timeout, ?DEADLINE_MS}}, none} = erx_cpufreq_core:step(tick, 100 + ?DEADLINE_MS, ToLow),
+    {Back, none, none} = erx_cpufreq_core:step({request, a, ?HIGH}, 200 + ?DEADLINE_MS, TimedOut),
+    ?assertEqual(100 + ?DEADLINE_MS + ?RETRY_MS, erx_cpufreq_core:next_deadline(Back)),
+    ?assertMatch({_, none, {set, a, ?HIGH, 2}}, erx_cpufreq_core:step(tick, 100 + ?DEADLINE_MS + ?RETRY_MS, Back)).
+
 %% An answer the seam does not name is {error, malformed}, a failure tried again a retry
 %% period later; the one classification turns a level into its range.
 malformed_answers_are_failures_test() ->
@@ -360,7 +369,7 @@ finish(#{attempt := Attempt, clock := Clock, request := Request, sent := Sent}, 
     Outcome = case Result of
                   ok -> State#{acked := Request, retry_at := none};
                   unsupported -> State#{unsupported := true};
-                  _Failure -> State#{retry_at := At + ?RETRY_MS}
+                  _Failure -> State#{acked := none, retry_at := At + ?RETRY_MS}
               end,
     Freed = Node#{flight := none, last := {Sent, At, EndedBy}, retired := Attempt, clocks := Clocks#{Clock := Outcome}},
     {owed_since(Node, Freed, At), {Clock, Request, Result}}.

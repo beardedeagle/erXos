@@ -805,8 +805,8 @@ class DomPlannerTest < Minitest::Test
     seeded = File.join(@directory, 'dom_boot_view.c')
     File.write(seeded, source.sub(check, " ||\n\t\t\t    level->hz == UINT64_MAX || "))
     driver = self.class.view_driver_from(seeded, name: 'dom-view-no-rate')
-    refute_equal refusal, view_lines(replaced_word(bytes, rate, word(bytes, rate) + 1), 'cpu-rate-seeded', 'cpu',
-                                     driver: driver)
+    lines = view_lines(replaced_word(bytes, rate, word(bytes, rate) + 1), 'cpu-rate-seeded', 'cpu', driver: driver)
+    assert_includes lines, 'clock 0 level 600 tag=0x38002 arguments=0x3,0x23c34601,0x0'
   end
 
   # The header's spans and the rows' fields the CPU clock cases patch (abi/manifest.txt).

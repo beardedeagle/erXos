@@ -107,7 +107,7 @@ restart_owes_the_wait_test() ->
 before_the_description_test() ->
     with_service([{0, {ok, 1500}}], 5000, #{describe_delay => 300}, fun() ->
         Service = whereis(erx_cpufreq),
-        ?assertMatch(#{name := ?NAME, cpus := 16#f, applied := unknown, floor := unknown, sets := unknown},
+        ?assertMatch(#{name := ?NAME, cpus := 16#f, applied := unknown, floor := unknown, sets := 0},
                      record()),
         erx_cpufreq ! {cpufreq_reading, ?NAME},
         ?assertMatch(#{applied := unknown}, record()),

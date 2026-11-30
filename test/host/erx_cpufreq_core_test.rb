@@ -88,6 +88,10 @@ class ErxCpufreqCoreTest < Minitest::Test
     Seed.new(fault: 'the retry time left to the timer alone', module_path: CORE,
              anchor: 'when RetryAt =/= none ->', replacement: 'when RetryAt =/= none, false ->',
              catching_case: 'lost_after_a_failed_set_test'),
+    Seed.new(fault: 'a failed set keeps what was acknowledged: a request back to it is never sent',
+             module_path: CORE,
+             anchor: 'failed -> State#{acked := none, retry_at :=', replacement: 'failed -> State#{retry_at :=',
+             catching_case: 'failed_set_leaves_nothing_known_test'),
     Seed.new(fault: 'an answer the seam does not name passed through: the service crashes on it',
              module_path: CORE,
              anchor: "classify({error, Reason}) when is_atom(Reason) -> {error, Reason};\n" \

@@ -16,7 +16,8 @@ set at a time on each channel.
   one (erx_cpufreq_core:rebuild/2), and each clock is requested. So no
   answer of a platform can fail or delay the service's start. Until then
   the service is `describing`: it takes only descriptions, drops readings,
-  and shows every clock with its attributes `unknown`.
+  and shows every clock with its attributes `unknown` but its name, its
+  CPUs and its count of sets, 0.
 * **Bounds.** A clock's bounds are `{Kind, Level, Holder}`. The service
   holds one itself on every clock, a floor at the sustained level ("The
   construction"); the operator's cap and a system process's bound are the
@@ -89,10 +90,10 @@ acknowledging it.
 -type bound() :: {floor | cap, erx_cpufreq_core:level(), service}.
 -type time() :: integer().
 
-%% The record's attributes other than the name and the CPUs, each unknown until the
-%% clock is described.
+%% The record's attributes other than the name, the CPUs and the count of sets, each
+%% unknown until the clock is described.
 -define(DESCRIBED, [scale, levels, sustained, selects, floor, cap, low, high, applied, delivered,
-                    frequency, limited, available, sets, set_duration]).
+                    frequency, limited, available, set_duration]).
 
 -doc "Starts the service on the manifest's clocks with the Raspberry Pi's driver.".
 -spec start_link() -> {ok, pid()} | {error, term()}.
@@ -302,7 +303,7 @@ told_lost(_Name, _Reading, _Settled) ->
 %%% The record.
 
 shown({describing, _Left}, #{handle := #{name := Name, cpus := Cpus}}, _Driver) ->
-    maps:merge(#{Attribute => unknown || Attribute <- ?DESCRIBED}, #{name => Name, cpus => Cpus});
+    maps:merge(#{Attribute => unknown || Attribute <- ?DESCRIBED}, #{name => Name, cpus => Cpus, sets => 0});
 shown(running, #{handle := #{name := Name, cpus := Cpus} = Handle, description := Description,
                  range := #{floor := Floor, cap := Cap, low := Low, high := High}} = Clock, Driver) ->
     #{levels := Levels, sustained := Sustained, chooser := Chooser} = Description,

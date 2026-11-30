@@ -802,9 +802,9 @@ path. `Clock` is the clock's name.
 | `sets` | count | sets sent since the service started |
 | `set_duration` | `duration` | how long the last acknowledged set took |
 
-`floor`, `cap`, `low` and `high` are the service's own decisions and are
-always values, as are the first five attributes once the clock is
-described. `applied`, `delivered`, `frequency`, `limited`, `available`
+`floor`, `cap`, `low` and `high` are the service's own decisions and,
+with the first five attributes, are values once every clock is
+described; before that each is `unknown`, and `sets` is 0. `applied`, `delivered`, `frequency`, `limited`, `available`
 and `set_duration` are what the platform said, and each is a value or a
 status: `unknown` before the first answer or reading, `unsupported`
 where the platform gives none, `{timeout, Ms}` and `{error, _}` as a

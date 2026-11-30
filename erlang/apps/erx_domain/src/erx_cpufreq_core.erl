@@ -154,8 +154,8 @@ verdict that it does not set the clock, the first failure of a run.
 A clock's state at a check. check/3 gives `unsupported`, `pending` (a set in
 flight, or the channel's wait not passed), `retry_at` (`none` unless the
 last set failed), `request`, the request of the last set acknowledged
-(`none` once the platform lost it), `lost`, whether a run of lost settings
-is open, and `now`; the service adds `settled`, the settled controls,
+(`none` once the platform lost it or a later set failed), `lost`, whether
+a run of lost settings is open, and `now`; the service adds `settled`, the settled controls,
 `settles_at`, when that set settles (its acknowledgement plus the
 platform's transition time), and `chooser`.
 """.
@@ -178,8 +178,8 @@ platform's transition time), and `chooser`.
 -type in_flight() :: #{attempt := attempt(), clock := none | clock(), request := none | controls(),
                        sent := time(), deadline := time()}.
 %% A clock's part: the request wanted; the request of its last acknowledged set, none
-%% once the platform lost it; the setting whose loss opened the run of lost settings,
-%% none while no run is open; whether its platform said it does not set it; when a
+%% once the platform lost it or a later set failed; the setting whose loss opened the
+%% run of lost settings, none while no run is open; whether its platform said it does not set it; when a
 %% failed set is tried again and how many have failed in a row; and since when it has
 %% wanted a set it has not been sent (none while it wants none).
 -type clock_state() :: #{wanted := none | controls(), acked := none | controls(),
@@ -369,7 +369,9 @@ outcome(Result, Request, Ended, #{failures := Failures} = State) ->
     case kind(Result) of
         acknowledged -> State#{acked := Request, retry_at := none, failures := 0};
         unsupported -> State#{unsupported := true, wanted := none};
-        failed -> State#{retry_at := Ended + ?ERX_CPUFREQ_RETRY_MS, failures := Failures + 1}
+        %% A set that failed may still be carried out, so the clock holds nothing known.
+        failed -> State#{acked := none, retry_at := Ended + ?ERX_CPUFREQ_RETRY_MS,
+                         failures := Failures + 1}
     end.
 
 %% The lines of "Log lines" an attempt's end calls for, from the clock's state before it:
