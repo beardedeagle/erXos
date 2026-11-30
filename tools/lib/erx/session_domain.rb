@@ -41,9 +41,11 @@ module Erx
   # the build identifier, so none is `unknown`. The session's Erlang shell answers
   # node() as root_1@erxos, passes bytes between its processes through the session's pipes
   # (PIPES), writes a line to /data/across, the storage domain's tree
-  # through the session's `data` facet, and reads it back once that grant has arrived
-  # (with_data), and writes 64 KiB in numbered lines while Ctrl-G opens the menu and Esc
-  # leaves it mid-burst; the serial log, with the menu taken out, holds every line whole
+  # through the session's `data` facet, once that grant has arrived (with_data), syncs it,
+  # since the storage domain's end below keeps only what an fsync or a checkpoint made
+  # durable (docs/design-f2fs.md, "What is durable when"), and reads it back, and writes
+  # 64 KiB in numbered lines while Ctrl-G opens the menu and Esc leaves it mid-burst; the
+  # serial log, with the menu taken out, holds every line whole
   # and in order (burst_whole!).
   # halt(3) ends the session's domain: the console writes `session root_1 ended:
   # {halt,3}` and logs root in again, and the new session, root_1 again in a new domain,
@@ -166,8 +168,12 @@ module Erx
                  "io:format(\"~0kp~n\",[{pipes_lost,PpA3,PpA4,PpA5}]).\r"
     PIPES_LOST_ANSWER = '{pipes_lost,epipe,{error,eio},<<"z">>}'
     # The file root's session writes and every later step reads, in Erlang and at the system
-    # shell, and its one line, `across`, as file:read_file/1 answers it in the shell.
-    WRITE_ACROSS = 'ok = file:write_file("/data/across", <<"across\n">>), file:read_file("/data/across")'
+    # shell, and its one line, `across`, as file:read_file/1 answers it in the shell. The
+    # write ends in file:sync, the volume's fsync: the storage domain is killed before its
+    # volume's 30-second checkpoint, and a killed volume keeps only its durable view.
+    WRITE_ACROSS = '{ok, AcrossF} = file:open("/data/across", [write, binary]), ' \
+                   'ok = file:write(AcrossF, <<"across\n">>), ok = file:sync(AcrossF), ' \
+                   'ok = file:close(AcrossF), file:read_file("/data/across")'
     READ_ACROSS = 'file:read_file("/data/across")'
     ACROSS_READ = '{ok,<<"across\n">>}'
     CAT_ACROSS = "cat /data/across\r"
