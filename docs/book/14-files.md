@@ -465,8 +465,9 @@ visible, read-only. The handler records one entry, on the session's
 open `/data/projects/a.c`; `/data/notes.txt` answers `ENOENT`, and a
 write anywhere answers `EROFS`. Narrowing is built.
 
-The table is a value, not a fid: the handler walks from the grant's
-root each time, so nothing needs cleaning up when the program ends.
+The table is a value, not a fid: each request walks from the grant's
+root, in a process the handler starts for it that owns the fids it walks,
+so nothing needs cleaning up when the program ends.
 The program cannot be a confused deputy ([chapter 2](02-microkernels.md#234-the-confused-deputy)), because it holds
 no grant to confuse: every request goes through a handler that acts
 only on the program's own table

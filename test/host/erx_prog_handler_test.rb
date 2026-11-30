@@ -16,7 +16,9 @@ require_relative '../fixtures/erlang_build'
 # walks the EROFS reader's fixture images (erx_erofs_tests), and the table a program's
 # resolution walks, erx_facets:program_table/1, is read over the real facet registry
 # by the same suite, and the handler's two resolutions of a program's paths, its
-# image's and each open's, over a table the stand-in erx_file_description hands out.
+# image's and each open's, over a table the stand-in erx_prim_file_stand_in hands out.
+# erx_file_description is the real one, compiled to call that stand-in in place of
+# prim_file, so a path call runs in the process it starts, as on erXos.
 # Each seeded fault must fail the EUnit case named beside it.
 class ErxProgHandlerTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
@@ -25,7 +27,7 @@ class ErxProgHandlerTest < Minitest::Test
              test/erlang/stand_in/erx_win.erl test/erlang/stand_in/erx_draw_conn.erl
              erlang/apps/erx_session/src/erx_session_export.erl
              test/erlang/stand_in/erx_program.erl test/erlang/stand_in/erx_pixels.erl
-             test/erlang/stand_in/erx_pipe_nif.erl test/erlang/stand_in/erx_file_description.erl
+             test/erlang/stand_in/erx_pipe_nif.erl test/erlang/stand_in/erx_prim_file_stand_in.erl
              test/erlang/host_bytes/erx_bytes.erl
              test/erlang/erx_erofs_tests.erl
              erlang/apps/erx_media/src/erx_media_blocks.erl erlang/apps/erx_media/src/erx_media_table.erl
@@ -38,6 +40,7 @@ class ErxProgHandlerTest < Minitest::Test
   HANDLER = 'erlang/apps/erx/src/erx_prog_handler.erl'
   EXPORT = 'erlang/apps/erx_session/src/erx_session_export.erl'
   FACETS = 'otp/erts/preloaded/src/erx_facets.erl'
+  DESCRIPTION = 'erlang/apps/erx/src/erx_file_description.erl'
 
   def test_the_handler_starts_forwards_and_ends
     text, ok = run_eunit({})
@@ -192,6 +195,11 @@ class ErxProgHandlerTest < Minitest::Test
       Mutant.new(file: HANDLER, original: 'Mode, erx_facets:program_table(Program), Cwd),',
                  replacement: 'Mode, erx_facets:table(Program), Cwd),',
                  caught_by: 'an_open_walks_no_display'),
+    'a path call run in the handler, which then waits on the server' =>
+      Mutant.new(file: DESCRIPTION,
+                 original: 'spawn_link(fun() -> Handler ! {erx_file_done, Slot, prim_file:erx_call_at(Call, Table, Cwd)} end).',
+                 replacement: 'Handler ! {erx_file_done, Slot, prim_file:erx_call_at(Call, Table, Cwd)}, Handler.',
+                 caught_by: 'a_withheld_path_call_leaves_the_other_slots_served'),
     'a program path call resolved through table/1, which refuses a program table' =>
       Mutant.new(file: HANDLER, original: 'Call, erx_facets:program_table(Program), Cwd),',
                  replacement: 'Call, erx_facets:table(Program), Cwd),',
@@ -243,7 +251,9 @@ class ErxProgHandlerTest < Minitest::Test
   # The suites' text and whether they passed, with replaced's sources in place of the tree's.
   def run_eunit(replaced)
     Dir.mktmpdir('erx-prog-handler-test') do |work|
-      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: replaced, includes: INCLUDES)
+      description = replaced.fetch(DESCRIPTION) { File.read(File.join(ROOT, DESCRIPTION)) }
+      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, includes: INCLUDES,
+                                replaced: replaced.merge(DESCRIPTION => description.gsub('prim_file:', 'erx_prim_file_stand_in:')))
       eval_text = ErlangBuild.eunit_eval("[#{SUITES.join(', ')}]")
       text, status = ErlangBuild.capture_eunit({ 'ERX_EROFS_FIXTURES' => FIXTURES }, 'gtimeout', '-k', '10', '180',
                                                ENV.fetch('ERX_ERL'), '-noshell',

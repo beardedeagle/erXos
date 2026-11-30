@@ -73,7 +73,9 @@ fun an_end_behind_a_closed_port_keeps_its_status/1,
       fun opens_behind_the_first_draw_meet_its_tree/1,
       fun an_image_beneath_a_display_is_not_found/1,
       fun an_open_walks_no_display/1,
-      fun a_path_call_walks_no_display/1]}.
+      fun a_path_call_walks_no_display/1,
+      fun a_withheld_path_call_leaves_the_other_slots_served/1,
+      fun a_handlers_end_ends_its_path_calls/1]}.
 
 setup() ->
     erx_pipe_fake_nif:setup(self()),
@@ -592,6 +594,47 @@ a_path_call_walks_no_display(_) ->
                                   end,
                          ?_assertEqual({{stat, <<"/n/display/w">>, follow}, [?RELEASE_ENTRY]}, Called)
                  end).
+
+%% A path call waits on its server in a process of its own (P3): while the server
+%% withholds a mkdir's answer, a kill on another slot is answered, and the mkdir's
+%% answer, once given, reaches its own slot.
+a_withheld_path_call_leaves_the_other_slots_served(_) ->
+    withheld(fun() ->
+                     {H, Port, []} = started([]),
+                     H ! {erx_channel, Port, {erx_prog, 1, 4, {file, mkdir, <<"/d">>, 8#755}}},
+                     Runner = held_runner(),
+                     H ! {erx_channel, Port, {erx_prog, 1, 9, {kill, ?PID + 1, sigterm}}},
+                     Killed = fake(send),
+                     [Runner ! {release, ok} || is_pid(Runner)],
+                     Made = fake(send),
+                     [?_assertNotEqual(H, Runner),
+                      ?_assertEqual({send, Port, {erx_prog, 1, 9, {error, esrch}}}, Killed),
+                      ?_assertEqual({send, Port, {erx_prog, 1, 4, ok}}, Made)]
+             end).
+
+%% The process running a path call is linked to its handler, so the handler's end,
+%% however it comes, ends it, and with it every fid it owns.
+a_handlers_end_ends_its_path_calls(_) ->
+    withheld(fun() ->
+                     {H, Port, []} = started([]),
+                     H ! {erx_channel, Port, {erx_prog, 1, 4, {file, stat, <<"/d">>, follow}}},
+                     Runner = held_runner(),
+                     Ref = monitor(process, Runner),
+                     exit(H, kill),
+                     Down = receive {'DOWN', Ref, process, Runner, Reason} -> Reason after ?WAIT -> none end,
+                     ?_assertEqual(killed, Down)
+             end).
+
+%% Case with the stand-in withholding every path call's answer.
+withheld(Case) ->
+    persistent_term:put({erx_prim_file_stand_in, hold}, self()),
+    try Case()
+    after persistent_term:erase({erx_prim_file_stand_in, hold})
+    end.
+
+%% The process the stand-in withholds a path call in.
+held_runner() ->
+    receive {held, _Call, Runner} -> Runner after ?WAIT -> none end.
 
 %% Case with the stand-in's table holding Entries and a display's facet at /n/display,
 %% which the registry holds as one of the windows interface.

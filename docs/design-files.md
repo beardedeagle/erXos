@@ -635,16 +635,20 @@ else.
 `Owner` governs a fid's lifetime, not authority: any process of the
 client's domain may use or clunk any of the grant's fids, and the grant
 draws no line between the processes of one domain. Between a session's
-programs the line is the handlers' tables (F9). Each client names owners so that a
-fid lives as long as what holds it: an Erlang process makes its path
-operations' fids and its open files' fids as their owner
+programs the line is the handlers' tables (F9). Every client names owners
+by one rule, **the process that walks a fid owns it**, so a fid lives as
+long as what holds it: an Erlang process makes its path operations' fids
+and its open files' fids as their owner
 ([Erlang clients](#erlang-clients-prim_file-and-erx_file_remote)), so a
 file closes when the process that opened it ends, as a stock raw file
-closes when its controlling process does; a session's handler names an
-open-file description's process as the owner of the description's fids,
-and itself as the owner of a fid it walks for one of its program's path
-operations, which the operation clunks, since a program's table holds no
-fid ([Narrowing for a program](#narrowing-for-a-program)); and a 9P bridge owns every fid it holds for its edge. An `Owner` that is
+closes when its controlling process does; a session's handler walks no
+fid and owns none, since a program's table holds no fid ([Narrowing for a
+program](#narrowing-for-a-program)): an open-file description's process
+walks and owns the description's fids, and a path call's process, which
+the handler starts for one of its program's path operations, walks and
+owns that operation's, which end with it at the latest
+([design-programs.md](design-programs.md#the-handler)); and a 9P bridge
+walks and owns every fid it holds for its edge. An `Owner` that is
 not a process of the client's domain is refused with `einval`. A grant
 holds at most one monitor per owner, and removes it, with
 `erlang:demonitor/2`'s `flush`, when the owner's last fid ends, so it
@@ -1220,8 +1224,7 @@ operation and goes on from where the resolution stood.
 
 An action names its entry as the table holds it, the names to walk from
 the provider's root, the entry's `root` names first, and for a parent the
-last name; a program's entry, whose fid already stands at its root, has
-an empty `root`. The caller sends the
+last name. The caller sends the
 operation together with the action's walk. When the walk stops before its
 last name, it makes no fid, so the operation fails with `ebadf` and
 changes nothing ([Pipelined requests](#pipelined-requests)); when it
@@ -1246,8 +1249,8 @@ a resolution is not seen by it (**Concurrency**, below), and a
 walk's reply is always read against the table the walk was sent under.
 Entries are opaque to the resolver beyond their `point` and `root`: it places names
 on an entry, hands the entry to the callbacks and returns it in an
-action, so a runtime's table of providers and grants and a handler's
-table of a program's fids resolve through the same function.
+action, so a runtime's table and a program's, both of providers and
+grants, resolve through the same function.
 
 **What comes in from outside.** Two inputs reach the resolver from beyond
 its caller's own code: the path, which in a session's handler is a
@@ -1967,10 +1970,12 @@ the starter's:
   `/dev` tree, for as long as the program runs ([A program's
   window](#a-programs-window)).
 
-A program's table is a value: the handler resolves each of the program's
-paths over it as `prim_file` resolves a domain's over the domain's
-table, walking from the grant's root through the entry's `root` with the
-names the resolver produced, and it holds no fid for an entry. So a fork
+A program's table is a value: each of the program's paths resolves over
+it as `prim_file` resolves a domain's over the domain's table, in the
+process that acts on the path, an open-file description's or a path
+call's ([design-programs.md](design-programs.md#the-handler)), walking
+from the grant's root through the entry's `root` with the names the
+resolver produced, and no entry holds a fid. So a fork
 copies it, nothing clunks it, and a `root` that a rename takes away
 answers `enoent` on the next walk, as a bind's does.
 
@@ -1986,13 +1991,14 @@ the manifest's row, and for a facet `erx_domain:grant/4` installs, from
 the live grant record of its source, so a re-grant keeps its source's
 interface under whatever name it is installed
 ([design-system.md](design-system.md#facets-a-configured-domain-serves)).
-The handler resolves a program's paths over the program's table through
-`erx_facets:program_table/1`. The program's table reaches the handler as a
-value of its own, `erx_facets:program()`, which only `program_table/1`
-turns into entries and which `erx_facets:table/1` refuses, so none of
-the handler's resolutions of a program's paths can take the session's
-way. The open-file description it starts for an open walks the table
-the handler resolved.
+A program's paths resolve over the entries `erx_facets:program_table/1`
+makes of the program's table. The program's table reaches the handler as
+a value of its own, `erx_facets:program()`, which only `program_table/1`
+turns into entries and which `erx_facets:table/1` refuses, so no
+resolution of a program's path can take the session's way. The handler
+calls `program_table/1` as it starts the open-file description of an open
+or the process of a path call, and that process walks the entries it
+made.
 `program_table/1` reads each facet's entry against
 the session's registry at that moment, as `erx_facets:table/1` does for
 the session, and differs in one rule: an entry whose facet the registry
@@ -3508,10 +3514,10 @@ the mode, then `atime` and `mtime`, an absent `atime` taking the current
 time and an absent `mtime` the `atime`; `ctime` is never sent, since
 stock's `set_time` ignores it, and the server sets it.
 
-A session's handler is an Erlang client like any other: it resolves its
-program's path with `erx_path` over the program's table, a term in the
-handler's own state, and acts
-through `erx_file_remote`'s requests on the program's fids, so a
+A session's handler relays to Erlang clients like any other: an
+open-file description's process or a path call's resolves the program's
+path with `erx_path` over the program's table, a term the handler hands
+it, and acts through `erx_file_remote`'s requests on fids it owns, so a
 program's file reaches the server by the same code as a `file:open/2` in
 the session, and its paths resolve by the same resolver: a program's
 `open`, `chdir` and `getcwd` answer as `file:open/2`, `set_cwd` and
@@ -3555,7 +3561,7 @@ words.
 
 The POSIX functions map onto 9P2000.L as Linux's 9P client maps them.
 `open` sends the path, flags and mode less the program's `umask`, and the
-handler resolves, then sends the walk, the clone and the `lopen`, or with
+open-file description resolves, then sends the walk, the clone and the `lopen`, or with
 `O_CREAT` the walk to the directory, the clone, the `lcreate` and the
 walk to the new file, together ([Open files and
 offsets](#open-files-and-offsets)). A read-only grant refuses every

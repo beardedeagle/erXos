@@ -25,6 +25,9 @@
 -define(CAP, 1000000).
 -define(REPLY_BOUND, 30000).
 -define(PRIM, erx_prim_file_under_test).
+%% Within EUnit's own five seconds a case, so a process that does not end fails its
+%% assertion.
+-define(DOWN_BOUND, 2000).
 
 %% Fixtures --------------------------------------------------------------
 
@@ -199,3 +202,68 @@ path_call_answers_the_handler_on_its_slot_test() ->
                         ?assertMatch({ok, #file_info{size = 3}}, Answer),
                         ?assertEqual(normal, receive {'DOWN', Monitor, _, _, Why} -> Why after ?REPLY_BOUND -> none end)
                 end).
+
+%% The runner owns every fid it walks, so the handler's end, which ends the runner
+%% linked to it, ends those fids too, while the server still withholds the call's
+%% answer. A proxy in front of the program's grant tells the test each walk and its
+%% owner, and holds back the mkdir.
+a_handlers_end_releases_its_path_calls_fids_test() ->
+    with_tables(fun([Release, #{provider := {grant, Program, Tree}} = Data | Rest]) ->
+                        Test = self(),
+                        Proxy = spawn(fun() -> withholding(Program, Test) end),
+                        T = [Release, Data#{provider := {grant, Proxy, Tree}} | Rest],
+                        Handler = spawn(fun() ->
+                                                Test ! {runner, erx_file_description:path_call(7, {mkdir, <<"/data/n">>, 8#755}, T, [])},
+                                                receive stop -> ok end
+                                        end),
+                        Runner = receive {runner, R} -> R after ?REPLY_BOUND -> none end,
+                        Walks = withheld_walks(),
+                        Monitor = monitor(process, Runner),
+                        exit(Handler, kill),
+                        Down = receive {'DOWN', Monitor, _, _, Why} -> Why after ?DOWN_BOUND -> none end,
+                        exit(Proxy, kill),
+                        ?assertNotEqual([], Walks),
+                        ?assertEqual([Runner], lists:usort([Owner || {Owner, _} <- Walks])),
+                        ?assertEqual(killed, Down),
+                        [?assertEqual({error, ebadf}, released(Program, Fid, 50)) || {_, Fid} <- Walks]
+                end).
+
+-define(PROBE, 999999).
+
+%% Forwards every request to Grant but a mkdir, which it holds back, telling Test each
+%% walk's owner and new fid, and the mkdir held.
+withholding(Grant, Test) ->
+    receive
+        {erx_9p, _, _, Request} = Message when element(1, Request) =:= mkdir ->
+            Test ! withheld,
+            _ = Message;
+        {erx_9p, _, Owner, {walk, _, Fid, _}} = Message ->
+            Test ! {walked, Owner, Fid},
+            Grant ! Message;
+        Message ->
+            Grant ! Message
+    end,
+    withholding(Grant, Test).
+
+%% The walks the proxy told of before it held back the mkdir.
+withheld_walks() ->
+    receive
+        {walked, Owner, Fid} -> [{Owner, Fid} | withheld_walks()];
+        withheld -> []
+    after ?REPLY_BOUND -> erlang:error(no_mkdir)
+    end.
+
+%% A clone of Fid, made and clunked again while Fid lives, Tries times at most, until
+%% the grant answers that Fid is gone: the grant ends a fid when it handles its owner's
+%% DOWN, which may reach it after the test's.
+released(_Grant, _Fid, 0) ->
+    still_held;
+released(Grant, Fid, Tries) ->
+    case call(Grant, {walk, Fid, ?PROBE, []}) of
+        {ok, _} ->
+            ok = call(Grant, {clunk, ?PROBE}),
+            timer:sleep(20),
+            released(Grant, Fid, Tries - 1);
+        Answer ->
+            Answer
+    end.

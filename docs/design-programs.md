@@ -606,6 +606,27 @@ program's own table. It does five things:
   the file's server, the session itself for its own export;
   the bytes move through the program's data area, never through the
   channel ([Descriptors and files](#descriptors-and-files)).
+* **It waits on no server.** A file request goes to a process of the
+  session that the handler starts for it and that does the waiting: an
+  open to the open-file description it opens, which serves the file's
+  later requests ([Descriptors and files](#descriptors-and-files)), and
+  each path call (`mkdir`, `unlinkat`, `renameat`, the `stat` of a path)
+  to a **path call's process** of its own
+  (`erx_file_description:path_call/4`). That process holds the program's
+  narrowed namespace as the entries `erx_facets:program_table/1` made of
+  the program's table when the handler started it, and the working
+  directory, and nothing else; it resolves the one path, or a rename's
+  two, over them, makes the call, sends the handler
+  `{erx_file_done, Slot, Answer}` and ends, so it lives for one request.
+  It is linked to the handler: its crash, a fault of the session's own
+  code, ends the handler and the program, and the handler's end, however
+  it comes, ends it. It owns every fid it walks, by the rule that the
+  process that walks a fid owns it
+  ([design-files.md](design-files.md#fid-owners)), so its end, at its
+  answer or at the handler's, ends them at the grant, and nothing clunks
+  them for it. A path call is a pending request of its slot, so at most
+  one such process waits per slot the program has, and the program's
+  other slots and signals are served while one waits (P3).
 * **It installs.** Everything that enters the program's table enters
   through the handler, which asks the port driver to install capabilities
   of the session's table into the image it serves, by the session's own
