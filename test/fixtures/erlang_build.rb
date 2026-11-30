@@ -23,8 +23,10 @@ require_relative 'generated_tree'
 #
 # The applications are compiled once per test process and set of applications, into a
 # directory removed at exit; each compile copies their beams into the test's directory
-# and compiles the test modules, and any source given replacement text, over them, so a
-# seeded fault recompiles one module, not the applications.
+# and compiles any application module given replacement text over them, then copies in
+# the test modules, compiled once per process for each set of what their beams depend on
+# (tests_beams), so a seeded fault recompiles one module, not the applications or the
+# tests.
 module ErlangBuild
   ROOT = File.expand_path('../..', __dir__)
   # Every application ErlangApps knows, in its dependency order, so an application's
@@ -63,6 +65,7 @@ module ErlangBuild
   end
 
   @cache = {}
+  @tests = {}
   @lock = Mutex.new
 
   # Compiles into work, an existing directory: each application's modules, then tests,
@@ -80,19 +83,47 @@ module ErlangBuild
     unknown = replaced.keys - compiled
     raise Error, "replaced names no module compiled here: #{unknown.join(' ')}" unless unknown.empty?
 
-    FileUtils.cp(Dir.glob(File.join(applications_beams(applications), '*.beam')), work)
-    # A replacement is written into work, so the directory of the file it replaces is
-    # where its quoted includes are still found.
-    beside = replaced.keys.flat_map { |source| ['-I', File.dirname(source)] }
+    base = applications_beams(applications)
+    FileUtils.cp(Dir.glob(File.join(base, '*.beam')), work)
     # A replaced application module is a seeded fault or a stand-in, which may leave a
     # variable or function unused: the build's flags less -Werror.
     own = replaced.keys - tests
     searched = includes.flat_map { |directory| ['-I', directory] }
     defined = defines.map { |name| "-D#{name}" }
-    erlc(work, [*REPLACED_FLAGS, *defined, *searched, *beside], own.map { |source| written(work, source, replaced) }) unless own.empty?
-    flags = [*TEST_FLAGS, *defined, *searched, *beside]
-    erlc(work, flags, tests.map { |source| written(work, source, replaced) }) unless tests.empty?
+    erlc(work, [*REPLACED_FLAGS, *defined, *searched, *beside(own)], own.map { |source| written(work, source, replaced) }) unless own.empty?
+    FileUtils.cp(Dir.glob(File.join(tests_beams(base, tests, replaced: replaced, flags: [*defined, *searched],
+                                                 includes: includes), '*')), work) unless tests.empty?
     work
+  end
+
+  # A replacement is written into the directory it is compiled in, so the directory of
+  # the file it replaces is where its quoted includes are still found.
+  def self.beside(sources) = sources.flat_map { |source| ['-I', File.dirname(source)] }
+
+  # The directory holding tests compiled against base, the applications' beams, with
+  # flags (the caller's -D and -I), compiled once per process for each set of what their
+  # beams depend on. The tests are compiled against the tree's applications, never a
+  # replaced module, so a seeded fault in an application changes no test beam and every
+  # fault of a file reuses the tests its first run compiled. A test module's beam then
+  # depends only on its own text and whether it was replaced (a replaced test is
+  # compiled from out, its tree directory on the -I path), on flags, and on the headers
+  # it includes: the tree's, which do not change while a process runs, and those under
+  # the caller's include directories, which a caller may generate per fault. The only
+  # parse transform test modules run is eunit.hrl's eunit_autoexport, stock OTP's,
+  # which reads only the module's own forms.
+  def self.tests_beams(base, tests, replaced:, flags:, includes:)
+    texts = tests.map { |source| [source, replaced.key?(source), replaced.fetch(source) { File.read(File.expand_path(source, ROOT)) }] }
+    headers = includes.flat_map { |directory| Dir.glob(File.join(File.expand_path(directory, ROOT), '**/*.hrl')).sort }
+                      .map { |path| [path, File.read(path)] }
+    @lock.synchronize { @tests[[base, flags, texts, headers]] ||= compile_tests(base, tests, replaced: replaced, flags: flags) }
+  end
+
+  def self.compile_tests(base, tests, replaced:, flags:)
+    Dir.mktmpdir('erx-erlang-tests').tap do |out|
+      at_exit { FileUtils.rm_rf(out) }
+      sources = tests.map { |source| written(out, source, replaced) }
+      erlc(out, [*TEST_FLAGS, *flags, *beside(tests & replaced.keys)], sources, path: base)
+    end
   end
 
   # What eunit:test/2 is given for tests, root-relative paths of test modules: every
@@ -226,12 +257,15 @@ module ErlangBuild
     File.join(work, File.basename(source)).tap { |path| File.write(path, replaced.fetch(source)) }
   end
 
-  # -pa out: a module may name a behaviour compiled ahead of it into the same directory.
-  def self.erlc(out, flags, sources)
+  # The code path erlc searches for behaviours: out, then path when given. A module may
+  # name a behaviour compiled ahead of it into out; path holds the beams it is compiled
+  # against (the applications', for tests).
+  def self.erlc(out, flags, sources, path: nil)
     command = ['gtimeout', '-k', '10', DEADLINE.to_s, ENV.fetch('ERX_ERLC'), *flags,
-               *Erx::ErlangApps.include_flags(root: ROOT), '-pa', out, '-o', out, *sources]
+               *Erx::ErlangApps.include_flags(root: ROOT), *(['-pa', path] if path), '-pa', out, '-o', out, *sources]
     output, status = Open3.capture2e(Erx::Oracle::CLEAN_ERLANG_ENV, *command, chdir: ROOT, stdin_data: '')
     raise Error, "erlc failed (#{status}):\n#{output}" unless status.success?
   end
-  private_class_method :modules, :dependencies, :applications_beams, :compile_applications, :written, :erlc
+  private_class_method :modules, :dependencies, :applications_beams, :compile_applications, :beside,
+                       :tests_beams, :compile_tests, :written, :erlc
 end
