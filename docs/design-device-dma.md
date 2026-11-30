@@ -470,11 +470,12 @@ CPU's otherwise. A record is live while a holding holds it. Both are read
 from the occupancy, one bit, and the lowest free buffer is the lowest
 clear bit, one word per 64 buffers; the holdings say what each holding
 holds and the occupancy only whether something does, so asking costs no
-search of the holdings. The sequencer places a publication's requests in
-order, each taking its buffer and records from the occupancy as the
-requests before it in the same plan left it, so the requests of one
-publication take distinct buffers by construction, and the names rule
-below refuses a plan in which they do not. Filling a 64-buffer receive
+search of the holdings. A publication of many
+requests decides them in turn, each its own plan, which takes its buffer
+and records from the occupancy as the requests before it in the same
+publication left it, so the requests of one publication take distinct
+buffers by construction, and the names rule below refuses a request
+that names a buffer an earlier one holds. Filling a 64-buffer receive
 queue reads at most 64 occupancy words, where a search of every holding
 for each candidate would compare 45,696 times. Two host tests hold this:
 a property test drives every form's calls and asserts, after each, that
@@ -1823,8 +1824,9 @@ ran.
   over GENET's controller model, 32 transmit frames are 32 status stores
   and one producer index write. Each completion answers its own tag.
   Seeds: the doorbell moved inside the per-chain step, which the count
-  of notify writes fails; a plan whose two chains name one buffer,
-  which the check must refuse with nothing written; a list past the
+  of notify writes fails; a second request handed the first's buffer,
+  which the check must refuse with nothing published and the queue
+  broken until its reset; a list past the
   call's bounds, a run whose frames pass the record bound, and segment
   lengths whose sum wraps, each of which must be posted in part at the
   bound or refused, with nothing written past it

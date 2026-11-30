@@ -3298,19 +3298,29 @@ copies or flattens anything.
 
 **Posting many.** `erx_device:post(Dev, Q, Requests)`, where `Requests`
 is a proper list of `{Tag, Segments}`, each as `post/4` takes them,
-posts them from the first in one decision and one **publication**: one
-chain per request, each with its own holding and its own completion,
-and one activation and one doorbell after them all, as virtio lets a
-driver add many chains and then raise the available index by their
-number and notify once (Virtio 1.2, section 2.7.13, steps 3, 5 and 7).
-`post/4` is the same call with one request, answering `ok` for
-`{ok, 1}`. The answer is `{ok, Posted}`, the number of requests posted
-from the first, fewer than the list holds when the queue has room for
-fewer;
-`{error, full}` with nothing posted; `{error, broken}` as `post/4`
-answers it; and `badarg`, with nothing posted, when the list is
-improper or any request is one `post/4` refuses, since the whole list
-is checked before the decision.
+posts them from the first in one **publication**: one chain per
+request, each with its own holding and its own completion, and one
+activation and one doorbell after them all, as virtio lets a driver add
+many chains and then raise the available index by their number and
+notify once (Virtio 1.2, section 2.7.13, steps 3, 5 and 7). The NIF
+checks the whole list before any effect; then, under the device lock,
+it decides each request in turn against the ledger as the requests
+before it left it, so each takes a buffer and records no other holding
+holds, and writes its memory; and it activates once, so the device
+reads none of it until the available index passes them all. `post/4` is
+the same call with one request, answering `ok` for `{ok, 1}`, so one
+path posts on a split ring and its refusals come in one order. The
+answer is `{ok, Posted}`, the number of requests posted from the first,
+fewer than the list holds when the queue has room for fewer; `badarg`,
+with nothing posted, when the list is improper or any request is one
+`post/4` refuses, whatever the queue's state, since the whole list is
+checked before any request is decided; then `{error, broken}` as
+`post/4` answers it; then `{error, full}` with nothing posted. A
+decision the DMA check refuses is a bug in the core, not an input
+([design-device-dma.md](design-device-dma.md#the-check)): the call is
+`badarg` with nothing published, and since the requests before it are
+decided, the queue is broken, `{error, broken}` until `negotiate/2`,
+whose reset takes them back.
 
 **The call's bounds.** What a post's fixed scratch holds, and what bounds
 its time, are the records its publication describes and the bytes it
@@ -5122,8 +5132,8 @@ state machine in Erlang. A run a block costs one call a block, *n* for
 **A post without its doorbell and a call that rings it.** A driver
 could post one chain at a time and ring once at the end, but the result
 would depend on the caller's order of calls, and a driver that crashed
-between them would leave chains live and unannounced. `post/3` decides
-the whole list and rings once, so no order of calls leaves a chain
+between them would leave chains live and unannounced. `post/3` checks
+the whole list, decides each request in turn and rings once, so no order of calls leaves a chain
 posted and not rung.
 
 **A kernel thread per Erlang process.** Each process would be a kernel
