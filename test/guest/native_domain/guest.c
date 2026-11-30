@@ -261,7 +261,11 @@ files_from(const erx_pack_view_t *pack, uint32_t program)
 	files[program].image_ok = true;
 }
 
-/* The view of one built-in principal, the held handles and a gate bound to this thread. */
+/*
+ * The view of one built-in principal, brought up as the root's library is, by
+ * erx_dom_boot_up from a system page that names the system's group and the
+ * time page, with the gate it makes bound to this thread.
+ */
 static const char *
 library_up(void)
 {
@@ -269,7 +273,7 @@ library_up(void)
 	const uint64_t cpus = erx_fiasco_cpus_online();
 	const erx_grant_t share = { .quota_ns = ERX_QUOTA_NONE, .cpuset = cpus,
 	    .capacity_mcpu = 1000 * (uint32_t)__builtin_popcountll(cpus), .slice_us = ERX_SLICE_MIN_US };
-	uint64_t budget;
+	erx_boot_info_t system_page = { .time_page = { .raw = erx_fiasco_time_object() } };
 
 	principals[0] = (erx_dom_principal_t){ .number = PRINCIPAL, .memory = LIBRARY_MEMORY, .domains_max = DOMAINS,
 	    .share = share, .default_limits = limits_default(), .ceiling_limits = limits_default() };
@@ -290,17 +294,11 @@ library_up(void)
 	lib.cap_limit = 64;
 	lib.fail_step = UINT32_MAX;
 	lib.held.principals = principals_held;
-	lib.held.time_page = erx_fiasco_time_object();
-	/* On Fiasco the root names its one boot archive as image 0. */
-	lib.held.image = 0;
-	if (erx_group_create(0, 0, &lib.held.system_group) != ERX_OK ||
-	    erx_group_create(0, 0, &principals_held[0].group) != ERX_OK)
-		return ("erx: domain: no groups\n");
-	if (erx_budget_create(ERX_CAP_SELF, ERX_BUDGET_ELASTIC, LIBRARY_MEMORY / ERX_PAGE_SIZE, LIBRARY_MEMORY / ERX_PAGE_SIZE,
-	    &budget) != ERX_OK)
-		return ("erx: domain: no principal budget\n");
-	principals_held[0].budget = budget;
-	if (erx_gate_create(0, &lib.held.gate) != ERX_OK || erx_gate_bind(lib.held.gate, ERX_CAP_SELF_THREAD, 0) != ERX_OK)
+	if (erx_group_create(0, 0, &system_page.group.raw) != ERX_OK)
+		return ("erx: domain: no system group\n");
+	if (erx_dom_boot_up(&lib, &system_page, ERX_FIASCO_TASK_ROOT, cpus) != NULL)
+		return ("erx: domain: the library's budget, group or gate was refused\n");
+	if (erx_gate_bind(lib.held.gate, ERX_CAP_SELF_THREAD, 0) != ERX_OK)
 		return ("erx: domain: no fault gate\n");
 	return (NULL);
 }

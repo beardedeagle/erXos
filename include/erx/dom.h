@@ -13,6 +13,7 @@
 #include "erx/abi.h"
 #include "erx/cdefs.h"
 #include "erx/core/dt.h"
+#include "erx/grant.h"
 #include "erx/sched.h"
 
 /*
@@ -813,6 +814,9 @@ typedef struct erx_dom_view {
 						  * numbers start at 1 and only grow,
 						  * so none is reused in a boot; 0
 						  * once they are spent */
+	uint64_t		 cpus_online;	/* the machine's CPUs, which each plan
+						 * narrows its grants to; erx_dom_boot_up
+						 * alone writes it */
 	uint64_t		 system_space;	/* object id of the system domain's
 						 * space, as records name it */
 	bool			 ending;	/* the ending record is installed */
@@ -1077,6 +1081,8 @@ typedef struct erx_dom_unit_plan {
 
 typedef struct erx_dom_plan {
 	erx_dom_spec_t	spec;		/* the validated specification */
+	erx_grant_effective_t grant;	/* spec.grant on the view's CPUs */
+	erx_grant_effective_t spaces;	/* ERX_DOM_SPACES: spec.spaces on them */
 	erx_dom_parent_t parent;
 	uint32_t	slot;		/* the free record the domain takes */
 	uint32_t	connection;	/* its system connection's number; 0 for none */
@@ -1123,7 +1129,10 @@ extern const erx_dom_grant_row_t erx_dom_grants[ERX_DOM_GRANTS_ROWS];
  * ERX_EINVAL for a specification outside its ranges; ERX_ELIMIT for a full
  * table or an exhausted quota; ERX_ENOMEM when the principal's budget
  * cannot hold the domain's two budgets; ERX_EBUSY once the machine is
- * ending. A configured row's plan also holds a give of each unit the
+ * ending. A plan holds its domain's grant and, with ERX_DOM_SPACES, its
+ * sub-space group's as erx_grant_effective gives them on the view's
+ * cpus_online, and a grant that has none is ERX_EINVAL before any step is
+ * planned. A configured row's plan also holds a give of each unit the
  * manifest places on it (erx_dom_plan_unit_give), and is refused as a
  * give is. *plan holds no plan unless ERX_OK: the planner writes it in
  * place, as it is too large for a draft on the stack, and zeroes it on a
@@ -1141,6 +1150,18 @@ extern const erx_dom_grant_row_t erx_dom_grants[ERX_DOM_GRANTS_ROWS];
  * manifest startup and restart call it. erx_dom_plan_partial plans partial-boot program row `row`; only the
  * root's partial-boot entry calls it.
  */
+/*
+ * A grant as a machine whose CPUs are `cpus` can honour it (docs/design-runtime.md, "CPUs
+ * and threads"): its cpuset narrowed to `cpus`, its quota lowered to what that set can
+ * spend in a period, every other field as declared. NULL, with *effective written, or the
+ * reason it has none, with *effective untouched: a cpuset that meets no CPU of `cpus`, or
+ * a quota of 0, under which a domain's runtime could never start. Every plan takes its
+ * grants through it, and the root's entry the system share; admission compares grants as
+ * declared and never reads the result. `grant` is one the manifest's reader or admission
+ * accepted, so a capped grant's period is within ERX_PERIOD_MIN..ERX_PERIOD_MAX. Pure.
+ */
+const char	*erx_grant_effective(const erx_grant_t *grant, uint64_t cpus,
+		    erx_grant_effective_t *effective);
 erx_status_t	erx_dom_plan_request(const erx_dom_view_t *,
 		    const erx_dom_spec_t *req, const erx_runtime_limits_t *limits,
 		    uint32_t given, erx_dom_plan_t *plan);

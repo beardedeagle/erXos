@@ -184,7 +184,7 @@ dom_principal(const erx_dom_view_t *view, uint32_t number)
 
 /*
  * A grant's rate, in thousandths of a CPU: an uncapped grant's is the size
- * of its cpuset, a capped one's its quota over its period, rounded up. A
+ * of its cpuset, a capped one's its quota over its period, by erx_rate_mcpu. A
  * grant whose rate this cannot state (an empty cpuset, a period out of
  * range, a quota past what its cpuset could spend, nonzero padding) has
  * none, and no plan carries it.
@@ -207,10 +207,27 @@ dom_grant_rate(const erx_grant_t *grant, uint64_t *rate)
 	most = grant->period_ns * dom_popcount(grant->cpuset);
 	if (grant->quota_ns > most)
 		return (false);
-	/* quota <= period * 64 <= 6.4e10, so quota * 1000 fits. */
-	*rate = (grant->quota_ns * DOM_MILLI + grant->period_ns - 1) /
-	    grant->period_ns;
+	*rate = erx_rate_mcpu(grant->quota_ns, grant->period_ns);
 	return (true);
+}
+
+const char *
+erx_grant_effective(const erx_grant_t *grant, uint64_t cpus, erx_grant_effective_t *effective)
+{
+	erx_grant_t narrowed = *grant;
+	uint64_t most;
+
+	narrowed.cpuset = grant->cpuset & cpus;
+	if (narrowed.cpuset == 0)
+		return ("the grant's CPU set names no CPU this machine has");
+	if (narrowed.quota_ns == 0)
+		return ("the grant's quota is 0: its runtime could never run");
+	/* A period within ERX_PERIOD_MAX times at most 64 CPUs fits. */
+	most = narrowed.period_ns * dom_popcount(narrowed.cpuset);
+	if (narrowed.quota_ns != ERX_QUOTA_NONE && narrowed.quota_ns > most)
+		narrowed.quota_ns = most;
+	*effective = (erx_grant_effective_t){ .grant = narrowed };
+	return (NULL);
 }
 
 /*
@@ -1244,6 +1261,11 @@ dom_plan_in(const erx_dom_spec_t *spec, const erx_dom_view_t *view,
 
 	memset(plan, 0, sizeof(*plan));
 	plan->spec = *spec;
+	/* What the domain gets is its grants on this machine's CPUs; admission read them as declared. */
+	if (erx_grant_effective(&spec->grant, view->cpus_online, &plan->grant) != NULL ||
+	    ((spec->flags & ERX_DOM_SPACES) != 0 &&
+	    erx_grant_effective(&spec->spaces, view->cpus_online, &plan->spaces) != NULL))
+		return (ERX_EINVAL);
 	plan->parent = spec->origin.kind == ERX_DOM_CONFIGURED ?
 	    ERX_DOM_PARENT_SYSTEM : ERX_DOM_PARENT_PRINCIPAL;
 	if ((status = dom_check_room(spec, view, principal, plan)) != ERX_OK)

@@ -42,13 +42,11 @@
 #include "liberx/backend/fiasco/vc_mbox.h"
 #include "liberx/backend/runtime_entry.h"
 
-#define MCPU_PER_CPU		1000
-
 int	main(int, char **, char **);
 
 static const char	*gather_args(const erx_boot_handoff_view_t *, const erx_boot_manifest_t *, size_t *);
 static const char	*library_view(const erx_manifest_view_t *, const erx_pack_view_t *);
-static const char	*library_up(const erx_boot_handoff_view_t *);
+static const char	*library_up(const erx_boot_handoff_view_t *, uint64_t);
 static const char	*console_refusal(const erx_boot_manifest_t *, const erx_boot_handoff_view_t *);
 static size_t		 line_append(char *, size_t, erx_boot_words_t);
 static const char	*device_give(const erx_boot_device_t *, const erx_dom_device_entry_t *, char *, size_t, size_t *);
@@ -118,12 +116,15 @@ library_view(const erx_manifest_view_t *manifest, const erx_pack_view_t *pack)
 }
 
 static const char *
-library_up(const erx_boot_handoff_view_t *handoff)
+library_up(const erx_boot_handoff_view_t *handoff, uint64_t cpus_online)
 {
-	/* A block holder's boot page carries the pair, and every domain's page the build, as the root's own does. */
+	/*
+	 * A block holder's boot page carries the pair, and every domain's page the build, as the
+	 * root's own does; every plan narrows its grants to the machine's CPUs, as the root's page did.
+	 */
 	library.boot = handoff->boot;
 	library.build_id = erx_boot_handoff_build_id(handoff);
-	return (erx_dom_boot_up(&library, erx_boot_info(), ERX_FIASCO_TASK_ROOT));
+	return (erx_dom_boot_up(&library, erx_boot_info(), ERX_FIASCO_TASK_ROOT, cpus_online));
 }
 
 const char *
@@ -137,7 +138,7 @@ erx_fiasco_program_start(const erx_boot_handoff_view_t *handoff, const erx_manif
 	erx_boot_info_status_t status;
 	const char *reason;
 	uint64_t group;
-	uint64_t cpuset;
+	const uint64_t cpus_online = erx_fiasco_cpus_online();
 	size_t nargs = 0;
 
 	/*
@@ -157,9 +158,10 @@ erx_fiasco_program_start(const erx_boot_handoff_view_t *handoff, const erx_manif
 	reason = gather_args(handoff, &manifest, &nargs);
 	if (reason != NULL)
 		return (reason);
-	cpuset = view->header.system_share.cpuset & erx_fiasco_cpus_online();
-	if (cpuset == 0)
-		return ("manifest: the system's share names no CPU this machine has");
+	/* The system domain's page takes the system share as every domain's takes its grant. */
+	reason = erx_grant_effective(&view->header.system_share, cpus_online, &inputs.effective);
+	if (reason != NULL)
+		return (reason);
 	if (erx_group_create(0, 0, &group) != ERX_OK)
 		return ("the system's group: the backend refused it");
 	if (boot_args->group_report) {
@@ -171,12 +173,10 @@ erx_fiasco_program_start(const erx_boot_handoff_view_t *handoff, const erx_manif
 	inputs.flags = ERX_BOOT_ROOT | (boot_args->det ? ERX_BOOT_DET : 0) |
 	    (boot_args->data_format ? ERX_BOOT_DATA_FORMAT : 0);
 	inputs.pack_flags = handoff->flags;
-	inputs.capacity_mcpu = MCPU_PER_CPU * (uint32_t)__builtin_popcountll(cpuset);
 	inputs.space = (erx_cap_t){ .raw = ERX_CAP_SELF };
 	inputs.group = (erx_cap_t){ .raw = group };
 	inputs.time_page = (erx_cap_t){ .raw = erx_fiasco_time_object() };
 	inputs.release_addr = (uint64_t)(uintptr_t)erx_release_addr();
-	inputs.cpuset = cpuset;
 	features = erx_cpu_features(handoff->cpu_id);
 	inputs.hwcap = features.hwcap;
 	inputs.hwcap2 = features.hwcap2;
@@ -188,7 +188,7 @@ erx_fiasco_program_start(const erx_boot_handoff_view_t *handoff, const erx_manif
 	status = erx_boot_info_build(&inputs, boot_page, sizeof(boot_page));
 	if (status != ERX_BOOT_INFO_OK)
 		return (erx_boot_info_reason(status));
-	reason = library_up(handoff);
+	reason = library_up(handoff, cpus_online);
 	if (reason != NULL)
 		return (reason);
 	erx_fiasco_libc_root_start(main, (erx_fiasco_cpu_features_t){ .hwcap = erx_boot_info()->hwcap,

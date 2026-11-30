@@ -133,7 +133,12 @@ class DomCoreTest < Minitest::Test
       ["return (layout->confirmed && layout->state == ERX_PCIE_STATE_READY ? layout : NULL);",
        "return (bridge->answered != 0 && layout->confirmed && layout->state == ERX_PCIE_STATE_READY ? layout : NULL);"],
     'a firmware row of another tag resolves' =>
-      ['if (view->firmware[at].tag != tag)', 'if (view->firmware[at].tag != tag && false)']
+      ['if (view->firmware[at].tag != tag)', 'if (view->firmware[at].tag != tag && false)'],
+    'the effective grant keeps the declared set' => ['narrowed.cpuset = grant->cpuset & cpus;', 'narrowed.cpuset = grant->cpuset & (cpus | grant->cpuset);'],
+    'the effective quota is left unlowered' => ["\tif (narrowed.quota_ns != ERX_QUOTA_NONE && narrowed.quota_ns > most)\n", "\tif (false)\n"],
+    'a zero quota has an effective grant' => ['if (narrowed.quota_ns == 0)', 'if (false)'],
+    'a plan keeps the sub-spaces grant as declared' =>
+      ['erx_grant_effective(&spec->spaces, view->cpus_online, &plan->spaces)', '(plan->spaces.grant = spec->spaces, NULL)']
   }.freeze
 
   def setup
@@ -401,6 +406,55 @@ class DomCoreTest < Minitest::Test
     assert_equal PASSES, run_driver(driver, 'passes')
   end
 
+  # The effective grant (docs/design-runtime.md, "CPUs and threads"): the cpuset narrowed to
+  # the machine's CPUs, the quota lowered to what they can spend, everything else as
+  # declared; a grant with no CPU of the machine or a zero quota has none, and a plan that
+  # meets one holds no step. One rounding, up, for every rate.
+  EFFECTIVE = [
+    'effective users_1 cpuset=0x1 quota=9000000 rate=900 slice=1000 ceiling=40',
+    'effective users_4 cpuset=0xf quota=9000000 rate=900 slice=1000 ceiling=40',
+    'effective system_1 cpuset=0x1 quota=10000000 rate=1000 slice=1000 ceiling=47',
+    'effective system_4 cpuset=0xf quota=31000000 rate=3100 slice=1000 ceiling=47',
+    'effective system_sparse cpuset=0x5 quota=20000000 rate=2000 slice=1000 ceiling=47',
+    'effective uncapped cpuset=0x2 quota=18446744073709551615 rate=1000 slice=1000 ceiling=47',
+    "effective outside refused cpuset=0xdead: the grant's CPU set names no CPU this machine has",
+    "effective quota_zero refused cpuset=0xdead: the grant's quota is 0: its runtime could never run",
+    'effective narrowing pairs=65025 wrong=0',
+    'effective rate 1001 900 1 18446744073709552'
+  ].freeze
+
+  def test_a_grant_takes_effect_on_the_machines_cpus
+    lines = run_driver(driver, 'effective')
+    assert_equal EFFECTIVE, lines.take(EFFECTIVE.size)
+    plans = lines.drop(EFFECTIVE.size).to_h { |line| line.split(' ', 3).then { |_, name, rest| [name, rest] } }
+    assert_match(/\A0 steps=[1-9][0-9]* grant=0x1,10000000 spaces=0x1,2500000\z/, plans.fetch('plan'))
+    assert_equal "#{EINVAL} steps=0", plans.fetch('plan_spaces_offline')
+    assert_equal "#{EINVAL} steps=0", plans.fetch('plan_offline')
+    assert_equal "#{EINVAL} steps=0", plans.fetch('plan_quota_zero')
+    assert_equal '0 grant=0x3 spaces=0x1', plans.fetch('configured_4')
+  end
+
+  # The three places a grant leaves the domain library take only an effective grant, so a
+  # path that hands one of them the grant as declared does not build.
+  APPLY = 'liberx/system/dom_apply.c'
+  DECLARED_GRANT = {
+    'the domain row' => ['.effective = apply->plan->grant }', '.effective = apply->plan->spec.grant }'],
+    'the boot page' => ['inputs.effective = plan->grant;', 'inputs.effective = spec->grant;'],
+    "the group's configuration" => ['&apply->plan->spaces : &apply->plan->grant));',
+                                    '&apply->plan->spec.spaces : &apply->plan->spec.grant));']
+  }.freeze
+
+  def test_a_declared_grant_does_not_leave_the_library
+    text = File.read(File.join(@root, APPLY))
+    assert syntax_ok?(File.join(@root, APPLY), name: 'apply'), 'the library does not build as it stands'
+    DECLARED_GRANT.each do |name, (from, to)|
+      assert_equal 1, text.scan(from).size, "the #{name} seed no longer applies"
+      declared = File.join(@directory, "declared-#{name.tr(" '", '--')}.c")
+      File.write(declared, text.sub(from) { to })
+      refute syntax_ok?(declared, name: "declared-#{name.tr(" '", '--')}"), "#{name} builds with a declared grant"
+    end
+  end
+
   def test_each_mutant_is_caught
     MUTANTS.each do |name, (from, to)|
       text = File.read(File.join(@root, CORE))
@@ -415,11 +469,21 @@ class DomCoreTest < Minitest::Test
 
   private
 
-  MODES = %w[explore cases seeded principal record gives apps pci firmware passes].freeze
+  MODES = %w[explore cases seeded principal record gives apps pci firmware effective passes].freeze
 
   def clean_lines = @clean_lines ||= MODES.flat_map { |mode| run_driver(driver, mode) }
 
   def compiler = ENV.fetch('ERX_CLANG', 'clang')
+
+  # Whether source, a file of the library, compiles as the library's own build would.
+  def syntax_ok?(source, name:)
+    @runner.run([compiler, '-std=c17', '-D_DARWIN_C_SOURCE', '-Wall', '-Wextra', '-Werror', '-pedantic', '-fsyntax-only',
+                 *Erx::Generated.include_flags(root: @root), '-I', File.join(@root, 'include'), '-I', @root, source],
+                name: "dom-core-syntax-#{name}", deadline: 60)
+    true
+  rescue Erx::CommandError
+    false
+  end
 
   def build_driver(core, name:)
     output = File.join(@directory, name)

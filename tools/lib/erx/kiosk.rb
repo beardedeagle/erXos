@@ -68,6 +68,12 @@ module Erx
     SERVED = /erx_storage_system: serving the system tree/n
     ADMITTED = /packages: admitted dashboard\r?\n/n
     MOUNTED = /erx_app: mounted \/app/n
+    # The CPUs of every kiosk cell.
+    CPUS = 1
+    # Each runtime's executor line: its space and its normal schedulers, which the effective
+    # grant holds to the CPUs the cell has, whatever CPUs the domain's grant names
+    # (docs/design-runtime.md, "CPUs and threads").
+    EXECUTORS = /debug space ([0-9]+)(?: dropped [0-9]+)?: erx: erts: ([0-9]+) schedulers and/n
     SHOWN = /erx_dashboard: shown ([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2})\r?\n/n
     # The mount's refusal of an image whose first block does not match its root hash:
     # erx_verity answers eio for the reader's first read, which erx_erofs reports.
@@ -193,10 +199,21 @@ module Erx
         raise Error, failure unless log.match?(line)
       end
       check_build_date(log, build_date: build_date)
+      check_cpus(log, cpus: CPUS)
       names = shown_minutes(log, count: 2 + ahead).each_with_index.map do |minute, index|
         minute_name(index).tap { |name| ScreenReference.write(directory, name, draw.call(minute)) }
       end
       DisplayDomain.await_screen(socket: socket, references: directory, names: names.take(2))
+    end
+
+    # Every runtime the boot started, the storage domain's on share users among them, has no
+    # more schedulers than the cell has CPUs; a log without the storage domain's line fails too.
+    def check_cpus(log, cpus:)
+      executors = log.scan(EXECUTORS)
+      raise Error, 'no runtime logged its executors' if executors.size < 2
+
+      space, count = executors.find { |_space, schedulers| Integer(schedulers, 10) > cpus }
+      raise Error, "space #{space} started #{count} schedulers on the cell's #{cpus} CPUs" if space
     end
 
     # The points of a cell that checks its boot at the command shell alone: shell, the
@@ -449,9 +466,9 @@ module Erx
         display = QemuPlan::Display.new(qmp_socket: socket)
         disks = [QemuPlan::Disk.new(path: medium)]
         tree = MediumBoot.firmware_tree(runner: @runner, qemu: @qemu, machine: @machine, image: image, disks: disks,
-                                        display: display, choice: choice, cpus: 1, directory: directory)
+                                        display: display, choice: choice, cpus: CPUS, directory: directory)
         Qemu.new(root: @root, runner: @runner, program: @qemu)
-            .run(platform: @machine.platform, accel: 'hvf', cpus: 1, image: image, memory_mib: @machine.memory_mib,
+            .run(platform: @machine.platform, accel: 'hvf', cpus: CPUS, image: image, memory_mib: @machine.memory_mib,
                  directory: File.join(directory, 'boot'), display: display, dtb: tree, disks: disks, nic: nic,
                  checkpoints: checkpoints(built, choice, manifest: manifest) { |shell| points.call(shell, File.join(directory, 'boot', 'serial.log'), socket, directory) })
       end
@@ -461,7 +478,7 @@ module Erx
       # the block answers for the shell's checkpoint, its wait raised for the longest cell's
       # checks there.
       def checkpoints(built, choice, manifest:)
-        points = ProductionImage::Run.checkpoints(built, root: @root, watchdog: MediumBoot::Run::WATCHDOG, cpus: 1,
+        points = ProductionImage::Run.checkpoints(built, root: @root, watchdog: MediumBoot::Run::WATCHDOG, cpus: CPUS,
                                                   manifest_source: manifest, memory_mib: @machine.memory_mib,
                                                   test_image: built.test_code)
         at = points.index { |point| point.fetch(:name) == 'image-identity' }

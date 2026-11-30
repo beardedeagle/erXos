@@ -288,6 +288,8 @@ main(int argc, char **argv)
 		printf("refused %s\n", reason);
 		return (fflush(stdout) == 0 ? 0 : 2);
 	}
+	/* A machine on which every CPU a grant names came up, as the bring-up would record it. */
+	lib.view.cpus_online = UINT64_MAX;
 
 	/*
 	 * The order lines name every configured row once, and every session

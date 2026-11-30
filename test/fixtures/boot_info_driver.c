@@ -46,7 +46,8 @@ static erx_boot_inputs_t
 good_inputs(void)
 {
 	return ((erx_boot_inputs_t){ .domain_id = 4, .flags = ERX_BOOT_ROOT, .pack_flags = 7, .group = { .raw = ERX_CAP_SELF },
-	    .release_addr = 0x1000, .cpuset = 0xf, .hwcap = 0x3, .hwcap2 = 0x80, .capacity_mcpu = 4000, .node = "system@host", .node_len = 11,
+	    .release_addr = 0x1000, .effective = { .grant = { .cpuset = 0xf, .capacity_mcpu = 4000 } },
+	    .hwcap = 0x3, .hwcap2 = 0x80, .node = "system@host", .node_len = 11,
 	    .args = good_args, .nargs = COUNT(good_args), .env = good_env, .nenv = COUNT(good_env),
 	    .limits = { .max_frame = 9 } });
 }
@@ -693,8 +694,8 @@ erts_plan(uint32_t processes, uint32_t atoms, uint64_t cpuset, uint32_t capacity
 
 	inputs.limits.processes = processes;
 	inputs.limits.atoms = atoms;
-	inputs.cpuset = cpuset;
-	inputs.capacity_mcpu = capacity_mcpu;
+	inputs.effective.grant.cpuset = cpuset;
+	inputs.effective.grant.capacity_mcpu = capacity_mcpu;
 	CHECK(erx_boot_info_build(&inputs, page, sizeof(page)) == ERX_BOOT_INFO_OK, "the page");
 	CHECK(erx_boot_info_read(page, sizeof(page), &view) == ERX_BOOT_INFO_OK, "the view");
 	return (erx_boot_argv_plan(&view, plan));
@@ -741,7 +742,6 @@ test_erts_limits(void)
 
 	CHECK(erts_plan(0, 8192, 0xf, 4000, &plan) != NULL, "erts refusal: no processes accepted");
 	CHECK(erts_plan(3000, 8192, 0xf, 4000, &plan) != NULL, "erts refusal: processes not a power of two accepted");
-	CHECK(erts_plan(1024, 8192, 0, 4000, &plan) != NULL, "erts refusal: a cpuset with no CPU accepted");
 	CHECK(erts_plan(UINT32_C(1) << 31, 8192, 0xf, 4000, &plan) == NULL, "erts refusal: the largest power of two refused");
 
 	CHECK(erts_plan(4096, 65536, 0xf, 2000, &plan) == NULL, "admit: a good page refused");

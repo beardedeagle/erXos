@@ -509,13 +509,16 @@ const char	*erx_dom_boot_view(erx_dom_lib_t *, const erx_manifest_view_t *,
  * The effects at boot, after erx_dom_boot_view: each principal's budget,
  * carved from the root budget, and group; the fault gate; and the held
  * handles and boot-page values the system's own page gives (its group,
- * time page, pack flags and flags), and system_space, the object id
- * by which the kernel's records name the system domain's space. Names lib with
+ * time page, pack flags and flags), system_space, the object id by which
+ * the kernel's records name the system domain's space, and cpus_online, the
+ * machine's CPUs as the backend reports them, to which every plan narrows its
+ * grants (erx_grant_effective). It is the one bring-up of a library, so no
+ * domain is planned without them. Names lib with
  * erx_dom_lib_system_set. NULL, or the reason a call was refused; the
  * root then ends the machine, so nothing is undone.
  */
 const char	*erx_dom_boot_up(erx_dom_lib_t *, const erx_boot_info_t *system_page,
-		    uint64_t system_space);
+		    uint64_t system_space, uint64_t cpus_online);
 
 /*
  * Manifest startup and restart: erx_dom_create of configured-domain row

@@ -68,13 +68,15 @@ erx_dom_boot_view(erx_dom_lib_t *lib, const erx_manifest_view_t *manifest, const
 }
 
 const char *
-erx_dom_boot_up(erx_dom_lib_t *lib, const erx_boot_info_t *system_page, uint64_t system_space)
+erx_dom_boot_up(erx_dom_lib_t *lib, const erx_boot_info_t *system_page, uint64_t system_space,
+    uint64_t cpus_online)
 {
 	const erx_dom_principal_t *principal;
 	erx_dom_principal_held_t *held;
 	uint64_t parent, guarantee, cap;
 
 	lib->view.system_space = system_space;
+	lib->view.cpus_online = cpus_online;
 	lib->held.system_group = system_page->group.raw;
 	lib->held.time_page = system_page->time_page.raw;
 	/* On Fiasco the root names its one boot archive as image 0. */

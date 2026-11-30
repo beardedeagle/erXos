@@ -208,15 +208,21 @@ main(int argc, char **argv)
 	}
 	wall_offset_init();
 
+	/*
+	 * Hosted links no domain library, so no erx_grant_effective: its system grant is every
+	 * CPU of the host, uncapped, which are the host's online CPUs, so the grant as written is
+	 * already the one this machine honours.
+	 */
 	const erx_boot_inputs_t inputs = {
 		.domain_id = ERX_SYSTEM_DOMAIN_ID,
 		.flags = ERX_BOOT_ROOT,
 		.pack_flags = erx_release_pack_flags(),
-		.capacity_mcpu = MCPU_PER_CPU * cpus,
+		.effective = { .grant = { .quota_ns = ERX_QUOTA_NONE,
+		    .cpuset = cpus == 64 ? UINT64_MAX : (UINT64_C(1) << cpus) - 1,
+		    .capacity_mcpu = MCPU_PER_CPU * cpus } },
 		.space = { .raw = ERX_CAP_SELF },
 		.group = { .raw = ERX_CAP_SELF },
 		.release_addr = (uint64_t)(uintptr_t)erx_release_addr(),
-		.cpuset = cpus == 64 ? UINT64_MAX : (UINT64_C(1) << cpus) - 1,
 		.node = manifest.node,
 		.node_len = manifest.node_len,
 		.args = args,

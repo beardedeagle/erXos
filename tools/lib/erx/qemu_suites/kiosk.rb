@@ -17,7 +17,7 @@ require_relative '../qemu_gate'
 # declare offload. check_qemu builds the kernel before any suite runs, so this suite does
 # not.
 Erx::QemuGate.declare_suite(
-  cells: ['', Erx::Kiosk::ALTERED, Erx::Kiosk::QUOTES, Erx::Kiosk::FRONT].map { |suffix| "#{Erx::QemuGate.suite_cells([1]).first}#{suffix}" },
+  cells: ['', Erx::Kiosk::ALTERED, Erx::Kiosk::QUOTES, Erx::Kiosk::FRONT].map { |suffix| "#{Erx::QemuGate.suite_cells([Erx::Kiosk::CPUS]).first}#{suffix}" },
   run: lambda do |context|
     run = Erx::Kiosk::Run.new(root: context.root)
     Erx::QemuGate.result(run.call(jobs: context.jobs, build: false), notes: run.notes)

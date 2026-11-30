@@ -711,7 +711,7 @@ LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t length)
 	    .native_limits = fuzz_limits(1),
 	    .system_grant = fuzz_grant(ERX_QUOTA_NONE, 0xf),
 	    .system_reserve = 250, .system_lane = 16384,
-	    .next_connection = 1 };
+	    .next_connection = 1, .cpus_online = 0xf };
 	uint8_t *target = (uint8_t *)&in;
 	erx_dom_plan_t plan;
 	erx_status_t status;

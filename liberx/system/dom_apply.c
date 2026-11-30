@@ -79,6 +79,7 @@ static int	apply_bootinfo(apply_t *);
 static int	apply_thread(apply_t *, const erx_dom_step_t *);
 static int	apply_give(apply_t *, uint32_t);
 static int	apply_group(apply_t *, const erx_dom_step_t *);
+static int	group_configure(uint64_t, const erx_grant_effective_t *);
 static erx_status_t apply_plan(apply_t *, erx_dom_created_t *);
 static void	apply_undo(apply_t *, uint32_t);
 static void	apply_keep(apply_t *, erx_dom_created_t *);
@@ -269,8 +270,7 @@ apply_step(apply_t *apply, const erx_dom_step_t *step, uint32_t width)
 		status = erx_space_create_domain(budget, apply_object(apply, step->target),
 		    apply_object(apply, step->aux), step->label, step->flags,
 		    apply->lib->cap_limit, &(erx_space_domain_t){ .band = apply->plan->spec.band,
-		    .space_band = apply->plan->spec.space_band, .cpuset = apply->plan->spec.grant.cpuset,
-		    .slice_us = apply->plan->spec.grant.slice_us }, &handle);
+		    .space_band = apply->plan->spec.space_band, .effective = apply->plan->grant }, &handle);
 		break;
 	case ERX_DOM_STEP_GROUP:
 		return (apply_group(apply, step));
@@ -298,13 +298,10 @@ apply_step(apply_t *apply, const erx_dom_step_t *step, uint32_t width)
 	return (status);
 }
 
-/* A group with the specification's grant, which the Fiasco backend checks and does not keep. */
+/* A group with its effective grant, which the Fiasco backend checks and does not keep. */
 static int
 apply_group(apply_t *apply, const erx_dom_step_t *step)
 {
-	const erx_grant_t *grant = step->flags == ERX_DOM_GROUP_SPACES ?
-	    &apply->plan->spec.spaces : &apply->plan->spec.grant;
-	uint64_t words[sizeof(*grant) / sizeof(uint64_t)];
 	uint64_t handle;
 	int status;
 
@@ -313,10 +310,20 @@ apply_group(apply_t *apply, const erx_dom_step_t *step)
 	if (status != ERX_OK)
 		return (status);
 	apply_made(apply, step, handle);
-	memcpy(words, grant, sizeof(words));
+	return (group_configure(handle, step->flags == ERX_DOM_GROUP_SPACES ?
+	    &apply->plan->spaces : &apply->plan->grant));
+}
+
+/* The group's configuration: the one way a grant reaches a group, and only as an effective grant. */
+static int
+group_configure(uint64_t group, const erx_grant_effective_t *effective)
+{
+	uint64_t words[sizeof(effective->grant) / sizeof(uint64_t)];
+
+	memcpy(words, &effective->grant, sizeof(words));
 	for (size_t word = 0; word < sizeof(words) / sizeof(words[0]); word++)
 		(void)erx_utcb_mr_store(erx_utcb_self(), word, words[word]);
-	return (erx_group_configure(handle));
+	return (erx_group_configure(group));
 }
 
 /*
@@ -593,8 +600,7 @@ apply_bootinfo(apply_t *apply)
 	inputs.pack_flags = apply->lib->pack_flags;
 	inputs.hwcap = apply->lib->hwcap;
 	inputs.hwcap2 = apply->lib->hwcap2;
-	inputs.capacity_mcpu = spec->grant.capacity_mcpu;
-	inputs.cpuset = spec->grant.cpuset;
+	inputs.effective = plan->grant;
 	inputs.budget = (erx_cap_t){ .raw = apply->installed[ERX_DOM_OBJ_BUDGET] };
 	/*
 	 * No install names a space to itself: a domain names its own as every

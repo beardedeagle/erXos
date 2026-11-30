@@ -147,7 +147,8 @@ reset_view(void)
 	    .native_band = ERX_BAND_INTERACTIVE,
 	    .templates = &session_template, .ntemplates = 1,
 	    .system_grant = grant(ERX_QUOTA_NONE, 0xf, 63),
-	    .system_reserve = 250, .system_lane = 16384, .next_connection = 1 };
+	    .system_reserve = 250, .system_lane = 16384, .next_connection = 1,
+	    .cpus_online = 0xf };
 }
 
 static erx_dom_spec_t
@@ -1462,6 +1463,95 @@ firmwares(void)
 	return (0);
 }
 
+/* One effective grant: its cpuset, quota and rate, or the reason it has none. */
+static void
+effective_case(const char *name, erx_grant_t declared, uint64_t cpus)
+{
+	erx_grant_effective_t effective = { .grant = { .cpuset = UINT64_C(0xdead) } };
+	const char *reason = erx_grant_effective(&declared, cpus, &effective);
+	const erx_grant_t *g = &effective.grant;
+
+	if (reason != NULL) {
+		printf("effective %s refused cpuset=%#llx: %s\n", name, (unsigned long long)g->cpuset, reason);
+		return;
+	}
+	printf("effective %s cpuset=%#llx quota=%llu rate=%llu slice=%u ceiling=%u\n", name,
+	    (unsigned long long)g->cpuset, (unsigned long long)g->quota_ns,
+	    (unsigned long long)(g->quota_ns == ERX_QUOTA_NONE ?
+	    UINT64_C(1000) * (uint64_t)__builtin_popcountll(g->cpuset) : erx_rate_mcpu(g->quota_ns, g->period_ns)),
+	    g->slice_us, g->ceiling.raw);
+}
+
+/*
+ * The effective grant (docs/design-runtime.md, "CPUs and threads"): the development
+ * manifest's users share, 0.9 CPUs on 0xf, and system share, 3.1 CPUs on 0xf, on one
+ * online CPU and on four; a set that meets no CPU and a zero quota refused; narrowing over
+ * every pair of eight-CPU sets; the one rounding; and plans on one online CPU, which hold
+ * no step for a grant that has none.
+ */
+static int
+effectives(void)
+{
+	static erx_dom_plan_t plan;
+	erx_grant_effective_t effective;
+	erx_dom_spec_t req;
+	uint32_t pairs = 0, wrong = 0;
+	erx_status_t status;
+
+	effective_case("users_1", grant(UINT64_C(9000000), 0xf, 40), 0x1);
+	effective_case("users_4", grant(UINT64_C(9000000), 0xf, 40), 0xf);
+	effective_case("system_1", grant(UINT64_C(31000000), 0xf, 47), 0x1);
+	effective_case("system_4", grant(UINT64_C(31000000), 0xf, 47), 0xf);
+	effective_case("system_sparse", grant(UINT64_C(31000000), 0xf, 47), 0x5);
+	effective_case("uncapped", grant(ERX_QUOTA_NONE, 0xf, 47), 0x2);
+	effective_case("outside", grant(UINT64_C(9000000), 0x10, 40), 0xf);
+	effective_case("quota_zero", grant(0, 0xf, 40), 0xf);
+	for (uint64_t declared = 1; declared < 0x100; declared++)
+		for (uint64_t cpus = 1; cpus < 0x100; cpus++) {
+			const erx_grant_t g = grant(UINT64_C(5000000), declared, 40);
+			const bool refused = erx_grant_effective(&g, cpus, &effective) != NULL;
+
+			pairs++;
+			if (refused != ((declared & cpus) == 0) ||
+			    (!refused && effective.grant.cpuset != (declared & cpus)))
+				wrong++;
+		}
+	printf("effective narrowing pairs=%u wrong=%u\n", pairs, wrong);
+	printf("effective rate %llu %llu %llu %llu\n",
+	    (unsigned long long)erx_rate_mcpu(UINT64_C(10000001), UINT64_C(10000000)),
+	    (unsigned long long)erx_rate_mcpu(UINT64_C(9000000), UINT64_C(10000000)),
+	    (unsigned long long)erx_rate_mcpu(1, UINT64_C(1000000000)),
+	    (unsigned long long)erx_rate_mcpu(UINT64_MAX, UINT64_C(1000000)));
+
+	/* A request under share 0xf, its grant 0x3 and its sub-spaces' 0x1, on CPU 0 alone. */
+	reset_view();
+	view.cpus_online = 0x1;
+	req = base_request();
+	req.flags = ERX_DOM_SPACES;
+	req.grant = grant(UINT64_C(15000000), 0x3, 30);
+	req.spaces = grant(UINT64_C(2500000), 0x1, 30);
+	status = erx_dom_plan_request(&view, &req, NULL, 0, &plan);
+	printf("effective plan %d steps=%u grant=%#llx,%llu spaces=%#llx,%llu\n", (int)status, plan.nsteps,
+	    (unsigned long long)plan.grant.grant.cpuset, (unsigned long long)plan.grant.grant.quota_ns,
+	    (unsigned long long)plan.spaces.grant.cpuset, (unsigned long long)plan.spaces.grant.quota_ns);
+	req.spaces = grant(UINT64_C(2500000), 0x2, 30);
+	status = erx_dom_plan_request(&view, &req, NULL, 0, &plan);
+	printf("effective plan_spaces_offline %d steps=%u\n", (int)status, plan.nsteps);
+	req.flags = 0;
+	req.spaces = (erx_grant_t){ 0 };
+	req.grant = grant(UINT64_C(5000000), 0x2, 30);
+	status = erx_dom_plan_request(&view, &req, NULL, 0, &plan);
+	printf("effective plan_offline %d steps=%u\n", (int)status, plan.nsteps);
+	req.grant = grant(0, 0x1, 30);
+	status = erx_dom_plan_request(&view, &req, NULL, 0, &plan);
+	printf("effective plan_quota_zero %d steps=%u\n", (int)status, plan.nsteps);
+	reset_view();
+	status = erx_dom_plan_configured(&view, 7, 0, ERX_DOM_PID_NONE, &plan);
+	printf("effective configured_4 %d grant=%#llx spaces=%#llx\n", (int)status,
+	    (unsigned long long)plan.grant.grant.cpuset, (unsigned long long)plan.spaces.grant.cpuset);
+	return (0);
+}
+
 static int
 apps(void)
 {
@@ -1692,9 +1782,11 @@ main(int argc, char **argv)
 		return (apps());
 	if (argc == 2 && strcmp(argv[1], "pci") == 0)
 		return (pcis());
+	if (argc == 2 && strcmp(argv[1], "effective") == 0)
+		return (effectives());
 	if (argc == 2 && strcmp(argv[1], "firmware") == 0)
 		return (firmwares());
 	fprintf(stderr,
-	    "usage: dom_core_driver explore|cases|seeded|principal|record|gives|apps|pci|firmware|passes\n");
+	    "usage: dom_core_driver explore|cases|seeded|principal|record|gives|apps|pci|firmware|effective|passes\n");
 	return (2);
 }

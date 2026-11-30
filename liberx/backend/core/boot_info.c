@@ -220,10 +220,10 @@ erx_boot_info_build(const erx_boot_inputs_t *inputs, void *page, size_t size)
 		.crash_area = inputs->crash_area,
 		.system_connection = system,
 		.release_addr = inputs->release_addr,
-		.cpuset = inputs->cpuset,
+		.cpuset = inputs->effective.grant.cpuset,
 		.hwcap = inputs->hwcap,
 		.hwcap2 = inputs->hwcap2,
-		.capacity_mcpu = inputs->capacity_mcpu,
+		.capacity_mcpu = inputs->effective.grant.capacity_mcpu,
 		.node_off = (uint32_t)fixed,
 		.node_len = (uint32_t)inputs->node_len,
 		.args_off = (uint32_t)args_off,
@@ -404,8 +404,6 @@ erts_limits(const erx_boot_info_t *info, erx_boot_erts_limits_t *limits)
 
 	if (processes == 0 || (processes & (processes - 1)) != 0)
 		return ("the startup limits: processes is not a power of two, which ERTS's process table would round up past");
-	if (schedulers == 0)
-		return ("the grant: a cpuset with no CPU, so ERTS has no scheduler");
 	*limits = (erx_boot_erts_limits_t){
 		.processes = processes,
 		.atoms = info->limits.atoms,

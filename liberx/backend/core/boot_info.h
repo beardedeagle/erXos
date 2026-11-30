@@ -12,6 +12,7 @@
 
 #include "erx/abi.h"
 #include "erx/cdefs.h"
+#include "erx/grant.h"
 
 /*
  * The boot information page (docs/design-fiasco.md, "Boot information"), made and read
@@ -53,7 +54,8 @@ typedef struct erx_boot_inputs {
 	uint32_t		 domain_id;
 	uint32_t		 flags;
 	uint32_t		 pack_flags;
-	uint32_t		 capacity_mcpu;
+	erx_grant_effective_t	 effective;	/* the page's cpuset and capacity: the grant on
+							 * this machine's CPUs, never an empty set */
 	erx_cap_t		 budget;	/* a domain's: the values its installs gave */
 	erx_cap_t		 space;		/* ERX_CAP_SELF, as every space names itself */
 	erx_cap_t		 group;
@@ -64,7 +66,6 @@ typedef struct erx_boot_inputs {
 	erx_boot_connection_t	 system_connection;	/* its peer node fields from system_node;
 							 * all zero without one */
 	uint64_t		 release_addr;
-	uint64_t		 cpuset;
 	uint64_t		 hwcap;		/* the CPU feature words (cpu_features.h) */
 	uint64_t		 hwcap2;
 	const char		*node;
@@ -90,8 +91,8 @@ typedef struct erx_boot_view {
 /*
  * What a page lets its ERTS create (docs/design-runtime.md, "Starting a runtime"): the process
  * and atom tables are the startup limits' processes and atoms, and the normal and dirty CPU
- * schedulers are the CPUs of the grant's cpuset, at most ERX_BOOT_ERTS_SCHEDULERS_MAX, with
- * the grant's capacity rounded up online. They reach ERTS as the vector's first flags, which
+ * schedulers are the CPUs of the page's cpuset, the effective grant's, which is never empty, at
+ * most ERX_BOOT_ERTS_SCHEDULERS_MAX, with the grant's capacity rounded up online. They reach ERTS as the vector's first flags, which
  * ERTS's own parser checks against its ranges, so a page's flag after them may lower a
  * setting; erx_boot_erts_admit then refuses any setting a flag raised past them. The
  * allocator flags that follow them are the same for every page and are defaults, which a

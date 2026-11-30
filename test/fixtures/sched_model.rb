@@ -293,7 +293,8 @@ class SchedModel
     grant = group.grant
     cpus = cpuset(group).digits(2).sum
     limits = [grant.mcpu, cpus * 1000]
-    limits << grant.quota * 1000 / grant.period unless grant.quota == QUOTA_NONE
+    # The quota's rate rounds up, as every rate does (erx_rate_mcpu, include/erx/grant.h).
+    limits << (grant.quota * 1000 + grant.period - 1) / grant.period unless grant.quota == QUOTA_NONE
     [limits.min, grant.first % cpus]
   end
 

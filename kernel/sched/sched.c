@@ -20,6 +20,7 @@
 
 #include <stdalign.h>
 
+#include "erx/grant.h"
 #include "sched_impl.h"
 
 #define GROUP_FLAGS_DEFINED						\
@@ -321,19 +322,6 @@ erx_sched_group_slice_ns(const erx_sched_group_t *group)
 	    NS_PER_US);
 }
 
-/*
- * Thousandths of a CPU a quota per period pays for. Divided first, so that a
- * quota read from before a replacement and a period read from after one cannot
- * overflow: the remainder is below ERX_PERIOD_MAX, and the quotient is at most
- * ERX_PERIOD_MAX * ERX_CPUSET_BITS / ERX_PERIOD_MIN.
- */
-static uint64_t
-quota_mcpu(uint64_t quota_ns, uint64_t period_ns)
-{
-	return (quota_ns / period_ns * MCPU_PER_CPU +
-	    quota_ns % period_ns * MCPU_PER_CPU / period_ns);
-}
-
 erx_sched_capacity_t
 erx_sched_group_capacity(const erx_sched_group_t *group)
 {
@@ -346,8 +334,13 @@ erx_sched_group_capacity(const erx_sched_group_t *group)
 	quota_ns = atomic_load_explicit(&group->quota_ns, memory_order_relaxed);
 	period_ns = atomic_load_explicit(&group->period_ns,
 	    memory_order_relaxed);
+	/*
+	 * The quota's rate rounds up, as the domain library's does, so a pool sized from a rate is
+	 * never larger than the capacity published here. erx_rate_mcpu divides first, so a quota
+	 * read from before a replacement and a period read from after one cannot overflow.
+	 */
 	if (quota_ns != ERX_QUOTA_NONE)
-		limit = min_u64(limit, quota_mcpu(quota_ns, period_ns));
+		limit = min_u64(limit, erx_rate_mcpu(quota_ns, period_ns));
 	capacity.mcpu = (uint32_t)min_u64(atomic_load_explicit(
 	    &group->capacity_mcpu, memory_order_relaxed), limit);
 	capacity.first = atomic_load_explicit(&group->capacity_first,

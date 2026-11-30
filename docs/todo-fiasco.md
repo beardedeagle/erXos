@@ -61,8 +61,10 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 * [High] 0.2 on Fiasco, `liberx/backend/fiasco` and the domain service: each domain's threads within its
   grant's CPU set. The root keeps the set in the domain row `domain_space_create` makes, but starts and moves
   threads with the mask they name; the CPU-ceiling row of [the verification](design-fiasco.md#verification)
-  wants the start narrowed to the set, a move naming only CPUs outside it `ERX_EINVAL`, and a domain whose set
-  names no online CPU refused at admission with its diagnostic. Only a domain row holds a set: a sub-space's
+  wants the start narrowed to the set and a move naming only CPUs outside it `ERX_EINVAL`. The row holds the
+  effective grant's set, the grant narrowed to the online CPUs, and a domain whose set names none is refused by
+  its plan (`erx_grant_effective`) before anything is made, as `ERX_EINVAL`: a plan answers a status, so the
+  diagnostic the design names, with the domain and both sets, reaches no one. Only a domain row holds a set: a sub-space's
   row holds 0, so the narrowing reads the set through the row's `domain`, never the task's own row, and the
   root's row should hold every CPU rather than 0; moving `space_band`, `cpuset` and `slice_us`, which
   `service_sched_param` likewise reads through `domain`, into a record only domain rows have would make the
@@ -499,6 +501,16 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 
 ## Bugs by subsystem
+
+* [Medium] A group's CPU time, `liberx/backend/fiasco/group.c` and `liberx/backend/core/group_report.h`: the
+  backend never reports `used_ns` ([the reporting table](design-fiasco.md#reporting-kernel-objects)), so
+  `erts_sys_cpu_time_ms` (`otp/erts/emulator/sys/erxos/sys_time.c`) returns 0 and `statistics(runtime)` raises
+  `notsup` at `otp/erts/emulator/beam/erl_bif_info.c` (`am_runtime`), where stock OTP answers; `dist_util`'s
+  challenge is one caller ([todo-runtime.md](todo-runtime.md)). Fiasco keeps each thread's consumed time and
+  answers it to a thread capability's stats-time call (`fiasco/kernel/src/kern/thread_object.cpp`,
+  `sys_thread_stats`); the root holds every thread capability, so it could sum a group's threads, adding each
+  thread's last figure to the group as the thread is reaped so an exited thread's time is kept. The sum costs one
+  kernel call per thread of the group, and a call to a thread on another CPU is a cross-CPU request.
 
 * [Medium] The release entry request, `liberx/backend/fiasco/service_stubs.c` (`erx_fiasco_release_entry`) and the
   root's body in `liberx/backend/fiasco/slice.c`: the stub answers a reply outside its interface (a path longer

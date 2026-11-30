@@ -104,6 +104,8 @@ class SchedTest < Minitest::Test
     'place ignores idleness' => ['allowed_idle = allowed & idle;', 'allowed_idle = allowed & idle & 0;'],
     'capacity ignores the cpuset' => ['limit = cpus * MCPU_PER_CPU;', 'limit = UINT64_MAX;'],
     'capacity ignores the quota' => ['if (quota_ns != ERX_QUOTA_NONE)', 'if (0)'],
+    'the capacity clamp rounds down' => ['limit = min_u64(limit, erx_rate_mcpu(quota_ns, period_ns));',
+                                       'limit = min_u64(limit, quota_ns / period_ns * MCPU_PER_CPU + quota_ns % period_ns * MCPU_PER_CPU / period_ns);'],
     'first position not wrapped' => ["memory_order_relaxed) % cpus;", 'memory_order_relaxed);']
   }.freeze
 
@@ -510,7 +512,8 @@ class SchedTest < Minitest::Test
     assert_includes capacity_state(mcpu: 1500), ',1500,0/'
     assert_includes capacity_state(mcpu: 9000, quota: 5_000_000), ',500,0/'
     assert_includes capacity_state(mcpu: 9000, quota: 0), ',0,0/'
-    assert_includes capacity_state(mcpu: 9000, quota: 1), ',0,0/', 'rounds down'
+    assert_includes capacity_state(mcpu: 9000, quota: 1), ',1,0/', 'rounds up'
+    assert_includes capacity_state(mcpu: 9000, quota: 10_000_001), ',1001,0/', 'the rate a pool is sized from'
     assert_includes capacity_state(mcpu: 9000, quota: M::QUOTA_NONE - 1, period: 1_000_000), ',4000,0/', 'no overflow'
     assert_includes capacity_state(mcpu: 9000, quota: (1 << 62), period: 1_000_000_000), ',4000,0/', 'no overflow'
     assert_includes capacity_state(mcpu: 9000, first: 5), ',4000,1/', '5 mod 4'
@@ -585,6 +588,7 @@ class SchedTest < Minitest::Test
       'refresh 1 0', 'refresh 1 1', 'state', 'wake 1 0', 'state'],
      base_machine + ["configure 1 #{M.grant(quota: 1 << 62, period: 1_000_000)}", 'state',
                      "normalize #{M.grant(quota: 1 << 62, period: 1 << 40)}", "normalize #{M.grant}"],
+     ['machine 0', "root #{M.grant(mcpu: 9000, quota: 10_000_001)}", 'state'],
      base_machine + ['wake 0 0', "pick 0 #{BLOCKED} 0", 'affinity 0 2', "pick 0 #{SLICE_END} 1000", 'wake 1 0',
                      "pick 1 #{BLOCKED} 0", 'state'],
      base_machine + ['wake 0 0', "pick 0 #{BLOCKED} 1000000", "configure 1 #{M.grant(slice: 500)}", 'wake 0 0',
