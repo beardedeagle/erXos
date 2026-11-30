@@ -248,12 +248,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   design names it, nothing settles those facts.
 * [Medium] SD host controller, `hw/svd/sdhci/sdhci.svd` (docs/design-storage.md, "The SD host controller"), unnamed
   bits: the file names only the bits FreeBSD's `sdhci.h` names, so `write_field/4` writes every other bit of a word
-  back as zero. In `CONTROL0` that is the block gap control byte, whose stop at block gap and continue requests
-  the device NIF always owns: a driver's field write to `CONTROL0` clears them. The file also shows the four
-  fields the NIF owns ([design-device-dma.md](design-device-dma.md), "Register ownership"), `CONTROL0`'s
-  `DMA_SELECT` and `CONTROL2`'s `ADMA2_LENGTH_MODE`, `HOST_V4_ENABLE` and `ADDRESSING_64BIT`, as plain fields,
-  since the generator has no field mark (the field-ownership item). Programmed I/O sets none of them; the
-  field marks, or the ADMA2 mode's design, settle how the driver changes these words.
+  back as zero. In `CONTROL0` that is the block gap control byte's read wait control and interrupt at block gap
+  (bits 18 and 19) and the wakeup control byte: a driver's field write to `CONTROL0` clears them. Programmed
+  I/O sets none of them.
 * [Medium] GENET, `erlang/apps/erx_net/erxos/erx_genet_core.erl` `configure/1`: the
   driver's ring settings (both burst sizes, ring 16's transmit done threshold and flow
   period, its receive XON/XOFF thresholds) are written before `negotiate/2`'s

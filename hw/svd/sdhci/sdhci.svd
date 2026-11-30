@@ -155,7 +155,7 @@
                 <enumeratedValue><name>V330</name><value>7</value></enumeratedValue>
               </enumeratedValues></field>
             <field><name>STOP_AT_BLOCK_GAP</name><description>Stop at block gap request: halts a transfer at the next block gap and raises transfer complete with the block gap event (HC 2.2.13, table 2-19, p.66; FreeBSD names it not)</description><bitOffset>16</bitOffset><bitWidth>1</bitWidth><ownedByNif>true</ownedByNif></field>
-            <field><name>CONTINUE_REQUEST</name><description>Continue request: restarts a transfer the stop request halted, cleared by the controller when the transfer restarts (HC 2.2.13, table 2-19, p.65-66; FreeBSD names it not)</description><bitOffset>17</bitOffset><bitWidth>1</bitWidth><ownedByNif>true</ownedByNif></field>
+            <field><name>CONTINUE_REQUEST</name><description>Continue request: restarts a transfer the stop request halted, cleared by the controller when the transfer restarts; plain read-write, as the resets in CONTROL1 are, which is sound while no one writes it 1, as the stop it answers is the NIF's and never requested (HC 2.2.13, table 2-19, p.65-66; FreeBSD names it not)</description><bitOffset>17</bitOffset><bitWidth>1</bitWidth><ownedByNif>true</ownedByNif></field>
           </fields>
         </register>
         <register>

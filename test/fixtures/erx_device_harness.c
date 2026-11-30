@@ -166,7 +166,7 @@ check_field_value(const erx_device_register_t *reg, const erx_device_field_t *fi
 	const erx_device_field_plan_t plan = erx_device_field_plan(reg, field, value);
 	const uint64_t words[] = { 0, UINT64_MAX & width_mask(reg), reg->writable };
 
-	if (value > limit || reg->owned_by_nif || field->access == ERX_DEVICE_READ_ONLY) {
+	if (value > limit || reg->owned_by_nif || (field->mask & reg->owned) != 0 || field->access == ERX_DEVICE_READ_ONLY) {
 		CHECK(plan.op == ERX_DEVICE_FIELD_REFUSED);
 		return;
 	}
@@ -453,6 +453,8 @@ check_sd_owned_field(const erx_device_peripheral_t *sdhci, const erx_device_t *r
 
 	CHECK(!erx_device_write(record, reg, plain, kept | field->mask));
 	CHECK(!erx_device_write_field(record, reg, plain, field, 1));
+	/* Nor may a write clear it once set, which the pure check decides from the word read. */
+	CHECK(!erx_device_owned_kept(reg, kept | field->mask, kept) && erx_device_owned_kept(reg, kept | field->mask, kept | field->mask));
 	CHECK(erx_device_read(record, reg, plain, &value) && value == kept);
 }
 
@@ -526,6 +528,7 @@ check_sd_command(uint32_t uart)
 	CHECK(!erx_device_command(erx_device_get(uart), 0));
 	CHECK(erx_device_command(record, 0));
 	check_sd_owned_fields(sdhci, record);
+	check_every_entry(sdhci);
 	return (device);
 }
 #endif

@@ -119,7 +119,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   a register-held length (virtio's `QueueNum`) checked against the reaches the install publishes; a descriptor rewritten while its
   chain is posted, which no view expresses; and the ADMA2 (SDHCI) descriptor form, with the fields
   design-device-dma.md's "Register ownership" owns only while a transfer is in flight (`blksizecnt`,
-  `interrupt`'s end statuses, `irpt_mask`'s required enables), for which the SVD source has no mark yet;
+  `interrupt`'s end statuses, `irpt_mask`'s required enables), for which neither the SVD source nor the NIF has a form of
+  ownership that holds only while a transfer is in flight;
   until then no SD command enables DMA, since `command/2` refuses one. The hosted stand-in GENET's plans run on plain memory, not over
   `erx_dma_model.c`, and its engine sets no receive error flags, so design-device-dma.md's receive-flags case is not run over it; the register ring's effect layer is tested over a given GENET by
   `test/fixtures/erx_device_genet_harness.c`, coherent caches only. The maintenance step `L` is read from the current CPU's CTR_EL0 at each plan, so CPUs reporting different lines
@@ -1209,7 +1210,7 @@ model harness drive `erx_device.c` itself. `erx_device_dma_check` and `erx_devic
 * [Low] device NIF, `otp/erts/emulator/nifs/erxos/erx_device_bif.c`: `write/3` and `write_field/4` take no device lock,
   though design-device-dma.md ("Register ownership", "Every driver write takes the device lock") has them take the
   lock the queue calls hold; so the read with which `write/3` checks a register's owned fields (xHCI's `USBCMD` and
-  `IMAN`) is not ordered against a `negotiate/2` another process of the domain runs on the same device. One driver
+  `IMAN`, SDHCI's `CONTROL0` and `CONTROL2`) is not ordered against a `negotiate/2` another process of the domain runs on the same device. One driver
   process holds each device, so no driver interleaves them today.
 * [Medium] device NIF, `otp/erts/emulator/nifs/erxos/erx_device_nif.c`, `open/1`: a spec's `peripheral` is the
   caller's, so a driver can open a window as any table peripheral whose block fits it, such as a virtio-mmio
