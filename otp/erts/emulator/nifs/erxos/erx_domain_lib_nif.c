@@ -1528,8 +1528,8 @@ cpu_clock_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 
 /*
  * cpu_clocks(): the manifest's CPU clocks, in its order, each #{name, cpus, control,
- * levels, sustained}: its name, CPU mask, firmware clock id, levels ascending and the
- * sustained one's position among them; [] for a root with no library. The view checked
+ * levels, sustained}: its name, CPU mask, firmware clock id, levels ascending and its
+ * sustained level, one of them; [] for a root with no library. The view checked
  * every clock as it was built.
  */
 static ERL_NIF_TERM
@@ -1559,7 +1559,7 @@ cpu_clocks_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 		keys[3] = enif_make_atom(env, "levels");
 		values[3] = levels;
 		keys[4] = enif_make_atom(env, "sustained");
-		values[4] = enif_make_uint(env, clock->sustained);
+		values[4] = enif_make_uint(env, lib->view.cpu_levels[clock->first_level + clock->sustained].level);
 		if (!enif_make_map_from_arrays(env, keys, values, 5, &clock_term))
 			return (enif_make_badarg(env));
 		clocks = enif_make_list_cell(env, clock_term, clocks);

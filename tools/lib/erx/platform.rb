@@ -150,7 +150,12 @@ module Erx
     # megahertz, of the CPU clock the firmware's arm clock sets (docs/design-bench.md, "The
     # board's ARM clock"), so the board's rate is stated once; nil for a board that has none.
     def arm_clock_hz
-      clock = Array(record['cpu_clocks']).find { |entry| entry.is_a?(Hash) && entry['firmware_clock'] == 'arm' } or return nil
+      clocks = record.fetch('cpu_clocks', [])
+      raise Error, "#{self.class.record_path(name)}: cpu_clocks is not a list" unless clocks.is_a?(Array)
+
+      clock = clocks.find { |entry| entry.is_a?(Hash) && entry['firmware_clock'] == 'arm' }
+      return nil if clock.nil?
+
       sustained = clock['sustained']
       raise Error, "#{self.class.record_path(name)}: the arm clock's sustained level is not a positive whole number" unless
         sustained.is_a?(Integer) && sustained.positive?

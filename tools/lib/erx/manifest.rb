@@ -679,11 +679,11 @@ module Erx
           invalid('principal domain quotas and the apps row\'s max exceed max_domains', 'principals.domains')
         end
         normalize_units(rows)
-rows['firmware_requests'] = firmware_requests(rows.fetch('devices'))
-clocks = cpu_clocks(rows.fetch('firmware_requests'))
-rows['firmware_requests'] += clocks.fetch('machine_rows')
-rows['cpu_clocks'] = clocks.fetch('cpu_clocks')
-rows['cpu_levels'] = clocks.fetch('cpu_levels')
+        rows['firmware_requests'] = firmware_requests(rows.fetch('devices'))
+        clocks = cpu_clocks(rows.fetch('firmware_requests'))
+        rows['firmware_requests'] += clocks.fetch('machine_rows')
+        rows['cpu_clocks'] = clocks.fetch('cpu_clocks')
+        rows['cpu_levels'] = clocks.fetch('cpu_levels')
         device_memory = rows.fetch('devices').sum { |device| device.fetch('dma_memory') }
         # The Fiasco backend's contiguous pool holds every device's memory at once (RootStartup.contiguous_pool_bytes).
         if device_memory > RootStartup::CONTIGUOUS_POOL_MAX_BYTES

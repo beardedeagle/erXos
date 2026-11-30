@@ -670,8 +670,11 @@ boot_cpu_clocks(erx_dom_view_t *view, const erx_manifest_view_t *manifest)
 			return ("manifest: a CPU clock whose levels or rows are not the tables'");
 		for (uint32_t at = 0; at < clock->nlevels; at++) {
 			const erx_mf_firmware_request_t *const row = &view->firmware[clock->first_row + at];
+			const erx_mf_cpu_level_t *const level = &view->cpu_levels[clock->first_level + at];
 
-			if (row->device != ERX_MF_NONE || row->tag != ERX_FW_TAG_SET_CLOCK_RATE || row->arguments[0] != clock->control)
+			/* The row sets this clock to this level's rate with the tag's skip-turbo word, and nothing else. */
+			if (row->device != ERX_MF_NONE || row->tag != ERX_FW_TAG_SET_CLOCK_RATE || row->arguments[0] != clock->control ||
+			    row->arguments[1] != level->hz || row->arguments[2] != ERX_VC_SET_CLOCK_RATE_SKIP_TURBO)
 				return ("manifest: a CPU level whose row is not the machine's set of its clock");
 		}
 	}

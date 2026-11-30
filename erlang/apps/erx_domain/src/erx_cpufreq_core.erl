@@ -49,9 +49,8 @@ so every decision is tested with made-up clocks and channels.
   becoming the clock's settled controls. check/3 gives the part of its
   argument the channel holds.
 
-The service's constants live in abi/formats/cpufreq.txt; until the
-generated header carries them, the three below stand in for them under
-their generated names.
+The service's constants are abi/formats/cpufreq.txt's, from the generated
+header.
 """.
 
 -export([bound_level/3, resolve/2, request/2]).

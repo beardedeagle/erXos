@@ -445,12 +445,12 @@ firmware(machine, {cpu_clock, Clock, Level}) when is_integer(Clock), Clock >= 0,
     cpu_clock_nif(Clock, Level).
 
 -type cpu_clock() :: #{name := binary(), cpus := non_neg_integer(), control := non_neg_integer(),
-                       levels := [pos_integer(), ...], sustained := non_neg_integer()}.
+                       levels := [pos_integer(), ...], sustained := pos_integer()}.
 
 -doc """
 The system manifest's CPU clocks (docs/design-frequency.md, "CPU clocks and
 levels"), in its order: each its name, CPU mask, firmware clock id, levels
-ascending and the position of its sustained level among them; [] on a
+ascending and its sustained level, one of them; [] on a
 machine with none or a runtime with no library.
 """.
 -spec cpu_clocks() -> [cpu_clock()].

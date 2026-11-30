@@ -174,14 +174,14 @@
       ]
     }
   ],
-"cpu_clocks": [
-  {
-    "name": "arm",
-    "firmware_clock": "arm",
-    "levels": [600, 1500],
-    "sustained": 1500
-  }
-],
+  "cpu_clocks": [
+    {
+      "name": "arm",
+      "firmware_clock": "arm",
+      "levels": [600, 1500],
+      "sustained": 1500
+    }
+  ],
   "ram_first": 0,
   "ram_bytes": 994050048,
   "fiasco_reserve": 60817408,
