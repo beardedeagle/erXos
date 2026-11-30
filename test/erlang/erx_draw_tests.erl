@@ -6,9 +6,10 @@
 %% whose driver model tells this process each rectangle it flushes. The live images
 %% erx_memdraw:test_images/0 counts stand in for the session's budget.
 %%
-%% Cases: seventeen one-pixel draws present their bounding box, and a draw into an image
-%% that is not the window's presents nothing; a write refused at its third message applies
-%% none of the two before it; the pixel quota refuses an image past it, a freed image
+%% Cases: sixteen overlapping draws present one rectangle, copied once and sent to
+%% virtio-gpu as two requests, draws side by side join while ones apart stay apart, and
+%% a draw into an image that is not the window's presents nothing; a write refused at
+%% its third message applies none of the two before it; the pixel quota refuses an image past it, a freed image
 %% makes room again, and the default quota is 64 MiB; a freed image is gone before the
 %% next write is answered and a connection's end frees every image it held; an r's bytes
 %% come at most 64 KiB to a read; a load larger than one write goes in bands of rows; a
@@ -98,24 +99,50 @@ rgb(Pixels) ->
 
 %% Cases ---------------------------------------------------------------------
 
-seventeen_draws_present_their_bounding_box_test() ->
+%% One pixel draws into image 0 at each of Pixels, then a flush: what the screen flushed.
+drawn_pixels(Draw, Pixels) ->
+    Drawn = lists:foldl(fun({X, Y}, D) -> ok(erx_draw:draw(D, 0, {X, Y, X + 1, Y + 1}, 1, 1, {0, 0})) end,
+                        Draw, Pixels),
+    _ = ok(erx_draw:flush(Drawn)),
+    erx_win_tests:flushed().
+
+%% The requests virtio-gpu makes of a flush of Rects from this 8 by 4 screen.
+gpu_requests(Rects) ->
+    Geometry = #{width => ?WIDTH, height => ?HEIGHT, stride => ?WIDTH * 4, length => ?WIDTH * 4 * ?HEIGHT + 8},
+    {ok, Requests} = erx_virtio_gpu_core:flush_plan(Rects, Geometry, 1, 1),
+    length(Requests).
+
+%% Sixteen overlapping draws, each four pixels wide and sliding by one, before one
+%% flush: the screen copies their union once, eight by two pixels, and virtio-gpu
+%% makes two requests of it, a transfer and a flush, not sixteen copies and 32.
+sixteen_overlapping_draws_present_one_rectangle_test() ->
     with(fun(_) ->
         Draw = red(opened()),
-        Pixels = [{X, Y} || Y <- [0, 1], X <- lists:seq(0, ?WIDTH - 1)] ++ [{0, 2}],
-        Drawn = lists:foldl(fun({X, Y}, D) -> ok(erx_draw:draw(D, 0, {X, Y, X + 1, Y + 1}, 1, 1, {0, 0})) end,
-                            Draw, Pixels),
+        Drawn = lists:foldl(fun(I, D) -> ok(erx_draw:draw(D, 0, {I rem 5, 0, I rem 5 + 4, 2}, 1, 1, {0, 0})) end,
+                            Draw, lists:seq(0, 15)),
         _ = ok(erx_draw:flush(Drawn)),
-        ?assertEqual([{0, 0, ?WIDTH, 3}], erx_win_tests:flushed())
+        Flushed = erx_win_tests:flushed(),
+        ?assertEqual([{0, 0, ?WIDTH, 2}], Flushed),
+        ?assertEqual(2 * ?WIDTH, lists:sum([(X1 - X0) * (Y1 - Y0) || {X0, Y0, X1, Y1} <- Flushed])),
+        ?assertEqual(2, gpu_requests(Flushed))
     end).
 
-sixteen_draws_present_as_they_are_test() ->
+%% Sixteen pixels in two rows join into the rows' rectangle, and a seventeenth below
+%% them, which would cost seven more pixels joined, stays apart.
+seventeen_draws_present_what_they_drew_test() ->
     with(fun(_) ->
-        Draw = red(opened()),
-        Pixels = [{X, Y} || Y <- [0, 1], X <- lists:seq(0, ?WIDTH - 1)],
-        Drawn = lists:foldl(fun({X, Y}, D) -> ok(erx_draw:draw(D, 0, {X, Y, X + 1, Y + 1}, 1, 1, {0, 0})) end,
-                            Draw, Pixels),
-        _ = ok(erx_draw:flush(Drawn)),
-        ?assertEqual(lists:sort([{X, Y, X + 1, Y + 1} || {X, Y} <- Pixels]), lists:sort(erx_win_tests:flushed()))
+        Pixels = [{X, Y} || Y <- [0, 1], X <- lists:seq(0, ?WIDTH - 1)] ++ [{0, 2}],
+        ?assertEqual([{0, 0, ?WIDTH, 2}, {0, 2, 1, 3}],
+                     lists:sort(drawn_pixels(red(opened()), Pixels)))
+    end).
+
+%% Sixteen pixels of a checkerboard, no two of which join without copying more,
+%% present as they are.
+sixteen_apart_draws_present_as_they_are_test() ->
+    with(fun(_) ->
+        Pixels = [{X, Y} || Y <- lists:seq(0, ?HEIGHT - 1), X <- lists:seq(0, ?WIDTH - 1), (X + Y) rem 2 =:= 0],
+        ?assertEqual(lists:sort([{X, Y, X + 1, Y + 1} || {X, Y} <- Pixels]),
+                     lists:sort(drawn_pixels(red(opened()), Pixels)))
     end).
 
 an_offscreen_draw_presents_nothing_test() ->

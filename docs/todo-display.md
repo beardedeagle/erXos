@@ -505,6 +505,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   action that answers each input instead. A STOP after the anchor ended answers `einval`, yet the
   program's end later reports the status the image ended with; say in `stop/3`'s doc that a
   refused stop changes nothing, and that STOP carries the session's own kills too.
+* [Medium] `display/lvgl/erx_lvgl.c`, `open_report`, [The widget server](design-display.md#the-widget-server):
+  a refresh that flushes more than `ui_damage_rects` (16) areas reports their bounding box, the cost the draw
+  connection's dirty list does not pay ([The draw connection](design-display.md#the-draw-connection), "What a
+  present costs"): seventeen small areas apart copy the whole box. Keep one implementation of the join rule:
+  raise `ui_damage_rects` in `abi/formats/ui.txt` to LVGL's own bound on a refresh's areas (`LV_INV_BUF_SIZE`,
+  past which LVGL redraws the whole screen) so the program reports every area, and have `erx_ui_lvgl` present
+  them through `erx_win_core:present/4`, which joins more than 16 as `add_dirty/2` does; the wire harness's
+  over-count case moves with the limit. Counting test: a report of seventeen areas apart presents their pixels
+  and the nearest pair's gap, not the box.
 
 ## Security residuals
 

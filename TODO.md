@@ -95,7 +95,7 @@ goes to the document of the subsystem its component pointer names.
 * [Storage](docs/todo-storage.md#bugs-by-subsystem): storage: file systems, the storage domain, file clients, the object store, the image tree.
   91 items (7 High, 48 Medium, 36 Low).
 * [Display and desktop](docs/todo-display.md#bugs-by-subsystem): the display stack, the window system, the desktop and LVGL in apps.
-  21 items (8 Medium, 13 Low).
+  22 items (9 Medium, 13 Low).
 * [Inspection and logging](docs/todo-inspection.md#bugs-by-subsystem): the inspector, /proc, logging and the live tree.
   55 items (29 Medium, 26 Low).
 * [Web client and host link](docs/todo-web.md#bugs-by-subsystem): the web client and the host tool's web server.

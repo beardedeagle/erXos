@@ -33,8 +33,10 @@ word past them, for a width and height from 1 to 16,384; Erlang's integers
 do not overflow, and the sides are checked before any product is taken.
 
 **Lines.** `present/4` writes a `present` line of at most 16 rectangles,
-sending the bounding box of more, as Plan 9's `flushimage` does, and
-`add_dirty/2` keeps a draw connection's dirty list within that bound;
+and `add_dirty/2` keeps a draw connection's dirty list within that bound,
+joining the rectangles whose join copies no extra pixel and, past the
+bound, the pair whose join copies the fewest, where Plan 9's `flushimage`
+sends one bounding box;
 `resize/1` writes a `wctl` resize command.
 """.
 
@@ -145,27 +147,39 @@ image_rect({X0, Y0, X1, Y1}, {Width, Height}) ->
 
 -doc """
 The `present` line for the buffer at `Offset` of `Width` by `Height`
-pixels and the rectangles `Rects` of it; more than 16 are sent as their
-bounding box, and none means the whole buffer.
+pixels and the rectangles `Rects` of it; more than 16 are merged into at
+most 16 as `add_dirty/2` merges them, and none means the whole buffer.
 """.
 -spec present(non_neg_integer(), pos_integer(), pos_integer(), [rect()]) -> binary().
 present(Offset, Width, Height, Rects) ->
     Sent = case length(Rects) > ?ERX_WINDOWS_PRESENT_RECTS of
-               true -> [bounding_box(Rects)];
+               true -> lists:foldl(fun add_dirty/2, [], Rects);
                false -> Rects
            end,
     Numbers = [Offset, Width, Height | lists:append([tuple_to_list(R) || R <- Sent])],
     iolist_to_binary([<<"present">>, [[$\s, integer_to_binary(N)] || N <- Numbers], $\n]).
 
 -doc """
-Adds `Rect`, a rectangle that changed, to a dirty list, which holds at most
-16 rectangles, as many as one `present` line carries: a seventeenth
-replaces the list by the bounding box of all seventeen, as Plan 9's
-`flushimage` sends one.
+Adds `Rect`, a rectangle that changed, to a dirty list, which covers every
+pixel added to it and holds at most 16 rectangles, as many as one `present`
+line carries, so that each pixel is copied as few times as the bound allows:
+
+* an empty rectangle changed nothing and is dropped;
+* `Rect` is joined with each rectangle of the list whose join with it, their
+  bounding box, copies no more pixels than the two apart (`join_cost/2` is
+  at most 0): one that contains the other, an equal one, one that overlaps
+  it enough, or one beside it that makes a rectangle with it; the join is
+  joined in turn, until none is left, so no two rectangles of a list this
+  returns join at no cost;
+* while more than 16 are left, the pair of them whose join costs least is
+  joined, never the whole list's bounding box.
 """.
 -spec add_dirty(rect(), [rect()]) -> [rect()].
-add_dirty(Rect, Dirty) when length(Dirty) < ?ERX_WINDOWS_PRESENT_RECTS -> [Rect | Dirty];
-add_dirty(Rect, Dirty) -> [bounding_box([Rect | Dirty])].
+add_dirty(Rect, Dirty) ->
+    case area(Rect) of
+        0 -> Dirty;
+        _ -> within_bound(absorb(Rect, Dirty))
+    end.
 
 -doc "The `wctl` command that asks for the rectangle `Rect`.".
 -spec resize(rect()) -> binary().
@@ -242,6 +256,31 @@ key($c, {ok, [Rune]}) -> {ok, {typed, Rune}};
 key($k, {ok, Runes}) -> {ok, {down, Runes}};
 key($K, {ok, Runes}) -> {ok, {up, Runes}};
 key(_, _) -> {error, eio}.
+
+%% The dirty list: Rect joined with the first rectangle of Dirty it joins at no
+%% cost, and that join in turn, until none is left.
+absorb(Rect, Dirty) ->
+    case lists:splitwith(fun(Other) -> join_cost(Rect, Other) > 0 end, Dirty) of
+        {_, []} -> [Rect | Dirty];
+        {Before, [Other | After]} -> absorb(bounding_box([Rect, Other]), Before ++ After)
+    end.
+
+%% A list past the bound joins its cheapest pair until it is within it.
+within_bound(Dirty) when length(Dirty) =< ?ERX_WINDOWS_PRESENT_RECTS ->
+    Dirty;
+within_bound(Dirty) ->
+    {_, A, B} = lists:min([{join_cost(P, Q), P, Q} || {P, Q} <- pairs(Dirty)]),
+    within_bound(absorb(bounding_box([A, B]), lists:delete(B, lists:delete(A, Dirty)))).
+
+pairs([]) -> [];
+pairs([First | Rest]) -> [{First, Other} || Other <- Rest] ++ pairs(Rest).
+
+%% The pixels the bounding box of A and B copies beyond copying A and B apart:
+%% negative where they overlap, 0 where they tile it.
+join_cost(A, B) ->
+    area(bounding_box([A, B])) - area(A) - area(B).
+
+area({X0, Y0, X1, Y1}) -> max(0, X1 - X0) * max(0, Y1 - Y0).
 
 bounding_box([First | Rest]) ->
     lists:foldl(fun({X0, Y0, X1, Y1}, {A0, B0, A1, B1}) ->

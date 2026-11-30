@@ -32,17 +32,20 @@ class ErxWinTest < Minitest::Test
   FILES = %w[erx_fs erx_fs_grant erx_fs_grants erx_fs_node erx_fs_version].map { |name| "erlang/apps/erx_files/src/#{name}.erl" } +
           ['erlang/apps/erx/src/erx_fs_waits.erl']
   CONN_SOURCE = 'erlang/apps/erx_win/src/erx_draw_conn.erl'
+  CORE_SOURCE = 'erlang/apps/erx_win/src/erx_win_core.erl'
   CLIENT = %w[erx_win_core erx_win_sup erx_pixels erx_pixels_core erx_draw erx_draw_core
               erx_draw_image].map { |name| "erlang/apps/erx_win/src/#{name}.erl" } + [CONN_SOURCE]
   # The program's own /dev over this window system (test/erlang/erx_win_dev_tests.erl).
   DEV = %w[erlang/apps/erx_session/src/erx_session_export.erl erlang/apps/erx/src/erx_prog_handler_core.erl].freeze
+  # The requests virtio-gpu makes of a flush, which erx_draw_tests counts.
+  GPU = 'erlang/apps/erx_fb/src/erx_virtio_gpu_core.erl'
   TESTS = %w[erx_win_core_tests erx_win_tests erx_draw_tests erx_win_dev_tests].freeze
   MODULES = (%w[erlang/apps/erx_memdraw/src/erx_memdraw.erl erlang/apps/erx_memdraw/src/erx_chan.erl
                 build/gen/erlang/apps/erx_memdraw/src/erx_theme.erl
                 erlang/apps/erx_display/src/erx_splash.erl erlang/apps/erx_memdraw/src/erx_mask.erl
                 build/gen/erlang/apps/erx_display/src/erx_splash_mark.erl
                 build/gen/otp/erts/preloaded/src/erx_9p_grammar.erl otp/erts/preloaded/src/erx_file_remote.erl
-                erlang/apps/erx/src/erx_facet.erl] + DISPLAY + FILES + CLIENT + DEV +
+                erlang/apps/erx/src/erx_facet.erl] + [GPU] + DISPLAY + FILES + CLIENT + DEV +
              TESTS.map { |name| "test/erlang/#{name}.erl" }).freeze
   FID = 'prim_file:erx_fid()'
   STAND_INS = {
@@ -83,12 +86,31 @@ class ErxWinTest < Minitest::Test
   Seed = Data.define(:fault, :path, :anchor, :replacement, :suite, :catching_case)
 
   SEEDS = [
-    Seed.new(fault: 'a dirty list that holds a seventeenth rectangle',
-             path: 'erlang/apps/erx_win/src/erx_win_core.erl',
-             anchor: 'add_dirty(Rect, Dirty) when length(Dirty) < ?ERX_WINDOWS_PRESENT_RECTS',
-             replacement: 'add_dirty(Rect, Dirty) when length(Dirty) =< ?ERX_WINDOWS_PRESENT_RECTS',
+    Seed.new(fault: 'a dirty list that keeps every rectangle added, as it already covers',
+             path: CORE_SOURCE,
+             anchor: 'fun(Other) -> join_cost(Rect, Other) > 0 end',
+             replacement: 'fun(_Other) -> true end',
+             suite: 'erx_draw_tests',
+             catching_case: 'sixteen_overlapping_draws_present_one_rectangle_test'),
+    Seed.new(fault: "a dirty list past its bound that becomes its bounding box, as Plan 9's flushimage sends",
+             path: CORE_SOURCE,
+             anchor: "    {_, A, B} = lists:min([{join_cost(P, Q), P, Q} || {P, Q} <- pairs(Dirty)]),\n" \
+                     "    within_bound(absorb(bounding_box([A, B]), lists:delete(B, lists:delete(A, Dirty)))).",
+             replacement: '    [bounding_box(Dirty)].',
              suite: 'erx_win_core_tests',
-             catching_case: 'seventeenth_dirty_rectangle_yields_its_bounding_box_test'),
+             catching_case: 'sparse_damage_past_the_bound_joins_the_cheapest_pair_test'),
+    Seed.new(fault: 'a dirty list one past its bound',
+             path: CORE_SOURCE,
+             anchor: 'within_bound(Dirty) when length(Dirty) =< ?ERX_WINDOWS_PRESENT_RECTS ->',
+             replacement: 'within_bound(Dirty) when length(Dirty) =< ?ERX_WINDOWS_PRESENT_RECTS + 1 ->',
+             suite: 'erx_win_core_tests',
+             catching_case: 'the_dirty_list_covers_every_pixel_added_test'),
+    Seed.new(fault: 'a dirty list past its bound that keeps one rectangle of its cheapest pair and drops the other',
+             path: CORE_SOURCE,
+             anchor: 'within_bound(absorb(bounding_box([A, B]),',
+             replacement: 'within_bound(absorb(A,',
+             suite: 'erx_win_core_tests',
+             catching_case: 'the_dirty_list_covers_every_pixel_added_test'),
     Seed.new(fault: 'a connection that keeps one image past its end',
              path: CONN_SOURCE,
              anchor: '{ok, Image} -> {ok, Conn#conn{images = Images#{Id => Image}}};',

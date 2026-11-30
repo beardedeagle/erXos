@@ -1185,8 +1185,8 @@ agrees pixel for pixel with `erx_draw_ref` over random compositing
 operations and with the 9front build over every operation, shapes
 included, also
 under ASan and UBSan with rectangles far outside every image; the `Y`
-decoder's fuzz target; a seventeenth dirty rectangle yields one
-bounding box and a `mouse` queue past 4 KiB drops its oldest record; G1's
+decoder's fuzz target; past 16 dirty rectangles the cheapest pair
+is joined and the list covers every pixel added, and a `mouse` queue past 4 KiB drops its oldest record; G1's
 tests across grants, sessions and a narrowed program; G9's source check
 that the display domain's release holds no draw decoder, widget code or
 font reader, with its seeded violation; a draw connection's end

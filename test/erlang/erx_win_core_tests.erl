@@ -79,21 +79,64 @@ layout_test() ->
 lines_test() ->
     ?assertEqual(<<"present 4096 8 4\n">>, erx_win_core:present(4096, 8, 4, [])),
     ?assertEqual(<<"present 0 8 4 0 0 1 1\n">>, erx_win_core:present(0, 8, 4, [{0, 0, 1, 1}])),
+    %% Seventeen pixels on a diagonal: two of them join, at a cost of two pixels.
     Many = [{I, I, I + 1, I + 1} || I <- lists:seq(0, 16)],
-    ?assertEqual(<<"present 0 20 20 0 0 17 17\n">>, erx_win_core:present(0, 20, 20, Many)),
-    ?assertEqual({ok, #{offset => 0, width => 20, height => 20, rects => [{0, 0, 17, 17}]}},
-                 erx_winctl:parse(erx_win_core:present(0, 20, 20, Many))),
+    {ok, #{offset := 0, width := 20, height := 20, rects := Sent}} =
+        erx_winctl:parse(erx_win_core:present(0, 20, 20, Many)),
+    ?assertEqual(16, length(Sent)),
+    ?assertEqual(17 + 2, area(Sent)),
+    covers(Many, Sent),
     ?assertEqual({ok, {resize, {0, -1, 5, 6}}}, erx_wctl:parse(erx_win_core:resize({0, -1, 5, 6}))).
 
-%% Sixteen rectangles stay as they are; the seventeenth folds them all into their
-%% bounding box, which takes the next rectangle beside it.
-seventeenth_dirty_rectangle_yields_its_bounding_box_test() ->
-    Sixteen = [{X, Y, X + 1, Y + 1} || X <- lists:seq(0, 3), Y <- lists:seq(0, 3)],
-    Full = lists:foldl(fun erx_win_core:add_dirty/2, [], Sixteen),
-    ?assertEqual(lists:sort(Sixteen), lists:sort(Full)),
-    ?assertEqual([{-2, 0, 4, 9}], erx_win_core:add_dirty({-2, 8, -1, 9}, Full)),
-    Again = erx_win_core:add_dirty({7, 7, 8, 8}, [{-2, 0, 4, 9}]),
-    ?assertEqual(lists:sort([{-2, 0, 4, 9}, {7, 7, 8, 8}]), lists:sort(Again)).
+%% The dirty list ------------------------------------------------------------
+
+dirty(Rects) -> lists:foldl(fun erx_win_core:add_dirty/2, [], Rects).
+
+%% The pixels a list of rectangles copies, counting a pixel once for each rectangle.
+area(Rects) -> lists:sum([(X1 - X0) * (Y1 - Y0) || {X0, Y0, X1, Y1} <- Rects]).
+
+%% Every pixel of Added lies in a rectangle of Dirty; a failure names the pixels missed.
+covers(Added, Dirty) ->
+    Missed = [{X, Y} || {X0, Y0, X1, Y1} <- Added, X <- lists:seq(X0, X1 - 1), Y <- lists:seq(Y0, Y1 - 1),
+                        not lists:any(fun({A0, B0, A1, B1}) -> X >= A0 andalso X < A1 andalso Y >= B0 andalso Y < B1 end,
+                                      Dirty)],
+    ?assertEqual({Added, Dirty, []}, {Added, Dirty, Missed}).
+
+%% Sixteen draws of one rectangle, or of rectangles each sliding one pixel past the
+%% last, copy one rectangle once, not sixteen; a rectangle inside another adds nothing
+%% and one around others takes their place; pixels side by side make one rectangle; an
+%% empty rectangle is dropped; and two that overlap too little to pay stay apart.
+repeated_damage_is_one_rectangle_test() ->
+    ?assertEqual([{2, 2, 6, 6}], dirty(lists:duplicate(16, {2, 2, 6, 6}))),
+    ?assertEqual([{0, 0, 23, 8}], dirty([{X, 0, X + 8, 8} || X <- lists:seq(0, 15)])),
+    ?assertEqual([{0, 0, 10, 10}], erx_win_core:add_dirty({3, 3, 4, 4}, [{0, 0, 10, 10}])),
+    ?assertEqual([{0, 0, 10, 10}], erx_win_core:add_dirty({0, 0, 10, 10}, [{3, 3, 4, 4}, {5, 5, 9, 9}])),
+    ?assertEqual([{0, 0, 4, 1}], dirty([{0, 0, 1, 1}, {2, 0, 3, 1}, {1, 0, 2, 1}, {3, 0, 4, 1}])),
+    ?assertEqual([{0, 0, 2, 2}], erx_win_core:add_dirty({4, 4, 4, 9}, [{0, 0, 2, 2}])),
+    ?assertEqual(lists:sort([{0, 0, 2, 2}, {1, 1, 3, 3}]), lists:sort(dirty([{0, 0, 2, 2}, {1, 1, 3, 3}]))).
+
+%% Seventeen pixels apart over a 1920 by 1080 window: the seventeenth joins the two
+%% nearest, so the list copies the seventeen pixels and the 99 between that pair,
+%% where their bounding box would copy all 2,073,600.
+sparse_damage_past_the_bound_joins_the_cheapest_pair_test() ->
+    Pixels = [{X * 100, 0, X * 100 + 1, 1} || X <- lists:seq(0, 15)] ++ [{1919, 1079, 1920, 1080}],
+    Dirty = dirty(Pixels),
+    ?assertEqual(16, length(Dirty)),
+    ?assertEqual(17 + 99, area(Dirty)),
+    covers(Pixels, Dirty).
+
+%% Whatever is added, the list holds at most 16 rectangles and covers every pixel
+%% added: random rectangles, empty ones among them, on a 12 by 12 grid.
+the_dirty_list_covers_every_pixel_added_test() ->
+    _ = rand:seed(exsss, {16, 17, 18}),
+    [begin
+         Added = [{X, Y, X + rand:uniform(5) - 1, Y + rand:uniform(5) - 1}
+                  || _ <- lists:seq(1, rand:uniform(40)), X <- [rand:uniform(12) - 1], Y <- [rand:uniform(12) - 1]],
+         Dirty = dirty(Added),
+         ?assert(length(Dirty) =< 16),
+         covers(Added, Dirty)
+     end || _ <- lists:seq(1, 300)],
+    ok.
 
 swap_words(Read) ->
     <<Numbers:48/binary, Focus:12/binary, State:12/binary>> = Read,

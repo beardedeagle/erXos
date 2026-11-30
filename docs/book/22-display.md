@@ -193,7 +193,11 @@ is built.
    `libmemdraw`'s primitives. Image 0 lies over the window's buffer, so
    the red pixels land in the pixel area.
 4. The flush makes the draw connection write `present` to the window's
-   `ctl`, naming the buffer and the part of image 0 that changed. The
+   `ctl`, naming the buffer and the part of image 0 that changed: at
+   most 16 rectangles, the ones the draws touched, joined wherever one
+   rectangle copies no more pixels than two, so drawing the same square
+   sixteen times presents it once
+   ([The draw connection](../design-display.md#the-draw-connection)). The
    write crosses to the display domain as a file request on the
    connection's lanes
    ([chapter 10](10-domains.md#102-connections-lanes-and-doorbells)).

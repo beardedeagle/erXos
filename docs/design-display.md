@@ -453,8 +453,10 @@ at the new size. A `ctl` or
 file protocol's 64 KiB payload
 ([Bytes](design-files.md#how-a-request-names-its-bytes)).
 
-A present carries at most 16 rectangles; a client with more sends their
-bounding box, as Plan 9's `flushimage` does with one. A window's `mouse`
+A present carries at most 16 rectangles; a client with more joins them
+until 16 are left, as a draw connection's dirty list does
+([The draw connection](#the-draw-connection)), where Plan 9's
+`flushimage` sends their bounding box. A window's `mouse`
 and `kbd` hold at most 4 KiB of pending records each; past that the
 oldest record is dropped and counted, as a tty drops typed input past
 its bound ([design-live.md](design-live.md)). A resize is not a queued
@@ -2895,8 +2897,9 @@ source is its destination reads it from a snapshot taken before the
 shape, as a draw does. A shape that cannot allocate a temporary answers
 `ENOMEM`, and may have drawn part of itself. Each operation returns the clipped rectangle it
 touched, or `none` when it drew nothing: for a draw, the destination rectangle
-after clipping; for a `y`, its rectangle. The draw connection unions those
-into its 16-rectangle dirty list; `erx_draw_core` computes no dirty
+after clipping; for a `y`, its rectangle. The draw connection adds those
+to its 16-rectangle dirty list (What a present costs, below);
+`erx_draw_core` computes no dirty
 rectangles. A `Y` message never reaches `erx_memdraw` as
 compressed bytes: the codec decoded it with `erx_draw_image` while
 framing it, and the operation it plans is the `y` load of the decoded
@@ -2905,7 +2908,7 @@ messages, rectangles and pixel rows, and a load is given exactly the
 bytes of its rectangle. `erx_draw_image` is the one decoder of `Y`;
 `libmemdraw`'s `cloadmemimage` is linked only into tests, as its oracle.
 Every size, offset, stride and count `erx_memdraw` computes from a message,
-and the draw connection's union of dirty rectangles, uses checked
+and the draw connection's joins of dirty rectangles, use checked
 arithmetic. The primitives read no global
 state after their initialisation at load, which is checked when
 `libmemdraw` is imported. An operation over more than 64 KiB of
@@ -2937,6 +2940,40 @@ resources of its process, and the runtime drops them when it ends,
 however it ends. An `f` drops an image at once: the process collects
 its garbage before it takes its next message, so the memory goes with
 the charge.
+
+**What a present costs.** A `v` copies each rectangle of the dirty
+list once from the window's buffer into the screen image, as the pieces the window's visible region
+leaves of it, and the screen's driver sends each piece once: virtio-gpu
+as two requests, a transfer and a flush, and the firmware framebuffer as
+one store of the piece's rows. So a present costs the dirty list's pixels
+in copies and twice its pieces in virtio-gpu requests, and the least it
+needs is each changed pixel copied once. `erx_win_core:add_dirty/2` keeps
+the list near that. An empty rectangle adds nothing. A rectangle is
+joined with each one of the list whose join, their bounding box, copies
+no more pixels than the two apart: one that contains the other, an equal
+one, one that overlaps it by enough, or one beside it that makes a
+rectangle with it; and the join is joined in turn. So sixteen draws of
+one rectangle, or of rectangles that slide across one another, cost one
+copy and two requests, not sixteen and 32, and pixels drawn side by side
+are one rectangle. Past 16 rectangles the pair whose join copies the
+fewest extra pixels is joined, never the whole list's bounding box: of
+seventeen pixels apart in a 1,920 by 1,080 window, the list copies the
+seventeen and the gap between the two nearest, where their bounding box
+copies 2,073,600 pixels. What the list still copies beyond the changed
+pixels is the overlap of two rectangles it keeps apart, which it keeps
+apart only when their join would copy more, the corners a join at no
+cost fills (two 4 by 4 squares one pixel apart diagonally change 23
+pixels and their join copies 25), and the gaps of the pairs it joins
+past the bound. The rule weighs pixels, not requests: a list held at 16
+rectangles costs 32 virtio-gpu requests a present where one bounding
+box would cost two, a trade the performance watch list keeps open
+([todo-performance.md](todo-performance.md#drivers-and-devices)). `test/erlang/erx_draw_tests.erl` counts the
+rectangles, pixels and virtio-gpu requests of sixteen overlapping draws
+through the screen, and `test/erlang/erx_win_core_tests.erl` the pixels
+of seventeen sparse ones; `test/host/erx_win_test.rb` seeds a list that
+keeps every rectangle, one that falls back to the bounding box, one
+that holds a seventeenth and one that drops a pixel, and each fails its
+case.
 
 **The connection and its window.** `erx_draw_conn:start/1` starts a
 connection on a window its caller holds, as a temporary child of the
