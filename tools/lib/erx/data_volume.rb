@@ -10,7 +10,6 @@ require_relative 'error'
 require_relative 'generated'
 require_relative 'medium_image'
 require_relative 'oracle'
-require_relative 'output_directory'
 require_relative 'runtime'
 
 module Erx

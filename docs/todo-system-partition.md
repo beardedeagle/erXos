@@ -45,11 +45,11 @@ that proves the code under test ran.
   fid's grant, which mounts a session-written `/tmp` file once `/tmp` is
   bound at `/apps`; a resolution that keeps the rights a facet's mount
   asked, which runs a file written under an `rx` mount of `data`.
-* [High] packaging, the upload path (`erx_pkg_io`, `erx_lfs`): an
+* [High] packaging, the upload path (`erx_pkg_io`, `erx_f2fs`): an
   upload's `tmp.K` written in the `packages` tree's `new/` and renamed
   into `installed/`, and the recovery removing `new/tmp.K` by name and
   listing `installed/`. The app template's `packages` grant is `rx` and
-  rooted at `installed/` (`erx_storage_data`'s rule, which `erx_lfs:subtree/3` applies), so it never reaches
+  rooted at `installed/` (`erx_storage_data`'s rule, which `erx_f2fs:subtree/3` applies and `erx_f2fs:root/1` roots), so it never reaches
   `new/`. Test: the package mounts' row, a walk of `new` and of
   `../new/tmp.K` through the app's grant during an upload answering
   `enoent`, as `erx_storage_data_tests`'s `a_tree_reaches_only_its_own`

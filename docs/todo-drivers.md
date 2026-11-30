@@ -37,8 +37,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   take both orders (`command/1`, two tracks as FreeBSD's `cmd_done` and `data_done`, `sdhci.c:1921-1923,
   2057-2059`). On the Pi 4 the start was refused at CMD7 by one of two behaviours, unverified which: CMD7's
   transfer complete in a word before its command complete, or a data end in CMD9's word; the request path may
-  meet the same, though on the board littlefs mounted `/data` and a file written there survived a power cycle
-  with no refusal. One word's events can also reach the next request inside `handle_info`'s fold, after a CMD13
+  meet the same. One word's events can also reach the next request inside `handle_info`'s fold, after a CMD13
   answer starts it; feed the transfer one word at a time as the start's wait is fed. Give the transfer the same
   two tracks: command complete may come at any point before the data track ends, and the request is answered once
   both are done; the exhaustive oracle in `erx_blk_sd_host_tests.erl` then allows the command at any position.
@@ -56,7 +55,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the word once a request is answered. A refusal partway through the start also leaves `irpt_en` set; clear it
   before `ignore`.
 * [Medium] `tools/lib/erx/raspi4b_shell.rb`, the SD model tests of docs/design-storage.md ("Verification and testing"):
-  the `tcg-sd-card` cell identifies the card, reads the partition table, mounts littlefs, writes a file at root's
+  the `tcg-sd-card` cell identifies the card, reads the partition table, mounts F2FS, writes a file at root's
   `/data` and finds its bytes in the card's data partition, and writes and reads back two
   blocks outside every partition, on the packed card only, padded to a 2 GiB standard-capacity card. Still to come: the
   `/data` file read back after the storage domain is killed and restarted, a 4 GiB
@@ -992,9 +991,8 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   operation vocabulary (`{wait, Us}`, `{read, Register}`, `{write, Register, Word}`) is a second one beside
   `erx_genet_core`'s. Recast it as straight-line write lists with its four decision points (the link, the firmware
   register, the port bit, the link poll) as named states, sharing one effect type with the other register cores.
-* [Medium] Raspberry Pi card (`tools/lib/erx/pi_medium.rb`, `boot_partition.rb`, `site.rb`): the data volume is formatted for `PiMedium.data_sectors` by the
-  caller and nothing ties its length to the card's partition; the finished card is not read back through
-  `BootRecord.read` and `extract`; `release.erofs` and `data.lfs` are not scanned for the build path (the EROFS
+* [Medium] Raspberry Pi card (`tools/lib/erx/pi_medium.rb`, `boot_partition.rb`, `site.rb`): the finished card is not read back through
+  `BootRecord.read` and `extract`; `release.erofs` is not scanned for the build path (the EROFS
   files are, through `image.boot`); an oversized `kernel8.img` fails in fsimg rather than with a diagnostic;
   `FatVolume::Layout` keeps a root offset and a root cluster for both FAT types where each means something for one.
 * [Medium] `tools/lib/erx/raspi4b_shell.rb` (`located_inputs`): the raspi4b suite boots the card it packed in

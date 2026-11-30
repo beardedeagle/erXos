@@ -474,14 +474,12 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   work, so a system fault that follows every boot by a little never reaches the rescue configuration. Move the
   clearing to a point after the app has started, or after it has run a while, and test resets on both sides of it.
 * [Medium] packages on Fiasco ([design-packaging.md](design-packaging.md#where-a-package-lies)),
-  `erlang/apps/erx_storage/src/erx_lfs.erl`: a `packages` grant reaches the volume's `packages/` directory alone,
+  `erlang/apps/erx_storage/src/erx_storage_data.erl`: a `packages` grant reaches the volume's `packages/` directory alone,
   but a `data` grant covers the whole volume, so root's sessions, which hold it in a development build, can add, rewrite or remove an
   installed package at `/data/packages`, past the package process. A changed package fails its header check or,
   from M11, `erx_verity`'s; a removed one is withheld. Closed in a release, whose manifest property 19 grants
   no session `data`, with the test that a user's session finds no `packages/` in its home. The tree has
-  two more gaps: the owner trusts any path a grant hands it, so
-  the rooting rests on `erx_fs_grant` building nodes only from the callbacks' answers (`erx_lfs` should check
-  each path against its grant's root, as `tree apps` will need); and a file at `/packages`, or a directory a
+  one more gap: a file at `/packages`, or a directory a
   full volume cannot make, leaves the tree failing its requests without a diagnostic at attach.
 
 ## Planned features

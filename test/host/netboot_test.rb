@@ -144,7 +144,7 @@ end
     File.write(image, "card #{tag}")
     receipt = Erx::BootPartition.receipt({ 'source' => { 'commit' => commit, 'dirty' => dirty } }, image: image,
                                          files: files(tag).transform_values { |bytes| Digest::SHA256.hexdigest(bytes) },
-                                         pieces: { 'data.lfs' => '0' * 64 })
+                                         pieces: { 'release.erofs' => '0' * 64 })
     File.write(File.join(directory, 'sdcard.img.receipt.json'), JSON.generate(receipt))
     directory
   end

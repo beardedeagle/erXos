@@ -187,9 +187,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the app template's object limit passes the page index's 4,096 labels beside the configured domains'. Its run-time
   half is the domain service's admission of a session from the unreserved part, with a test: apps started to
   `max` and a configured domain then ended restarts; admission that does not reserve the configured shares fails it.
-* [High] 0.2, storage, the data service's grants (`erlang/apps/erx_storage/src/erx_lfs_mint.erl`, `erx_lfs.erl`,
-  and erXos's F2FS's when it replaces littlefs): root an app's `data` grant at `apps/NAME/SIGNER/`, with the owner
-  checking each path against its grant's root, and the release case (property 19's tenth clause keeps the
+* [High] 0.2, storage, the data service's grants (`erlang/apps/erx_storage/src/erx_storage_data.erl`'s rules,
+  `erlang/apps/erx_f2fs/src/erx_f2fs.erl`'s `subtree/3` and `root/1`): root an app's `data` grant at `apps/NAME/SIGNER/`, with `root/1`
+  walking the grant's root names, so no walk leaves it (the grammar refuses `..`), and the release case (property 19's tenth clause keeps the
   whole-volume grant out of a release's manifest, so a user's session holds only its home): a session of a second
   user opens a file of the first user's home and gets `enoent`; a grant minted at the volume's root fails it
   ([design-files.md](design-files.md#building-binding-and-mounting), "A user's home"). It closes the `data` items

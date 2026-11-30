@@ -130,7 +130,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   boot manifest tests grant a line to a domain that holds a window).
 * [Low] bluetooth, a forgotten bond's keys can stay on the development store's medium (`erx_bt_state_file`):
   until the next successful put, a late put that landed below the newest, or a lower file a deletion missed,
-  keeps a forgotten bond's keys on the medium (the store asks 0600 in a 0700 directory, which littlefs does not keep), though never read.
+  keeps a forgotten bond's keys on the medium (the store asks 0600 in a 0700 directory, which F2FS keeps through `setattr`), though never read.
 * [High] bluetooth, security residual that blocks the release store: the vault's state slot takes no generation
   (docs/design-system.md "State slots"; docs/design-bluetooth.md "Bonds and the store"): the store's seam is
   `put(Generation, Blob)` and `get() -> {ok, Generation, Blob | none}`, so a put cut off by its deadline that

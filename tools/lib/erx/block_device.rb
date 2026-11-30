@@ -5,7 +5,6 @@
 require 'digest'
 require 'json'
 require_relative 'abi'
-require_relative 'data_volume'
 require_relative 'block_image'
 require_relative 'bounded_file'
 require_relative 'erlang_apps'

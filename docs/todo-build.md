@@ -923,11 +923,6 @@ design does not have, to be deleted so no side-by-side table can show it under s
   instead of `Erx::Terminal.escape`, the host terminal's one escaping function. `inspect` escapes control bytes, so
   nothing reaches the terminal raw, but the one-escaper-per-sink rule holds only by convention; route them through
   `Terminal.escape` and add a chokepoint check.
-* [Medium] tests, `test/host/erx_littlefs_test.rb`: the NIF runs uninstrumented in the stock
-  runtime. A loaded NIF under AddressSanitizer needs `DYLD_INSERT_LIBRARIES`, which the
-  development host's sandbox strips from every child; on a host that passes it, build the
-  library with `-fsanitize=address,undefined` and run `beam.smp` directly with the runtime
-  inserted. littlefs itself runs under both sanitizers in `tools/fuzz/lfs_image_fuzz.c`.
 * [Low] tooling, `tools/lib/erx/oracle_comparison.rb:104`, `oracle_qemu.rb:203-213,232,239`: the
   oracle comparison's host side has gaps. (1) A repeated sequence number keeps the first copy
   (`frames.compact.uniq(&:first)`), so a stray or forged frame wins over the real one; the CRC is
@@ -1016,8 +1011,7 @@ design does not have, to be deleted so no side-by-side table can show it under s
   every inode it read until the volume or the test's process stops; the volume backend
   (`erx_f2fs_backend_volume.erl`) reads its listings in a process of its own, whose end releases them.
   The backend folds the writes of a short answer into one reply and does not check that a short answer
-  ends at the 64-block cap. The `file` backend is a further backend of the same interpreter (the
-  littlefs backend, `test/erlang/erx_f2fs_backend_littlefs.erl`, is built).
+  ends at the 64-block cap. The `file` backend is a further backend of the same interpreter.
 * [Medium] test, F2FS power-cut harness (`test/erlang/erx_f2fs_harness.erl`,
   [design-f2fs.md](design-f2fs.md#the-power-cut-harness)): the host slice runs the stale-block,
   namespace (C15-C17), freed-section and unlinked-room workloads and the format's cut, the host runs add the churn, and the table holds

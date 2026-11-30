@@ -540,7 +540,7 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   the end at the domain service before its freeze, `erx_domain:end_begin/0`, whose core
   refuses every admission and restart from then on, `erx_domain_core:end_begin/1`, a mark the
   library's ending record replaces once it exists); the vault's quiesce and
-  the storage services' freeze (`erx_lfs` serves no durability facet; the coordinator's step 2
+  the storage services' freeze (`erx_storage` serves no durability facet, though `erx_f2fs_volume` answers a freeze; the coordinator's step 2
   asks every durability facet the system domain holds, the media domain's alone so far, and logs
   each outcome), with a trial chosen from their outcomes. The coordinator's one entry,
   `erx_machine:request/2`, takes `reboot` and `halt` from the system shell and from a
@@ -807,9 +807,9 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   ones on every architecture erXos targets). The frame grammar's
   rows of `abi/protocols/9p.txt` carry 9P2000.L's wire numbers, which are Linux's and differ from the errno
   table's FreeBSD numbers; check that each row names an errno of the table, keeping its own wire number.
-  `enodata` (wire 61), which `erx_littlefs_nif.c` answers for a missing attribute and design-files.md lists, is
+  `enodata` (wire 61), which design-files.md lists for a missing extended attribute, is
   9P2000.L's name for FreeBSD's `enoattr` (87) and names no errno of the table: the check makes that row name
-  `enoattr`, keeping wire 61, and the littlefs NIF answer it, and design-files.md's "Errors" list changes with
+  `enoattr`, keeping wire 61, and design-files.md's "Errors" list changes with
   them; OTP's `file:posix()` holds neither atom, so that list's claim that each atom is one of `file:posix()`
   changes too. The frame grammar's
   `errno` kind joins with the first reply that carries an error name (P2a).
