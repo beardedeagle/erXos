@@ -648,3 +648,83 @@ valid_node_summaries(State, #{logs := Logs, sit := Sit}) ->
               || {I, 1} <- lists:enumerate(0, [B || <<B:1>> <= maps:get(valid_map, element(Segno + 1, Sit))])]}
      || {Type, Segno, _, _} <- Logs, Type >= ?ERX_F2FS_LOG_HOT_NODE,
         {_, Entries} <- [lists:keyfind(Segno, 1, Summaries)]].
+
+%%% The free nid scan
+
+%% A sparse write that makes three nodes, a direct node under the inode's
+%% first node id and an indirect node with its first direct node, on a
+%% volume whose free nids lie one each in NAT blocks 0, 40 and 80: the
+%% scan runs between the write's runs, a run of 32 NAT blocks at a time,
+%% each NAT block is read once and the write answers on its fourth run;
+%% with only the first two, the scan answers enospc at the NAT's end
+%% (docs/design-f2fs.md, "Performance"). A step short of nids that asked
+%% for one where it needs one more than the pool held would run again on
+%% every scan and pass the bound on its runs.
+nat_scan_fills_the_pool_between_runs_test_() ->
+    {timeout, 120,
+     fun() ->
+             {Partition, Medium0} = Fresh = fresh(),
+             {ok, Mounted0} = mount(Fresh),
+             Create = fun(S, B) -> erx_f2fs_core:change(S, {create, ?ERX_F2FS_ROOT_INO, <<"f">>, regular, 8#644}, 0, B) end,
+             {ok, {{made, Ino, _}, _, Made}} = erx_f2fs_cached:pooled(state(Mounted0, Medium0), Create, Medium0, ?ROUNDS),
+             {Plan, _} = checkpoint(Made, Medium0),
+             Medium1 = written(Medium0, Plan),
+             Per = ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK,
+             Free = [Index * Per + 10 || Index <- [0, 40, 80]],
+             ?assertMatch({ok, {_, _}}, scanned_write(Partition, nat_free(Partition, Medium1, Free), Ino)),
+             ?assertEqual({error, {refused, enospc}},
+                          scanned_write(Partition, nat_free(Partition, Medium1, lists:droplast(Free)), Ino))
+     end}.
+
+%% Medium with every nid its NAT leaves free taken but Free's.
+nat_free(Partition, Medium, Free) ->
+    {ok, #{superblock := Super, checkpoint := Header}} = mount({Partition, Medium}),
+    Per = ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK,
+    Blocks = (erx_f2fs_codec:nat_capacity(Super) + Per - 1) div Per,
+    ?assert(Blocks > 80),
+    Taken = fun(Nid, #{block_addr := ?ERX_F2FS_NULL_ADDR} = Entry) ->
+                    case lists:member(Nid, Free) of
+                        true -> Entry;
+                        false -> Entry#{ino := Nid, block_addr := 1}
+                    end;
+               (_Nid, Entry) -> Entry
+            end,
+    lists:foldl(fun(Index, M) ->
+                        Address = erx_f2fs_codec:current_block(nat, Super, Header, Index),
+                        {ok, Entries} = erx_f2fs_codec:nat_block(maps:get(Address, M, <<0:(?BLOCK * 8)>>)),
+                        Bytes = << <<(erx_abi_packed:encode(erx_f2fs_nat_entry, Taken(Nid, Entry)))/binary>>
+                                   || {Nid, Entry} <- lists:enumerate(Index * Per, Entries) >>,
+                        M#{Address => <<Bytes/binary, 0:((?BLOCK - byte_size(Bytes)) * 8)>>}
+                end, Medium, lists:seq(0, Blocks - 1)).
+
+%% The three-node write of file Ino on Medium through one cache, its runs
+%% that answer counted and bounded at four, and every block read at most once.
+scanned_write(Partition, Medium, Ino) ->
+    {ok, Mounted} = mount({Partition, Medium}),
+    State = state(Mounted, Medium),
+    {ok, #{addresses := Array}} =
+        erx_f2fs_cached:answered(State, fun(B) -> erx_f2fs_core:inode(Mounted, Ino, B) end, Medium, ?ROUNDS),
+    First = byte_size(Array) div 4,
+    Blocks = [First, First + 2 * ?ERX_F2FS_ADDRS_PER_BLOCK],
+    {ok, Addresses, Claimed} = erx_f2fs_core:allocate(State, ?WARM_DATA, length(Blocks)),
+    Runs = counters:new(1, []),
+    Size = (lists:last(Blocks) + 1) * ?BLOCK,
+    Write = fun(S, B) ->
+                    case erx_f2fs_core:write(S, Ino, lists:zip(Blocks, Addresses), Size, 0, B) of
+                        {need, _} = Need ->
+                            Need;
+                        Answer ->
+                            counters:add(Runs, 1, 1),
+                            ?assert(counters:get(Runs, 1) =< 4),
+                            Answer
+                    end
+            end,
+    Read = fun(Wanted) ->
+                   [?assertNot(is_map_key(A, get(read))) || A <- Wanted],
+                   put(read, maps:merge(get(read), maps:from_keys(Wanted, true))),
+                   maps:from_list([{A, maps:get(A, Medium, <<0:(?BLOCK * 8)>>)} || A <- Wanted])
+           end,
+    put(read, #{}),
+    Answer = erx_f2fs_cached:pooled(erx_f2fs_cached:cache(Mounted), Claimed, Write, Read, ?ROUNDS),
+    erase(read),
+    Answer.

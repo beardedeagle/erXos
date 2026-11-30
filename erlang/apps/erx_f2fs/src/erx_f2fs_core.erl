@@ -77,7 +77,7 @@ frozen volume reads frozen_view/1, the same volume with nothing to change.
 -export([kinds/1, forms/3, written_kind/3, nat/2, inode/3, file_ref/1, ref_nid/1, largest_ref/0, presented/3, slot/4, read/5, symlink/3, lookup/4, readdir/4]).
 -export([state/2, allocate/3, set_slot/5, set_node/5, put_node/3, put_dentries/3, logs/1,
          free_sections/1, charge/1, charge_bound/0, room/2, cut_free/3, changed/1, epoch/1, committed/3, view/1, write/6, encode_node/2,
-         change/4, max_size/1, hold/4, release/4, release_grant/2, walked/2, unheld_orphans/1]).
+         change/4, scan/2, free_nids/1, max_size/1, hold/4, release/4, release_grant/2, walked/2, unheld_orphans/1]).
 -export([closed/1, segment/3, held_node/3, value_slot/2, victim/1, put_victim/2, passed/1, pass_over/2]).
 -export([frozen_view/1]).
 -export_type([nat/0, node_ref/0, volume/0, slot/0, dentry/0, failure/0, blocks/0, need/0, state/0, node_value/0,
@@ -190,6 +190,9 @@ read-write state asked of a read-only mount. erx_f2fs_volume answers each kind i
 -doc "A block a step needs: its address and the kind it is needed as.".
 -type need() :: {non_neg_integer(), erx_blk_cache:kind()}.
 -type result(Value) :: {ok, Value} | {need, [need()]} | {error, failure()}.
+%% A step's result, or {nids, N} when the free nid pool held fewer than N,
+%% the least it can need, and the volume runs scan/2 before it runs again.
+-type stepped(Value) :: result(Value) | {nids, pos_integer()}.
 
 -doc """
 The NAT of a volume whose superblock is Super and whose NAT journal holds
@@ -766,6 +769,7 @@ run(Read) ->
         {ok, Read()}
     catch
         throw:{?MODULE, need, Addresses} -> {need, Addresses};
+        throw:{?MODULE, nids, Count} -> {nids, Count};
         throw:{?MODULE, failure, Failure} -> {error, Failure}
     end.
 
@@ -1205,10 +1209,15 @@ put_dentries(#state{nodes = Nodes, dentries = Dentries, altered = Altered} = Sta
                           end}.
 
 %% Fun's {Answer, State} run as one step: {Answer, Altered, State}, Altered
-%% the files whose data, size or entries the step changed.
-step(State, Fun) ->
-    {Answer, #state{altered = Altered} = Stepped} = Fun(State#state{altered = []}),
-    {Answer, Altered, Stepped#state{altered = []}}.
+%% the files whose data, size or entries the step changed. A step that
+%% empties the free nid pool and needs another answers {nids, N}, N one
+%% more than the pool held when it started.
+step(#state{pool = Pool} = State, Fun) ->
+    try Fun(State#state{altered = []}) of
+        {Answer, #state{altered = Altered} = Stepped} -> {Answer, Altered, Stepped#state{altered = []}}
+    catch
+        throw:{?MODULE, short} -> throw({?MODULE, nids, gb_sets:size(Pool) + 1})
+    end.
 
 -doc """
 State with slot Index of dirty node Owner, an inode's address array or a
@@ -1428,7 +1437,7 @@ data or size it changed: Ino, unless it placed no block and left the size.
 """.
 -spec write(state(), non_neg_integer(), [{non_neg_integer(), non_neg_integer()}],
             non_neg_integer() | {setattr, setattr_changes()}, non_neg_integer(), blocks()) ->
-          result({[non_neg_integer()], state()}).
+          stepped({[non_neg_integer()], state()}).
 write(State, Ino, Placed, Size, Time, Blocks) ->
     run(fun() ->
                 {set, Altered, Written} =
@@ -1562,7 +1571,7 @@ for a symlink's target that leaves no zero byte in the inline area; and {orphan,
 for an orphan whose inode has a link.
 """.
 -spec change(state(), change(), non_neg_integer(), blocks()) ->
-          result({term(), [non_neg_integer()], state()}).
+          stepped({term(), [non_neg_integer()], state()}).
 change(State, Change, Time, Blocks) ->
     run(fun() ->
                 step(State, fun(S0) ->
@@ -1580,7 +1589,7 @@ within_refused(Before, After) ->
 
 made(State0, {create, Dir, Name, Kind, Mode}, Time, Blocks) ->
     State1 = directory_to_change(State0, Dir, Blocks),
-    {Nid, State2} = new_nid(State1, Blocks),
+    {Nid, State2} = new_nid(State1),
     #{i_uid := Uid, i_gid := Gid} = inode_of(State2, Dir),
     Inode = new_inode(State2, Nid, Kind, Mode, Uid, Gid, {Dir, Name}, Time),
     Taken = State2#state{freed = maps:remove(Nid, State2#state.freed)},
@@ -1934,7 +1943,7 @@ held_under(State, Ino, _Parent, Nid, [{Offset, Index} | Path], Blocks) ->
 %% A new node of inode Ino at node offset Offset, empty, linked from Parent:
 %% the inode's node id Tree, or slot Index of an indirect node.
 created_node(State0, Ino, Parent, Kind, Offset, Blocks) ->
-    {Nid, State1} = new_nid(State0, Blocks),
+    {Nid, State1} = new_nid(State0),
     Width = case Kind of
                 direct -> ?ERX_F2FS_ADDRS_PER_BLOCK;
                 indirect -> ?ERX_F2FS_NIDS_PER_BLOCK
@@ -1971,51 +1980,48 @@ dirty_node(#state{nodes = Nodes} = State, Kind, Ino, Nid, Offset, Blocks) ->
             put_node(State, Nid, {Kind, words(Words, 0), Footer})
     end.
 
-%% The free nid pool's lowest nid and State without it, the pool filled by
-%% the scan first when it is empty (docs/design-f2fs.md, "The volume
-%% state"); the NAT entry the new node takes makes it used from then on.
-new_nid(State0, Blocks) ->
-    #state{pool = Pool} = State = filled(State0, Blocks),
-    {Nid, Rest} = gb_sets:take_smallest(Pool),
-    {Nid, State#state{pool = Rest}}.
-
-%% State whose pool holds a nid: the scan takes every free nid of the NAT
-%% block at its cursor, a block at a time, and moves the cursor to the next
-%% block's first nid; the NAT's end refuses with enospc. A nid at or past
-%% the cursor is free when it is valid, its NAT entry is empty and no step
-%% freed it since the checkpoint ([R 25]); one below is free only in the
-%% pool.
-filled(#state{pool = Pool, nid_cursor = Cursor, pending = Pending,
-              volume = #{superblock := Super}} = State, Blocks) ->
-    Capacity = erx_f2fs_codec:nat_capacity(Super),
+%% The free nid pool's lowest nid and State without it; an empty pool ends
+%% the step, which step/2 answers {nids, N} (docs/design-f2fs.md, "The
+%% volume state"). The NAT entry the new node takes makes it used from then on.
+new_nid(#state{pool = Pool} = State) ->
     case gb_sets:is_empty(Pool) of
-        false ->
-            State;
         true ->
-            require(Cursor < Capacity, {refused, enospc}),
-            Index = Cursor div ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK,
-            End = min(Capacity, (Index + 1) * ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK),
-            Free = [Nid || {Nid, #{block_addr := ?ERX_F2FS_NULL_ADDR}} <- nat_block_entries(State, Index, Capacity, Blocks),
-                           Nid >= Cursor, Nid < End, erx_f2fs_codec:valid_nid(Super, Nid),
-                           not gb_sets:is_member(Nid, Pending)],
-            filled(State#state{nid_cursor = End, pool = gb_sets:from_list(Free)}, Blocks)
+            throw({?MODULE, short});
+        false ->
+            {Nid, Rest} = gb_sets:take_smallest(Pool),
+            {Nid, State#state{pool = Rest}}
     end.
 
-%% Each nid of the NAT's block Index with its entry as it stands, the block
-%% decoded once. A block not among Blocks is needed with the ?NAT_RUN - 1
-%% blocks after it, so a scan past full blocks runs its step again once a
-%% run rather than once a block.
-nat_block_entries(#state{volume = #{superblock := Super, checkpoint := Header, nat := Nat}},
-                  Index, Capacity, Blocks) ->
-    Address = fun(I) -> erx_f2fs_codec:current_block(nat, Super, Header, I) end,
-    Last = min(Index + ?NAT_RUN, (Capacity + ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK - 1) div ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK) - 1,
-    Run = case erx_blk_cache:form(Blocks, Address(Index), nat) of
-              miss -> [Address(I) || I <- lists:seq(Index, Last)];
-              _Held -> [Address(Index)]
-          end,
-    [Block | _] = fetch(Blocks, nat, Run),
-    [{Nid, maps:get(Nid, Nat, Entry)}
-     || {Nid, Entry} <- lists:enumerate(Index * ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK, ok(erx_f2fs_codec:nat_block(Block)))].
+-doc """
+State with the free nid pool filled from one run of at most 32 NAT blocks
+at the scan's cursor, asked as one need, and the cursor at the first nid
+past it (docs/design-f2fs.md, "The volume state"): a nid there joins the
+pool when it is valid, its NAT entry as the state holds it is empty and no
+step freed it since the checkpoint ([R 25]). The NAT's end refuses
+enospc. The volume runs it between a request's steps, never inside one.
+""".
+-spec scan(state(), blocks()) -> result(state()).
+scan(#state{pool = Pool, nid_cursor = Cursor, pending = Pending,
+            volume = #{superblock := Super, checkpoint := Header, nat := Nat}} = State, Blocks) ->
+    run(fun() ->
+                PerBlock = ?ERX_F2FS_NAT_ENTRIES_PER_BLOCK,
+                Capacity = erx_f2fs_codec:nat_capacity(Super),
+                require(Cursor < Capacity, {refused, enospc}),
+                First = Cursor div PerBlock,
+                Run = lists:seq(First, min(First + ?NAT_RUN, (Capacity + PerBlock - 1) div PerBlock) - 1),
+                Read = fetch(Blocks, nat, [erx_f2fs_codec:current_block(nat, Super, Header, I) || I <- Run]),
+                End = min(Capacity, (lists:last(Run) + 1) * PerBlock),
+                Free = [Nid || {Index, Block} <- lists:zip(Run, Read),
+                               {Nid, Entry} <- lists:enumerate(Index * PerBlock, ok(erx_f2fs_codec:nat_block(Block))),
+                               Nid < End, erx_f2fs_codec:valid_nid(Super, Nid),
+                               maps:get(block_addr, maps:get(Nid, Nat, Entry)) =:= ?ERX_F2FS_NULL_ADDR,
+                               not gb_sets:is_member(Nid, Pending)],
+                State#state{nid_cursor = End, pool = gb_sets:union(Pool, gb_sets:from_list(Free))}
+        end).
+
+-doc "How many nids the free nid pool holds.".
+-spec free_nids(state()) -> non_neg_integer().
+free_nids(#state{pool = Pool}) -> gb_sets:size(Pool).
 
 %%% Freeing
 

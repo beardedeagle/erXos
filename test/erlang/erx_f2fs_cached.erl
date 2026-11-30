@@ -16,7 +16,7 @@ names a block the cache holds, and a loop answers within the bound of
 needs its test gives, its own step's worst case.
 """.
 
--export([cache/1, answered/4, over/4, mounted/3]).
+-export([cache/1, answered/4, over/4, pooled/4, pooled/5, mounted/3]).
 
 -include_lib("eunit/include/eunit.hrl").
 
@@ -48,6 +48,37 @@ over(Cache, Step, Medium, Rounds) ->
             over(Cache, Step, Medium, Rounds - 1);
         Answer ->
             Answer
+    end.
+
+-doc """
+Step's answer on State, Step a function of a core state and the cache, as
+erx_f2fs_volume runs a step that makes nodes, over a fresh cache: one
+short of nids, {nids, N}, has scan steps fill the state's pool until it
+holds N, and runs again on the scanned state; a scan's refusal answers.
+""".
+pooled(State, Step, Medium, Rounds) -> pooled(cache(State), State, Step, Medium, Rounds).
+
+-doc "pooled/4 over Cache.".
+pooled(Cache, State, Step, Medium, Rounds) ->
+    case over(Cache, fun(Given) -> Step(State, Given) end, Medium, Rounds) of
+        {nids, Count} ->
+            case scanned(Cache, State, Count, Medium, Rounds) of
+                {ok, Scanned} -> pooled(Cache, Scanned, Step, Medium, Rounds);
+                Failed -> Failed
+            end;
+        Answer ->
+            Answer
+    end.
+
+scanned(Cache, State, Count, Medium, Rounds) ->
+    case erx_f2fs_core:free_nids(State) >= Count of
+        true ->
+            {ok, State};
+        false ->
+            case over(Cache, fun(Given) -> erx_f2fs_core:scan(State, Given) end, Medium, Rounds) of
+                {ok, Scanned} -> scanned(Cache, Scanned, Count, Medium, Rounds);
+                Failed -> Failed
+            end
     end.
 
 -doc """

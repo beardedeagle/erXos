@@ -165,7 +165,7 @@ created(World, Name) ->
 requested(_World, _Step, 0) ->
     error(stuck);
 requested(#{state := State, medium := Medium} = World, Step, Left) ->
-    case erx_f2fs_cached:answered(State, fun(B) -> Step(State, B) end, Medium, ?ROUNDS) of
+    case erx_f2fs_cached:pooled(State, Step, Medium, ?ROUNDS) of
         {ok, {Answer, Next, Writes}} ->
             case erx_f2fs_core:room(Next, step) of
                 true -> {Answer, background(adopted(World, Next, Writes), ?BACKGROUND)};
