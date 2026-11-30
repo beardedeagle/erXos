@@ -49,10 +49,12 @@ module AbiErlangFixture
     body
   end
 
-  # The valid fixture as a development manifest with one domain, one service of
-  # it, one facet of the service and one parameter of the facet, of kind with
-  # scalar, index and text. Header, principal80, domain64, limits160,
-  # runtime-limits56, service24, facet80, parameter32, then strings.
+  # The valid fixture as a development manifest with one domain (client, kind 1,
+  # runtime and release 2), its service (service, interface 1), one facet of that
+  # service (access, with fixed limits) and the facet's one parameter (key 1),
+  # whose kind, scalar, index and text are the arguments. Header, principal80,
+  # domain64, limits160, runtime-limits56, service24, facet80, parameter32, then
+  # strings.
   def parameter(kind:, scalar: 0, index: 0, text: ''.b)
     original = AbiManifestFixture.valid
     domain_at = AbiManifestFixture::LIMITS_AT
@@ -63,8 +65,9 @@ module AbiErlangFixture
     parameter_at = facet_at + 80
     strings_at = parameter_at + 32
     strings = original.byteslice(AbiManifestFixture::STRINGS_AT..-1) + 'clientserviceaccess'.b + text
-    body = original.byteslice(0, AbiManifestFixture::LIMITS_AT) + "\0".b * 64 +
-           original.byteslice(AbiManifestFixture::LIMITS_AT, 216) + "\0".b * 136
+    body = original.byteslice(0, domain_at) + "\0".b * (limits_at - domain_at) +
+           original.byteslice(AbiManifestFixture::LIMITS_AT, service_at - limits_at) +
+           "\0".b * (strings_at - service_at)
     AbiManifestFixture.integer(body, 6, 1, width: 2)
     AbiManifestFixture.span(body, 216, domain_at, 1)
     AbiManifestFixture.span(body, 224, limits_at, 1)
