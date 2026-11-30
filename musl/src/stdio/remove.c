@@ -10,10 +10,15 @@ int remove(const char *path)
 #else
 	int r = __syscall(SYS_unlinkat, AT_FDCWD, path, 0);
 #endif
+	/* erXos: unlink of a directory is EPERM, as on FreeBSD; a file that is no
+	 * directory keeps unlink's own error. */
+	if (r==-EISDIR || r==-EPERM) {
 #ifdef SYS_rmdir
-	if (r==-EISDIR) r = __syscall(SYS_rmdir, path);
+		int d = __syscall(SYS_rmdir, path);
 #else
-	if (r==-EISDIR) r = __syscall(SYS_unlinkat, AT_FDCWD, path, AT_REMOVEDIR);
+		int d = __syscall(SYS_unlinkat, AT_FDCWD, path, AT_REMOVEDIR);
 #endif
+		if (d!=-ENOTDIR) r = d;
+	}
 	return __syscall_ret(r);
 }

@@ -1333,7 +1333,8 @@ rename(Source, Destination) ->
         case EncodedSource of
             <<"/", 0>> -> {error, einval};
             _ ->
-                Resolve = fun(Encoded, Op, Flags) -> erx_resolve(Encoded, Op, Flags, erx_table()) end,
+                Table = erx_table(),
+                Resolve = fun(Encoded, Op, Flags) -> erx_resolve(Encoded, Op, Flags, Table) end,
                 case erx_rename(Resolve, EncodedSource, EncodedDestination) of
                     {error, enotempty} -> {error, eexist};
                     Answer -> Answer
