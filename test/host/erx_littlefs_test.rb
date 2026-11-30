@@ -35,7 +35,7 @@ class ErxLittlefsTest < Minitest::Test
   CASES = %w[synced_file_survives_a_cut tree_operations block_error_ends_the_owner
              worker_end_ends_the_owner window_end_ends_the_owner mount_failure_ends_the_owner
              corrupt_volume_never_formats blank_blocks_do_not_mount deadline_ends_a_request refuses_bad_arguments
-             fsync_flushes_the_window failed_flush_fails_the_fsync
+             fsync_flushes_the_window failed_flush_fails_the_fsync setattr_refuses_what_it_cannot_keep
              a_home_reaches_only_its_own a_tree_reaches_only_its_own a_state_tree_reaches_only_its_own
              a_grant_without_its_root_is_not_started].freeze
 

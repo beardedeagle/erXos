@@ -91,7 +91,8 @@ pending included, is `emfile`; otherwise it is resolved and opened over
 the narrowed namespace alone, and its answer is a new open. An `lcreate`
 with `O_DIRECTORY` creates nothing: it is resolved as an `lopen`, as
 FreeBSD's `vn_open_cred` looks up `O_CREAT | O_DIRECTORY`.
-A `read`, `pread`, `write`, `pwrite`, `seek`, `getattr` or `clunk` of an open not in
+A `read`, `pread`, `write`, `pwrite`, `seek`, `getattr`, `fsync`, `ftruncate`, `fchmod`
+or `clunk` of an open not in
 the table is `ebadf`, and a data slot past the program's slots is `einval`.
 A `pread` or `pwrite` names its own offset and a `seek` moves the
 description's, which the description does through file:position/2. A
@@ -100,10 +101,12 @@ bytes are copied into the slot, and the copy's answer is the reply's. A `getattr
 reply holds the attributes the file's server gave and no other (stat/1),
 and is `eoverflow` when one lies past what the protocol carries. A `clunk` takes the open
 out of the table at once, and its description closes after the requests
-it holds. A path call, `mkdir`, `unlinkat`, `renameat` or `stat`, holds
-no open: it is resolved over the narrowed namespace from the working
-directory, as an open is, and answered with the server's answer, a `stat`
-with the attributes a `getattr` gives. An error the protocol has no name for is `eio`.
+it holds. An `fsync`, an `ftruncate` or an `fchmod` is relayed to the open's
+description and answered with its answer. A path call, `mkdir`, `unlinkat`,
+`renameat`, `stat`, `access`, `chmod` or `truncate`, holds no open: it is resolved
+over the narrowed namespace from the working directory, as an open is, and answered
+with the server's answer, a `stat` with the attributes a `getattr` gives. An error
+the protocol has no name for is `eio`.
 
 A `{pipe, Flags}` makes a pipe whose two ends the program holds
 (docs/design-pipes.md, "Making a pipe"): the pipe server makes it, with
@@ -209,12 +212,18 @@ session code and the program's own driver.
 %% A read's answer is copied into its data slot (copy), then answered with
 %% the count copied (copied); a write's is answered with its count (count).
 -type pending() :: file_lopen | file_lcreate | file_clunk | file_getattr | local_seek | path_call()
+                 | open_call()
                  | {copy, file_read | file_pread, pos_integer(), slot()}
                  | {copied, file_read | file_pread, non_neg_integer()}
                  | {count, file_write | file_pwrite, pos_integer()}.
--type path_call() :: file_mkdir | file_unlinkat | file_renameat | file_stat.
+-type path_call() :: file_mkdir | file_unlinkat | file_renameat | file_stat | file_access | file_chmod
+                   | file_truncate.
 -define(PATH_CALL(Case), (Case =:= file_mkdir orelse Case =:= file_unlinkat orelse Case =:= file_renameat
-                         orelse Case =:= file_stat)).
+                         orelse Case =:= file_stat orelse Case =:= file_access orelse Case =:= file_chmod
+                         orelse Case =:= file_truncate)).
+%% A call on an open that its description answers ok or with an error.
+-type open_call() :: file_fsync | file_ftruncate | file_fchmod.
+-define(OPEN_CALL(Case), (Case =:= file_fsync orelse Case =:= file_ftruncate orelse Case =:= file_fchmod)).
 
 %% Every action that carries a table a program's path resolves over carries it as
 %% erx_facets:program(), which only erx_facets:program_table/1 reads.
@@ -243,6 +252,7 @@ session code and the program's own driver.
                 | {pwrite, description(), slot(), slot(), non_neg_integer(), pos_integer()}
                 | {seek, description(), slot(), integer(), bof | cur | eof}
                 | {getattr, description(), slot()}
+| {open_call, description(), slot(), erx_file_description:open_call()}
                 | {copy_in, slot(), slot(), binary()}
                 | {clunk, description(), slot()}
                 | {path_call, slot(), erx_file_description:path_call(), erx_facets:program(), erx_path:place()}.
@@ -705,7 +715,8 @@ step(#core{phase = running, pending = Pending} = C, {file_done, Slot, Result}) -
     case maps:take(Slot, Pending) of
         {{copy, _, _, _} = Waiting, Rest} -> done(C#core{pending = Rest}, Slot, Waiting, Result);
         {{count, _, _} = Waiting, Rest} -> done(C#core{pending = Rest}, Slot, Waiting, Result);
-        {Case, Rest} when Case =:= file_clunk; Case =:= file_getattr; Case =:= local_seek; ?PATH_CALL(Case) ->
+        {Case, Rest} when Case =:= file_clunk; Case =:= file_getattr; Case =:= local_seek; ?PATH_CALL(Case);
+                  ?OPEN_CALL(Case) ->
             done(C#core{pending = Rest}, Slot, Case, Result);
         _ -> {C, []}
     end;
@@ -780,6 +791,18 @@ from_program(C, {erx_prog, _, Slot, {file, renameat, From, To}}) ->
     path_call(C, Slot, file_renameat, {renameat, From, To});
 from_program(C, {erx_prog, _, Slot, {file, stat, Path, Link}}) ->
     path_call(C, Slot, file_stat, {stat, Path, Link});
+from_program(C, {erx_prog, _, Slot, {file, access, Path, Amode, Link}}) ->
+    path_call(C, Slot, file_access, {access, Path, Amode, Link});
+from_program(C, {erx_prog, _, Slot, {file, chmod, Path, Mode, Link}}) ->
+    path_call(C, Slot, file_chmod, {chmod, Path, Mode, Link});
+from_program(C, {erx_prog, _, Slot, {file, truncate, Path, Size}}) ->
+    path_call(C, Slot, file_truncate, {truncate, Path, Size});
+from_program(C, {erx_prog, _, Slot, {file, fsync, Open}}) ->
+    open_call(C, Slot, file_fsync, Open, fsync);
+from_program(C, {erx_prog, _, Slot, {file, ftruncate, Open, Size}}) ->
+    open_call(C, Slot, file_ftruncate, Open, {ftruncate, Size});
+from_program(C, {erx_prog, _, Slot, {file, fchmod, Open, Mode}}) ->
+    open_call(C, Slot, file_fchmod, Open, {fchmod, Mode});
 from_program(C, {erx_prog, _, Slot, {file, getattr, Open}}) ->
     on_open(C, Slot, file_getattr, Open, fun(Desc) -> {file_getattr, {getattr, Desc, Slot}} end);
 from_program(#core{opens = Opens} = C, {erx_prog, _, Slot, {file, clunk, Open}}) ->
@@ -816,6 +839,10 @@ open(#core{opens = Opens, pending = Pending, first = First} = C, Slot, Case, Pat
 %% working directory as an open is.
 path_call(#core{table = Table, cwd = Cwd} = C, Slot, Case, Call) ->
     relay(C, Slot, Case, {path_call, Slot, Call, erx_facets:program(Table), Cwd}).
+
+%% A call on an open, relayed to its description.
+open_call(C, Slot, Case, Open, Op) ->
+    on_open(C, Slot, Case, Open, fun(Desc) -> {Case, {open_call, Desc, Slot, Op}} end).
 
 relay_open(#core{table = Table, cwd = Cwd} = C, Slot, Case, Path, Flags, Mode) ->
     relay(C, Slot, Case, {open, Slot, Path, Flags, create_mode(Flags, Mode), erx_facets:program(Table), Cwd}).
@@ -928,8 +955,7 @@ done(C, Slot, local_seek, {ok, _Past}) ->
     file_reply(C, local_seek, Slot, {error, eio});
 done(C, Slot, Case, {ok, #file_info{} = Info}) when Case =:= file_getattr; Case =:= file_stat ->
     checked_reply(C, Case, Slot, {ok, stat(Info)}, {error, eoverflow});
-done(C, Slot, Case, ok) when Case =:= file_clunk; Case =:= file_mkdir; Case =:= file_unlinkat;
-                             Case =:= file_renameat ->
+done(C, Slot, Case, ok) when Case =:= file_clunk; ?PATH_CALL(Case), Case =/= file_stat; ?OPEN_CALL(Case) ->
     file_reply(C, Case, Slot, ok);
 done(C, Slot, Waiting, {error, Errno}) ->
     file_reply(C, case_of(Waiting), Slot, {error, Errno}).

@@ -43,7 +43,8 @@
 %% erXos: the namespace's table, for erx_ns, the runtime's fid counter, for
 %% erx_file_remote, and the walk of each provider, erx_path's walk callback, for the
 %% resolve of a program's image (erx_prog_handler_core:resolve_image/3).
--export([erx_table/0, erx_mounts/0, erx_fid/0, erx_tmp_limit/0, erx_open_at/5, erx_call_at/3, erx_walk/2]).
+-export([erx_table/0, erx_mounts/0, erx_fid/0, erx_tmp_limit/0, erx_open_at/5, erx_call_at/3, erx_open_call/2,
+         erx_walk/2]).
 
 -export([read_link/1, read_link_all/1,
          read_link_info/1, read_link_info/2,
@@ -63,6 +64,9 @@
 -define(ERX_FOLLOW, #{follow => true, willbedir => false}).
 -define(ERX_NOFOLLOW, #{follow => false, willbedir => false}).
 -define(LARGEFILESIZE, (1 bsl 63)).
+%% access(2)'s mode bits, the same on FreeBSD and in musl: W_OK and X_OK.
+-define(ERX_W_OK, 2).
+-define(ERX_X_OK, 1).
 
 %% erXos: open/2 answers for a file of a server (erx_file_remote) or of a mounted
 %% image (erx_erofs_file) with a descriptor naming that module. Each operation on an
@@ -731,7 +735,9 @@ erx_open_at(Path, Flags, Mode, Table, Cwd) ->
 %% without AT_REMOVEDIR answers as kern_funlinkat: eperm for a directory, which a
 %% server answers as eisdir, and for the lookup's einval, a last "."; the degenerate
 %% name's eisdir, "/", stays. rmdir's and renameat's enotempty stays, and stat answers a
-%% #file_info{} with posix times, its last link followed or not.
+%% #file_info{} with posix times, its last link followed or not. access answers from
+%% the file's entry and its mode (erx_access/3); chmod, with the mode masked to
+%% ALLPERMS as setfmode masks it, and truncate set an attribute (erx_set_at/5).
 erx_call_at({mkdir, Path, Mode}, Table, Cwd) ->
     erx_at(Path, create, #{follow => false, willbedir => true},
            #{release => fun make_dir_nif/1,
@@ -751,15 +757,80 @@ erx_call_at({unlinkat, Path, ?ERX_P9_AT_REMOVEDIR}, Table, Cwd) ->
              top => {error, ebusy}}, Table, Cwd);
 erx_call_at({renameat, From, To}, Table, Cwd) ->
     erx_rename(erx_resolver(Table, Cwd), From, To);
+erx_call_at({access, Path, Amode, Link}, Table, Cwd) ->
+    Flags = erx_info_flags(erx_follow_links(Link)),
+    case erx_run_at((erx_resolver(Table, Cwd))(Path, lookup, Flags), erx_mode(Flags),
+                    erx_info_ops(erx_follow_links(Link))) of
+        {Action, #file_info{} = Info} -> erx_access(Amode, erx_rights(Action), Info);
+        {_, {error, _} = Error} -> Error
+    end;
+erx_call_at({chmod, Path, Mode, Link}, Table, Cwd) ->
+    erx_set_at(Path, Link, {mode, Mode band 8#7777}, Table, Cwd);
+erx_call_at({truncate, Path, Size}, Table, Cwd) ->
+    erx_set_at(Path, follow, {size, Size}, Table, Cwd);
 erx_call_at({stat, Path, Link}, Table, Cwd) ->
-    FollowLinks = case Link of
-                      follow -> 1;
-                      nofollow -> 0
-                  end,
+    FollowLinks = erx_follow_links(Link),
     case erx_at(Path, lookup, erx_info_flags(FollowLinks), erx_info_ops(FollowLinks), Table, Cwd) of
         #file_info{} = Info -> {ok, Info};
         {error, _} = Error -> Error
     end.
+
+erx_follow_links(follow) -> 1;
+erx_follow_links(nofollow) -> 0.
+
+%% access(2)'s answer for a file found through an entry with Rights, as FreeBSD's
+%% kern_accessat gives it for one identity that owns every file: W_OK needs an entry
+%% that takes writes, erofs otherwise, as ufs_access answers on a read-only mount; X_OK
+%% of anything but a directory needs an entry that allows execution and an execute
+%% bit in the mode, eacces otherwise, so access predicts what a start does
+%% (design-app-model.md, The execute bit); a directory is searched through any entry,
+%% and R_OK and F_OK ask only that the file is there.
+erx_access(Amode, Rights, #file_info{type = Type, mode = Mode}) ->
+    Writes = Amode band ?ERX_W_OK =/= 0,
+    Runs = Amode band ?ERX_X_OK =/= 0 andalso Type =/= directory,
+    if
+        Writes, Rights =/= rw -> {error, erofs};
+        Runs, Rights =/= rx -> {error, eacces};
+        Runs, not is_integer(Mode) -> {error, eacces};
+        Runs, Mode band 8#111 =:= 0 -> {error, eacces};
+        true -> ok
+    end.
+
+%% The rights of the entry an action lies on; the top of the namespace takes no write.
+erx_rights({target, #{rights := Rights}, _, _}) -> Rights;
+erx_rights(_Action) -> ro.
+
+%% A chmod's or a truncate's Change, {mode, Mode} or {size, Size}, at Path: on a grant a
+%% setattr (erx_file_remote:set_attr/4). The release and an EROFS image take no write,
+%% so there, once the file is found, a size on a directory is eisdir, as kern_truncate
+%% answers before it asks for write access, and anything else erofs.
+erx_set_at(Path, Link, Change, Table, Cwd) ->
+    Flags = erx_info_flags(erx_follow_links(Link)),
+    #{release := Info, image := ImageInfo} = erx_info_ops(erx_follow_links(Link)),
+    erx_at(Path, lookup, Flags,
+           #{release => fun(Names) -> erx_unwritten(Info(Names), Change) end,
+             remote => fun(Grant, Where) -> erx_file_remote:set_attr(Grant, Where, erx_mode(Flags), Change) end,
+             image => fun(Fs, Names) -> erx_unwritten(ImageInfo(Fs, Names), Change) end},
+           Table, Cwd).
+
+erx_unwritten(#file_info{type = directory}, {size, _}) -> {error, eisdir};
+erx_unwritten(#file_info{}, _Change) -> {error, erofs};
+erx_unwritten({error, _} = Error, _Change) -> Error.
+
+%% erXos: a native program's call on its open (design-programs.md, Descriptors and
+%% files): fsync, ftruncate to a size or fchmod to a mode. Only a grant's file is ever
+%% open to write; the release's and an image's are opened to read, so there a size is
+%% einval, as kern_ftruncate answers an open that does not write, a mode erofs, as on a
+%% read-only mount, and an fsync has nothing to write.
+erx_open_call(#file_descriptor{module = erx_file_remote} = Fd, fsync) ->
+    erx_file_remote:sync(Fd);
+erx_open_call(#file_descriptor{module = erx_file_remote} = Fd, {ftruncate, Size}) ->
+    erx_file_remote:set_open(Fd, {size, Size});
+erx_open_call(#file_descriptor{module = erx_file_remote} = Fd, {fchmod, Mode}) ->
+    erx_file_remote:set_open(Fd, {mode, Mode band 8#7777});
+erx_open_call(#file_descriptor{}, fsync) -> ok;
+erx_open_call(#file_descriptor{}, {ftruncate, _}) -> {error, einval};
+erx_open_call(#file_descriptor{}, {fchmod, _}) -> {error, erofs}.
 
 %% An operation's answer at Path, resolved over Table from Cwd with Flags.
 erx_at(Path, Op, Flags, Ops, Table, Cwd) ->

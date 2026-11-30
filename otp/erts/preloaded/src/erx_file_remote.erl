@@ -70,12 +70,12 @@
 %% id names, and take/2 tells whether a message the caller received answers an id.
 -export([exchange/2, send/2, send_flush/2, take/2]).
 -export_type([request_id/0]).
--export([read_file_info/3, read_link/2, list_dir/2, write_file_info/3, make_dir/2, make_dir/3,
+-export([read_file_info/3, read_link/2, list_dir/2, write_file_info/3, set_attr/4, make_dir/2, make_dir/3,
          del_dir/2, delete/2, rename/3, make_link/3, make_symlink/3]).
 -export([open/3, open_flags/4, open_fid/2, read_file/2, set_cwd/2, identity/2, statfs/2]).
 %% An open file's operations, which file dispatches to by its descriptor's module.
 -export([close/1, read/2, read_line/1, pread/2, pread/3, write/2, pwrite/2, pwrite/3,
-         position/2, truncate/1, sync/1, datasync/1, advise/4, allocate/3,
+         position/2, truncate/1, set_open/2, sync/1, datasync/1, advise/4, allocate/3,
          read_handle_info/2, copy/3, sendfile/8, ipread_s32bu_p32bu/3]).
 %% FreeBSD's seek rule, which every open file of erXos's own backends follows.
 -export([seek_to/2]).
@@ -214,6 +214,33 @@ write_file_info(Grant, {target, Names}, Info) ->
         {true, {ok, Steps}} ->
             session(Grant, Walk, fun(_) -> [] end, fun([Fid], []) -> set_each(Grant, Fid, Steps) end)
     end.
+
+%% A native program's chmod or truncate of a path: Change, {mode, Mode} or {size, Size},
+%% set on the file the walk reaches, its last link followed as Link says. The file is
+%% looked at first, so a missing name is enoent, a size on a directory eisdir, as
+%% FreeBSD's kern_truncate answers before it asks for write access, and only then is a
+%% grant that takes no write erofs.
+-spec set_attr(grant(), where(), follow | nofollow, change()) -> ok | {error, posix()} | resume().
+set_attr(Grant, {target, Names}, Link, Change) ->
+    session(Grant, [{Names, Link}], fun(Fids) -> [stat(Fids)] end,
+            fun([Fid], [Stat]) ->
+                    case {Stat, Change, writable(Grant)} of
+                        {{error, _} = Error, _, _} -> Error;
+                        {{ok, #{mode := Mode}}, {size, _}, _} when Mode band ?ERX_P9_S_IFMT =:= ?ERX_P9_S_IFDIR ->
+                            {error, eisdir};
+                        {_, _, false} -> {error, erofs};
+                        {_, _, true} -> set_on(Grant, Fid, Change)
+                    end
+            end).
+
+-type change() :: {mode, 0..8#7777} | {size, 0..?ERX_OFF_MAX}.
+
+set_on(Grant, Fid, Change) ->
+    [Reply] = exchange(Grant, [{setattr, Fid, change_attr(Change)}]),
+    Reply.
+
+change_attr({mode, Mode}) -> (unset())#{valid := ?ERX_P9_SETATTR_VALID_MODE, mode := Mode};
+change_attr({size, Size}) -> (unset())#{valid := ?ERX_P9_SETATTR_VALID_SIZE, size := Size}.
 
 set_each(_, _, []) ->
     ok;
@@ -1041,10 +1068,23 @@ truncate(Fd) ->
     emptied(Fd, fun(#{access := read}) ->
                         {error, einval};
                    (#{grant := Grant, fid := Fid, cells := Cells}) ->
-                        Size = (unset())#{valid := ?ERX_P9_SETATTR_VALID_SIZE,
-                                          size := atomics:get(Cells, ?OFFSET)},
-                        [Reply] = exchange(Grant, [{setattr, Fid, Size}]),
-                        Reply
+                        set_on(Grant, Fid, {size, atomics:get(Cells, ?OFFSET)})
+                end).
+
+%% A native program's ftruncate or fchmod of its open: a size needs the open to write,
+%% einval otherwise, as kern_ftruncate answers, sending nothing, and moves no offset; a
+%% mode is set whatever the open's access, and on a grant that takes no write is erofs.
+-spec set_open(#file_descriptor{}, change()) -> ok | {error, posix()}.
+set_open(Fd, {size, _} = Change) ->
+    emptied(Fd, fun(#{access := read}) -> {error, einval};
+                   (#{grant := Grant, fid := Fid}) -> set_on(Grant, Fid, Change)
+                end);
+set_open(Fd, {mode, _} = Change) ->
+    on_open(Fd, fun(#{grant := Grant, fid := Fid}) ->
+                        case writable(Grant) of
+                            true -> set_on(Grant, Fid, Change);
+                            false -> {error, erofs}
+                        end
                 end).
 
 -spec sync(#file_descriptor{}) -> ok | {error, posix()}.

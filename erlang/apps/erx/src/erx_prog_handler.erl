@@ -375,6 +375,9 @@ act({seek, Description, Slot, Offset, Whence}, H) ->
 act({getattr, Description, Slot}, H) ->
     ok = erx_file_description:getattr(Description, Slot),
     H;
+act({open_call, Description, Slot, Op}, H) ->
+    ok = erx_file_description:open_call(Description, Slot, Op),
+    H;
 act({copy_in, Slot, Data, Bytes}, #h{port = Port} = H) ->
     Copied = driver(Port, fun() -> erx_program:data_write(Port, Data, Bytes) end, {error, edead}),
     {event, {file_copied, Slot, Copied}, H};

@@ -7,7 +7,8 @@ An open-file description of a native program's file
 (docs/design-programs.md, "Descriptors and files"): a session process
 that opens one file for the program's handler and owns it, the file's
 offset and status flags with it, and serves the handler's reads, writes,
-seeks, getattrs and clunk on it one at a time, in the order sent, so a seek's
+seeks, getattrs, fsyncs, ftruncates, fchmods and clunk on it one at a time, in
+the order sent, so a seek's
 reading of the offset and its move are one step, as FreeBSD's
 foffset_lock makes them.
 
@@ -20,10 +21,12 @@ open, and `{erx_file_done, Slot, Answer}` for a read (`{ok, Bytes}`,
 `eof` or `{error, Errno}`), a write (`ok` or `{error, Errno}`), each
 also at an offset of its own (pread and pwrite), which moves none, a
 seek (`{ok, Offset}` or `{error, Errno}`), a getattr (`{ok, #file_info{}}`
-with posix times, or `{error, Errno}`) and the clunk (`ok` or
+with posix times, or `{error, Errno}`), an fsync, an ftruncate or an fchmod
+(`ok` or `{error, Errno}`, prim_file:erx_open_call/2) and the clunk (`ok` or
 `{error, Errno}`), after which the description ends.
 
-A path call (mkdir, unlinkat, renameat or stat) holds no file: a process
+A path call (mkdir, unlinkat, renameat, stat, access, chmod or truncate) holds
+no file: a process
 of the same kind runs it once over the program's namespace from its
 working directory (prim_file:erx_call_at/3), answers
 `{erx_file_done, Slot, Answer}` (`ok`, a stat's `{ok, #file_info{}}` with
@@ -36,11 +39,16 @@ description traps exits, so the handler's end, however it comes, closes
 the file.
 """.
 
--export([table/0, open/6, read/3, write/3, pread/4, pwrite/4, seek/4, getattr/2, clunk/2, path_call/4]).
--export_type([path_call/0]).
+-export([table/0, open/6, read/3, write/3, pread/4, pwrite/4, seek/4, getattr/2, open_call/3, clunk/2,
+         path_call/4]).
+-export_type([path_call/0, open_call/0]).
 
 -type path_call() :: {mkdir, binary(), 0..8#7777} | {unlinkat, binary(), non_neg_integer()}
-                   | {renameat, binary(), binary()} | {stat, binary(), follow | nofollow}.
+                   | {renameat, binary(), binary()} | {stat, binary(), follow | nofollow}
+                   | {access, binary(), 0..7, follow | nofollow}
+                   | {chmod, binary(), 0..8#7777, follow | nofollow}
+                   | {truncate, binary(), non_neg_integer()}.
+-type open_call() :: fsync | {ftruncate, non_neg_integer()} | {fchmod, 0..8#7777}.
 
 -include_lib("kernel/include/file.hrl").
 
@@ -111,6 +119,12 @@ getattr(Description, Slot) ->
     Description ! {getattr, Slot},
     ok.
 
+-doc "An fsync, ftruncate or fchmod of the file (prim_file:erx_open_call/2), for reply slot `Slot`.".
+-spec open_call(pid(), non_neg_integer(), open_call()) -> ok.
+open_call(Description, Slot, Op) ->
+    Description ! {open_call, Slot, Op},
+    ok.
+
 -doc "Closes the file once the requests sent before are answered, for reply slot `Slot`.".
 -spec clunk(pid(), non_neg_integer()) -> ok.
 clunk(Description, Slot) ->
@@ -156,7 +170,10 @@ serve(Handler, File) ->
         {getattr, Slot} ->
             Handler ! {erx_file_done, Slot, file:read_file_info(File, [{time, posix}])},
             serve(Handler, File);
-        {clunk, Slot} ->
+        {open_call, Slot, Op} ->
+    Handler ! {erx_file_done, Slot, prim_file:erx_open_call(File, Op)},
+    serve(Handler, File);
+{clunk, Slot} ->
             Handler ! {erx_file_done, Slot, file:close(File)};
         {'EXIT', Handler, _} ->
             _ = file:close(File)

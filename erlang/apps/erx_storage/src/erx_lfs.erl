@@ -67,6 +67,11 @@ only on a request that carries the reference.
 
 -include("generated/erx_abi.hrl").
 
+%% The setattr bits littlefs answers: the size it keeps, and the owner, which is
+%% every file's own.
+-define(OWNER_BITS, (?ERX_P9_SETATTR_VALID_UID bor ?ERX_P9_SETATTR_VALID_GID)).
+-define(KEPT_BITS, (?ERX_P9_SETATTR_VALID_SIZE bor ?OWNER_BITS)).
+
 -export([start_link/2, owner/1, worker/2, subtree/3]).
 -export([init/1, root/1, largest_node/0, walk/3, getattr/2, open/3, read/4, readdir/4, statfs/1,
          clunk/2, write/4, make/4, setattr/3, unlink/4, rename/5,
@@ -405,7 +410,18 @@ plan({make, Dir, Name, What}, State) ->
         {Error, _} ->
             {reply, Error, State}
     end;
-%% A size change truncates; littlefs keeps nothing else setattr sets.
+%% A size change truncates. littlefs keeps nothing else setattr sets, so a mode or a
+%% time is enotsup before anything changes, rather than an ok that drops it; an owner
+%% is every file's own, 0, and another is eperm (design-files.md, the setattr row).
+plan({setattr, _Target, #{valid := Valid}}, State)
+  when Valid band bnot ?KEPT_BITS =/= 0 ->
+    {reply, {error, enotsup}, State};
+plan({setattr, Target, #{valid := Valid} = Changes}, State) when Valid band ?OWNER_BITS =/= 0 ->
+    case lists:all(fun({Bit, Key}) -> Valid band Bit =:= 0 orelse map_get(Key, Changes) =:= 0 end,
+                   [{?ERX_P9_SETATTR_VALID_UID, uid}, {?ERX_P9_SETATTR_VALID_GID, gid}]) of
+        false -> {reply, {error, eperm}, State};
+        true -> plan({setattr, Target, Changes#{valid := Valid band bnot ?OWNER_BITS}}, State)
+    end;
 plan({setattr, Target, #{valid := Valid, size := Size}}, _State)
   when Valid band ?ERX_P9_SETATTR_VALID_SIZE =/= 0 ->
     {Path, Work} = case Target of

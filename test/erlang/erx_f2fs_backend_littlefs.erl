@@ -39,8 +39,9 @@ littlefs's documented differences from the model are the corpus's own
 -doc """
 Workload as littlefs can serve it: without its links and symlinks, which
 littlefs does not keep and erx_lfs refuses with eperm (erx_lfs, and
-docs/design-f2fs.md, "The interface"), so the rest of the workload is
-judged.
+docs/design-f2fs.md, "The interface"), and without its chmods, whose mode
+littlefs does not keep and erx_lfs refuses with enotsup, so the rest of the
+workload is judged.
 """.
 %%
 %% A write is followed by an fsync of its handle: littlefs keeps a file's
@@ -51,6 +52,7 @@ judged.
 workload(Ops) ->
     lists:flatmap(fun({link, _, _}) -> [];
                      ({symlink, _, _}) -> [];
+                     ({chmod, _, _}) -> [];
                      ({write, H, _, _} = Op) -> [Op, {fsync, H}];
                      (Op) -> [Op]
                   end, Ops).

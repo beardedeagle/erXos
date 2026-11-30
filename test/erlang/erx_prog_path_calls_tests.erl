@@ -82,7 +82,8 @@ with_tables(Case) ->
     Table = [entry([], release, [], ro),
              entry([<<"data">>], {grant, Program, <<"tmp">>}, [<<"sub">>], rw),
              entry([<<"ro">>], {grant, Program, <<"tmp">>}, [<<"sub">>], ro),
-             entry([<<"other">>], {grant, Other, <<"tmp">>}, [], rw)],
+             entry([<<"other">>], {grant, Other, <<"tmp">>}, [], rw),
+             entry([<<"bin">>], {grant, Program, <<"tmp">>}, [<<"sub">>], rx)],
     persistent_term:put(erx_ns, [entry([], release, [], ro),
                                  entry([<<"data">>], {grant, Runtime, <<"tmp">>}, [], rw),
                                  entry([<<"ro">>], {grant, Runtime, <<"tmp">>}, [], rw),
@@ -181,6 +182,87 @@ mkdir_answers_as_freebsd_test() ->
                         ?assertEqual(8#750, Mode band 8#7777),
                         ?assertEqual({error, eexist}, at({mkdir, <<"/data/f">>, 8#755}, T)),
                         ?assertEqual({error, erofs}, at({mkdir, <<"/ro/n">>, 8#755}, T))
+                end).
+
+%% access(2) answers as FreeBSD's kern_accessat: a name that is missing is enoent,
+%% W_OK through an entry that takes no write erofs, as ufs_access answers on a
+%% read-only mount, and X_OK of a file eacces unless its entry allows execution and
+%% its mode has an execute bit (design-app-model.md, The execute bit); a directory
+%% is searched through any entry.
+access_answers_as_freebsd_test() ->
+    with_tables(fun(T) ->
+                        [?assertEqual({Path, Amode, Answer}, {Path, Amode, at({access, Path, Amode, follow}, T)})
+                         || {Path, Amode, Answer} <- [{<<"/data/f">>, 0, ok},
+                                                      {<<"/data/f">>, 4 bor 2, ok},
+                                                      {<<"/data/nope">>, 0, {error, enoent}},
+                                                      {<<"/ro/f">>, 4, ok},
+                                                      {<<"/ro/f">>, 2, {error, erofs}},
+                                                      {<<"/bin/f">>, 2, {error, erofs}},
+                                                      {<<"/bin/f">>, 1, {error, eacces}},
+                                                      {<<"/ro/d">>, 1, ok},
+                                                      {<<"/bin/d">>, 1, ok},
+                                                      {<<"/bin">>, 2, {error, erofs}}]],
+                        ok = at({chmod, <<"/data/f">>, 8#755, follow}, T),
+                        ?assertEqual(ok, at({access, <<"/bin/f">>, 4 bor 1, follow}, T)),
+                        ?assertEqual({error, eacces}, at({access, <<"/data/f">>, 1, follow}, T)),
+                        %% A link is followed, or with nofollow answered for itself.
+                        ?assertEqual(ok, at({access, <<"/data/l">>, 2, follow}, T)),
+                        ?assertEqual(ok, at({access, <<"/data/l">>, 0, nofollow}, T))
+                end).
+
+%% chmod(2) sets the mode masked to ALLPERMS, as setfmode does; on an entry that takes
+%% no write, an rx entry among them, it is erofs, so a chmod reaches no further than
+%% the entry's rights.
+chmod_answers_as_freebsd_test() ->
+    with_tables(fun(T) ->
+                        ?assertEqual(ok, at({chmod, <<"/data/f">>, 8#600, follow}, T)),
+                        {ok, #file_info{mode = Mode}} = at({stat, <<"/data/f">>, follow}, T),
+                        ?assertEqual(8#600, Mode band 8#7777),
+                        ?assertEqual({error, erofs}, at({chmod, <<"/ro/f">>, 8#755, follow}, T)),
+                        ?assertEqual({error, erofs}, at({chmod, <<"/bin/f">>, 8#755, follow}, T)),
+                        ?assertEqual({error, enoent}, at({chmod, <<"/data/nope">>, 8#755, follow}, T)),
+                        ?assertEqual({error, enoent}, at({chmod, <<"/ro/nope">>, 8#755, follow}, T)),
+                        {ok, #file_info{mode = Unchanged}} = at({stat, <<"/ro/f">>, follow}, T),
+                        ?assertEqual(8#600, Unchanged band 8#7777)
+                end).
+
+%% truncate(2) sets the size, as kern_truncate does: a directory is eisdir before
+%% the entry's rights are asked, and a read-only entry erofs.
+truncate_answers_as_freebsd_test() ->
+    with_tables(fun(T) ->
+                        ?assertEqual(ok, at({truncate, <<"/data/f">>, 1}, T)),
+                        ?assertEqual(1, size_at(<<"/data/f">>, T)),
+                        ?assertEqual(ok, at({truncate, <<"/data/f">>, 5}, T)),
+                        ?assertEqual(5, size_at(<<"/data/f">>, T)),
+                        ?assertEqual({error, eisdir}, at({truncate, <<"/data/d">>, 0}, T)),
+                        ?assertEqual({error, eisdir}, at({truncate, <<"/ro/d">>, 0}, T)),
+                        ?assertEqual({error, erofs}, at({truncate, <<"/ro/f">>, 0}, T)),
+                        ?assertEqual({error, enoent}, at({truncate, <<"/data/nope">>, 0}, T)),
+                        ?assertEqual(5, size_at(<<"/ro/f">>, T))
+                end).
+
+%% An open's fsync, ftruncate and fchmod: ftruncate needs the open to write, einval
+%% otherwise, as kern_ftruncate answers, and moves no offset; fchmod needs the entry
+%% to take a write, whatever the open's access; fsync answers once the server has.
+open_calls_answer_as_freebsd_test() ->
+    with_tables(fun(T) ->
+                        {ok, W} = ?PRIM:erx_open_at(<<"/data/f">>, 2, none, T, []),
+                        {ok, 2} = file:position(W, 2),
+                        ?assertEqual(ok, ?PRIM:erx_open_call(W, {ftruncate, 1})),
+                        ?assertEqual({ok, 2}, file:position(W, cur)),
+                        ?assertEqual(1, size_at(<<"/data/f">>, T)),
+                        ?assertEqual(ok, ?PRIM:erx_open_call(W, fsync)),
+                        ok = file:close(W),
+                        {ok, R} = ?PRIM:erx_open_at(<<"/data/f">>, 0, none, T, []),
+                        ?assertEqual({error, einval}, ?PRIM:erx_open_call(R, {ftruncate, 0})),
+                        ?assertEqual(ok, ?PRIM:erx_open_call(R, {fchmod, 8#640})),
+                        ok = file:close(R),
+                        {ok, #file_info{mode = Mode}} = at({stat, <<"/data/f">>, follow}, T),
+                        ?assertEqual(8#640, Mode band 8#7777),
+                        {ok, Ro} = ?PRIM:erx_open_at(<<"/ro/f">>, 0, none, T, []),
+                        ?assertEqual({error, erofs}, ?PRIM:erx_open_call(Ro, {fchmod, 8#777})),
+                        ?assertEqual(ok, ?PRIM:erx_open_call(Ro, fsync)),
+                        ok = file:close(Ro)
                 end).
 
 %% A directory renamed onto a non-empty one is enotempty, as rename(2) answers; the file

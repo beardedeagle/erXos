@@ -46,12 +46,13 @@ links_and_symlinks_are_refused_test() ->
     ?assertMatch([ok, ok, {error, eperm}, {error, eperm}], [Reply || #{reply := Reply} <- Events]),
     ?assertMatch([{[<<"f">>], #{kind := regular}}], [Entry || {Path, _} = Entry <- Final, Path =/= []]).
 
-%% littlefs keeps no modes: a chmod answers ok, and a file shows 0644 and a
+%% littlefs keeps no modes: a chmod answers enotsup, and a file shows 0644 and a
 %% directory 0755 whatever their modes were made or changed to.
 modes_are_not_kept_test() ->
-    #{final := Final} =
+    #{events := Events, final := Final} =
         erx_f2fs_interp:run(cell(small, fixed, none),
                             [{create, h, [<<"f">>], 8#700}, {mkdir, [<<"d">>], 8#711}, {chmod, [<<"f">>], 8#600}]),
+    ?assertMatch([_, _, {error, enotsup}], [Reply || #{reply := Reply} <- Events]),
     ?assertEqual([{[], 8#755}, {[<<"d">>], 8#755}, {[<<"f">>], 8#644}],
                  [{Path, Mode} || {Path, #{mode := Mode}} <- Final]).
 

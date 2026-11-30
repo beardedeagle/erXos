@@ -13,7 +13,7 @@
          worker_end_ends_the_owner/0, window_end_ends_the_owner/0,
          mount_failure_ends_the_owner/0, corrupt_volume_never_formats/0, blank_blocks_do_not_mount/0,
          deadline_ends_a_request/0, refuses_bad_arguments/0, fsync_flushes_the_window/0,
-         failed_flush_fails_the_fsync/0]).
+         failed_flush_fails_the_fsync/0, setattr_refuses_what_it_cannot_keep/0]).
 
 -include("generated/erx_abi.hrl").
 
@@ -30,7 +30,7 @@ main() ->
              worker_end_ends_the_owner, window_end_ends_the_owner,
              mount_failure_ends_the_owner, corrupt_volume_never_formats, blank_blocks_do_not_mount,
              deadline_ends_a_request, refuses_bad_arguments, fsync_flushes_the_window,
-             failed_flush_fails_the_fsync],
+             failed_flush_fails_the_fsync, setattr_refuses_what_it_cannot_keep],
     Results = [run(Case, fun() -> ?MODULE:Case() end) || Case <- Cases] ++
               [run(Case, fun() -> erx_storage_data_tests:run(Case, fun() -> layout_volume(Case) end) end)
                || Case <- erx_storage_data_tests:cases()],
@@ -222,6 +222,28 @@ tree_operations() ->
     ok = erx_lfs:unlink(Root, <<"\xfe">>, directory, Fs),
     {ok, #{bsize := 4096, blocks := 256}} = erx_lfs:statfs(Fs),
     true = DirId =/= FileId,
+    stop_volume(Volume).
+
+%% littlefs keeps a file's size and nothing else a setattr sets: a mode or a time it
+%% would drop is enotsup, with the size it came with left as it was, and an owner
+%% other than the file's own, 0, is eperm (design-files.md, the setattr row).
+setattr_refuses_what_it_cannot_keep() ->
+    Volume = {_, _, Fs} = start_volume(fresh_disk(), lfs_setattr),
+    {ok, _, Root, _} = erx_lfs:root(Fs),
+    {ok, File, _, H} = erx_lfs:make(Root, <<"f">>, {file, 8#644, ?ERX_P9_O_WRONLY}, Fs),
+    {ok, 3, 0} = erx_lfs:write(H, 0, <<"abc">>, Fs),
+    ok = erx_lfs:clunk(H, Fs),
+    Size = ?ERX_P9_SETATTR_VALID_SIZE,
+    {error, enotsup} = erx_lfs:setattr({node, File}, #{valid => ?ERX_P9_SETATTR_VALID_MODE, mode => 8#755}, Fs),
+    {error, enotsup} = erx_lfs:setattr({node, File}, #{valid => Size bor ?ERX_P9_SETATTR_VALID_MODE,
+                                                       size => 1, mode => 8#755}, Fs),
+    {error, enotsup} = erx_lfs:setattr({node, File}, #{valid => ?ERX_P9_SETATTR_VALID_MTIME, mtime_sec => 5}, Fs),
+    {ok, #{size := 3}} = erx_lfs:getattr(File, Fs),
+    {error, eperm} = erx_lfs:setattr({node, File}, #{valid => ?ERX_P9_SETATTR_VALID_UID, uid => 5}, Fs),
+    ok = erx_lfs:setattr({node, File}, #{valid => ?ERX_P9_SETATTR_VALID_UID bor ?ERX_P9_SETATTR_VALID_GID,
+                                         uid => 0, gid => 0}, Fs),
+    ok = erx_lfs:setattr({node, File}, #{valid => Size, size => 1}, Fs),
+    {ok, #{size := 1}} = erx_lfs:getattr(File, Fs),
     stop_volume(Volume).
 
 %% A block request the window refuses fails its operation with eio, and the
