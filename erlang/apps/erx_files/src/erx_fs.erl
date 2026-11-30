@@ -53,6 +53,7 @@ reaches the client as `eio`.
 -export([open_permitted/3, search_permitted/1, setattr_permitted/5]).
 
 -include("erx_fs_waits.hrl").
+-include("generated/erx_abi.hrl").
 
 -define(OWNER_READ, 8#400).
 -define(OWNER_WRITE, 8#200).
@@ -111,7 +112,7 @@ reaches the client as `eio`.
                Count :: 1..65536, Fs :: term()) ->
               answer({ok, binary()} | {error, file:posix()} | wait()).
 -callback readdir(Handle :: term(), Offset :: non_neg_integer(),
-                  Max :: 1..256, Fs :: term()) ->
+                  Max :: 1..?ERX_P9_DIRENTS_MAX, Fs :: term()) ->
               answer({ok, [dirent()]} | {error, file:posix()}).
 -callback readlink(Node :: term(), Fs :: term()) ->
               answer({ok, binary()} | {error, file:posix()}).

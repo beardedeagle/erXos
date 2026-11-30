@@ -833,6 +833,23 @@ rule of erXos's servers rather than of the protocol, and a positioned
 write through it appends too, as Linux's `pwrite` does on a file opened
 with `O_APPEND`.
 
+A listing is read the same way, a `readdir` of a unit at a time from the
+offset of the last entry before it until an empty page answers its end,
+and the grant asks its tree for every entry the count can hold, a name
+being a byte at least: `p9_dirents_max` for a count of `p9_io_max`. So a
+directory whose entries pack in B bytes is at least ceil(B / 64 KiB) + 1
+round trips, and one more for each page the whole entries leave short,
+the least a client that cannot know where a listing ends can take, since
+a tree may answer a page short of its count; 2,048 names of eight bytes
+are two. A tree asked for more entries than the page carries makes the
+ones left over again on the next page, as many as 2,387 of 2,621 for
+names of 255 bytes ([todo-performance.md](todo-performance.md)). A made
+tree's listing is indexed by offset
+([Serving](#serving-the-erx_fs-behaviour), "Made trees"), so each page
+costs its own entries wherever it starts, and the listing costs its
+entries once. The counting cases of `erx_file_remote_tests` and
+`erx_fs_tests` pin both, with a seeded fault for each.
+
 Where an append landed is known only to the server, at the step that
 placed it, and a later `getattr` cannot recover it, since another
 append may have landed since. So inside the machine `write`'s reply
@@ -2416,7 +2433,7 @@ writes in Erlang form the `erx_files` application
                Count :: 1..65536, Fs :: term()) ->
               {ok, binary()} | {error, file:posix()} | wait().
 -callback readdir(Handle :: term(), Offset :: non_neg_integer(),
-                  Max :: 1..256, Fs :: term()) ->
+                  Max :: 1..?ERX_P9_DIRENTS_MAX, Fs :: term()) ->
               {ok, [dirent()]} | {error, file:posix()}.
 -callback readlink(Node :: term(), Fs :: term()) ->
               {ok, binary()} | {error, file:posix()}.
@@ -2873,7 +2890,8 @@ other client's request can come between its parts:
   whose listing is the entries its open took, each entry's offset its
   place in that listing,
   so a listing never skips or repeats an entry the tree added or removed
-  meanwhile; and a statfs that holds no blocks.
+  meanwhile, and whose page is taken by its offset, at the cost of its own
+  entries; and a statfs that holds no blocks.
 * **Flush.** When the grant takes a flush, the request it names has
   been answered, since the grant runs each callback to its answer
   before it takes the next frame, or its answer is still to come, from

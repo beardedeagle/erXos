@@ -118,9 +118,8 @@
                     bor ?ERX_P9_GETATTR_MASK_MTIME bor ?ERX_P9_GETATTR_MASK_CTIME
                     bor ?ERX_P9_GETATTR_MASK_INO bor ?ERX_P9_GETATTR_MASK_SIZE
                     bor ?ERX_P9_GETATTR_MASK_BLOCKS bor ?ERX_P9_GETATTR_MASK_DATA_VERSION)).
-%% One listing page's count, and the most entries a listing takes before it answers eio,
-%% so a server that never ends a listing cannot fill the caller's heap.
--define(READDIR_COUNT, 8192).
+%% The most entries a listing takes before it answers eio, so a server that never ends a
+%% listing cannot fill the caller's heap.
 -define(LISTING_MAX, 1048576).
 %% An open file's cells: its offset, and 1 once it is closed.
 -define(OFFSET, 1).
@@ -177,22 +176,22 @@ read_link(Grant, {target, Names}) ->
 -spec list_dir(grant(), where()) -> {ok, [binary()]} | {error, posix()} | resume().
 list_dir(Grant, {target, Names}) ->
     session(Grant, [{Names, follow}], fun([Fid]) -> [{lopen, Fid, 0}] end,
-            fun([Fid], [{ok, _Qid, _Iounit}]) -> listing(Grant, Fid, 0, 0, []);
+            fun([Fid], [{ok, _Qid, Iounit}]) -> listing(Grant, Fid, unit(Iounit), 0, 0, []);
                (_, [{error, _} = Error]) -> Error
             end).
 
-%% A page at a time, each from the offset the last entry of the one before gave, until
-%% an empty page.
-listing(_, _, _, Count, _) when Count > ?LISTING_MAX ->
+%% A page at a time, each of the open's Unit bytes and from the offset the last entry of
+%% the one before gave, until an empty page (design-files.md, Open files and offsets).
+listing(_, _, _, _, Taken, _) when Taken > ?LISTING_MAX ->
     {error, eio};
-listing(Grant, Fid, Offset, Count, Pages) ->
-    case exchange(Grant, [{readdir, Fid, Offset, ?READDIR_COUNT}]) of
+listing(Grant, Fid, Unit, Offset, Taken, Pages) ->
+    case exchange(Grant, [{readdir, Fid, Offset, Unit}]) of
         [{ok, []}] ->
             {ok, [Name || Page <- lists:reverse(Pages, []), Name <- Page]};
         [{ok, Entries}] ->
             {_, Next, _, _} = last(Entries),
             Page = [Name || {_, _, _, Name} <- Entries, Name =/= <<".">>, Name =/= <<"..">>],
-            listing(Grant, Fid, Next, Count + length(Entries), [Page | Pages]);
+            listing(Grant, Fid, Unit, Next, Taken + length(Entries), [Page | Pages]);
         [{error, _} = Error] ->
             Error
     end.
@@ -560,10 +559,7 @@ described({ok, Fid, {Type, _, _}, _}, Grant, #{directory := true}) when Type ban
     _ = exchange(Grant, [{clunk, Fid}]),
     {error, enotdir};
 described({ok, Fid, _, Iounit}, Grant, #{access := Access, append := Append, ahead := Ahead}) ->
-    Unit = case Iounit of
-               0 -> ?ERX_P9_IO_MAX;
-               _ -> min(Iounit, ?ERX_P9_IO_MAX)
-           end,
+    Unit = unit(Iounit),
     Cells = atomics:new(?CELLS, [{signed, false}]),
     {ok, #file_descriptor{module = ?MODULE,
                           data = #{grant => Grant, fid => Fid, owner => self(), cells => Cells,
@@ -571,6 +567,11 @@ described({ok, Fid, _, Iounit}, Grant, #{access := Access, append := Append, ahe
                                    ahead => Ahead, buffer => prim_buffer:new()}}};
 described(Other, _, _) ->
     Other.
+
+%% The most bytes one read or readdir of an open moves: its iounit, or the protocol's
+%% bound for an iounit of 0, which leaves it to the client.
+unit(0) -> ?ERX_P9_IO_MAX;
+unit(Iounit) -> min(Iounit, ?ERX_P9_IO_MAX).
 
 %% The open file's state, for its controlling process alone: any other process's call
 %% raises, as stock's get_fd_data/1 raises. A closed file answers einval, as stock's does.

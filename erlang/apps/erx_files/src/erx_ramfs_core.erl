@@ -53,10 +53,9 @@ anything else.
 -define(MAX_SIZE, ((1 bsl 63) - 1)).
 -define(MAX_NAME, 255).
 -define(MAX_LINK_TEXT, 4095).
-%% The most one read returns and one listing page holds, the protocol's
-%% bounds; a larger request gets a short answer, as Linux caps a read.
+%% The most one read returns, the protocol's bound; a larger request gets a
+%% short answer, as Linux caps a read.
 -define(MAX_READ, 65536).
--define(MAX_LISTING, 256).
 
 %% tmpfs's default root mode, and the mode Linux gives every link.
 -define(ROOT_MODE, 8#1777).
@@ -403,7 +402,7 @@ readdir(Handle, Offset, Max, Tree) ->
         ok ?= non_negative([Offset]),
         true ?= (is_integer(Max) andalso Max >= 1) orelse {error, einval},
         Iterator = gb_trees:iterator_from(Offset + 1, Order),
-        Page = listing(Iterator, min(Max, ?MAX_LISTING), Entries, Tree, []),
+        Page = listing(Iterator, Max, Entries, Tree, []),
         {done, {ok, Page}, Tree}
     end.
 

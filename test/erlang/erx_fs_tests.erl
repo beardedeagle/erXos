@@ -1521,3 +1521,46 @@ a_grant_whose_client_ended_drains_test() ->
     ?assertEqual(none, reply_within(Read, 0)),
     unlink(Keeper),
     exit(Keeper, kill).
+
+%% Counting a listing's work (docs/design-files.md, Open files and offsets). A readdir of
+%% p9_io_max bytes asks its tree for every entry the count holds, so a directory of 600
+%% short names comes back in one page, not 256 entries at a time. The tree is asked for
+%% as many entries as one-byte names would fit, and the page keeps those that pack: 83
+%% bytes ask three names of four bytes and carry two.
+readdir_fills_its_count_test() ->
+    Grant = quiet_grant(),
+    {ok, _} = attach(Grant, 1),
+    Names = [iolist_to_binary(io_lib:format("n~3..0b", [I])) || I <- lists:seq(1, 600)],
+    [begin
+         {ok, []} = walk(Grant, 1, 10, []),
+         {ok, _, _} = call(Grant, {lcreate, 10, Name, ?O_WRONLY, 8#644, 0}),
+         ok = call(Grant, {clunk, 10})
+     end || Name <- Names],
+    {ok, []} = walk(Grant, 1, 2, []),
+    {ok, _, 0} = call(Grant, {lopen, 2, ?O_RDONLY}),
+    {ok, Page} = call(Grant, {readdir, 2, 0, ?ERX_P9_IO_MAX}),
+    ?assertEqual(lists:sort([<<"a">>, <<"f">>, <<"l">> | Names]), [Name || {_, _, _, Name} <- Page]),
+    ?assertMatch({ok, [{_, 4, _, <<"n001">>}, {_, 5, _, <<"n002">>}]}, call(Grant, {readdir, 2, 3, 83})),
+    stop(Grant).
+
+%% A made tree's listing, read 16 entries a page, costs each page its own entries wherever
+%% it starts: four times the entries cost about four times the reductions, where a
+%% listing walked from its head for every page costs about sixteen times.
+made_listing_pages_cost_their_own_entries_test() ->
+    Cost = fun(N) ->
+                   Handle = erx_fs_node:listing([{{0, 0, I}, ?ERX_P9_DT_REG, integer_to_binary(I)}
+                                                 || I <- lists:seq(1, N)]),
+                   true = erlang:garbage_collect(),
+                   {reductions, Before} = process_info(self(), reductions),
+                   N = length(made_pages(Handle, 0)),
+                   {reductions, After} = process_info(self(), reductions),
+                   After - Before
+           end,
+    Small = Cost(2000),
+    ?assert(Cost(8000) < 6 * Small).
+
+made_pages(Handle, Offset) ->
+    case erx_fs_node:readdir(Handle, Offset, 16) of
+        {ok, []} -> [];
+        {ok, Page} -> Page ++ made_pages(Handle, Offset + length(Page))
+    end.

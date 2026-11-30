@@ -492,20 +492,20 @@ remove(V, Path, Kind) ->
         {Error, _} -> Error
     end.
 
-%% A listing's entries, each with its qid; an entry's offset is where the
-%% next listing continues.
+%% A listing's entries, each with its qid; an entry's offset, its place in
+%% the directory, is where the next listing continues, so an entry whose
+%% qid fails leaves the offsets of those after it as they are.
 listing(Dir, Offset, Entries, State) ->
     {Dirents, State1} =
-        lists:foldl(fun({Name, Kind, _Size}, {Acc, S}) ->
+        lists:foldl(fun({Next, {Name, Kind, _Size}}, {Acc, S}) ->
                             Path = join(Dir, Name),
                             case qid(Path, Kind, S) of
                                 {ok, Qid, S1} ->
-                                    Next = Offset + length(Acc) + 1,
                                     {[{Qid, Next, dirent_type(Kind), Name} | Acc], S1};
                                 {error, _} ->
                                     {Acc, S}
                             end
-                    end, {[], State}, Entries),
+                    end, {[], State}, lists:enumerate(Offset + 1, Entries)),
     {{ok, lists:reverse(Dirents)}, State1}.
 
 %% ---------------------------------------------------------------------------

@@ -316,7 +316,9 @@ A **qid** in the replies is the server's identity for a file, and an
 read is several requests, and a client sends together those that lie
 below the file's size, four at a time, so a megabyte takes five round
 trips rather than sixteen; a file of size 0, as a stream is, is read one request at a
-time ([design-files.md](../design-files.md#open-files-and-offsets)).
+time. A listing is read a unit of 64 KiB at a time, each page as full as
+the count allows, until an empty page ends it, so 2,048 eight-byte names take
+two round trips ([design-files.md](../design-files.md#open-files-and-offsets)).
 A client keys a file by the server's domain, the grant's **tree** and the qid's
 path. A tree is the numbering the server draws qid paths from, not
 the place a grant starts: the `data`, `packages` and `home` grants of
@@ -380,7 +382,7 @@ The core of the interface:
 -callback open(Node, Flags, Fs) -> {ok, Handle} | {error, file:posix()}.
 -callback read(Handle, Offset, Count :: 1..65536, Fs) ->
               {ok, binary()} | {error, file:posix()} | wait().
--callback readdir(Handle, Offset, Max :: 1..256, Fs) ->
+-callback readdir(Handle, Offset, Max :: 1..2621, Fs) ->
               {ok, [dirent()]} | {error, file:posix()}.
 -callback clunk(Handle, Fs) -> ok | {error, file:posix()}.
 %% A tree that writes adds write/4, make/4, setattr/3, unlink/4, rename/5 ...

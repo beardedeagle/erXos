@@ -231,6 +231,19 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
 
 ## Bugs by subsystem
 
+* [Medium] Files, a full listing page against a small message heap (`abi/services/files.txt`,
+  `erx_file_remote:arrived/1`): a `readdir` of `p9_io_max` bytes answers up to
+  `p9_dirents_max` entries, about 60,000 words decoded and 113 KB encoded at worst, and
+  no files floor bounds the client domain's `max_message_heap` from below, so a manifest
+  with a small one drops the reply and the listing waits until the grant ends. Derive a
+  `files_message_heap_min` from the grammar and check it in the manifest, as inspect does,
+  and name the readdir reply in the frame floor's comment.
+* [Low] Files, a made listing's handle is not opaque (`erx_fs_node:listing/1`): the made
+  trees match `{entries, _}` in their `read/4` clauses and a test took the handle apart.
+  Declare it `-opaque` and give `erx_fs_node` the `read/4` answer of a listing.
+* [Low] littlefs, the NIF's bounds copied by hand (`otp/erts/emulator/nifs/erxos/erx_littlefs.h`):
+  `ERX_LFS_READDIR_MAX` and `ERX_LFS_IO_MAX` repeat `p9_dirents_max` and `p9_io_max`; a drift
+  answers `eio` for every full page. Include `erx/abi.h` in the NIF's builds and derive them.
 * [Medium] F2FS grants, one state shape (`erlang/apps/erx_f2fs/src/erx_f2fs.erl`, `volume/1`):
   a grant of `erx_f2fs` holds `{Volume, Root}`, but a bare volume pid is still taken as the
   volume's root, only because `test/erlang/erx_f2fs_volume_tests.erl` and

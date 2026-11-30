@@ -31,7 +31,7 @@
 #define ERX_LFS_SLOTS 32u
 #define ERX_LFS_PATH_MAX 1024u
 #define ERX_LFS_IO_MAX 65536u
-#define ERX_LFS_READDIR_MAX 256u
+#define ERX_LFS_READDIR_MAX 2621u /* p9_dirents_max, a readdir callback's Max */
 #define ERX_LFS_MAX_DEADLINE_MS 600000u
 
 /* Fills cfg's geometry; the caller sets the context, callbacks and buffers. */

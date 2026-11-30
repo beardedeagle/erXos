@@ -25,6 +25,8 @@ Open flags are littlefs's `LFS_O_` bits, which `erx_lfs` builds.
 
 -on_load(load/0).
 
+-include("generated/erx_abi.hrl").
+
 -type vol() :: reference().
 -type req() :: reference().
 -type slot() :: non_neg_integer().
@@ -66,7 +68,7 @@ mount(_Vol) -> ?NIF.
 -spec stat(vol(), binary()) -> {ok, kind(), non_neg_integer()} | {error, atom()}.
 stat(_Vol, _Path) -> ?NIF.
 -doc "At most `Max` entries of a directory after its first `Skip`.".
--spec readdir(vol(), binary(), non_neg_integer(), 1..256) ->
+-spec readdir(vol(), binary(), non_neg_integer(), 1..?ERX_P9_DIRENTS_MAX) ->
           {ok, [{binary(), kind(), non_neg_integer()}]} | {error, atom()}.
 readdir(_Vol, _Path, _Skip, _Max) -> ?NIF.
 -spec open(vol(), binary(), non_neg_integer()) -> {ok, slot()} | {error, atom()}.

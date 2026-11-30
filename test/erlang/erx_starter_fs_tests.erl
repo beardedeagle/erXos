@@ -59,7 +59,8 @@ the_root_holds_ctl_alone_test() ->
     [?assertEqual({error, enoent}, erx_starter_fs:walk(root, Name, Fs))
      || Name <- [<<"rc.conf">>, <<"..">>, <<"rc">>, <<"ctl/">>, <<>>, <<"apps">>]],
     ?assertEqual({error, enotdir}, erx_starter_fs:walk(ctl, <<"x">>, Fs)),
-    {ok, {entries, Entries} = Root} = erx_starter_fs:open(root, 0, Fs),
+    {ok, Root} = erx_starter_fs:open(root, 0, Fs),
+    {ok, Entries} = erx_starter_fs:readdir(Root, 0, 16, Fs),
     ?assertEqual([<<"ctl">>], [Name || {_, _, _, Name} <- Entries]),
     ?assertEqual({error, erofs}, erx_starter_fs:open(root, ?ERX_P9_O_WRONLY, Fs)),
     ?assertMatch({ok, #{mode := Mode}} when Mode band 8#777 =:= 8#200, erx_starter_fs:getattr(ctl, Fs)),

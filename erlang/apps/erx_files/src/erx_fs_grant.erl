@@ -79,8 +79,6 @@ check rejected, a clunk, an owner's end.
 -define(DEFAULT_POOL, 4096).
 %% An open's iounit: 0 has the client size its reads and writes by msize.
 -define(IOUNIT, 0).
-%% The most entries one readdir callback is asked for.
--define(DIRENTS_PER_CALL, 256).
 
 -type rights() :: erx_abi_enums:files_rights().
 %% The domain a grant serves: the server's own, or another by its domain id.
@@ -361,15 +359,18 @@ call({read, Handle, Offset, Count}, Grant) ->
     answered_by(fun(A) -> may_wait(read, A) end, tree(read, [Handle, Offset, Count], Grant));
 call({write, Handle, Offset, Data}, Grant) ->
     answered_by(fun(A) -> may_wait(write, A) end, tree(write, [Handle, Offset, Data], Grant));
+%% A readdir asks its tree for the most entries Count holds, a name being a byte at
+%% least, so a page of p9_io_max bytes can come back full (design-files.md, Open files
+%% and offsets); that is p9_dirents_max at most, the grammar bounding Count.
 call({readdir, Handle, Offset, Count}, Grant) ->
-    case Count div packed_entry(<<>>) of
+    case Count div (?ERX_P9_DIRENT_FIXED + 1) of
         0 ->
             {{error, einval}, Grant};
         Fit ->
             answered_by(fun({ok, Entries}) -> fit_listing(Entries, Count);
                            (Other) -> failed(Other)
                         end,
-                        tree(readdir, [Handle, Offset, min(Fit, ?DIRENTS_PER_CALL)], Grant))
+                        tree(readdir, [Handle, Offset, Fit], Grant))
     end;
 call({fsync, Handle}, Grant) ->
     answered_by(fun done/1, tree(fsync, [Handle], ok, Grant));

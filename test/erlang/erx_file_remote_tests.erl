@@ -444,3 +444,47 @@ read_line_reads_a_unit_test_() ->
              ?assertEqual(eof, erx_file_remote:read_line(Fd)),
              ?assertEqual([[{read, byte_size(Data), ?UNIT}]], batches(Server))
      end}.
+
+%% Counting a listing's round trips (docs/design-files.md, Open files and offsets). The
+%% stand-in serves the directory d of Names, each entry I at offset I, and answers a
+%% readdir with the entries past its offset that fit its count as the wire packs them,
+%% telling the test each count. So a listing of B packed bytes takes ceil(B / 65536)
+%% pages, each asked at the protocol's bound, and one empty page that ends it.
+listing_server(Names) ->
+    Test = self(),
+    Entries = lists:enumerate(Names),
+    spawn(fun() -> listing_loop(Test, Entries, #{?ERX_P9_NOFID => ?QDIR}) end).
+
+listing_loop(Test, Entries, Fids) ->
+    receive
+        {erx_9p, Alias, _Owner, {readdir, _, Offset, Count}} ->
+            Test ! {readdir, self(), Count},
+            Past = [{?QFILE, I, ?ERX_P9_DT_REG, Name} || {I, Name} <- Entries, I > Offset],
+            Alias ! {erx_9p, Alias, {ok, fitting(Past, Count)}},
+            listing_loop(Test, Entries, Fids);
+        {erx_9p, Alias, _Owner, Request} ->
+            {Reply, Next} = tree_reply(Request, Fids),
+            Alias ! {erx_9p, Alias, Reply},
+            listing_loop(Test, Entries, Next)
+    end.
+
+fitting([Entry | Entries], Room) ->
+    case Room - erx_9p_grammar:packed_dirents([Entry]) of
+        Left when Left >= 0 -> [Entry | fitting(Entries, Left)];
+        _ -> []
+    end;
+fitting([], _) ->
+    [].
+
+readdir_counts(Server) ->
+    receive {readdir, Server, Count} -> [Count | readdir_counts(Server)] after 0 -> [] end.
+
+%% Names of eight bytes pack in 32 bytes each: 2,048 fill one page of 64 KiB.
+listing_takes_a_page_per_64_kib_test() ->
+    [begin
+         Names = [iolist_to_binary(io_lib:format("n~7..0b", [I])) || I <- lists:seq(1, N)],
+         Server = listing_server(Names),
+         ?assertEqual({ok, Names}, erx_file_remote:list_dir({Server, <<"t">>, rw}, {target, [<<"d">>]})),
+         ?assertEqual(lists:duplicate(Pages, ?ERX_P9_IO_MAX), readdir_counts(Server)),
+         exit(Server, kill)
+     end || {N, Pages} <- [{0, 1}, {2048, 2}, {2049, 3}, {6000, 4}]].

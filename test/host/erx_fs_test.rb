@@ -39,6 +39,7 @@ class ErxFsTest < Minitest::Test
   MINT = 'erlang/apps/erx_files/src/erx_fs_mint.erl'
   VERSION = 'erlang/apps/erx_files/src/erx_fs_version.erl'
   WAITS = 'erlang/apps/erx/src/erx_fs_waits.erl'
+  NODE = 'erlang/apps/erx_files/src/erx_fs_node.erl'
   STREAM = 'test/erlang/erx_fs_stream_tree.erl'
   TABLE = 'abi/protocols/9p.txt'
 
@@ -195,7 +196,7 @@ class ErxFsTest < Minitest::Test
     Fault.new(name: 'a listing is not fitted to its count', file: GRANT,
               from: 'answered_by(fun({ok, Entries}) -> fit_listing(Entries, Count);',
               to: 'answered_by(fun({ok, Entries}) -> element(2, {fun fit_listing/2, {ok, Entries}});',
-              caught_by: 'readdir_over_an_open_directory_test'),
+              caught_by: 'readdir_fills_its_count_test'),
     Fault.new(name: 'a walk starts from an opened fid', file: GRANT,
               from: "        \#{Fid := #fid{open = {open, _}}} -> {error, einval};\n" \
                     '        #{Fid := #fid{at = At}} -> {ok, At};',
@@ -330,7 +331,16 @@ class ErxFsTest < Minitest::Test
     Fault.new(name: 'a set that does not monitor the grant', file: WAITS,
               from: '#{} -> {erlang:monitor(process, Grant), #{}}',
               to: '#{} -> {make_ref(), #{}}',
-              caught_by: 'a_grants_end_drops_its_requests_test')
+              caught_by: 'a_grants_end_drops_its_requests_test'),
+    # The listing's counting cases (docs/design-files.md, Open files and offsets).
+    Fault.new(name: 'a readdir asks its tree for 256 entries at most', file: GRANT,
+              from: 'tree(readdir, [Handle, Offset, Fit], Grant))',
+              to: 'tree(readdir, [Handle, Offset, min(Fit, 256)], Grant))',
+              caught_by: 'readdir_fills_its_count_test'),
+    Fault.new(name: "a made listing's page walked from its head", file: NODE,
+              from: '{ok, [element(At, Entries) || At <- lists:seq(Offset + 1, Last)]};',
+              to: '{ok, lists:sublist(tuple_to_list(Entries), Offset + 1, Last - Offset)};',
+              caught_by: 'made_listing_pages_cost_their_own_entries_test')
   ].freeze
 
   def test_the_cases_pass

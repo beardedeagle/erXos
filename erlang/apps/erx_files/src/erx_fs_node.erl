@@ -63,19 +63,25 @@ statfs(Magic) ->
 
 -doc """
 The handle of a directory's open that lists Entries, each a qid, a dirent
-type and a name, in that order.
+type and a name, in that order: a tuple of the entries, entry I at offset I
+and at element I, so a page is taken by its offset and costs only its own
+entries, wherever it starts.
 """.
--spec listing([{erx_fs:qid(), 0..255, binary()}]) -> {entries, [erx_fs:dirent()]}.
+-spec listing([{erx_fs:qid(), 0..255, binary()}]) -> {entries, tuple()}.
 listing(Entries) ->
-    {entries, [{Qid, Offset, Type, Name} || {Offset, {Qid, Type, Name}} <- lists:enumerate(1, Entries)]}.
+    {entries, list_to_tuple([{Qid, Offset, Type, Name}
+                             || {Offset, {Qid, Type, Name}} <- lists:enumerate(1, Entries)])}.
 
 -doc """
 Up to Max entries of a listing from Offset, for a Handle that listing/1
 made; any other handle is no directory.
 """.
 -spec readdir(term(), non_neg_integer(), pos_integer()) -> {ok, [erx_fs:dirent()]} | {error, enotdir}.
+readdir({entries, Entries}, Offset, _Max) when Offset >= tuple_size(Entries) ->
+    {ok, []};
 readdir({entries, Entries}, Offset, Max) ->
-    {ok, lists:sublist(Entries, Offset + 1, Max)};
+    Last = min(Offset + Max, tuple_size(Entries)),
+    {ok, [element(At, Entries) || At <- lists:seq(Offset + 1, Last)]};
 readdir(_Handle, _Offset, _Max) ->
     {error, enotdir}.
 

@@ -68,6 +68,10 @@ class ErxFileRemoteReplyTest < Minitest::Test
                   to: 'erlang:external_size(Message) >= ?ERX_FILES_MAX_FRAME_MIN orelse oversized(Addressed).',
                   caught_by: 'write_past_the_frame_bound_is_refused_before_it_is_sent_test_'),
     # The read path's counting cases (docs/design-files.md, Open files and offsets).
+    TextFault.new(name: 'a listing paged at 8 KiB',
+                  from: 'listing(Grant, Fid, unit(Iounit), 0, 0, [])',
+                  to: 'listing(Grant, Fid, element(1, {8192, Iounit}), 0, 0, [])',
+                  caught_by: 'listing_takes_a_page_per_64_kib_test'),
     TextFault.new(name: "a large read's units waited for one at a time",
                   from: '-define(READ_WINDOW, 4).', to: '-define(READ_WINDOW, 1).',
                   caught_by: 'read_of_a_mib_is_five_waits_test_'),
