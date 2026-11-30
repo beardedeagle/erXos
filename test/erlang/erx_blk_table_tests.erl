@@ -14,7 +14,7 @@
 
 %% The good table as its five sectors, for the partition process's cases
 %% (erx_blk_service_tests).
--export([records/1]).
+-export([records/1, packed_records/1]).
 
 -define(EXTRA, 4096).
 -define(DATA, (?ERX_MEDIUM_DATA_SECTORS_MIN + ?EXTRA)).
@@ -30,6 +30,22 @@ record(Entries) ->
 
 %% The good table of a medium whose data partition has Data sectors, each record's sector.
 records(Data) -> [{Name, record(Entries)} || {Name, Entries} <- table(Data)].
+
+%% The good table as the packer writes it (Erx::MediumImage), each record's sector: every
+%% cylinder-head-sector field zeros, an extended boot record's 446 bytes before its
+%% entries zeros, and the master boot record's, which a rewrite keeps, 16#e5 here so that
+%% keeping them shows.
+packed_records(Data) ->
+    [{Name, packed(Name, padded(Entries))} || {Name, Entries} <- table(Data)].
+
+packed(Name, Entries) ->
+    Before = case Name of
+                 mbr -> binary:copy(<<16#e5>>, 446);
+                 _Ebr -> binary:copy(<<0>>, 446)
+             end,
+    <<Before/binary,
+      << <<Status:8, 0:24, Type:8, 0:24, Start:32/little, Count:32/little>> || {Status, Type, Start, Count} <- Entries >>/binary,
+      16#55, 16#aa>>.
 
 %% The good table of a medium whose data partition has Data sectors, record by record in
 %% medium order, each written out from the format: an extended boot record's first entry
@@ -172,15 +188,92 @@ a_fifth_chained_record_is_refused_test() ->
     Linked = lists:keyreplace(data_ebr, 1, Good, {data_ebr, proplists:get_value(data_ebr, Good) ++ [Fifth]}),
     ?assertEqual({error, {data_ebr, 2, type}}, admit(?CAPACITY, Linked)).
 
+%% The grown end, written out: the medium's end rounded down to 1 MiB, 2048 sectors,
+%% and capped at 2^32 sectors less 1 MiB, so every 32-bit field of the table holds it.
+grown_end(Capacity) -> min(Capacity - Capacity rem 2048, (1 bsl 32) - 2048).
 
-%% The longest data partition whose extended partition an MBR entry can still describe is
-%% admitted; one sector more makes the extended partition's length wrap in its 32-bit
-%% field, and that wrapped length is a difference, not a match.
-an_extended_partition_past_32_bits_is_refused_test() ->
-    Longest = (1 bsl 32) - 1 - (?ERX_MEDIUM_DATA_START - ?ERX_MEDIUM_SYSTEM_A_EBR),
-    Capacity = ?ERX_MEDIUM_DATA_START + Longest + 1,
-    ?assertMatch({ok, _}, admit(Capacity, table(Longest))),
-    ?assertEqual({error, {mbr, 4, sectors}}, admit(Capacity, table(Longest + 1))).
+%% The longest data partition admitted ends at the cap, on a medium far past 2 TiB, and
+%% one sector more is refused by its own record, before any 32-bit field could wrap.
+a_data_partition_past_the_cap_is_refused_test() ->
+    Longest = (1 bsl 32) - 2048 - ?ERX_MEDIUM_DATA_START,
+    Capacity = 1 bsl 40,
+    ?assertEqual({ok, windows(Longest)}, admit(Capacity, table(Longest))),
+    ?assertEqual({error, {data_ebr, 1, sectors}}, admit(Capacity, table(Longest + 1))).
+
+%% A medium whose end is not on 1 MiB admits a data partition to the last boundary before
+%% it and refuses one a sector longer, though the medium holds it.
+a_data_partition_past_the_grown_end_is_refused_test() ->
+    Capacity = ?CAPACITY + 1000,
+    ?assertEqual({ok, windows(?DATA)}, admit(Capacity, table(?DATA))),
+    ?assertEqual({error, {data_ebr, 1, sectors}}, admit(Capacity, table(?DATA + 1))).
+
+%% An extended entry or a link entry that reaches the grown end while the data partition's
+%% record names a shorter partition, as a cut rewrite leaves them, is refused: each must
+%% be the derivation for the data partition's own length.
+an_extended_or_link_entry_past_the_data_partition_is_refused_test() ->
+    Capacity = ?CAPACITY + 8 * 2048,
+    Short = table(?DATA),
+    Long = table(?DATA + 8 * 2048),
+    Mixed = fun(Name) -> lists:keyreplace(Name, 1, Short, lists:keyfind(Name, 1, Long)) end,
+    ?assertEqual({error, {mbr, 4, sectors}}, admit(Capacity, Mixed(mbr))),
+    ?assertEqual({error, {vault_ebr, 2, sectors}}, admit(Capacity, Mixed(vault_ebr))),
+    ?assertEqual({error, {mbr, 4, sectors}}, admit(Capacity, Mixed(data_ebr))).
+
+%% grow/2 over the packed table on media of every size the design names, the minimum, one
+%% sector and one MiB more, an unaligned end, 64 GB and past 2 TiB: the records it
+%% derives, written over those read, admit a data window that ends at the grown end, and
+%% a second grow/2 over them writes nothing.
+the_grown_records_admit_the_grown_end_test_() ->
+    Minimum = erx_blk_table:minimum_sectors(),
+    [{integer_to_list(Capacity), fun() -> grows_to_its_end(Capacity) end}
+     || Capacity <- [Minimum, Minimum + 1, Minimum + 2048, ?CAPACITY + 1000, 125000000, (1 bsl 32) + 12345]].
+
+grows_to_its_end(Capacity) ->
+    Packed = [Bytes || {_Name, Bytes} <- records(?ERX_MEDIUM_DATA_SECTORS_MIN)],
+    Sectors = grown_end(Capacity) - ?ERX_MEDIUM_DATA_START,
+    {ok, Sectors, Writes} = erx_blk_table:grow(Capacity, Packed),
+    Grown = written(Packed, Writes),
+    ?assertEqual({ok, windows(Sectors)}, erx_blk_table:admit(Capacity, Grown)),
+    ?assertEqual({ok, Sectors, []}, erx_blk_table:grow(Capacity, Grown)).
+
+%% The records the packer writes for the grown end are the derivation's byte for byte, so
+%% a medium packed for its own size, or grown once, is written nothing.
+the_packer_s_records_are_the_derivation_test() ->
+    Capacity = ?CAPACITY + 1000,
+    Packed = [Bytes || {_Name, Bytes} <- packed_records(grown_end(Capacity) - ?ERX_MEDIUM_DATA_START)],
+    ?assertEqual({ok, grown_end(Capacity) - ?ERX_MEDIUM_DATA_START, []}, erx_blk_table:grow(Capacity, Packed)).
+
+%% The records Writes leave on a medium whose records/0 sectors held Sectors.
+written(Sectors, Writes) ->
+    [proplists:get_value(Place, Writes, Bytes) || {{_Name, Place}, Bytes} <- lists:zip(erx_blk_table:records(), Sectors)].
+
+%% grow/2 writes only the three records whose entries follow the data partition's length,
+%% whatever the other two hold; it keeps the master boot record's bytes before its
+%% entries, the disk identifier among them, and writes an extended boot record whole,
+%% zeros, its entries and the signature, whatever the sector held before.
+grow_writes_only_the_length_records_test() ->
+    [Mbr, _SystemA, _SystemB, _Vault, _Data] = Packed = [Bytes || {_Name, Bytes} <- records(?DATA)],
+    Garbage = [Mbr, not_a_record, <<>>, binary:copy(<<16#e5>>, 512), <<1, 2, 3>>],
+    {ok, _Sectors, Writes} = erx_blk_table:grow(?CAPACITY + 2048, Garbage),
+    ?assertEqual([0, ?ERX_MEDIUM_VAULT_EBR, ?ERX_MEDIUM_DATA_EBR], [Place || {Place, _Bytes} <- Writes]),
+    [{0, NewMbr}, {_, NewVault}, {_, NewData}] = Writes,
+    ?assertEqual(binary:part(Mbr, 0, 446), binary:part(NewMbr, 0, 446)),
+    [?assertEqual({binary:copy(<<0>>, 446), <<16#55, 16#aa>>}, {binary:part(Ebr, 0, 446), binary:part(Ebr, 510, 2)})
+     || Ebr <- [NewVault, NewData]],
+    %% Each entry's cylinder-head-sector fields are zeros, as the packer writes them.
+    <<_:446/binary, Entry:16/binary, _/binary>> = NewData,
+    ?assertMatch(<<0, 0, 0, 0, ?ERX_MEDIUM_DATA_TYPE, 0, 0, 0, _:8/binary>>, Entry),
+    ?assertMatch({ok, _, _}, erx_blk_table:grow(?CAPACITY, Packed)).
+
+%% grow/2 refuses what admission would: a medium too small for the layout and a master
+%% boot record that is not one sector, whose bytes before the entries it cannot keep.
+grow_refusals_test_() ->
+    Packed = [Bytes || {_Name, Bytes} <- records(?DATA)],
+    [?_assertEqual({error, {capacity, ?ERX_MEDIUM_DATA_START}}, erx_blk_table:grow(?ERX_MEDIUM_DATA_START, Packed)),
+     ?_assertEqual({error, {capacity, nonsense}}, erx_blk_table:grow(nonsense, Packed)),
+     ?_assertEqual({error, {mbr, size}}, erx_blk_table:grow(?CAPACITY, [<<0:4088>> | tl(Packed)])),
+     ?_assertEqual({error, {mbr, size}}, erx_blk_table:grow(?CAPACITY, [not_a_record | tl(Packed)]))].
+
 bad_records_are_refused_test() ->
     [Mbr, SystemA, SystemB, Vault, Data] = [record(Entries) || {_, Entries} <- table(?DATA)],
     Unsigned = <<(binary:part(Vault, 0, 510))/binary, 16#aa, 16#55>>,

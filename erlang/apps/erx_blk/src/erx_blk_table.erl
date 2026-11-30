@@ -11,8 +11,11 @@
 %% admit/2 builds the table the layout prescribes and compares the medium's five records
 %% with it entry for entry and field for field: status, type, start and length. One value
 %% is the medium's to choose, the data partition's length, read from the data partition's
-%% record: it must be at least the layout's minimum and end within the medium, and the
-%% extended partition's length and the vault record's link length follow from it. No
+%% record: it must be at least the layout's minimum and end by the grown end (grown_end/1:
+%% the medium's end on its last 1 MiB boundary, capped so every field of the table holds
+%% it), and the extended partition's length and the vault record's link length follow
+%% from it. grow/2 derives the records of the table for the grown end, which the
+%% partition process writes on a first boot whose data partition is fresh. No
 %% chain is followed: the extended boot records are read where the layout puts them,
 %% whatever their link entries say, a link entry that names anything else is refused, and
 %% the data partition's record, which names no next record, refuses a fifth. The
@@ -60,7 +63,7 @@
 
 -module(erx_blk_table).
 
--export([records/0, minimum_sectors/0, check_capacity/1, admit/2, place/3]).
+-export([records/0, minimum_sectors/0, check_capacity/1, admit/2, grow/2, place/3]).
 -export([booted/1, system_partition/1, read_only/1]).
 -export([fresh_place/0, flags/1, block_zero/1, fresh/2, fresh_sector/1, place_write/3]).
 -export_type([role/0, window/0, slot/0, record_name/0, reason/0, fresh/0]).
@@ -183,6 +186,37 @@ admit(Capacity, Sectors) when is_list(Sectors) ->
               {role(?ERX_MF_WINDOW_ROLE_DATA), ?ERX_MEDIUM_DATA_START, DataSectors}]}
     end.
 
+%% The table's rewrite for a medium of Capacity sectors whose records/0 sectors hold
+%% Sectors: the data partition's length at the grown end, and the records to write for
+%% it, each of the three length records (length_records/0) whose sector differs from the
+%% one derived for that length, as its sector and bytes in records/0's order. Nothing
+%% Sectors holds is parsed, only compared: the derived master boot record keeps the bytes
+%% before its entries as read, the disk identifier among them, so it alone must be one
+%% sector, and an extended boot record is derived whole. Written over Sectors, the
+%% records admit/2 a data window that ends at the grown end, from whatever Sectors held,
+%% so a rewrite a cut stopped is mended by the next one. That Sectors has one term per
+%% record is the caller's precondition, as for admit/2.
+-spec grow(term(), [term()]) -> {ok, pos_integer(), [{non_neg_integer(), binary()}]} | {error, reason()}.
+grow(Capacity, [Mbr | _] = Sectors) ->
+    maybe
+        ok ?= check_capacity(Capacity),
+        ok ?= one_sector(Mbr),
+        DataSectors = grown_end(Capacity) - ?ERX_MEDIUM_DATA_START,
+        Derived = maps:from_list([{Name, record_sector(base(Name, Mbr), Entries)}
+                                  || {Name, Entries} <- expected(DataSectors)]),
+        {ok, DataSectors, [{Place, maps:get(Name, Derived)}
+                           || {{Name, Place}, Read} <- lists:zip(records(), Sectors),
+                              lists:member(Name, length_records()), maps:get(Name, Derived) =/= Read]}
+    end.
+
+one_sector(Mbr) when is_binary(Mbr), byte_size(Mbr) =:= ?ERX_MBR_SECTOR_SIZE -> ok;
+one_sector(_Mbr) -> {error, {mbr, size}}.
+
+%% The sector a derived record starts from: the master boot record as read, an extended
+%% boot record from zeros.
+base(mbr, Mbr) -> Mbr;
+base(_Ebr, _Mbr) -> <<0:(?ERX_MBR_SECTOR_SIZE * 8)>>.
+
 %% The booted slot and the windows it decides, from Arguments, what
 %% erx_device_record:records/0 returns: the slot and its system window, or none and no
 %% window on a boot that names no slot; on boot words boot_slot/1 refuses, none and no
@@ -290,12 +324,47 @@ entry(Entry) ->
     {Status, Type, Start, Sectors}.
 
 %% The data partition's length, the one value the medium chooses: from the layout's
-%% minimum to the medium's end. Its record's other fields are compared with the rest.
+%% minimum to the grown end. Its record's other fields are compared with the rest.
 data_sectors(Capacity, [{_Status, _Type, _Start, Sectors} | _]) ->
-    case Sectors >= ?ERX_MEDIUM_DATA_SECTORS_MIN andalso ?ERX_MEDIUM_DATA_START + Sectors =< Capacity of
+    case Sectors >= ?ERX_MEDIUM_DATA_SECTORS_MIN andalso ?ERX_MEDIUM_DATA_START + Sectors =< grown_end(Capacity) of
         true -> {ok, Sectors};
         false -> {error, {data_ebr, 1, sectors}}
     end.
+
+%% The grown end of a medium of Capacity sectors, which check_capacity/1 admitted: its end
+%% rounded down to a 1 MiB boundary, the layout's unit (medium_erase_sectors), and capped
+%% at 2^32 sectors less 1 MiB, so that every start and length of the table, all of which
+%% end at or before the data partition's end, fits the entries' 32-bit fields. The layout's
+%% minimum ends on a boundary below the cap, so the grown end is never before it.
+grown_end(Capacity) ->
+    min(Capacity - Capacity rem ?ERX_MEDIUM_ERASE_SECTORS, (1 bsl 32) - ?ERX_MEDIUM_ERASE_SECTORS).
+
+%% The records whose entries follow the data partition's length: those the layout's tables
+%% for two lengths differ in, the master boot record (its extended entry), the vault's
+%% record (its link) and the data partition's own.
+length_records() ->
+    [Name || {{Name, Short}, {Name, Long}} <- lists:zip(expected(?ERX_MEDIUM_DATA_SECTORS_MIN),
+                                                        expected(?ERX_MEDIUM_DATA_SECTORS_MIN + 1)),
+             Short =/= Long].
+
+%% A record's sector: Base with the entries from the entries' offset and the signature
+%% after them. Base is one sector, which grow/2 has checked for the master boot record
+%% and which is zeros for an extended boot record.
+record_sector(Base, Entries) ->
+    Encoded = << <<(entry_bytes(Entry))/binary>> || Entry <- Entries >>,
+    splice(splice(Base, ?ERX_MBR_ENTRIES_OFFSET, Encoded), ?ERX_MBR_SIGNATURE_OFFSET, <<?ERX_MBR_SIGNATURE:16/little>>).
+
+%% One entry's bytes, its cylinder-head-sector fields zeros as the packer writes them. The
+%% start and length are below 2^32 for every table grow/2 derives (grown_end/1).
+entry_bytes({Status, Type, Start, Sectors}) ->
+    Fields = [{?ERX_MBR_ENTRY_OFF_STATUS, <<Status:8>>}, {?ERX_MBR_ENTRY_OFF_TYPE, <<Type:8>>},
+              {?ERX_MBR_ENTRY_OFF_LBA_START, <<Start:32/little>>}, {?ERX_MBR_ENTRY_OFF_LBA_SECTORS, <<Sectors:32/little>>}],
+    lists:foldl(fun({Offset, Field}, Bytes) -> splice(Bytes, Offset, Field) end, <<0:(?ERX_MBR_ENTRY_SIZE * 8)>>, Fields).
+
+%% Bytes with Field in place of as many bytes from Offset.
+splice(Bytes, Offset, Field) ->
+    <<Before:Offset/binary, _:(byte_size(Field))/binary, After/binary>> = Bytes,
+    <<Before/binary, Field/binary, After/binary>>.
 
 %% The extended partition's logical partitions in medium order, for a data partition of
 %% DataSectors sectors: each its record's name and sector, then the partition's type, start

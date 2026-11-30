@@ -21,7 +21,7 @@ module ErxBlkTableFuzz
   MODULE_SOURCE = File.join(ROOT, 'erlang/apps/erx_blk/src/erx_blk_table.erl')
   SOURCES = [File.join(ROOT, 'test/erlang/erx_blk_table_fuzz.erl')].freeze
   INCLUDE = File.join(ROOT, 'build/gen/erlang/apps/erx/include')
-  WITHIN = '?ERX_MEDIUM_DATA_START + Sectors =< Capacity'
+  WITHIN = '?ERX_MEDIUM_DATA_START + Sectors =< grown_end(Capacity)'
   ANYWHERE = 'true'
   DEADLINE_SECONDS = '120'
 
@@ -34,9 +34,9 @@ module ErxBlkTableFuzz
     output, status = fuzz(source, seed: seed)
     abort(output) unless status.success? && output.match?(/^fuzz: \d+ rounds ok, \d+ accepted$/)
     output, status = fuzz(source.sub(WITHIN, ANYWHERE), seed: seed)
-    abort("admitting a data partition past the medium passed:\n#{output}") if status.success? ||
+    abort("admitting a data partition past the grown end passed:\n#{output}") if status.success? ||
                                                                      !output.include?('disagrees_with_reference')
-    puts 'erx_blk_table:admit/2 agrees with its reference, and admitting a data partition past the medium does not'
+    puts 'erx_blk_table:admit/2 agrees with its reference, and admitting a data partition past the grown end does not'
   end
 
   # In a directory of its own, which also takes the crash dump of a failed round.

@@ -12,8 +12,12 @@
 %% the same rule written from the PC partition table's published format, with its offsets
 %% written out rather than taken from erx_abi.hrl, so a wrong offset in the ABI file or a
 %% check the parser drops shows as a disagreement. Every admitted set of windows lies
-%% within the medium, overlaps no other window and no record of the table. The seed comes
-%% from make check-fuzz.
+%% within the medium, overlaps no other window and no record of the table. Each round
+%% also hands the same records to grow/2, the table's rewrite: unless it refuses the
+%% capacity or a master boot record that is not one sector, its writes touch only the
+%% three length records, keep the master boot record's bytes before its entries, and,
+%% written over whatever the round made, admit a data window ending at the grown end,
+%% which a second grow/2 leaves as it is. The seed comes from make check-fuzz.
 
 -module(erx_blk_table_fuzz).
 -export([run/1]).
@@ -42,11 +46,13 @@ round_of() ->
     Capacity = pick([?MIN_MEDIUM - 1, ?MIN_MEDIUM, ?MIN_MEDIUM + rand:uniform(1 bsl 20),
                      (1 bsl 32) + rand:uniform(1 bsl 20), rand:uniform(?MIN_MEDIUM)]),
     Room = max(Capacity - ?ERX_MEDIUM_DATA_START, 1),
-    Data = pick([?MIN_DATA, ?MIN_DATA - 1, Room, Room + 1, min(Room, (1 bsl 32) - 1),
+    Grown = max(grown_end(Capacity) - ?ERX_MEDIUM_DATA_START, 1),
+    Data = pick([?MIN_DATA, ?MIN_DATA - 1, Room, Room + 1, min(Room, (1 bsl 32) - 1), Grown, Grown + 1,
                  ?MIN_DATA + rand:uniform(1 bsl 20)]) band 16#ffffffff,
     Entries = mutate_entries(good(Data), rand:uniform(4) - 1),
     Records = mutate_records([encode(Entry) || Entry <- Entries], rand:uniform(8) - 6),
     Said = erx_blk_table:admit(Capacity, Records),
+    check_grow(Capacity, Records),
     shape(Said),
     case {Said, reference(Capacity, Records)} of
         {{ok, Windows}, {ok, Windows}} ->
@@ -155,14 +161,14 @@ resize(Record) ->
 %% The rule, from the format: five 512-byte records ending in 55 aa, whose entries at
 %% 446, 462, 478 and 494 (status at +0, type at +4, start and length little-endian at +8
 %% and +12) equal the good table for the data partition's length that the data record's
-%% first entry names, a length from the minimum to the medium's end.
+%% first entry names, a length from the minimum to the grown end.
 reference(Capacity, Records) when is_integer(Capacity), Capacity >= ?MIN_MEDIUM ->
     Read = [ref_entries(Record) || Record <- Records],
     case lists:all(fun(Entries) -> Entries =/= error end, Read) of
         true ->
             Tables = [Entries || {ok, Entries} <- Read],
             [{_, _, _, Data} | _] = lists:last(Tables),
-            Fits = Data >= ?MIN_DATA andalso ?ERX_MEDIUM_DATA_START + Data =< Capacity,
+            Fits = Data >= ?MIN_DATA andalso ?ERX_MEDIUM_DATA_START + Data =< grown_end(Capacity),
             case Fits andalso Tables =:= good(Data) of
                 true -> {ok, [{record, ?ERX_MEDIUM_RECORD_START, ?ERX_MEDIUM_RECORD_SECTORS},
                               {boot_a, ?ERX_MEDIUM_BOOT_A_START, ?ERX_MEDIUM_BOOT_SECTORS},
@@ -224,4 +230,37 @@ check_place() ->
     case erx_blk_table:place(Window, Sector, Count) of
         Expected -> ok;
         Other -> error({place_disagrees_with_reference, Window, Sector, Count, Other, Expected})
+    end.
+
+%% The grown end, from the design's words: the medium's end rounded down to 1 MiB, 2048
+%% sectors, and capped at 2^32 sectors less 1 MiB.
+grown_end(Capacity) -> min(Capacity - Capacity rem 2048, (1 bsl 32) - 2048).
+
+%% grow/2 over the round's records: a refusal only of the capacity or of a master boot
+%% record that is not 512 bytes; otherwise writes to the master boot record's sector and
+%% the vault's and the data partition's records alone, the first keeping the 446 bytes
+%% before its entries, after which admission names a data window ending at the grown end,
+%% or refuses a system slot's record, which grow/2 never writes, and a second grow/2
+%% writes nothing.
+check_grow(Capacity, Records) ->
+    [Mbr | _] = Records,
+    Small = not is_integer(Capacity) orelse Capacity < ?MIN_MEDIUM,
+    Sized = is_binary(Mbr) andalso byte_size(Mbr) =:= 512,
+    Data = Small orelse grown_end(Capacity) - ?ERX_MEDIUM_DATA_START,
+    case {erx_blk_table:grow(Capacity, Records), Small, Sized} of
+        {{error, {capacity, Capacity}}, true, _} -> ok;
+        {{error, {mbr, size}}, false, false} -> ok;
+        {{ok, Data, Writes}, false, true} ->
+            [] = [Place || {Place, _} <- Writes, not lists:member(Place, [0, ?ERX_MEDIUM_VAULT_EBR, ?ERX_MEDIUM_DATA_EBR])],
+            [] = [Place || {0 = Place, Bytes} <- Writes, binary:part(Bytes, 0, 446) =/= binary:part(Mbr, 0, 446)],
+            Places = [Place || {_Name, Place} <- erx_blk_table:records()],
+            Grown = [proplists:get_value(Place, Writes, Read) || {Place, Read} <- lists:zip(Places, Records)],
+            case erx_blk_table:admit(Capacity, Grown) of
+                {ok, Windows} -> {data, ?ERX_MEDIUM_DATA_START, Data} = lists:keyfind(data, 1, Windows);
+                {error, Refused} -> true = lists:member(element(1, Refused), [system_a_ebr, system_b_ebr])
+            end,
+            {ok, Data, []} = erx_blk_table:grow(Capacity, Grown),
+            ok;
+        Other ->
+            error({grow_disagrees, Capacity, Other})
     end.

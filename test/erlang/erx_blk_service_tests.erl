@@ -79,7 +79,13 @@ service_test_() ->
       fun a_flag_over_a_partition_whose_block_0_is_not_the_stamp_names_no_format/0,
       fun a_flag_over_an_unreadable_block_0_names_no_format/0,
       fun a_clear_from_a_process_that_is_not_the_window_is_refused/0,
-      fun a_window_whose_block_0_a_format_replaced_is_no_longer_fresh/0]}.
+      fun a_window_whose_block_0_a_format_replaced_is_no_longer_fresh/0,
+      fun a_fresh_data_partition_grows_before_admission/0,
+      fun every_cut_rewrite_is_mended_and_admitted_at_the_grown_end/0,
+      fun without_the_data_flag_nothing_grows_and_a_mixed_table_is_refused/0,
+      fun a_data_flag_over_a_partition_that_is_not_fresh_grows_nothing/0,
+      fun a_refused_rewrite_serves_the_table_as_found_and_formats_nothing/0,
+      fun a_rewrite_the_medium_lost_is_refused_not_admitted/0]}.
 
 a_packed_medium_names_both_windows_fresh() ->
     start(sector(?BOTH), #{}),
@@ -214,20 +220,124 @@ a_window_whose_block_0_a_format_replaced_is_no_longer_fresh() ->
     ?assertEqual(ok, erx_blk_window:clear_fresh(Data)),
     ?assertEqual(sector(?VAULT), medium_sector(?FRESH)).
 
+%% The table's rewrite (docs/design-storage.md, "The table's rewrite"). The medium is
+%% packed for the layout's minimum and ends 10 MiB and 100 sectors later, so the grown
+%% end is 10 MiB past the packed data partition's end.
+-define(LONG, (?CAPACITY + 10 * 2048 + 100)).
+-define(GROWN, (?DATA + 10 * 2048)).
+-define(LENGTH_RECORDS, [0, ?ERX_MEDIUM_VAULT_EBR, ?ERX_MEDIUM_DATA_EBR]).
+
+%% Under the data flag over the stamp, the three records are written, then flushed once,
+%% and only then are the five read again and admitted, so the data window is born at the
+%% grown end and is fresh; the master boot record keeps its bytes before the entries.
+a_fresh_data_partition_grows_before_admission() ->
+    start(sector(?BOTH), #{}, #{}, ?LONG),
+    #{data := Data} = windows(),
+    %% The requests up to admission, before any window's own.
+    Ops = ops(),
+    ?assertEqual({ok, ?GROWN}, sectors(Data)),
+    ?assert(fresh(Data)),
+    ?assertEqual(?LENGTH_RECORDS, lists:sort([Sector || {write, Sector, _} <- Ops])),
+    Rewrite = lists:dropwhile(fun(Op) -> not is_tuple(Op) orelse element(1, Op) =/= write end, Ops),
+    {Writes, [flush | Reads]} = lists:splitwith(fun(Op) -> Op =/= flush end, Rewrite),
+    ?assertEqual(3, length(Writes)),
+    ?assertEqual([{read, Sector, 1} || {_Name, Sector} <- erx_blk_table:records()], Reads),
+    ?assertEqual(binary:part(old(0), 0, 446), binary:part(medium_sector(0), 0, 446)).
+
+%% A cut during a rewrite leaves any mix of old, new and torn records; the next boot finds
+%% the data partition still fresh, since the rewrite wrote neither the fresh sector nor
+%% block 0, and every one of the 27 mixes is rewritten, flushed once when anything was
+%% written, read back and admitted at the grown end.
+every_cut_rewrite_is_mended_and_admitted_at_the_grown_end() ->
+    New = new_records(),
+    lists:foreach(fun(Mix) ->
+                          start(sector(?BOTH), #{}, maps:from_list(Mix), ?LONG),
+                          ?assertEqual({Mix, {ok, ?GROWN}}, {Mix, sectors(maps:get(data, windows()))}),
+                          Flushes = length([flush || flush <- ops()]),
+                          ?assertEqual({Mix, min(1, length(writes()))}, {Mix, Flushes}),
+                          ?assertEqual({Mix, New}, {Mix, maps:from_list([{S, medium_sector(S)} || S <- ?LENGTH_RECORDS])}),
+                          stop()
+                  end, mixes(New)).
+
+%% With the flag clear nothing is written: a short data partition on a long medium is
+%% served as it is, and a mixed table is refused whole.
+without_the_data_flag_nothing_grows_and_a_mixed_table_is_refused() ->
+    start(zeros(), #{}, #{}, ?LONG),
+    ?assertEqual({ok, ?DATA}, sectors(maps:get(data, windows()))),
+    ?assertEqual([], writes()),
+    stop(),
+    start(sector(?VAULT), #{}, #{?ERX_MEDIUM_DATA_EBR => maps:get(?ERX_MEDIUM_DATA_EBR, new_records())}, ?LONG),
+    ?assertMatch({error, {refused, {mbr, 4, sectors}}}, erx_blk_service:window(data)),
+    ?assertEqual([], writes()).
+
+%% The data flag alone grows nothing: over a block 0 whose last byte differs from the
+%% stamp, the data partition is not fresh, nothing is written and the table is served at
+%% its packed length.
+a_data_flag_over_a_partition_that_is_not_fresh_grows_nothing() ->
+    Last = ?ERX_MEDIUM_DATA_START + ?STAMP_SECTORS - 1,
+    start(sector(?BOTH), #{}, #{Last => flip(stamp_sector(), ?SECTOR - 1)}, ?LONG),
+    #{data := Data} = windows(),
+    ?assertEqual({{ok, ?DATA}, false}, {sectors(Data), fresh(Data)}),
+    ?assertEqual([], writes()).
+
+%% The write path refusing the rewrite, as it does on a trial boot, serves the table as
+%% found and leaves the data partition not fresh at this boot, so no volume is made
+%% shorter than its partition; the flag stays for the next boot and the vault's window is
+%% still fresh.
+a_refused_rewrite_serves_the_table_as_found_and_formats_nothing() ->
+    start(sector(?BOTH), #{write => {error, erofs}}, #{}, ?LONG),
+    #{data := Data, vault := Vault} = windows(),
+    ?assertEqual({{ok, ?DATA}, false, true}, {sectors(Data), fresh(Data), fresh(Vault)}),
+    ?assertEqual({error, einval}, erx_blk_window:clear_fresh(Data)),
+    ?assertEqual(sector(?BOTH), medium_sector(?FRESH)),
+    ?assertEqual([old(Sector) || Sector <- ?LENGTH_RECORDS], [medium_sector(Sector) || Sector <- ?LENGTH_RECORDS]).
+
+%% Admission reads the records back after the flush rather than trusting what was written:
+%% a device that acknowledges the data partition's record but returns the old one leaves a
+%% mixed table, which is refused, not admitted at the grown end.
+a_rewrite_the_medium_lost_is_refused_not_admitted() ->
+    start(sector(?BOTH), #{{read_back, ?ERX_MEDIUM_DATA_EBR} => old(?ERX_MEDIUM_DATA_EBR)}, #{}, ?LONG),
+    ?assertMatch({error, {refused, {mbr, 4, sectors}}}, erx_blk_service:window(data)).
+
+%% The three length records as the packer wrote them, at the packed length.
+old(Sector) ->
+    maps:get(Sector, maps:from_list([{S, Bytes} || {{Name, S}, {Name, Bytes}}
+                                                       <- lists:zip(erx_blk_table:records(), erx_blk_table_tests:packed_records(?DATA))])).
+
+%% The three length records as a finished rewrite leaves them on the long medium.
+new_records() ->
+    Packed = [Bytes || {_Name, Bytes} <- erx_blk_table_tests:packed_records(?DATA)],
+    {ok, ?GROWN, Writes} = erx_blk_table:grow(?LONG, Packed),
+    maps:from_list(Writes).
+
+%% Every mix of old, new and torn among the three records, each as the sectors to place;
+%% a torn record is the new one with its signature's last byte changed, which no
+%% admission reads as a record.
+mixes(New) ->
+    States = fun(Sector) -> [{Sector, old(Sector)}, {Sector, maps:get(Sector, New)},
+                             {Sector, flip(maps:get(Sector, New), ?SECTOR - 1)}] end,
+    [[Mbr, Vault, Data] || Mbr <- States(0), Vault <- States(?ERX_MEDIUM_VAULT_EBR), Data <- States(?ERX_MEDIUM_DATA_EBR)].
+
+sectors(Window) ->
+    {ok, #{sectors := Sectors}} = erx_blk_window:info(Window),
+    {ok, Sectors}.
+
 %% The partition process over a medium holding the good table, Fresh at the fresh sector
 %% and the stamp over block 0 of the vault's and the data partition, with Sectors replacing
-%% the sectors they name, the stand-in failing what Faults names.
+%% the sectors they name, the stand-in failing what Faults names and reporting Capacity.
 start(Fresh, Faults) -> start(Fresh, Faults, #{}).
 
-start(Fresh, Faults, Sectors) ->
+start(Fresh, Faults, Sectors) -> start(Fresh, Faults, Sectors, ?CAPACITY).
+
+start(Fresh, Faults, Sectors, Capacity) ->
     Records = maps:from_list([{Sector, Bytes} || {{Name, Sector}, {Name, Bytes}}
                                                      <- lists:zip(erx_blk_table:records(),
-                                                                  erx_blk_table_tests:records(?DATA))]),
+                                                                  erx_blk_table_tests:packed_records(?DATA))]),
     Stamps = maps:from_list([{Start + Offset, stamp_sector()}
                              || Start <- [?ERX_MEDIUM_VAULT_START, ?ERX_MEDIUM_DATA_START],
                                 Offset <- lists:seq(0, ?STAMP_SECTORS - 1)]),
     Medium = maps:merge(maps:merge(Records, Stamps), Sectors#{?FRESH => Fresh}),
-    Device = spawn(fun() -> device(#{medium => Medium, faults => Faults, ops => []}) end),
+    Device = spawn(fun() -> device(#{medium => Medium, faults => Faults, ops => [], capacity => Capacity}) end),
     true = register(erx_blk, Device),
     {ok, Service} = erx_blk_service:start_link(),
     unlink(Service),
@@ -293,8 +403,8 @@ unstamped({write, current, Sector, Bytes, _Accepted}) -> {write, Sector, Bytes};
 unstamped({flush, current, _Accepted}) -> flush;
 unstamped(info) -> info.
 
-answer(info, State) ->
-    {{ok, #{transport => virtio_mmio, capacity => ?CAPACITY, max_sectors => 8, flush => true, detail => #{}}}, State};
+answer(info, State = #{capacity := Capacity}) ->
+    {{ok, #{transport => virtio_mmio, capacity => Capacity, max_sectors => 8, flush => true, detail => #{}}}, State};
 answer({read, Sector, 1}, State = #{medium := Medium, faults := Faults}) ->
     case {Faults, maps:get(written, State, false)} of
         {#{{read, Sector} := Failed}, _} -> {Failed, State};
