@@ -298,6 +298,15 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   to the caller's count. A file's description does not know it is a stream; the Erlang client reads a
   file of size 0 a unit at a time (docs/design-files.md, Open files and offsets), and the same rule,
   a `getattr` with the first part, would serve here.
+* [Low] liberx program layer, `liberx/program/file.c` (`erx_prog_file_faccessat`,
+  `erx_prog_file_fchmodat`): `AT_EMPTY_PATH` is refused with `EINVAL`, where FreeBSD's `faccessat` and
+  `fchmodat` accept it and act on the descriptor itself; the flag sets to accept are to be read from
+  `kern_accessat` and `kern_fchmodat` (sys/kern/vfs_syscalls.c at release/15.1.0) before either is widened,
+  as `fstatat` already takes it.
+* [Low] liberx program layer, `liberx/program/fd.c`: `fsync`, `ftruncate` and `fchmod` of the null
+  device, and `ftruncate` and `fchmod` of a mem range, answer `ENOSYS` as calls not offered; what FreeBSD
+  answers for each (devfs's and the mem device's `VOP_FSYNC`, `VOP_SETATTR` and `fo_truncate`) is
+  unverified, so the answers are to be read from FreeBSD's source at release/15.1.0 and matched.
 * [Medium] liberx program layer, tests of `liberx/program/file.c`: `test/host/prog_file_test.rb` builds
   `open_plan` against the host's `<fcntl.h>`, never musl's aarch64 values (`O_ACCMODE` holding `O_PATH`,
   `O_SYNC` holding `O_DSYNC`'s bit, the `O_LARGEFILE` musl's `open` always passes); the programs suite's
