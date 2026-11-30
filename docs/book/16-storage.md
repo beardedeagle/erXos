@@ -508,8 +508,7 @@ references
 ([design-f2fs.md, The construction](../design-f2fs.md#the-construction)).
 A checkpoint runs at least every five seconds while anything is dirty,
 so a change no `fsync` commits is lost to a power cut for at most about
-five seconds, the window ZFS and ext4 keep; closing a file commits
-nothing, as on every UNIX system
+five seconds; closing a file commits nothing, as on every UNIX system
 ([design-f2fs.md, What is durable when](../design-f2fs.md#what-is-durable-when)).
 
 The allocator holds this rule by itself. It never hands out a single
@@ -637,8 +636,9 @@ A checkpoint commits a prefix of the core's steps, a write's data blocks
 with it, so a file replaced the way editors and package managers replace
 one, a new file written, closed and renamed over the old name, is found
 after a cut as the old file whole or the new one whole, never as the
-name on missing data: the order ext4 keeps with a rule of its own
-follows here from the checkpoint, at no cost. A
+name on missing data, on a medium that honours its flushes. The order
+ext4 keeps with a rule of its own follows here from the checkpoint, at
+no cost. A
 **symlink** is a single inode holding its target in the inode block
 itself, the inline form Linux uses for short contents. A symlink's
 target never changes, so it never needs to grow into data blocks, and

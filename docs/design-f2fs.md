@@ -1215,8 +1215,8 @@ freed, at an `fsync` that a record cannot express, and on the durability
 facet. A tick that falls due during a long request is taken before that
 request's next step, not after its answer. A write the volume answered is in the next checkpoint whatever its
 file's state, since the checkpoint writes every dirty node. So a change
-no `fsync` commits is lost to a cut for at most about 5 s, the window of
-ZFS's transaction groups and of ext4's journal commits, where FreeBSD's
+no `fsync` commits is lost to a cut for at most about 5 s, the period of
+ZFS's transaction groups and of ext4's metadata commits, where FreeBSD's
 syncer leaves about 30 s ([research-close-sync.md](research-close-sync.md));
 closing a file commits nothing, there as here. An idle volume writes
 nothing, and the period's cost to a light load is in
@@ -1237,14 +1237,24 @@ written and answered before the state that maps them is adopted, and a
 checkpoint's first flush covers them before its last block is written
 (ordering 1); a checkpoint commits a prefix of the volume's steps, every
 step adopted before it began, so one that commits a rename commits every
-write answered before the rename, whole. No record makes a rename
-durable ahead of a checkpoint: a file renamed since the checkpoint takes
-none ([fsync](#fsync)), and a record carries only its own file's name.
+write answered before the rename, whole. No record makes any part of a
+rename durable ahead of a checkpoint: a file renamed since the
+checkpoint takes none, and a record names its file only where the
+committed tree has no entry of that name, so its replay removes no
+other file's name ([fsync](#fsync)).
 So after a cut the replaced name holds the old file whole until the
 checkpoint that commits the rename, and the new file whole from it on,
 never a name on missing or zeroed data. As on ext4, the rename itself is
 durable only at that checkpoint, within the period, or once an `fsync`
-of the file or its directory answers.
+of the file or its directory answers. The order rests on the medium's
+flushes, so it holds only where they are honoured
+([The device flushes](#the-device-flushes)); it covers what reached the
+volume before the rename, which for a shared mapping's stores is what
+its `msync` or `munmap` wrote ([design-files.md](design-files.md)). A
+file replaced by truncating it, an open with `O_TRUNC` and then writes,
+is not ordered so, unlike on ext4: a checkpoint between the truncate and
+the writes commits the file empty, and a program that must not leave it
+so writes a new file and renames it, or calls `fsync`.
 
 ### Checkpoints
 
@@ -1311,7 +1321,10 @@ hold, each a fact the epoch keeps:
   checkpoint, so its committed entry, or the one recovery recreates from
   its `i_name` and `i_pino`, is its only name ([R 40], [R 56]);
 * if the file was created since the checkpoint, its parent directory was
-  not;
+  not, and the committed tree has no entry of its name in that parent, so
+  replaying the record's dentry mark removes no name: a file made under a
+  name that another file held at the checkpoint, renamed or unlinked
+  since, waits for the checkpoint that commits both changes together;
 * no node of the file was freed since the checkpoint, since a chain can
   replace a dnode but not remove one;
 * the blocks valid at the checkpoint and those allocated in the epoch

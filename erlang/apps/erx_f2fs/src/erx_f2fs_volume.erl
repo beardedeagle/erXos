@@ -59,16 +59,16 @@ nothing it does writes again; its orphans are listed in that checkpoint,
 for the next mount to free.
 
 A read-write volume runs the checkpoint timer of "What is durable when":
-a tick every period from its mount, f2fs_checkpoint_period_ms (5 s)
-unless start_link is given another, on which the volume checkpoints what
-the epoch holds, if anything: between two requests, or, when the tick
-falls due while a request runs, before that request's next step. So a
-change no fsync commits is durable within about one period of being
-made, whichever request, release or step made it and however long a
-request runs, and a volume with nothing to commit writes nothing. A
-checkpoint commits a prefix of the requests answered, a write's blocks
-with it, so a rename over an existing name is durable only with the
-data its file was given before it.
+a tick every period from its mount, f2fs_checkpoint_period_ms unless
+start_link is given another, on which the volume checkpoints what the
+epoch holds, if anything: between two requests, or, when the tick falls
+due while a request runs, before that request's next step. So a change
+no fsync commits is durable within about one period of being made,
+whichever request, release or step made it and however long a request
+runs, and a volume with nothing to commit writes nothing. A checkpoint
+commits a prefix of the volume's steps, a write's blocks with it, so a
+rename over an existing name is durable only with the data its file was
+given before it.
 
 A read-write volume runs erx_f2fs_clean's steps ("The cleaner"). After
 each request, while the cleaner is due, it asks itself for one cleaning

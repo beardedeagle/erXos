@@ -1917,7 +1917,8 @@ has a design of its own, [design-f2fs.md](design-f2fs.md); in brief:
   `fsck.f2fs`.
 * **A 5 s window.** A change no `fsync` commits is durable at the next
   checkpoint, at most about 5 s on, and closing a file commits nothing; a
-  file renamed over another's name is durable only with its data
+  file renamed over another's name is durable only with its data, where
+  the medium honours flushes
   ([design-f2fs.md](design-f2fs.md#what-is-durable-when)).
 * **Hostile media.** An image is untrusted input: every structure is
   decoded by binary matching with checked bounds and has a fuzz target,
