@@ -42,7 +42,8 @@ class ProgFileTest < Minitest::Test
   E = %i[ENOENT EIO EBADF EACCES EEXIST ENOTDIR EINVAL EMFILE EFAULT ENAMETOOLONG ENOSYS EBUSY EOVERFLOW ENOTEMPTY]
       .to_h { |name| [name, -Errno.const_get(name)::Errno] }.freeze
 
-  PATH_CASE = 'path calls send one request each, naming their paths as an open does'
+PATH_CASE = 'path calls send one request each, naming their paths as an open does'
+SETATTR_CASE = 'access, chmod, truncate and an open\'s fsync, ftruncate and fchmod'
   FLAGS_CASE = 'O_DIRECTORY and O_NOFOLLOW as 9P2000.L values, whatever O_CREAT, and O_NONBLOCK as nothing'
   VECTOR_CASE = 'readv and writev of a file are one request for each slot of the vector'
 
@@ -110,7 +111,43 @@ class ProgFileTest < Minitest::Test
       ['log', 'mkdir:/d:0755 mkdir:/e:01755 unlinkat:/d:0x200 unlinkat:f:0 renameat:a:/b stat:/f:follow ' \
               'lcreate:/f:0x1:0600 stat:/f:nofollow getattr:0 stat:.:follow unlinkat:/d:0x200']
     ],
-    'path calls refuse flags and paths before a request' => [
+    SETATTR_CASE => [
+  ['slots 1', 'ok'],
+  ['umask 077', 'ok'],
+  ['access cwd /f 6 0', '0'],
+  ['access 9 /f 1 nofollow', '0'],
+  ['access cwd /f 0 eaccess', '0'],
+  ['chmod cwd /f 04755 0', '0'],
+  ['chmod 9 /f 0644 nofollow', '0'],
+  ['truncate /f 3', '0'],
+  ['open cwd /f rdwr|creat 0600', '0'],
+  ['fsync 0', '0'],
+  ['ftruncate 0 7', '0'],
+  ['fchmod 0 0700', '0'],
+  ["fail #{-E[:EACCES]}", 'ok'],
+  ['access cwd /f 1 0', E[:EACCES].to_s],
+  ['log', 'access:/f:6:follow access:/f:1:nofollow access:/f:0:follow chmod:/f:04755:follow ' \
+          'chmod:/f:0644:nofollow truncate:/f:3 lcreate:/f:0x2:0600 fsync:0 ftruncate:0:7 fchmod:0:0700 ' \
+          'access:/f:1:follow']
+],
+'access, chmod, truncate and the open calls refuse before a request' => [
+  ['slots 1', 'ok'],
+  ['open cwd /f rdonly|creat 0600', '0'],
+  ['log', 'lcreate:/f:0:0600'],
+  ['access cwd /f 8 0', E[:EINVAL].to_s],
+  ['access cwd /f 4 bad', E[:EINVAL].to_s],
+  ['chmod cwd /f 0644 bad', E[:EINVAL].to_s],
+  ['chmod cwd @ 0644 0', E[:EFAULT].to_s],
+  ['truncate /f -1', E[:EINVAL].to_s],
+  ['truncate % 0', E[:ENOENT].to_s],
+  ['ftruncate 0 1', E[:EINVAL].to_s],
+  ['ftruncate 9 -1', E[:EINVAL].to_s],
+  ['ftruncate 9 0', E[:EBADF].to_s],
+  ['fsync 9', E[:EBADF].to_s],
+  ['fchmod 9 0644', E[:EBADF].to_s],
+  ['log', 'none']
+],
+'path calls refuse flags and paths before a request' => [
       ['slots 1', 'ok'],
       ['unlink cwd /d bad', E[:EINVAL].to_s],
       ['rename cwd a cwd b 1', E[:EINVAL].to_s],
@@ -283,7 +320,19 @@ class ProgFileTest < Minitest::Test
       [PATH_CASE, FILE_C, '(flags & AT_REMOVEDIR) != 0 ? ERX_P9_AT_REMOVEDIR : 0', '0'],
     'an lstat follows the last link' =>
       [PATH_CASE, FILE_C, 'nofollow ? "nofollow" : "follow", nofollow ? 8 : 6', 'nofollow ? "follow" : "follow", 6'],
-    "renameat2's flags are ignored" =>
+    'an access mode past R_OK | W_OK | X_OK is sent' =>
+  ['access, chmod, truncate and the open calls refuse before a request', FILE_C,
+   ' || (amode & ~(R_OK | W_OK | X_OK)) != 0', ''],
+'a chmod is sent less the umask' =>
+  [SETATTR_CASE, FILE_C, "erx_etf_put_integer(&w, mode & 07777);\n\tput_link",
+   "erx_etf_put_integer(&w, mode & ~(mode_t)erx_prog_self()->umask & 07777);\n\tput_link"],
+'a negative truncate length is sent' =>
+  ['access, chmod, truncate and the open calls refuse before a request', FILE_C,
+   "\tif (length < 0)\n\t\treturn (-EINVAL);\n\tif ((status = path_check(AT_FDCWD", "\tif ((status = path_check(AT_FDCWD"],
+'an ftruncate of an open that does not write is sent' =>
+  ['access, chmod, truncate and the open calls refuse before a request', FILE_C,
+   "\tif (file->access == O_RDONLY)\n\t\treturn (-EINVAL);\n", ''],
+"renameat2's flags are ignored" =>
       ['path calls refuse flags and paths before a request', FILE_C, "\tif (flags != 0)\n", "\tif (flags > UINT_MAX - 1)\n"],
     'a short part does not end the transfer' =>
       ['reads and writes past a slot go in parts', FILE_C, "\t\tif (done < part)\n\t\t\tbreak;\n", ''],

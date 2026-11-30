@@ -86,6 +86,9 @@ module ProgProfileMutations
                        atime: -(2**63), atime_nsec: 999_999_999, mtime: (2**63) - 1, mtime_nsec: 0,
                        ctime: 0, ctime_nsec: 1, ino: (2**64) - 1, dev: 0, rdev: 1 }), '3:file_getattr'],
     ['request', t(:file, :mkdir, 'd', 0o755)], ['request', t(:file, :unlinkat, 'd', 0x200)],
+    ['request', t(:file, :access, 'd', 6, :follow)], ['request', t(:file, :chmod, 'd', 0o644, :nofollow)],
+    ['request', t(:file, :truncate, 'd', 3)], ['request', t(:file, :fsync, 0)],
+    ['request', t(:file, :ftruncate, 0, 7)], ['request', t(:file, :fchmod, 0, 0o600)],
     ['request', t(:file, :renameat, 'a', 'b')], ['request', t(:file, :stat, 'l', :nofollow)],
     ['reply', :ok, '3:file_mkdir'], ['reply', t(:error, :enotempty), '3:file_unlinkat'],
     ['reply', t(:ok, { mode: 0o40755 }), '3:file_stat']

@@ -36,12 +36,15 @@
 # * A file request's flags are 9P2000.L's open flags as a u32, the bits
 #   the handler maps (p9_o_* of protocols/9p.txt); a file mode is 0 to
 #   8#7777.
-# * A path call (mkdir, unlinkat, renameat, getattr of a path) names its
-#   paths as an open does. mkdir's mode is a file mode, the program's
-#   umask already taken off; unlinkat's flags are 0 or AT_REMOVEDIR,
+# * A path call (mkdir, unlinkat, renameat, getattr of a path, access,
+#   chmod, truncate) names its paths as an open does. mkdir's mode is a
+#   file mode, the program's umask already taken off, and chmod's one
+#   with no umask taken off; unlinkat's flags are 0 or AT_REMOVEDIR,
 #   9P2000.L's values (p9_at_removedir of protocols/9p.txt); stat, the
 #   getattr of a path, follows its last link, or with nofollow does not,
-#   as stat and lstat differ.
+#   as stat and lstat differ, and so do access and chmod. access's mode is
+#   R_OK, W_OK and X_OK, 4, 2 and 1, or 0 for F_OK; truncate's size is an
+#   offset, as ftruncate's is.
 # * A read or a write names a data area slot, 0 to prog_data_slots_max - 1,
 #   which the handler checks against the program's own slots, and a count of
 #   1 to prog_data_slot_bytes, one slot's bytes (liberx answers a count of 0
@@ -172,6 +175,7 @@ protocol erx_prog
   integer open_flags u32 in 0 0xffffffff
   integer file_mode u16 in 0 4095
   integer unlink_flags u32 values 0 @p9_at_removedir
+  integer access_mode u8 in 0 7
   integer data_slot u8 in 0 15
   integer io_count u32 in 1 @prog_data_slot_bytes
   integer io_done u32 in 0 @prog_data_slot_bytes
@@ -351,6 +355,23 @@ protocol erx_prog
     # so it takes the name of the POSIX call it answers, as seek does.
     case file =stat file_path link
     reply getattr_reply
+    # access, chmod and truncate of a path, named as the POSIX calls they
+    # answer: access is answered from the entry and the file's mode, chmod
+    # and truncate are 9P2000.L's setattr.
+    case file =access file_path access_mode link
+    reply done_reply
+    case file =chmod file_path file_mode link
+    reply done_reply
+    case file =truncate file_path file_offset
+    reply done_reply
+    # 9P2000.L's fsync and setattr of the program's open, as fsync,
+    # ftruncate and fchmod.
+    case file =fsync open
+    reply done_reply
+    case file =ftruncate open file_offset
+    reply done_reply
+    case file =fchmod open file_mode
+    reply done_reply
     # An operation the session answers from its own tables: lseek on the
     # open's description (docs/design-programs.md, "The program protocol").
     case local =seek open seek_offset whence

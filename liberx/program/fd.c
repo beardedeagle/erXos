@@ -705,6 +705,70 @@ erx_prog_fd_fstat(int fd, struct stat *st)
 	return (result);
 }
 
+/* The calls of erx_prog_fd_call, each answered by a file's open. */
+typedef enum fd_call {
+	FD_FSYNC,
+	FD_FTRUNCATE,
+	FD_FCHMOD
+} fd_call_t;
+
+/* An fsync, ftruncate or fchmod of slot fd, arg the length or the mode, as fd.h says. */
+static int
+fd_call(int fd, fd_call_t call, int64_t arg)
+{
+	erx_prog_obj_t *obj;
+	int result = -ENOSYS;
+
+	if ((obj = erx_prog_fd_get(fd)) == NULL)
+		return (-EBADF);
+	switch (obj->kind) {
+	case ERX_PROG_OBJ_NULL:
+		break;
+	case ERX_PROG_OBJ_PIPE:
+		result = -EINVAL;
+		break;
+	case ERX_PROG_OBJ_MEM:
+		if (call == FD_FSYNC)
+			result = -EINVAL;
+		break;
+	case ERX_PROG_OBJ_FILE:
+		switch (call) {
+		case FD_FSYNC:
+			result = erx_prog_file_fsync(erx_prog_file_of(obj));
+			break;
+		case FD_FTRUNCATE:
+			result = erx_prog_file_ftruncate(erx_prog_file_of(obj), (off_t)arg);
+			break;
+		case FD_FCHMOD:
+			result = erx_prog_file_fchmod(erx_prog_file_of(obj), (mode_t)arg);
+			break;
+		}
+		break;
+	}
+	erx_prog_obj_put(obj);
+	return (result);
+}
+
+int
+erx_prog_fd_fsync(int fd)
+{
+	return (fd_call(fd, FD_FSYNC, 0));
+}
+
+int
+erx_prog_fd_ftruncate(int fd, off_t length)
+{
+	if (length < 0)
+		return (-EINVAL);
+	return (fd_call(fd, FD_FTRUNCATE, (int64_t)length));
+}
+
+int
+erx_prog_fd_fchmod(int fd, mode_t mode)
+{
+	return (fd_call(fd, FD_FCHMOD, (int64_t)mode));
+}
+
 off_t
 erx_prog_fd_lseek(int fd, off_t offset, int whence)
 {

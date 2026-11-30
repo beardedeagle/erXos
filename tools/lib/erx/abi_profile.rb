@@ -130,7 +130,8 @@ module Erx
 
         # A capability is a value of a kind declared "capability NAME"
         # (Protocols.capability_kind); u64_rule! leaves a frame protocol no
-        # other 64-bit kind but an offset or a time, which the generator types apart.
+        # other 64-bit kind but an offset, a time or an identity, which the generator
+        # types apart.
         def capability?(kinds, name)
           kinds.dig(name, :capability) == true
         end

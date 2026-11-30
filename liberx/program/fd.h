@@ -192,6 +192,19 @@ int	erx_prog_fd_mmap(int fd, size_t len, int prot, int flags, off_t offset, void
 int	erx_prog_fd_fstat(int fd, struct stat *st);
 
 /*
+ * fsync, ftruncate and fchmod of slot fd: -EBADF for an empty slot; a file's
+ * goes to its open (erx_prog_file_fsync and the rest).  A pipe end has no
+ * vnode, so each is EINVAL, as FreeBSD's getvnode and a pipe's fileops
+ * answer, and so is a mem range's fsync, as an shm object's is; the null
+ * device's calls and a mem range's ftruncate and fchmod are not offered
+ * (-ENOSYS).  ftruncate's negative length is EINVAL before its slot is
+ * looked at, as kern_ftruncate answers.
+ */
+int	erx_prog_fd_fsync(int fd);
+int	erx_prog_fd_ftruncate(int fd, off_t length);
+int	erx_prog_fd_fchmod(int fd, mode_t mode);
+
+/*
  * lseek of slot fd: null's new offset, which only an lseek moves, as
  * FreeBSD's /dev/null keeps one (erx_prog_seek_plan, with no contents to
  * end at), a file's, which its description moves (erx_prog_file_seek),

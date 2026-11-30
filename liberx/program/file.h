@@ -136,6 +136,32 @@ int	erx_prog_file_renameat(int fromfd, const char *from, int tofd, const char *t
 int	erx_prog_file_fstatat(int dirfd, const char *path, struct stat *st, int flags);
 
 /*
+ * faccessat, fchmodat and truncate, each one path call as the calls above:
+ * {file, access, Path, Amode, Link}, {file, chmod, Path, Mode, Link} and
+ * {file, truncate, Path, Length}.  faccessat takes AT_EACCESS, which changes
+ * nothing for a program's one identity, and AT_SYMLINK_NOFOLLOW, and EINVAL
+ * for another flag or a mode beyond R_OK | W_OK | X_OK, as kern_accessat
+ * answers; fchmodat takes AT_SYMLINK_NOFOLLOW and sends the mode masked to
+ * ALLPERMS, as setfmode masks it; truncate follows its last link and answers
+ * EINVAL for a negative length before its path, as kern_truncate does.  0,
+ * or a negative errno.
+ */
+int	erx_prog_file_faccessat(int dirfd, const char *path, int amode, int flags);
+int	erx_prog_file_fchmodat(int dirfd, const char *path, mode_t mode, int flags);
+int	erx_prog_file_truncate(const char *path, off_t length);
+
+/*
+ * fsync, ftruncate and fchmod of a file: {file, fsync, Open}, {file,
+ * ftruncate, Open, Length} and {file, fchmod, Open, Mode}.  ftruncate of an
+ * open that does not write is EINVAL, sending nothing, as kern_ftruncate
+ * answers; its length is never negative (erx_prog_fd_ftruncate).  0, or a
+ * negative errno.
+ */
+int	erx_prog_file_fsync(erx_prog_file_t *file);
+int	erx_prog_file_ftruncate(erx_prog_file_t *file, off_t length);
+int	erx_prog_file_fchmod(erx_prog_file_t *file, mode_t mode);
+
+/*
  * Lets go of a file whose last reference went: {file, clunk, Open}, whose
  * error, if any, no caller is left to take, then the object's memory.
  */

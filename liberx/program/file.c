@@ -156,6 +156,7 @@ path_check(int dirfd, const char *path, size_t *len)
 	return (path[0] == '/' ? 0 : dirfd_check(dirfd));
 }
 
+/* Starts a request's value: its tuple of arity items, the atom group, file or local, and the operation op. */
 static void
 value_start(erx_etf_writer_t *w, uint8_t *value, uint32_t arity, const char *group, const char *op)
 {
@@ -565,6 +566,15 @@ erx_prog_file_getattr(erx_prog_file_t *file, struct stat *st)
 	return (stat_of(&reply.u.file_getattr, st));
 }
 
+/* Puts a path call's link: follow, or with AT_SYMLINK_NOFOLLOW nofollow. */
+static void
+put_link(erx_etf_writer_t *w, int flags)
+{
+	const bool nofollow = (flags & AT_SYMLINK_NOFOLLOW) != 0;
+
+	erx_etf_put_atom(w, nofollow ? "nofollow" : "follow", nofollow ? 8 : 6);
+}
+
 /* A path call's answer: 0, or its negative errno. */
 static int
 done(const erx_prog_done_reply_t *answer)
@@ -636,7 +646,6 @@ erx_prog_file_renameat(int fromfd, const char *from, int tofd, const char *to, u
 int
 erx_prog_file_fstatat(int dirfd, const char *path, struct stat *st, int flags)
 {
-	const bool nofollow = (flags & AT_SYMLINK_NOFOLLOW) != 0;
 	uint8_t value[VALUE_MAX];
 	erx_prog_reply_t reply;
 	erx_etf_writer_t w;
@@ -654,10 +663,124 @@ erx_prog_file_fstatat(int dirfd, const char *path, struct stat *st, int flags)
 		return (status);
 	value_start(&w, value, 4, "file", "stat");
 	erx_etf_put_binary(&w, path, len);
-	erx_etf_put_atom(&w, nofollow ? "nofollow" : "follow", nofollow ? 8 : 6);
+	put_link(&w, flags);
 	if ((status = request(ERX_PROG_REQUEST_FILE_STAT, &w, value, &reply)) != 0)
 		return (status);
 	return (stat_of(&reply.u.file_stat, st));
+}
+
+int
+erx_prog_file_faccessat(int dirfd, const char *path, int amode, int flags)
+{
+	uint8_t value[VALUE_MAX];
+	erx_prog_reply_t reply;
+	erx_etf_writer_t w;
+	size_t len;
+	int status;
+
+	if ((flags & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW)) != 0 || (amode & ~(R_OK | W_OK | X_OK)) != 0)
+		return (-EINVAL);
+	if ((status = path_check(dirfd, path, &len)) != 0)
+		return (status);
+	value_start(&w, value, 5, "file", "access");
+	erx_etf_put_binary(&w, path, len);
+	erx_etf_put_integer(&w, amode);
+	put_link(&w, flags);
+	if ((status = request(ERX_PROG_REQUEST_FILE_ACCESS, &w, value, &reply)) != 0)
+		return (status);
+	return (done(&reply.u.file_access));
+}
+
+int
+erx_prog_file_fchmodat(int dirfd, const char *path, mode_t mode, int flags)
+{
+	uint8_t value[VALUE_MAX];
+	erx_prog_reply_t reply;
+	erx_etf_writer_t w;
+	size_t len;
+	int status;
+
+	if ((flags & ~AT_SYMLINK_NOFOLLOW) != 0)
+		return (-EINVAL);
+	if ((status = path_check(dirfd, path, &len)) != 0)
+		return (status);
+	value_start(&w, value, 5, "file", "chmod");
+	erx_etf_put_binary(&w, path, len);
+	erx_etf_put_integer(&w, mode & 07777);
+	put_link(&w, flags);
+	if ((status = request(ERX_PROG_REQUEST_FILE_CHMOD, &w, value, &reply)) != 0)
+		return (status);
+	return (done(&reply.u.file_chmod));
+}
+
+int
+erx_prog_file_truncate(const char *path, off_t length)
+{
+	uint8_t value[VALUE_MAX];
+	erx_prog_reply_t reply;
+	erx_etf_writer_t w;
+	size_t len;
+	int status;
+
+	if (length < 0)
+		return (-EINVAL);
+	if ((status = path_check(AT_FDCWD, path, &len)) != 0)
+		return (status);
+	value_start(&w, value, 4, "file", "truncate");
+	erx_etf_put_binary(&w, path, len);
+	erx_etf_put_integer(&w, (int64_t)length);
+	if ((status = request(ERX_PROG_REQUEST_FILE_TRUNCATE, &w, value, &reply)) != 0)
+		return (status);
+	return (done(&reply.u.file_truncate));
+}
+
+int
+erx_prog_file_fsync(erx_prog_file_t *file)
+{
+	uint8_t value[VALUE_MAX];
+	erx_prog_reply_t reply;
+	erx_etf_writer_t w;
+	int status;
+
+	value_start(&w, value, 3, "file", "fsync");
+	erx_etf_put_integer(&w, file->open);
+	if ((status = request(ERX_PROG_REQUEST_FILE_FSYNC, &w, value, &reply)) != 0)
+		return (status);
+	return (done(&reply.u.file_fsync));
+}
+
+int
+erx_prog_file_ftruncate(erx_prog_file_t *file, off_t length)
+{
+	uint8_t value[VALUE_MAX];
+	erx_prog_reply_t reply;
+	erx_etf_writer_t w;
+	int status;
+
+	if (file->access == O_RDONLY)
+		return (-EINVAL);
+	value_start(&w, value, 4, "file", "ftruncate");
+	erx_etf_put_integer(&w, file->open);
+	erx_etf_put_integer(&w, (int64_t)length);
+	if ((status = request(ERX_PROG_REQUEST_FILE_FTRUNCATE, &w, value, &reply)) != 0)
+		return (status);
+	return (done(&reply.u.file_ftruncate));
+}
+
+int
+erx_prog_file_fchmod(erx_prog_file_t *file, mode_t mode)
+{
+	uint8_t value[VALUE_MAX];
+	erx_prog_reply_t reply;
+	erx_etf_writer_t w;
+	int status;
+
+	value_start(&w, value, 4, "file", "fchmod");
+	erx_etf_put_integer(&w, file->open);
+	erx_etf_put_integer(&w, mode & 07777);
+	if ((status = request(ERX_PROG_REQUEST_FILE_FCHMOD, &w, value, &reply)) != 0)
+		return (status);
+	return (done(&reply.u.file_fchmod));
 }
 
 void
