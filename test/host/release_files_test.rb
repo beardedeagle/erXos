@@ -137,7 +137,7 @@ class ReleaseFilesTest < Minitest::Test
   def test_the_system_release_ships_no_domain_only_application
     paths = entries.map { |entry| entry.fetch('path') }
     release = File.read(File.join(@scratch, 'release/boot/start/start.rel'))
-    only = %w[asn1 crypto public_key ssh ssl inets erx_blk erx_fat erx_storage erx_f2fs erx_media erx_memdraw erx_display erx_fb erx_usb erx_win erx_ui
+    only = %w[asn1 crypto public_key ssh ssl inets erx_blk erx_fat erx_f2fs erx_storage erx_media erx_memdraw erx_display erx_fb erx_usb erx_win erx_ui
               erx_desk erx_web erx_net erx_wifi erx_bt_client erx_web_line erx_tty_line erx_app erx_bt erx_bleuart erx_ntpd erx_pcie]
     assert_equal Erx::ReleaseFiles::APPLICATIONS - Erx::ReleaseFiles::SYSTEM_APPLICATIONS, only
     only.each do |application|
