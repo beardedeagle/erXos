@@ -544,9 +544,25 @@ pattern(Sector, Tag) ->
 
 -spec lfs_write_here() -> ok.
 lfs_write_here() ->
-    case file:write_file(?RESTARTED, data_content(2)) of
+    case synced_write(?RESTARTED, data_content(2)) of
         ok -> line("lfs wrote ~b bytes", [?DATA_BYTES]);
         _Failed -> line("lfs write failed", [])
+    end.
+
+%% Bytes written to Path, synced and closed: only a synced file is promised to survive
+%% the volume's or the driver's end, since F2FS commits at an fsync or a checkpoint, not
+%% at a close.
+synced_write(Path, Bytes) ->
+    case file:open(Path, [write, binary]) of
+        {ok, File} ->
+            Written = case file:write(File, Bytes) of
+                          ok -> file:sync(File);
+                          Failed -> Failed
+                      end,
+            _ = file:close(File),
+            Written;
+        Failed ->
+            Failed
     end.
 
 %% Kills /data's volume process, erx_f2fs_volume registered by erx_storage_data,
@@ -575,7 +591,7 @@ lfs_read_here() ->
 %% after its line, while the transfer writes on.
 -spec blk_kill_here(pid()) -> ok.
 blk_kill_here(Watcher) ->
-    case [N || N <- lists:seq(1, ?KEPT), file:write_file(kept_path(N), data_content(N)) =:= ok] of
+    case [N || N <- lists:seq(1, ?KEPT), synced_write(kept_path(N), data_content(N)) =:= ok] of
         Written when length(Written) =:= ?KEPT -> line("lfs wrote kept files", []);
         Written -> line("lfs wrote ~b of ~b files", [length(Written), ?KEPT])
     end,

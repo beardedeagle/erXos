@@ -18,7 +18,7 @@ module Erx
   # starting with "blk: ", each the text of a debug log record (BlockDevice::DRIVER_LINE):
   #
   #   blk: lfs wrote 10000 bytes    at the storage domain's node, /data/restarted written
-  #                                 with DATA_BYTES bytes and closed
+  #                                 with DATA_BYTES bytes, synced and closed
   #   blk: volume found             the node's volume process, erx_f2fs_volume, is found,
   #                                 and is killed a moment after this line leaves the node
   #   blk: storage domain ended     the system domain sees storage@erxos go down

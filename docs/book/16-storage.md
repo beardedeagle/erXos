@@ -91,7 +91,7 @@ flowchart LR
     bootB --> sysA[system A<br/>EROFS + hash tree]
     sysA --> sysB[system B<br/>EROFS + hash tree]
     sysB --> vault[vault's partition]
-    vault --> data[data partition<br/>littlefs]
+    vault --> data[data partition<br/>F2FS]
 ```
 
 *Figure 16.1. The medium's partitions, in order. A slot is a boot
