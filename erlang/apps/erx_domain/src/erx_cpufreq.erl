@@ -155,7 +155,11 @@ handle_continue(describe, #{driver := Driver, order := Order, clocks := Clocks} 
     {noreply, State#{phase := {describing, Describing}}}.
 
 handle_call(clocks, _From, #{phase := Phase, order := Order, clocks := Clocks, driver := Driver} = State) ->
-    {reply, {ok, [shown(Phase, maps:get(Name, Clocks), Driver) || Name <- Order]}, State}.
+    {reply, {ok, [shown(Phase, maps:get(Name, Clocks), Driver) || Name <- Order]}, State};
+%% A call the service does not know is refused, not a crash: its crashes count against
+%% the domain supervisor's shared restart limit, past which the machine ends.
+handle_call(_Unknown, _From, State) ->
+    {reply, {error, refused}, State}.
 
 handle_cast(_Ignored, State) ->
     {noreply, State}.

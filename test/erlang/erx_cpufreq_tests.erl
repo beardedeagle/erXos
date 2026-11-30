@@ -191,8 +191,9 @@ refused_take_test() ->
         ?assertMatch(#{applied := {1500, 1500}}, record())
     end).
 
-%% A call or cast the keeper does not know is refused or dropped and does not end
-%% it, since its end ends the machine.
+%% A call or cast the keeper or the service does not know is refused or dropped and
+%% ends neither: the keeper's end ends the machine, and so do the service's crashes
+%% past the domain supervisor's restart limit.
 stray_request_test() ->
     with_service([{0, {ok, 1500}}], 5000, fun() ->
         wait_for_applied({1500, 1500}),
@@ -200,6 +201,10 @@ stray_request_test() ->
         gen_server:cast(Keeper, stray),
         ?assertEqual({error, refused}, try gen_server:call(Keeper, stray, 1000) catch exit:Why -> {exit, Why} end),
         ?assertEqual(Keeper, whereis(erx_cpufreq_keeper)),
+        Service = whereis(erx_cpufreq),
+        ?assertEqual({error, refused},
+                     try gen_server:call(Service, stray, 1000) catch exit:Ended -> {exit, Ended} end),
+        ?assertEqual(Service, whereis(erx_cpufreq)),
         ?assertMatch(#{applied := {1500, 1500}}, record())
     end).
 
