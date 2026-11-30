@@ -24,7 +24,7 @@ require_relative '../fixtures/erlang_build'
 # development build. The module as the build compiles it exports no function that names
 # a keys file. Each seeded fault must fail the cases: the wait for data dropped, the net facet's
 # successor not listened through, a failed start not tried again after its pause or at an
-# installation, the pause past its cap, the host key's directory not synced after its rename, a
+# installation, the pace kept after an installation, the pause past its cap, the host key's directory not synced after its rename, a
 # stale new key left or another name removed, a key callback that admits every
 # user name, a home copy imported again or written empty, the medium's blobs written
 # without being decoded, a medium file of any length
@@ -52,15 +52,18 @@ class ErxSshDevTest < Minitest::Test
               from: 'follow(Port, Start, Net, served(Port, Start, Monitor, Import, 1));',
               to: '_ = served(Port, Start, Monitor, Import, 1), ok;'),
     Fault.new(name: 'a failed start not tried again after its pause', source: DEV,
-              from: 'Timer = erlang:start_timer(Pause, self(), start_again),',
-              to: 'Timer = erlang:start_timer(Pause, self(), never),'),
+              from: 'timeout -> unless_ended(Monitor, 0, paused);',
+              to: 'timeout -> unless_ended(Monitor, infinity, paused);'),
     Fault.new(name: 'an installation after a failed start not heard', source: DEV,
-              from: 'Changed = erx_facets:changed(Generation),', to: 'Changed = {error, noproc},'),
+              from: 'case erx_facets:changed(Generation) of', to: 'case {error, noproc} of'),
+    Fault.new(name: 'the pace kept after an installation', source: DEV,
+              from: 'installed -> served(Port, Start, Monitor, Import, 1);',
+              to: 'installed -> served(Port, Start, Monitor, Import, Attempt + 1);'),
     Fault.new(name: 'the pause past its cap', source: DEV,
               from: 'min(?START_PAUSE_MAX_MS, ?START_PAUSE_MS bsl min(Attempt - 1, 16))',
               to: '?START_PAUSE_MS bsl min(Attempt - 1, 16)'),
     Fault.new(name: "the host key's directory not synced after the rename", source: DEV,
-              from: '{synced, ok} ?= {synced, synced_dir(Dir)},', to: '{synced, ok} ?= {synced, ok},'),
+              from: 'case synced_dir(Dir) of', to: 'case ok of'),
     Fault.new(name: 'a stale new key left', source: DEV,
               from: '[Name || Name <- Names, is_new_key(Name)]', to: '[Name || Name <- Names, is_new_key(Name), false]'),
     Fault.new(name: 'a name install/3 never writes removed', source: DEV,

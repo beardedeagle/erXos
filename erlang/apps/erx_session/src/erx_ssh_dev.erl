@@ -171,8 +171,8 @@ boot(Port, Start) ->
 %% the registry holds the facet the new incarnation mints (erx_facets:await/3, with
 %% the ended facet as the one seen). Import is `import` until a daemon first listens,
 %% which starts the import of root's keys in a process of its own, so it never runs
-%% where start/1 refused. The following ends only with the agent, and so with the
-%% runtime.
+%% where start/1 refused. The following ends when a net facet has ended and the agent
+%% has too, and so with the runtime.
 -spec follow(inet:port_number(), start(), pid() | none, import | imported) -> ok.
 follow(Port, Start, Seen, Import) ->
     case erx_facets:await(net, Seen, infinity) of
@@ -184,14 +184,18 @@ follow(Port, Start, Seen, Import) ->
     end.
 
 %% Listens on Port through the net facet Monitor watches until the facet ends, and
-%% answers whether the import is still to start. A start that fails, such as one whose
-%% host key cannot be made while the storage domain restarts, is tried again
-%% (docs/design-recovery.md, "The ladder", whose one rung here is the start): after
-%% pause/1 of Attempt, its place in the row of starts that failed, or at once when the
-%% registry takes an installation since the start was tried, the data facet's
-%% successor among them, as the net facet's successor is followed. The row is never
-%% given up while the facet lives, and its end leaves the next start to the
-%% successor's first.
+%% answers whether the import is still to start (docs/design-recovery.md, "The
+%% ladder"; its one rung here is the start itself).
+%%
+%% A start that fails, such as one whose host key cannot be made while the storage
+%% domain restarts, is tried again and never given up while the facet lives. Attempt
+%% counts the starts that failed in a row, 1 for the first. After a failure the next
+%% start waits for the first of:
+%%  * pause/1 of Attempt, and the next failure counts Attempt + 1;
+%%  * an installation in the registry since the failed start, the data facet's
+%%    successor after a storage restart among them, after which the count starts
+%%    again from 1, as a re-grant may meet a server not yet ready;
+%%  * the facet's end, after which follow/4 starts afresh through its successor.
 -spec served(inet:port_number(), start(), reference(), import | imported, pos_integer()) -> import | imported.
 served(Port, Start, Monitor, Import, Attempt) ->
     Generation = erx_facets:generation(),
@@ -208,7 +212,8 @@ served(Port, Start, Monitor, Import, Attempt) ->
             not_listening(Port, Attempt, Reason, Pause),
             case paused(Monitor, Generation, Pause) of
                 ended -> Import;
-                again -> served(Port, Start, Monitor, Import, Attempt + 1)
+                installed -> served(Port, Start, Monitor, Import, 1);
+                paused -> served(Port, Start, Monitor, Import, Attempt + 1)
             end
     end.
 
@@ -223,8 +228,8 @@ import_started(imported) ->
 %% The 1st, 2nd, 4th, 8th... failed start in a row is logged, so a start that keeps
 %% failing is reported without a line a minute.
 not_listening(Port, Attempt, Reason, Pause) when Attempt band (Attempt - 1) =:= 0 ->
-    logger:notice("erx_ssh_dev: no daemon on port ~b (start ~b): ~0p; starting again within ~b ms",
-                  [Port, Attempt, Reason, Pause]);
+    logger:notice("erx_ssh_dev: no daemon on port ~b (start ~b): ~0P; starting again within ~b ms",
+                  [Port, Attempt, Reason, 8, Pause]);
 not_listening(_Port, _Attempt, _Reason, _Pause) ->
     ok.
 
@@ -234,41 +239,29 @@ not_listening(_Port, _Attempt, _Reason, _Pause) ->
 pause(Attempt) ->
     min(?START_PAUSE_MAX_MS, ?START_PAUSE_MS bsl min(Attempt - 1, 16)).
 
-%% Waits Pause after a failed start, or less: `ended` once the net facet Monitor
-%% watches has ended, and `again` once Pause has passed or the registry has taken an
-%% installation past Generation, read before the start, so none since is missed
-%% (erx_facets:changed/1). With no agent, which a host without a node has and the
-%% agent's end leaves, the pause and the facet's end alone wake it. The one request it
-%% held is abandoned, so no late answer stays behind.
--spec paused(reference(), non_neg_integer(), pos_integer()) -> ended | again.
+%% Waits at most Pause after a failed start, for an installation in the registry past
+%% Generation, read before the start, so none since is missed (erx_facets:changed/1,
+%% whose late answer gen_server:receive_response/2 drops). Answers `ended` when the
+%% net facet Monitor watches has ended by then, else `installed` or `paused`. A facet
+%% that ends with no successor is noticed at the pause's end, as its successor's
+%% installation would wake the wait sooner. With no agent, which a host without a node
+%% has and the agent's end leaves, the facet's end and the whole pause alone wake it.
+-spec paused(reference(), non_neg_integer(), pos_integer()) -> ended | installed | paused.
 paused(Monitor, Generation, Pause) ->
-    Timer = erlang:start_timer(Pause, self(), start_again),
-    Changed = erx_facets:changed(Generation),
-    Woken = woken(Monitor, Timer, held(Changed)),
-    _ = erlang:cancel_timer(Timer, [{info, false}]),
-    receive {timeout, Timer, start_again} -> ok after 0 -> ok end,
-    abandoned(held(Changed)),
-    Woken.
-
-woken(Monitor, Timer, Request) ->
-    receive
-        {'DOWN', Monitor, process, _Net, _} ->
-            ended;
-        {timeout, Timer, start_again} ->
-            again;
-        Message when Request =/= none ->
-            case gen_server:check_response(Message, Request) of
-                no_reply -> woken(Monitor, Timer, Request);
-                {reply, ok} -> again;
-                {error, _AgentEnded} -> woken(Monitor, Timer, none)
+    case erx_facets:changed(Generation) of
+        {error, noproc} ->
+            unless_ended(Monitor, Pause, paused);
+        Request ->
+            case gen_server:receive_response(Request, Pause) of
+                {reply, ok} -> unless_ended(Monitor, 0, installed);
+                timeout -> unless_ended(Monitor, 0, paused);
+                {error, _AgentEnded} -> unless_ended(Monitor, Pause, paused)
             end
     end.
 
-held({error, noproc}) -> none;
-held(Request) -> Request.
-
-abandoned(none) -> ok;
-abandoned(Request) -> _ = gen_server:receive_response(Request, 0), ok.
+%% `ended` if the net facet Monitor watches ends within Wait milliseconds, else Woken.
+unless_ended(Monitor, Wait, Woken) ->
+    receive {'DOWN', Monitor, process, _Net, _} -> ended after Wait -> Woken end.
 
 %% Registers Daemon as erx_ssh_dev. OTP's ssh declares ssh:daemon_ref() opaque over
 %% the pid of the daemon's supervisor (otp/lib/ssh/src/ssh.erl), which register/2
@@ -475,9 +468,26 @@ read_at_most(Fd, Left, Read) ->
 %% The host key file in Dir: one that decodes is kept, a missing one is made,
 %% and one that does not decode stops the start. It is read as the daemon reads
 %% it, through ssh_file. Private keys an earlier install left are removed first.
+%% The key the daemon is given is durable: Dir is synced after the key is kept or
+%% made, since fsync(2) of a directory keeps its entries, and on erXos's F2FS that
+%% fsync is a checkpoint, which commits a made key's rename with its data, synced
+%% before it (docs/design-f2fs.md, "Durability"). A power cut after the start
+%% therefore never has the next boot make a new key, which clients would see as a
+%% changed host key, and a sync that fails fails the start, which is tried again.
+%% That is one checkpoint for each start, which the boot and the network domain's
+%% restarts make.
 host_key_file(Dir) ->
     Path = filename:join(Dir, ?HOST_KEY),
     ok = stale_removed(Dir),
+    maybe
+        ok ?= kept_or_made(Dir, Path),
+        case synced_dir(Dir) of
+            ok -> ok;
+            {error, Reason} -> {error, {host_key, Path, Reason}}
+        end
+    end.
+
+kept_or_made(Dir, Path) ->
     case file:read_file_info(Path) of
         {ok, _} ->
             case ssh_file:host_key('ssh-ed25519', [{system_dir, Dir}]) of
@@ -499,28 +509,20 @@ make_host_key(Dir, Path) ->
         {error, Reason} -> {error, {host_key, Path, Reason}}
     end.
 
-%% Bytes written whole and synced under a name of its own beside Path, then renamed
-%% to Path and Dir synced, so a write that fails or stops part way leaves no file at
-%% Path, and an answered install survives a power cut: fsync(2) of a directory keeps
-%% its entries, which on erXos's F2FS is a checkpoint, and that commits the rename
-%% with the data synced before it (docs/design-f2fs.md, "Durability"). A failed
-%% install deletes its file; one whose rename is not known to be durable deletes
-%% Path too, so no daemon serves a key the next boot may not find. A stop between
-%% the sync and the rename leaves the file under its own name, which the next start
-%% removes (stale_removed/1). Dir is made when missing, and it is 0700 and the file
-%% 0600 before any byte is written, where the file system keeps modes.
+%% Bytes written whole and synced under a new name of its own beside Path, then
+%% renamed to Path, so a write that fails or stops part way leaves no file at Path,
+%% and a failed one deletes its file. A stop between the sync and the rename leaves
+%% the file under its own name, which the next start removes (stale_removed/1). Dir
+%% is made when missing, and it is 0700 and the file 0600 before any byte is
+%% written, where the file system keeps modes; the file is created, never opened
+%% where a name is already, so no planted link is followed.
 install(Dir, Path, Bytes) ->
     New = Path ++ ?NEW_SUFFIX ++ integer_to_list(erlang:unique_integer([positive])),
     maybe
         ok ?= owner_only_dir(Dir),
         ok ?= write_owner_only(New, Bytes),
-        ok ?= file:rename(New, Path),
-        {synced, ok} ?= {synced, synced_dir(Dir)},
-        ok
+        file:rename(New, Path)
     else
-        {synced, Unsynced} ->
-            _ = file:delete(Path),
-            Unsynced;
         {error, _} = Error ->
             _ = file:delete(New),
             Error
@@ -540,6 +542,8 @@ synced_dir(Dir) ->
 %% name, NEW_SUFFIX and a number, which only a stop between its sync and its rename
 %% leaves: a private key nothing else would remove. No other name is touched, and a
 %% Dir that cannot be listed, or a file that cannot be removed, is left as it is.
+%% A start/1 run by hand beside the follower can remove the other's file before its
+%% rename, which then fails that start; the follower's is tried again.
 stale_removed(Dir) ->
     Names = case file:list_dir(Dir) of
                 {ok, Listed} -> Listed;
@@ -563,7 +567,7 @@ owner_only_dir(Dir) ->
 %% The file is closed whatever happens, and the first error is the answer.
 write_owner_only(Path, Bytes) ->
     maybe
-        {ok, Device} ?= file:open(Path, [write, binary]),
+        {ok, Device} ?= file:open(Path, [write, exclusive, binary]),
         Written = maybe
                       ok ?= kept_modes(file:change_mode(Path, 8#600)),
                       ok ?= file:write(Device, Bytes),

@@ -561,6 +561,16 @@ each item has a `[Severity]` tag and a component pointer, and a closed item is d
   (`erlang/apps/erx_session/src/erx_ssh_dev_channel.erl`, `tty_output`):
   an empty piece of the tty's output is sent as a zero-length channel
   data message instead of being skipped.
+* [Low] SSH and Bluetooth, one private-file install
+  (`erlang/apps/erx_session/src/erx_ssh_dev.erl`, `install/3`, and
+  `erlang/apps/erx_bt/src/erx_bt_state_file.erl`, `put/3`): both write a
+  private file the same way, a 0700 directory, an exclusive 0600 write and
+  its sync, a rename and a sync of the directory, and keep their own copies of
+  `owner_only_dir`, `write_owner_only`, `kept_modes` and the directory sync.
+  The doubling pause with a log line at the 1st, 2nd, 4th, 8th... failure is
+  likewise written three times (`erx_ssh_dev:pause/1`, `erx_bt_store`'s
+  `pace`, `erx_start_table:read_answered/3`). One module in the `erx`
+  application for each would leave one copy.
 * [Low] SSH stage 1, two waits that give up
   (`erlang/apps/erx_session/src/erx_ssh_dev.erl`, `boot/2` and
   `import_when_ready/1`): boot/2 waits ten minutes (`GRANT_WAIT_MS`) for the

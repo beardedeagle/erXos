@@ -542,7 +542,11 @@ a_failed_start_is_followed(Agent) ->
     _ = model_install(Agent, data),
     Net = model_install(Agent, net),
     {2222, Follower} = daemon_started(2000),
+    %% The facet has ended before its successor is installed, as the network domain's
+    %% restart orders them, so the follower hears the end before the installation.
+    Ended = monitor(process, Net),
     exit(Net, kill),
+    receive {'DOWN', Ended, process, Net, _} -> ok end,
     Net2 = model_install(Agent, net),
     {Follower, _Daemon} = daemon_listening(2000),
     follower_ended(Agent, Net2, Follower).
@@ -577,8 +581,26 @@ an_installation_tries_a_failed_start_again(Agent) ->
     ?assertEqual({2222, Follower}, daemon_started(400)),
     follower_ended(Agent, Net, Follower).
 
-%% The pause before the Nth start in a row doubles from a second to a minute and
-%% stays there, so the start is never given up and one that keeps failing costs
+%% An installation starts the pace again from its first pause, as a re-grant may meet
+%% a server not yet ready: after two failures the pause is two seconds, but the start
+%% an installation brings, failing, is followed one second later.
+an_installation_starts_the_pace_again_test() ->
+    with_model_agent(fun an_installation_starts_the_pace_again/1).
+
+an_installation_starts_the_pace_again(Agent) ->
+    Test = self(),
+    ok = erx_ssh_dev:boot(2222, fun(Port) -> Test ! {daemon_started, Port, self()}, {error, test} end),
+    _ = model_install(Agent, data),
+    Net = model_install(Agent, net),
+    {2222, Follower} = daemon_started(2000),
+    ?assertEqual({2222, Follower}, daemon_started(1500)),
+    _ = model_install(Agent, data),
+    ?assertEqual({2222, Follower}, daemon_started(400)),
+    ?assertEqual({2222, Follower}, daemon_started(1500)),
+    follower_ended(Agent, Net, Follower).
+
+%% The pause after the Nth failed start in a row doubles from a second to a minute
+%% and stays there, so the start is never given up and one that keeps failing costs
 %% one try a minute.
 the_pause_doubles_to_a_minute_test() ->
     ?assertEqual([1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000],
