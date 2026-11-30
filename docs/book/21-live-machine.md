@@ -95,7 +95,7 @@ sketches part of the screen that
 /  machine
   build          kernel     <build id>
   development    kernel     true
-  cpus_online    kernel     <count>
+  cpus_online    kernel     <CPU set>
   uptime         kernel     <ns>
 /cpus/0  cpu
   idle_time      kernel     [unsupported]

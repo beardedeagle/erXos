@@ -11,7 +11,8 @@
 > BeamAsm available to other domains; musl under ERTS, with FreeBSD's
 > errno and signal numbers; hosted mode on macOS; `ps` over Erlang
 > processes; and `erx:trace`. **Designed:** the kernel's own trace
-> rings in `erx:trace`; pinned schedulers and
+> rings in `erx:trace`; a runtime's schedulers sized from its grant on
+> the processors that came up; placed schedulers and
 > parking in place of spinning; the urgent scheduler, the one way a
 > thread runs above its band's base; CPU sets and thread limits; refusing a scheduler thread every other blocking wait;
 > refusing code that is not installed; one shared copy of common code;
@@ -236,13 +237,19 @@ every thread runs at its band's base.
 Three settings make the base level work for ERTS
 ([design-fiasco.md, Scheduling](../design-fiasco.md#scheduling)).
 
-**Each scheduler is pinned.** Since Fiasco never moves a thread, the
-runtime places its schedulers: normal scheduler `i`, and dirty CPU
-scheduler `i`, are pinned to the `i`-th processor of the domain's CPU
-set, and a runtime starts as many normal schedulers as that set has
-processors. So no normal scheduler waits behind another of its own
-runtime. Left unpinned, all of a domain's schedulers share the root
-service's processor and take turns there.
+**Each scheduler has a processor.** A runtime starts as many normal
+schedulers, and as many dirty CPU schedulers, as its grant lets it use
+processors: the grant's CPU time rounded up to whole processors, on
+the processors of its CPU set that came up
+([design-runtime.md, CPUs and threads](../design-runtime.md#cpus-and-threads)).
+All of them run; none waits suspended for a capacity Fiasco never
+gives. Since Fiasco never moves a thread, each must be placed on a
+processor of the set, one normal scheduler to a processor, so that no
+normal scheduler waits behind another of its own runtime. Whether the
+runtime pins its own or the root places them as it creates them is an
+open decision of the design; either way the root narrows every
+placement to the domain's CPU set. Left unplaced, all of a domain's
+schedulers share the root service's processor and take turns there.
 
 **A slice is 1 ms.** A thread's time slice is its domain's configured
 slice, 1 ms in the development manifests, in place of Fiasco's 10 ms.
@@ -265,7 +272,7 @@ repository). The design accepts that price.
 
 The 1 ms slice is **Built**: the root service starts every thread with
 its domain grant's slice as its quantum, and the development manifests
-carry 1 ms. Pinned schedulers and parking in place of spinning are
+carry 1 ms. Placed schedulers and parking in place of spinning are
 **Designed** and not built. As built, ERTS names no processor for its
 schedulers, so a domain's executors share one processor and take turns
 on it; they do not run in parallel, whatever figure 9.1 suggests.
@@ -289,7 +296,7 @@ root or driver band, that thread is the **urgent scheduler**
 ([design-fiasco.md, Urgency](../design-fiasco.md#urgency)):
 
 * It is one more scheduler thread, set once at its start to its band's
-  ceiling, the urgent level, and pinned to the first processor of the
+  ceiling, the urgent level, and placed on the first processor of the
   domain's set. No thread's level ever moves after that.
 * It runs every process whose own priority is `high`, and no other;
   `max`, which OTP keeps for the runtime's own processes such as the
@@ -320,7 +327,7 @@ urgent level.
 
 The urgent scheduler is **Designed** and not built, and the design
 builds it only if the Raspberry Pi 4's measurement, run with the levels,
-the pinned schedulers, the 1 ms slice and parking in place, shows a
+the placed schedulers, the 1 ms slice and parking in place, shows a
 loaded run losing a byte
 ([design-fiasco.md, Open decisions](../design-fiasco.md#open-decisions)).
 Until then every thread runs at its band's base, and
@@ -333,11 +340,21 @@ A domain's **CPU set** names the processors its threads may run on, and
 its **thread limit** caps how many threads it may have across its
 tasks. Both come from the same manifest row as the band
 ([design-fiasco.md, Threads, bands and stops](../design-fiasco.md#threads-bands-and-stops)).
+A manifest is written for a board whose processors it names, and the
+machine that boots may have fewer: a QEMU guest started with one. So
+one function narrows each grant once, when the domain is planned, to
+the processors that came up, and lowers its CPU time to what they can
+give; the domain's row, its group and its runtime's start all read
+that one result, which has a type of its own, so a path that hands
+any of them the grant as written does not build. A grant left with no
+processor is refused, at build time and at boot alike. What a grant
+is admitted against stays the grant as written, so admission does not
+depend on the machine
+([design-runtime.md, CPUs and threads](../design-runtime.md#cpus-and-threads)).
 The root creates every thread and hands Fiasco each thread's processor
-mask through one call. In the design, one function first narrows the
-mask to the domain's CPU set and the processors online. Its result has
-a type of its own that only that call takes, so a mask that skipped
-the narrowing does not build. A thread past the limit gets
+mask through one call, after one more function narrows the mask to the
+domain's CPU set; that result too has a type of its own that only the
+call takes. A thread past the limit gets
 `ERX_ELIMIT`. CPU sets and thread limits are **Designed** and
 not built.
 
@@ -934,7 +951,7 @@ Every Erlang process is a process of the system. Fiasco runs each
 thread at its band's priority, round robin within a priority, and a
 domain's executors share one processor. In the design, every
 configured domain's ordinary work shares one base level, untrusted
-code runs below it, pinned schedulers park instead of spinning, and an
+code runs below it, placed schedulers park instead of spinning, and an
 urgent scheduler, waiting above the base, takes a trusted runtime's
 interrupts and its `high` work. Executors only park, workers may block, and a park against
 two epochs cannot lose a wakeup. ERTS keeps its scheduler and replaces

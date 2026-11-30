@@ -1390,10 +1390,12 @@ clamped to the size of the group's effective cpuset and its quota per
 period, then advances
 the group's epoch and wakes one parked executor ([Park and
 wake](#park-and-wake)). A runtime adjusts the number of executors it keeps
-active, and pins them to its run, at its next safe point; ERTS changes
-`schedulers_online` and `dirty_cpu_schedulers_online` and pins its online
-normal schedulers one to each CPU of the run
-([design-runtime.md](design-runtime.md#scheduling)). The policy changes
+active at its next safe point, within the executors it created, which
+its rate sizes since capacity never exceeds it; ERTS changes
+`schedulers_online` and `dirty_cpu_schedulers_online`
+([design-runtime.md](design-runtime.md#cpus-and-threads)). Who pins
+executors to the run is an open decision of
+[design-runtime.md](design-runtime.md#risks-and-open-questions). The policy changes
 capacity on the scale of seconds, never per slice, so allocations stay
 stable and no slice involves a negotiation. A runtime that keeps more
 executors busy than its capacity is throttled by its quota; one that keeps
@@ -1424,12 +1426,15 @@ A thread whose CPU leaves its effective set, because an affinity or a
 cpuset changed, moves at its next decision: a running thread when it next
 gives up the CPU, a ready one when a pick reaches it, which takes it off
 the queues as one of the pick's moves and has it woken on its new home.
-There is no periodic balancing. ERTS's adapter pins each online normal
-scheduler to one CPU of its group's run ([Status words and
-capacity](#status-words-and-capacity)), so its own work stealing does the
-balancing between them, as `+sbt` binding does on a host, and leaves dirty
-CPU schedulers unpinned within the run
-([design-runtime.md](design-runtime.md#scheduling)).
+There is no periodic balancing. Who places ERTS's executors is an open
+decision of [design-runtime.md](design-runtime.md#risks-and-open-questions):
+the adapter pinning each online normal scheduler to one CPU of its
+group's run, so that its own work stealing does the balancing between
+them, as `+sbt` binding does on a host; the kernel starting executor
+slot `i` on the `i`-th CPU of the group's cpuset; or no one pinning,
+with the wake's placement below choosing. Each goes through this
+section's narrowing, so no choice places a thread outside its group's
+effective cpuset.
 
 *Idle-first placement is frozen, configuration C2.* With `ERX_GROUP_PLACE`,
 a wake chooses the CPU, so a dirty CPU scheduler finds an idle CPU of its
@@ -1934,7 +1939,7 @@ run against another.
 Erlang code sees stock behaviour with three documented differences, each
 with a test ([design-runtime.md](design-runtime.md#erlang-visible-behaviour)):
 `erlang:system_info(schedulers_online)` follows the group's capacity;
-scheduler binding (`+sbt`) is the adapter's pinning and cannot be changed
+scheduler binding (`+sbt`) cannot be changed
 from Erlang; and a NIF that blocks on a normal scheduler fails instead of
 stalling it.
 

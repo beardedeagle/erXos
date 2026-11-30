@@ -2386,7 +2386,7 @@ changing a setting is changing the manifest.
 The `sysctl(3)` reader maps the FreeBSD names programs
 ask for onto attributes of `/proc/status`, read through the program's own
 namespace, so a program sees exactly what its `/proc` grant shows:
-`hw.ncpu` is `cpus_online`, `hw.physmem` `memory_total` and
+`hw.ncpu` is the size of the `cpus_online` set, `hw.physmem` `memory_total` and
 `kern.boottime` the wall clock less `uptime`; `hw.pagesize` is the ABI's
 page size, which the C library is generated with, as `getpagesize(3)`
 is. A name whose value is not `ok` (partial, unknown, unsupported, timed

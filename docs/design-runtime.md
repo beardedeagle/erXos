@@ -1120,16 +1120,16 @@ the adapter. Processes take their pids as stock ERTS allocates them, on
 the node the page names, `<id>@<host>` with the domain id as its
 creation, so every pid names its domain
 ([design-domains.md](design-domains.md#domain-ids-pids-and-references)).
-The number of normal schedulers is the CPU count of the domain's cpuset,
-at most 32, and the number of dirty CPU schedulers equals it, so the two
-pools fit a group's 64 executor slots. The number online is the capacity
-rounded up, one when the grant has no capacity, so
-ERTS's `+S` is computed from the grant, not from the hardware. The
+The schedulers are the page's pool, which [CPUs and
+threads](#cpus-and-threads) derives from the domain's effective grant:
+`S` normal and `S` dirty CPU schedulers, all of them online, so ERTS's
+`+S` comes from the grant as this machine honours it, never from the
+hardware alone or from the grant as declared. The
 process table is the startup limits' `processes` and the atom table their
 `atoms`, not ERTS's host defaults. One function, `erx_boot_argv_plan` in
 `liberx/backend/core/boot_info.c`, derives all of them from the page and
-writes them as the vector's first flags, `+P`, `+Q 1024`, `+t`, `+S N:M`,
-`+SDcpu N:M` and `+SDio 2`, so ERTS's own parser checks each against its
+writes them as the vector's first flags, `+P`, `+Q 1024`, `+t`, `+S S:S`,
+`+SDcpu S:S` and `+SDio 2`, so ERTS's own parser checks each against its
 ranges and a specification's flag after them lowers a setting. The
 allocator flags of [Memory](#memory) follow them, the same in every
 runtime; they are defaults, which a specification's flag after them may
@@ -1139,10 +1139,12 @@ table, the atom table and both scheduler counts with what the plan
 derived and ends the start with a diagnostic if any argument, `+SP`
 percentages included, raised one; a limit ERTS cannot keep, `processes`
 not a power of two (ERTS rounds its table up to one) or below ERTS's
-1,024, `atoms` below ERTS's 8,192, or a cpuset with no CPU, ends it the
+1,024, or `atoms` below ERTS's 8,192, ends it the
 same way. The ports and dirty I/O counts are the adapter's defaults,
 which a specification may change: neither is a startup limit, and what
-either costs is charged to the domain's own budget. The
+either costs is charged to the domain's own budget, and on Fiasco every
+thread it adds to the domain's thread limit ([CPUs and
+threads](#cpus-and-threads)). The
 main thread then becomes ERTS's system thread as on a host, or exits.
 `kernel` starts `net_kernel` under the page's node name with `erx_dist`
 as its carrier, and `erx_connections`, the carrier's acceptor, opens the
@@ -1150,26 +1152,239 @@ system connection's lane port and connects its distribution entry before
 any application runs, so the first frame a domain sends, its report to
 the process its arguments name, travels as every later one does.
 
+### CPUs and threads
+
+A runtime's CPUs, the threads it starts and where they run rest on four
+facts. Each is decided once, by one function, from the facts beneath it,
+and every other reader copies the result; nothing clips a cpuset, counts
+a pool or narrows a mask anywhere else.
+
+| Fact | Decided by | From | Read by |
+| --- | --- | --- | --- |
+| the machine's CPUs | the kernel, at boot; none comes or goes after it, since neither kernel supports CPU hotplug ([design-kernel.md](design-kernel.md#requirements), [design-scheduler.md](design-scheduler.md#requirements)) | the CPUs that came up | the machine record's `cpus_online`, a CPU set; the domain library's bring-up, once |
+| a domain's effective grant | `erx_grant_effective`, in the domain library's pure core, `liberx/system/dom_core.c` | the domain's grant and the machine's CPUs | the domain's group, its domain row on Fiasco and its boot information page; the system domain's page through the same function |
+| the runtime's pool | `erx_boot_pool_plan`, in `liberx/backend/core/boot_info.c` | the page's `rate_mcpu` | ERTS's leading flags, the start's settings check and the counting tests |
+| where each executor runs | the kernel's narrowing of every thread's mask to its domain's effective cpuset; who asks for which CPU is [open](#risks-and-open-questions) | the effective cpuset | the kernel |
+
+**The effective grant.** A grant names CPUs of the platform its
+manifest was built for, and the machine that boots may have fewer: a
+QEMU guest started with one CPU on the `virt` platform's four, a board
+whose firmware brought up only some. `erx_grant_effective` takes a grant
+and the machine's CPUs and returns the grant as this machine can honour
+it: its cpuset narrowed to the machine's CPUs, its quota lowered to what
+that set can spend in a period (the period times its CPU count), and
+everything else unchanged. A grant that meets no CPU of the machine has
+no effective grant: the function refuses it with the diagnostic
+`the grant's CPU set 0x10 names no CPU this machine has (0xf)`, which
+the plan prefixes with the domain's name, and the plan refuses the
+domain before it creates anything. The function returns a single-member
+struct, `erx_grant_effective_t`, that only it fills, and the three places
+a grant leaves the domain library take that type: the group's
+configuration, the domain row of the Fiasco backend's root-only space
+create, and the boot information page's builder. A path that hands any
+of them the grant as declared does not build, and a test keeps that
+attempt as a build that must fail. The system domain's page, which the
+root's entry builds rather than the domain library, takes the system
+share through the same function, so the system domain has no rule of its
+own.
+
+Admission does not read the effective grant. A grant is admitted
+against its parent share's grant as declared (containment, rate and
+ceiling, `dom_grant_rate`), which depends on the manifest alone, so what
+the domain service admits is the same on every machine the manifest
+boots on. On a machine with fewer CPUs than its platform declares, the
+shares are therefore admitted for CPUs that are absent, and the
+effective grants together may ask for more time than the machine has;
+each domain still runs within its own effective grant, and the
+kernel's scheduling decides between them. The root's first lines name the machine's CPUs and,
+when they differ, the platform's declared ones, from the CPU set the
+packer copies from the platform record into the manifest's machine
+record, as it copies the MSI frame, so a boot on fewer CPUs says so.
+
+**What the page carries.** `cpuset` is the effective grant's cpuset,
+never empty. `rate_mcpu` is the effective grant's rate as
+`dom_grant_rate` states it: the quota over the period, or a thousand per
+CPU for an uncapped grant, in thousandths of a CPU, never zero and never
+more than a thousand per CPU of `cpuset`. The rate takes the place of the
+grant's capacity on the page. Capacity is the policy's advice within the
+rate, which only erXos's kernel publishes, in the group's capacity word
+([design-scheduler.md](design-scheduler.md#status-words-and-capacity)),
+and which the kernel clamps to the group's effective cpuset and its
+quota per period, so it never exceeds the rate.
+
+**The pool.** `erx_boot_pool_plan` derives every count ERTS starts with
+from the page. `S`, the rate rounded up to whole CPUs and at most half of
+`group_executors_max`, which `boot_info.h` derives rather than states, is
+the number of normal schedulers and of dirty CPU schedulers, all created
+and all online; dirty I/O schedulers are 2. `S` never exceeds the
+cpuset's CPU count, since the rate never exceeds a thousand per CPU. No
+scheduler is created suspended: the most capacity any kernel can advise
+a group is its rate, so `S` schedulers are all a runtime can ever have
+online, and a scheduler past them would have no consumer. The plan also
+gives `T`, the threads the runtime's space holds once its start is done:
+
+| Threads | Count | Source |
+| --- | --- | --- |
+| normal and dirty CPU schedulers | 2`S` | `erts_start_schedulers` (`erl_process.c:8813-8862`) |
+| dirty I/O schedulers | 2 | `+SDio 2` |
+| the main thread, which stays as ERTS's system thread | 1 | [Starting a runtime](#starting-a-runtime) |
+| the aux thread | 1 | `erl_process.c:6059-6064`, with no dirty allocator instances |
+| the system-message dispatcher | 1 | `erl_trace.c` |
+| the async pool | 1 | ERTS's default `+A 1` (`erl_init.c:800`) |
+| the backend's own threads in each space, on Fiasco the reaper and the dispatcher | 2 | `liberx/backend/fiasco/task_start.c:88` |
+| the gate worker, in a domain that creates sub-spaces | 1 | `sys/erxos/erx_gate.c:137-145` |
+
+So `T` is `2S + 8`, and `2S + 9` in a domain whose page names a
+sub-space group. The system domain runs in the root task, which adds the
+root service, its watchdog and its fault worker. No erXos driver calls
+`driver_async`, so the async thread serves only OTP's driver tests;
+`+A 0` would save one thread per domain at the cost of a documented
+difference in `erlang:system_info(thread_pool_size)`, and the pool keeps
+stock's one.
+
+**After the start.** `erlang:system_flag(schedulers_online, N)` with `N`
+above `S` is `badarg`, as in stock ERTS, because there are no more
+schedulers to bring online (`erts_set_schedulers_online`,
+`erl_process.c:8069-8087`), so Erlang code cannot take a runtime past its
+rate and no erXos code guards it. On erXos's kernel the capacity word
+moves the number online within `S` at safe points
+([Scheduling](#scheduling)); on Fiasco no group publishes one (FD16 of
+[design-fiasco.md](design-fiasco.md#downsides-against-erxoss-kernel)),
+so all `S` stay online unless Erlang code lowers them. A specification's
+`+S` or `+SDcpu` may lower `S`; one that raises it ends the start
+through `erx_runtime_settings_check`.
+
+**Threads.** On Fiasco every thread a domain holds, across its tasks and
+its sub-spaces', counts against the `threads` of its limits record,
+which the root checks at every create, answering `ERX_ELIMIT` past it,
+and which the manifest check shares out of the root's slot pool
+([design-fiasco.md](design-fiasco.md#threads-bands-and-stops),
+[design-abi.md](design-abi.md#principal-domain-and-limit-records)). A
+record's `threads` holds its runtime's `T` and room for the domain's other
+threads, a session's programs and a NIF's own. A specification flag that
+raises `T` past the limit, `+SDio 200` for one, ends ERTS's start at the
+create the root refuses, with ERTS's own diagnostic naming the thread it
+could not create, before any Erlang code runs. A task holds at most
+`fiasco_task_threads` threads, an ABI limit from which the root's task
+table, `liberx`'s thread handles and the inspector's thread listing take
+their size. On erXos's kernel each thread's kernel memory is charged to
+the domain's budget, which bounds them, and the record has no `threads`.
+
+**CPUs are named, not counted.** A CPU is a number and a group of them a
+set: the machine record's `cpus_online` is the set of online CPUs, a
+`cpu_mask`, and every count is that set's size. `/proc`'s CPU listing
+reads one record for each CPU of the set, so a machine whose online CPUs
+are not `0` to `N-1` lists each, and `erx:trace` reads one kernel ring
+for each CPU of the same set. No reader takes a domain's CPU count for the
+machine's: ERTS's `logical_processors`, `_online` and `_available` are
+the size of the domain's effective cpuset and serve ERTS's own sizing
+alone ([Erlang-visible behaviour](#erlang-visible-behaviour)), and a
+native program's `hw.ncpu` and `sysconf(_SC_NPROCESSORS_ONLN)` are the
+size of the machine's set, read through `/proc`
+([design-live.md](design-live.md#system-values-one-tree-many-views)).
+
+**Build and boot.** The packer checks a manifest against the CPUs its
+platform record declares, and the boot applies it to the CPUs that came
+up, by the one rule: a share or grant whose cpuset meets no CPU of the
+set is refused, at build time naming the record, at boot naming the
+domain, and never replaced by its parent's CPUs. What depends on the
+machine at build time (every cpuset within the platform's, the shares'
+rates within its CPUs) is checked against the declared set alone,
+since the booted set exists only at boot.
+
+**Costs.** Threads each domain's space holds, from the table above, and
+the schedulers created and online, with the development manifests'
+grants (`config/manifest/development.txt`): the system share four CPUs
+and 3.1 CPUs of quota, the users share four CPUs and 0.9, and the small
+services' shares one CPU and at most one CPU of quota. The Raspberry
+Pi 4's manifest gives its domains the same shares, and its four CPUs
+give the four-CPU column.
+
+| Domain | 1 CPU: `S`, `T` | 4 CPUs and the Pi 4: `S`, `T` | a pool sized from the cpuset's CPUs, created:online, `T`, on 1 CPU and on 4 |
+| --- | --- | --- | --- |
+| system | 1, 13 | 4, 19 | 1:1, 13; 4:4, 19 |
+| storage, network, each | 1, 10 | 1, 10 | 4:1, 16; 4:1, 16 |
+| display, PCIe, USB, media, and web on QEMU or Bluetooth on the Pi 4, each | 1, 10 | 1, 10 | 1:1, 10; 1:1, 10 |
+| each session | 1, 11 | 1, 11 | 1:1, 11; 1:1, 11 |
+
+The system domain's `T` counts the root task's three threads beside its
+runtime's. `+A 0` would take one more from every row.
+
+A pool sized from the cpuset gave the storage and network domains six
+threads each that never ran. Their memory showed it: the storage domain
+held 7,635 pool pages, 29.8 MiB, with four schedulers and four dirty CPU
+schedulers, against 5,629, 22.0 MiB, with one of each, measured at rest
+with BeamAsm on the `block_device` suite's medium boot (HVF, one guest
+CPU, an Apple M3 Max host, QEMU 11.1.3, Homebrew clang 23.1.3;
+`config/manifest/qemu-virt-development.txt`). The two domains' memory
+walls are re-measured with the rate-sized pool. Deciding the effective
+grant costs one intersection and one comparison per domain creation,
+the pool plan a few integer operations per runtime start, and neither
+makes a call into the kernel beyond the one read of the machine's CPUs at
+the domain library's bring-up.
+
+**Tests.** Each passing case is paired with the fault that breaks it:
+
+* `test/host/dom_core_test.rb`, the effective grant: the users share
+  (`0xf`, 0.9 CPUs) on one online CPU gives cpuset `0x1` and rate 900;
+  the system share (`0xf`, 3.1 CPUs) on one gives `0x1` and rate 1,000,
+  and on four `0xf` and 3,100; a grant of `0x10` on `0xf` is refused with
+  its diagnostic; narrowing never widens a set. Seeded faults: the
+  intersection dropped, under which the users share on one CPU keeps
+  `0xf`; and the quota left unlowered, under which the system share on
+  one CPU has a quota its set cannot spend and the plan refuses it.
+* The must-fail build: a domain library path that passes an
+  `erx_grant_t` to the page builder, the domain row or the group's
+  configuration does not compile; the same file passing the effective
+  grant does.
+* `test/host/boot_info_test.rb`, the pool: rate 900 on `0xf` gives
+  `S` 1 and `T` 10; rate 3,100 on `0xf` gives 4 and 16; rate 64,000 on a
+  full set gives 32; the flags are `+S S:S` and `+SDcpu S:S`. Seeded
+  fault: `S` from the cpuset's CPU count, under which rate 900 on `0xf`
+  gives 4.
+* The production image suite's one-CPU and four-CPU cells, the counting
+  test: each runtime's executor line names its `S`, and the root's count
+  of each live domain's threads, read through the test hooks the
+  `native_task` suite reads the slot pool through, equals `T`; the
+  system domain on four CPUs reports 4, storage and network 1 on either
+  cell. Seeded fault: the pool sized from the cpuset, under which the
+  storage domain reports 4 and 16 threads on the four-CPU cell.
+* The hosted runtime, the online bound: in a domain whose page gives
+  rate 900 on `0xf`, `erlang:system_flag(schedulers_online, 2)` raises
+  `badarg` and `system_info(schedulers)` is 1. Seeded fault: the leading
+  flag written `+S 4:1`, under which the call succeeds.
+* `erx_kernel_records` and `erx_trace` on a sparse machine: a fake
+  report of online set `0x5` lists CPUs 0 and 2 as `ok`, and the trace
+  request names rings 0 and 2. Seeded faults: the listing ending at the
+  first absent CPU, under which CPU 2 is missing and the listing still
+  reports `ok`; and rings taken from `logical_processors`, under which
+  the narrow image's system domain on CPUs 0 and 1 of four reads rings 0
+  and 1 only.
+* `test/host/manifest_test.rb`, build and boot alike: a share naming
+  only CPU 4 on a platform of CPUs 0 to 3 is refused with the record's
+  name. Seeded fault: the parent's CPUs put in its place, under which the
+  manifest packs.
+
 ### Scheduling
 
 ERTS's scheduler is the second level, kept whole except at these points:
 
 * **Executors.** Each normal scheduler and each dirty CPU scheduler is
-  created with `erx_pthread_create_executor` as an executor of the domain's group.
-  Normal schedulers are pinned with `erx_thread_set_affinity` to the CPUs
-  of the group's **run**, which the capacity word names
-  ([design-scheduler.md](design-scheduler.md#status-words-and-capacity)),
-  online scheduler `i` on the `i`-th CPU of the run, as `+sbt` binding
-  does on a host. Dirty CPU schedulers are left unpinned within the run;
-  with `ERX_GROUP_PLACE` the kernel places each on an idle CPU of the run
-  at its wake, so a dirty NIF that starts while one idles does not wait
-  behind a busy normal scheduler, and without it each stays on its home
-  CPU. On Fiasco, which never moves a thread, dirty CPU scheduler `i` is
-  pinned to the `i`-th CPU of the run as the normal ones are
-  ([design-fiasco.md](design-fiasco.md#scheduling)). The domain's normal and dirty CPU work thus stay on its run,
-  where the policy places no other domain's share. Dirty I/O schedulers,
+  created with `erx_pthread_create_executor` as an executor of the domain's group,
+  `S` of each ([CPUs and threads](#cpus-and-threads)).
+  Where each runs is an open decision
+  ([Risks and open questions](#risks-and-open-questions)) among three
+  placements: the runtime pins its own through `erx_thread_set_affinity`
+  (A), the backend places executor slot `i` on the `i`-th CPU of the
+  domain's effective cpuset as it creates it (B), or nobody pins and the
+  kernel places each within that cpuset (C). All three sit behind one
+  interface, the kernel's narrowing of every thread's mask to its
+  domain's effective cpuset, so whichever is chosen, no executor runs
+  outside its domain's CPUs and nothing above the kernel changes but who
+  names a CPU. Dirty I/O schedulers,
   ERTS's helper threads (the aux thread and the system-message
-  dispatcher) and the gate worker are workers in the same group, unpinned.
+  dispatcher) and the gate worker are workers in the same group, placed
+  by no one, within the same cpuset.
 * **Sleep.** `scheduler_wait` keeps ERTS's flag protocol and its aux-work
   loop. Where it called `erts_tse_twait` or `erts_check_io`, it reads the
   two epochs, takes the group's ready list when the status area's `ready`
@@ -1204,8 +1419,9 @@ ERTS's scheduler is the second level, kept whole except at these points:
   zero, take the group's ready list and dispatch each label through the
   event table; if the capacity sequence changed, adjust
   `schedulers_online` and `dirty_cpu_schedulers_online` through ERTS's own
-  machinery for changing them, which suspends and resumes schedulers, and
-  pin the executors to the run the word names; publish this executor's
+  machinery for changing them, which suspends and resumes schedulers
+  within the `S` it has, and, under placement A, pin the executors to the
+  run the word names; publish this executor's
   urgency if it changed. The same runs when the scheduler has no work,
   before it parks and as it leaves the sleep step, so no executor leaves
   that step with a label pending. A dirty CPU scheduler dispatches in its
@@ -2424,7 +2640,7 @@ differ:
 function, and `erts_start_schedulers` alone sets the option, for normal and
 dirty CPU schedulers (edit 5). Both rules are build checks. A slot is claimed by the
 creating thread, so no free slot is that call's `EAGAIN`, never a surprise in
-the new thread. `+S` and `+SDcpu` are at most 32 each and a group has 64 slots,
+the new thread. `+S` and `+SDcpu` are at most half of `group_executors_max` each, so both fit a group's slots,
 so a run of ERTS meets `EAGAIN` only when another caller has spent slots;
 `ethr_thr_create` returns it and ERTS's start ends with its own diagnostic,
 `Failed to create scheduler thread` (`erts_start_schedulers`). A call
@@ -4587,11 +4803,11 @@ Everything not listed behaves as stock OTP 29.1.2.
 | `os:getenv/0,1`, `os:putenv/2` | an environment per domain, initialised from the domain's specification |
 | `os:set_signal/2` | `badarg`; there are no UNIX signals |
 | `erlang:system_info(emu_flavor)` | `emu` in a domain that runs the system or interpreter image, the system domain and command domains among them; `jit` in one that runs the BeamAsm image |
-| `erlang:system_info(schedulers)` | the normal schedulers created: the cpuset's CPU count, at most 32 |
-| `erlang:system_info(schedulers_online)` | follows the group's capacity, rounded up, within the limit Erlang code set |
-| `erlang:system_flag(schedulers_online, N)` | sets the limit and returns the previous value online; the value online is then the lower of the limit and the capacity |
-| `erlang:system_info(logical_processors_available)` | the CPU count of the group's cpuset |
-| `erlang:system_flag(scheduler_bind_type, _)` | raises `notsup`, as ERTS does where binding is unsupported; executors are pinned by the adapter, or unpinned with `+sbt u` |
+| `erlang:system_info(schedulers)` | the normal schedulers created: the domain's effective grant's rate in whole CPUs, rounded up, at most 32 ([CPUs and threads](#cpus-and-threads)) |
+| `erlang:system_info(schedulers_online)` | on erXos's kernel follows the group's capacity, rounded up, within the limit Erlang code set; on Fiasco, which publishes no capacity, every scheduler unless Erlang code lowered the limit |
+| `erlang:system_flag(schedulers_online, N)` | sets the limit and returns the previous value online; the value online is then the lower of the limit and the capacity; an `N` above `schedulers` is `badarg`, as in stock ERTS |
+| `erlang:system_info(logical_processors)`, `logical_processors_online`, `logical_processors_available` | each the CPU count of the domain's effective cpuset, where stock ERTS gives the machine's for the first two; the machine's CPUs are `/proc`'s ([CPUs and threads](#cpus-and-threads)) |
+| `erlang:system_flag(scheduler_bind_type, _)` | raises `notsup`, as ERTS does where binding is unsupported; where executors run follows the placement decision ([Scheduling](#scheduling)) |
 | `erlang:halt/0,1` with a number | the domain stops itself with the status; in the system domain, the machine shuts down by an ordered end, whatever the status ([Crash handling](#crash-handling)) |
 | `erlang:halt/1` with a string or `abort` | a crash dump with that slogan, then the domain stops; in the system domain, the crash path ([Crash handling](#crash-handling)) |
 | `erlang:load_nif/2`, `erl_ddll` | only NIFs linked into the domain's runtime image; any other load is refused by `erl_erxos_sys_ddll.c`, which reaches no dynamic linker, with `{error, {load_failed, Text}}` and `{error, no_ddll_available}` |
@@ -4685,7 +4901,7 @@ specification writes each `+` as `-`:
 | `+SDcpu N:M` | lowers the dirty CPU schedulers; never above the normal schedulers |
 | `+SDio N` | dirty I/O schedulers, workers; 2 by default |
 | `+MMmcs N`, `+Mulmbcs N`, `+Musmbcs N` | `2`, `1024` and `128` by default, in every runtime ([Memory](#memory)); a specification may change them, and what its carriers hold is charged to the domain's own budget |
-| `+sbt u` | executors unpinned, placed by the kernel at each wake; any other value pins in cpuset order |
+| `+sbt u` | under placement A, executors unpinned, placed by the kernel at each wake, and any other value pins in cpuset order; under B and C, ignored with a warning, since the runtime names no CPU ([Scheduling](#scheduling)) |
 | `+sbwt`, `+sbwtdcpu`, `+sbwtdio`: `none` (default) or `very_short` | busy waiting before parking, which spends the group's quota; longer settings are clamped to `very_short`, and on Fiasco every setting to `none` |
 | `+JPperf`, `+JMsingle` | ignored with a warning: there is no `perf`, and a mapping is never writable and executable at once |
 | `-erx lane_batch N` | frames one run of a connection port's input task takes before it reschedules itself |
@@ -5306,6 +5522,26 @@ separate root task remains a change behind that seam
 | libc++ or asmjit assume a host facility musl lacks | low | medium | found at the first BeamAsm build; fixed in the tree |
 
 Open questions, each with its recommended answer:
+
+* **Who places a runtime's executors.** Every option keeps the pool, the
+  effective grant and the kernel's narrowing of every mask to the
+  domain's effective cpuset ([CPUs and threads](#cpus-and-threads));
+  they differ only in who names a CPU for an executor.
+  (A) ERTS places its own: it reads the page's `cpuset` and pins normal
+  scheduler `i`, and on Fiasco dirty CPU scheduler `i`, to the `i`-th CPU
+  of its run through `erx_thread_set_affinity`, which the kernel narrows;
+  `+sbt` keeps a meaning. (B) The backend places them: an executor's
+  slot is known at its creation, and the root on Fiasco, or the kernel,
+  starts slot `i` on the `i`-th CPU of the domain's effective cpuset, so
+  no runtime handles a CPU number and every runtime is placed alike.
+  (C) Nobody pins: each thread's mask is the domain's cpuset and the
+  kernel chooses within it at each wake; on Fiasco, which never moves a
+  thread once placed, a thread stays where it was created.
+  Recommended: **open**; the trade-off analysis of the three, its
+  findings and its recommendation are to be written here, and this
+  section, [design-fiasco.md](design-fiasco.md#scheduling) and
+  [design-scheduler.md](design-scheduler.md#placement-and-affinity) then
+  state the chosen one.
 
 * **Default busy waiting.** Recommended: `none` until E-S1 shows
   `very_short` pays for its spent quota.

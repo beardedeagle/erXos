@@ -634,7 +634,7 @@ host tool's `erx inspect` are views of it
 The tree is read-only: configuration lives in the system manifest,
 whose security properties a build check proves, and a writable value
 would be a second, unproven way to change the machine. A `sysctl(3)`
-reader for programs, mapping `hw.ncpu` to `cpus_online` and so on, is
+reader for programs, mapping `hw.ncpu` to the size of `cpus_online` and so on, is
 designed and not built.
 
 ### 14.5.2 A service's own tree: `/svc/NAME`

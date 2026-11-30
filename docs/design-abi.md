@@ -1621,11 +1621,16 @@ cannot change a configured domain at runtime.
 FD15). `band` is one of `driver`, `interactive` and `app`; the bands
 above them belong to the root task's own threads and have no name here
 ([design-fiasco.md](design-fiasco.md#bands)). The domain library hands
-the four, with the grant's `cpuset` and `slice_us` and the band of the
+the four, with the effective grant's `cpuset` and `slice_us` and the band of the
 domain's sub-spaces, to the root in the Fiasco backend's root-only form of the
 domain's space create, and the root bounds by them what the domain can
 make it hold and starts the domain's threads at the band's base
-within the `cpuset`, so the CPU set has one source on both kernels. They
+within the `cpuset`, so the CPU set has one source on both kernels: the
+grant narrowed once to the online CPUs by `erx_grant_effective`
+([design-runtime.md](design-runtime.md#cpus-and-threads)). Every record
+states its `threads`, which holds its runtime's start and the domain's
+other threads, with no default the reader supplies; the build's check
+shares the root's slot pool out by them ([design-packaging.md](design-packaging.md#the-builds-check)). They
 live in the limits record, not the configured-domain row, so that a
 session takes them from its template's limits as it takes every other
 limit, an app's session from the manifest's `limits session` record,
@@ -1648,7 +1653,10 @@ position as an ordinary monotonically increasing bound. Configured
 service CPU grants use their manifest placement under `system`, not the
 principal's user CPU ceiling; the principal still bounds their memory
 and other per-domain limits. The principal's total budget and quota
-checks apply in addition to every per-domain ceiling.
+checks apply in addition to every per-domain ceiling. Every one of these
+compares grants as declared, never as narrowed to the booted CPUs, so an
+admission depends on the manifest alone; a share or grant whose CPU set
+meets none of the platform's CPUs is refused, never given its parent's.
 
 ### Runtime-limit projection
 
@@ -1780,7 +1788,10 @@ line, the count, the row of the bridge it serves, its doorbell
 register's CPU address, the first line's data and its start writes, for
 the backend that may not read the frame's own registers; the doorbell's
 bus address is the tree's fact, which the root derives at boot
-([design-pcie.md](design-pcie.md#the-msi-frame-on-fiasco)).
+([design-pcie.md](design-pcie.md#the-msi-frame-on-fiasco)). The manifest's platform part also carries
+`cpus`, the platform record's CPU set, which the packer checks every share and grant against and
+which the root compares with the CPUs that came up, naming both at boot when they differ
+([design-runtime.md](design-runtime.md#cpus-and-threads)).
 
 A platform's firmware requests reach the system domain in the manifest
 beside the device records, each as a record of its name, its belonging

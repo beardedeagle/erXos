@@ -2766,7 +2766,7 @@ A domain's limits, fixed at creation within its principal's ceilings:
 | Limit | Meaning | Enforced by | Default |
 | --- | --- | --- | --- |
 | `memory` | bytes its budget may hold | the kernel | 256 MiB |
-| `cpu` | its group's grant: quota per period, cpuset, ceiling | the kernel | the principal's share |
+| `cpu` | its group's grant: quota per period, cpuset, ceiling; admitted as declared and applied as its effective grant, the cpuset narrowed to the online CPUs and the quota to what they can spend, which also sizes its runtime's schedulers ([design-runtime.md](design-runtime.md#cpus-and-threads)) | the kernel | the principal's share |
 | `lane` | the data area of each lane it reads, a power of two from 4 KiB to 16 MiB ([Connections](#connections)) | the domain library, which sizes the object | 64 KiB |
 | `connections` | connections it may have at once, the system connection included, and the slots of its control table ([Connections](#connections)) | the domain service, at an introduction | 256; for the system domain, the manifest's `max_domains` ([design-system.md](design-system.md#the-manifest)) |
 | `max_frame` | the largest payload it takes into a buffer of its own, which grows as the bytes arrive; a longer one is dropped as it passes | its own runtime; a protocol's floor, by the client side of that protocol (**Floors from a protocol**, below) | 1 MiB, at most `ERX_FRAME_MAX`; for the system domain, the largest `max_request` its configuration lets a grant name; at least the `net` protocol's floor, which its schema sets, in a domain that holds `net`, `files_max_frame_min` in a domain that serves or holds a facet of an interface served as a tree (`files`, `windows`, `line`), and `inspect_max_frame_min` in a domain that holds an `inspect` facet and in the system domain (property 16 of design-system.md), and the `code` protocol's floors: its load floor in every configured domain and session template and its answer floor in the system domain, which the manifest's check holds them to, its facet floor in each grantee and server of a `code` facet, and the load floor again in a domain's code server at its start ([design-live.md](design-live.md#the-code-server)) |
@@ -2778,6 +2778,10 @@ A domain's limits, fixed at creation within its principal's ceilings:
 | `overlay` | bytes of blobs its specification's overlay may name | the code service | 16 MiB |
 | `atoms`, `foreign_atoms` | atom table; atoms, funs and exports decoding may create, a sixteenth of them per peer | its own runtime | 262,144; 16,384 |
 | `processes` | ERTS's `+P`: a power of two, at least ERTS's 1,024 ([design-runtime.md](design-runtime.md#starting-a-runtime)) | its own runtime | 65,536 |
+
+On Fiasco the record also names `threads`, the threads the domain may
+hold across its spaces, with `objects`, `mappings` and `band`, which the
+root enforces ([design-abi.md](design-abi.md#principal-domain-and-limit-records)).
 
 **Floors from a protocol.** A protocol whose messages have no reply to
 report a loss cannot survive the funnel dropping one, so its operation
