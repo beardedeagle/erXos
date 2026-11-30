@@ -23,7 +23,9 @@ class ErxBlkSdTest < Minitest::Test
              test/erlang/erx_blk_sd_host_tests.erl test/erlang/stand_in/erx_device.erl
              test/erlang/erx_blk_sd_issue_tests.erl test/erlang/stand_in/erx_irq_line.erl
              test/erlang/erx_blk_sd_start_tests.erl test/erlang/erx_blk_sd_events_tests.erl
-             test/erlang/stand_in/erx_log.erl test/erlang/erx_blk_sd_read_tests.erl].freeze
+             test/erlang/erx_blk_sd_read_tests.erl].freeze
+  # init/1 logs through erx_log, whose NIF the host lacks; the read test needs init/1's state.
+  LOG = { 'erlang/apps/erx/src/erx_log.erl' => File.read(File.join(ROOT, 'test/fixtures/erx_log_standin.erl')) }.freeze
   CARD = 'erlang/apps/erx_blk/src/erx_blk_sd_card.erl'
   HOST = 'erlang/apps/erx_blk/src/erx_blk_sd_host.erl'
   WRITE = 'erlang/apps/erx_blk/src/erx_blk_write.erl'
@@ -97,7 +99,8 @@ class ErxBlkSdTest < Minitest::Test
     # The read counting test's seeds: a block read one read/2 a word, 1,024 calls on `data`
     # where the runs make 8; each run given <<>> and the blocks joined after it, which
     # answers the same bytes but gives no run the blocks before it; and a read answered
-    # with only its last block.
+    # with only its last block; and a block read on the command's command complete, a status
+    # event that is not buffer ready.
     Fault.new(name: 'a block read a word a call', source: SD,
               from: '            Appended = erx_device:read_fifo(State#state.dev, data, ?BLOCK_WORDS, Read),',
               to: '            Appended = <<Read/binary, << <<(erx_device:read(State#state.dev, data)):32/little>> ' \
@@ -110,6 +113,10 @@ class ErxBlkSdTest < Minitest::Test
     Fault.new(name: 'a read answered with its last block only', source: SD,
               from: 'reply(#job{op = read}, ok, Read) -> {ok, Read};',
               to: 'reply(#job{op = read}, ok, Read) -> {ok, binary:part(Read, byte_size(Read), -512)};',
+              cases: 'erx_blk_sd_read_tests'),
+    Fault.new(name: 'a block read on command complete', source: HOST,
+              from: '        0 -> {T#transfer{phase = data}, []};',
+              to: '        0 -> {T#transfer{phase = data, moved = 1}, [read_block]};',
               cases: 'erx_blk_sd_read_tests'),
     Fault.new(name: "inhibit not awaited", source: WRITE,
               from: "erx_blk_sd_host:inhibited(erx_device:read(Dev, present), Dat) of",
@@ -176,7 +183,7 @@ class ErxBlkSdTest < Minitest::Test
 
   def test_sd_cores_pass_under_eunit
     Dir.mktmpdir('erx-blk-sd-test') do |work|
-      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS)
+      ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS, replaced: LOG)
       %w[erx_blk_sd_card_tests erx_blk_sd_host_tests erx_blk_write_sd_tests erx_blk_sd_issue_tests
          erx_blk_sd_start_tests erx_blk_sd_events_tests erx_blk_sd_read_tests].each do |cases|
         output, status = eunit(work, cases)
@@ -191,7 +198,7 @@ class ErxBlkSdTest < Minitest::Test
       assert_equal 1, text.scan(fault.from).size, "#{fault.name}: its text must occur once in #{fault.source}"
       Dir.mktmpdir('erx-blk-sd-fault') do |work|
         ErlangBuild.compile(work, applications: APPLICATIONS, tests: TESTS,
-                                  replaced: { fault.source => text.sub(fault.from, fault.to) })
+                                  replaced: LOG.merge(fault.source => text.sub(fault.from, fault.to)))
         output, status = eunit(work, fault.cases)
         refute status.success?, "#{fault.name} passed #{fault.cases}:\n#{output}"
         assert_match(/Failed: [1-9]/, output, fault.name)

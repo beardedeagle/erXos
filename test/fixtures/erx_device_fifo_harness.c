@@ -306,36 +306,11 @@ check_unwritable_bits(const erx_device_t *device, const erx_device_peripheral_t 
 	CHECK(!"sdhci has a writable 32-bit register with a bit a write may not set");
 }
 
-/* The peripheral `name` of the table, opened as another hosted stand-in. */
-static const erx_device_t *
-stand_in(const char *name, const erx_device_peripheral_t **peripheral)
-{
-	const erx_device_spec_t spec = { .peripheral = name, .peripheral_length = strlen(name),
-	    .form = ERX_DEVICE_FORM_STAND_IN };
-	uint32_t opened = 99;
-
-	*peripheral = erx_device_peripheral_find(name, strlen(name));
-	CHECK(*peripheral != NULL);
-	CHECK(erx_device_open(&spec, NULL, NULL, &opened, NULL) == ERX_OK);
-	return (erx_device_get(opened));
-}
-
-/*
- * An array element past the array's count is refused, as SDHCI's fifth resp, while its last is
- * read; a write run of a register the NIF does not own whole but one of whose fields it owns is
- * refused, as xHCI's usbcmd with its run/stop, by the run's rule (no stand-in this harness can open
- * has such a register: SDHCI's table marks no owned field, and an xHCI window needs the xHCI
- * harness's preset); and a read run of a write-only register is refused, as one of virtio-mmio's.
- */
+/* An array element past the array's count is refused, as SDHCI's fifth resp, while its last is read. */
 static void
-check_indexes_owned_fields_and_write_only(const erx_device_t *device, const erx_device_peripheral_t *sdhci)
+check_index_past_count(const erx_device_t *device, const erx_device_peripheral_t *sdhci)
 {
 	const erx_device_register_t *const resp = register_of(sdhci, "resp");
-	const erx_device_peripheral_t *const xhci = erx_device_peripheral_find("xhci", 4);
-	const erx_device_register_t *const usbcmd = register_of(xhci, "usbcmd");
-	const erx_device_peripheral_t *virtio;
-	const erx_device_t *const virtio_device = stand_in("virtio_mmio", &virtio);
-	const erx_device_register_t *write_only = NULL;
 
 	forget();
 	CHECK(resp->count == 4);
@@ -345,18 +320,51 @@ check_indexes_owned_fields_and_write_only(const erx_device_t *device, const erx_
 	CHECK(erx_device_read_fifo(device, resp, (erx_device_element_t){ .indexed = true, .index = 3 }, 1, 0, room,
 	    &room_calls));
 	CHECK(accesses == 1 && log_entries[0].offset == resp->offset + 3u * (resp->width / 8u));
+}
 
+/*
+ * A write run of a register the NIF does not own whole but one of whose fields it owns is
+ * refused by the run's rule, as xHCI's usbcmd with its run/stop, which a single write and a read
+ * run may reach. No stand-in this harness opens has such a register: SDHCI's table marks no owned
+ * field, and an xHCI window needs the xHCI harness's preset.
+ */
+static void
+check_owned_field(void)
+{
+	const erx_device_peripheral_t *const xhci = erx_device_peripheral_find("xhci", 4);
+	const erx_device_register_t *usbcmd;
+
+	CHECK(xhci != NULL);
+	usbcmd = register_of(xhci, "usbcmd");
 	CHECK(usbcmd->owned != 0 && !usbcmd->owned_by_nif && erx_device_write_allowed(usbcmd, 0));
 	CHECK(!erx_device_fifo_allowed(usbcmd, 1, ERX_DEVICE_FIFO_ACCESSES_MAX, true));
 	CHECK(erx_device_fifo_allowed(usbcmd, 1, ERX_DEVICE_FIFO_ACCESSES_MAX, false));
+}
 
-	for (uint32_t index = 0; index < virtio->register_count && write_only == NULL; index++)
-		if (virtio->registers[index].access == ERX_DEVICE_WRITE_ONLY && virtio->registers[index].count == 1)
-			write_only = &virtio->registers[index];
-	CHECK(write_only != NULL);
+/*
+ * A read run of a write-only register is refused, as virtio-mmio's device_features_sel, which
+ * has its one element, while one of the readable magic on the same device is made.
+ */
+static void
+check_write_only_read(void)
+{
+	const erx_device_peripheral_t *const virtio = erx_device_peripheral_find("virtio_mmio", 11);
+	const erx_device_spec_t spec = { .peripheral = "virtio_mmio", .peripheral_length = 11,
+	    .form = ERX_DEVICE_FORM_STAND_IN };
+	const erx_device_register_t *selector;
+	const erx_device_t *device;
+	uint32_t opened = 99;
+
+	CHECK(virtio != NULL);
+	CHECK(erx_device_open(&spec, NULL, NULL, &opened, NULL) == ERX_OK);
+	device = erx_device_get(opened);
+	selector = register_of(virtio, "device_features_sel");
+	CHECK(selector->access == ERX_DEVICE_WRITE_ONLY && erx_device_elements(device, selector) == 1);
 	forget();
-	CHECK(!erx_device_read_fifo(virtio_device, write_only, plain, 1, 0, room, &room_calls));
+	CHECK(!erx_device_read_fifo(device, selector, plain, 1, 0, room, &room_calls));
 	check_untouched();
+	CHECK(erx_device_read_fifo(device, register_of(virtio, "magic"), plain, 1, 0, room, &room_calls));
+	CHECK(accesses == 1);
 }
 
 int
@@ -382,7 +390,9 @@ main(void)
 	check_write_run(device, data, ERX_DEVICE_FIFO_ACCESSES_MAX);
 	check_refusals(device, sdhci);
 	check_unwritable_bits(device, sdhci);
-	check_indexes_owned_fields_and_write_only(device, sdhci);
+	check_index_past_count(device, sdhci);
+	check_owned_field();
+	check_write_only_read();
 	printf("erx_device_fifo done\n");
 	return (0);
 }

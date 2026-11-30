@@ -183,10 +183,9 @@ through the sequencer below, with `G` and `L` from the architecture
 layer, and with the record's coherence mark, which the root takes from
 the firmware's device tree ([design-device-tree.md](design-device-tree.md)):
 on QEMU `virt` every given device with DMA memory is marked coherent, so
-no maintenance is issued there. Its one lock serialises opens, binding changes and every
-queue call, and is held across service calls (`erx_device_nif.c`);
-register writes, which are BIFs, take no lock (`erx_device_bif.c`,
-`erx_device.c`). The manifest's device record has a DMA mode
+no maintenance is issued there. Its device lock serialises every queue
+call and every driver write, and opens and bindings keep a lock of their
+own ([Register ownership](#register-ownership)). The manifest's device record has a DMA mode
 and an amount of DMA memory but no coherence mark and no DMA address
 range; its only flag is `hostile` (`abi/manifest.txt`, `erx_mf_device` and
 `mf_device_flags`). On Fiasco, every device's DMA
@@ -1248,12 +1247,13 @@ in flight, marked so in the SVD source; SDHCI's are the only such fields.
 **Every driver write takes the device lock.** `write/3`,
 `write_field/4`, `write_fifo/3` and `command/2` take the device lock
 that every queue call holds, for every register, owned field or not, a
-FIFO run once for the whole run. So no driver write lands between a
+write run once for the whole run. So no driver write lands between a
 check a queue call makes and the write that check guards, and the check
 of an owned field reads the register under the same lock. The device
-lock is held for one queue call, one register write or one FIFO run and
-never across a service call or a wait, so a register write waits at most for one queue
-call; opens and bindings keep a lock of their own.
+lock is held for one queue call, one register write or one write run and
+never across a service call or a wait, so a register write waits at most
+for one queue call or one write run; opens and bindings keep a lock of
+their own.
 
 **Resets.** A software reset is a write like any other, and the rule
 classifies it. A reset may return owned fields to their reset values and
